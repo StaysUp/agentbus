@@ -127,7 +127,7 @@ func TestHomeLoginTurnWhoseSignInRanOutSaysSignedOut(t *testing.T) {
 		e, st := signInEngine(t, expiredClaude, "build-box", passWall, nil)
 		signedInHome(t, e, agent)
 		got := endedTurn(t, e, st, Request{Boxed: boxed, OwnLogin: true, AgentHome: true, AgentID: agent})
-		want := recorded("Claude Code is logged out for this agent on build-box. Copy the login line from the agent's page (GET /api/v0/runners has it too) and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login.")
+		want := recorded("Claude Code is logged out for this agent on build-box. Open this agent under Library -> Agents in the cockpit, copy the login line under Logins and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login.")
 		if got.State != store.RunFailed || got.Error != want {
 			t.Fatalf("boxed %v: state %s, error\n%q\nwant\n%q", boxed, got.State, got.Error, want)
 		}
