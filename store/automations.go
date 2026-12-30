@@ -257,13 +257,16 @@ func (s *Store) eachRun(query string, args []any, do func(Run) bool) error {
 // runTitlesSQL reads, for a JSON list of runs, the title in the file each started
 // with: its start and its automation's add, by their ids (api: runStartedID,
 // automationAddedID).
-const runTitlesSQL = `SELECT runs.value, COALESCE(json_extract(a.data, '$.automation.package_file.title'), '') FROM json_each(?) runs
+const runTitlesSQL = `SELECT runs.value, json_extract(a.data, '$.automation.id'), COALESCE(json_extract(a.data, '$.automation.package_file.title'), '') FROM json_each(?) runs
 	CROSS JOIN events s INDEXED BY events_id ON s.session = '' AND s.turn = '' AND json_extract(s.data, '$.id') = 'evt_ar_' || runs.value
 	CROSS JOIN events a INDEXED BY events_id ON a.session = '' AND a.turn = '' AND json_extract(a.data, '$.id') = 'evt_aa_' || json_extract(s.data, '$.automation.id')`
 
-// RunTitles are the titles of the automations of runs, by run, in one read.
-func (s *Store) RunTitles(runs []string) (map[string]string, error) {
-	out := map[string]string{}
+// RunTitle is the automation a run was of: its id, and the title in its file.
+type RunTitle struct{ Automation, Title string }
+
+// RunTitles are the automations of runs, by run, in one read.
+func (s *Store) RunTitles(runs []string) (map[string]RunTitle, error) {
+	out := map[string]RunTitle{}
 	if len(runs) == 0 {
 		return out, nil
 	}
@@ -277,11 +280,12 @@ func (s *Store) RunTitles(runs []string) (map[string]string, error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var run, title string
-		if err := rows.Scan(&run, &title); err != nil {
+		var run string
+		var of RunTitle
+		if err := rows.Scan(&run, &of.Automation, &of.Title); err != nil {
 			return nil, fmt.Errorf("store: read titles: %w", err)
 		}
-		out[run] = title
+		out[run] = of
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: read titles: %w", err)

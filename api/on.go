@@ -104,7 +104,7 @@ func onView(on queue.On) OnView {
 	}
 	if s := on.Skipped; s != nil {
 		v.Skipped = &OnSkip{Turn: s.Turn, Reason: s.Reason, Error: s.Error, Times: s.Times,
-			Kept: kept{of: &event.ErrorOf{Author: event.ErrorAgentBus, Kind: event.WhyRefused}, key: on.AsksWith(), automation: on.Action.Name}}
+			Kept: kept{of: &event.ErrorOf{Author: event.ErrorAgentBus, Kind: event.WhyRefused}, key: on.AsksWith(), automation: on.Action.Automation}}
 		if !s.Due.IsZero() {
 			v.Skipped.Due = &s.Due
 		}
@@ -321,7 +321,7 @@ func (a *API) reportBackOn(session, report, key string, c *caller, asker *event.
 // that refers to what the caller may not read (OnView's tags).
 func (r *eventReader) onSeen(on queue.On) (v OnView, seen bool) {
 	v = onView(on)
-	return v, r.c.keepsIn("listOns", on.Session) && r.shows(&v, "listOns")
+	return v, r.on(on.Session, on.AsksWith(), on.Action.Automation) && r.shows(&v, "listOns")
 }
 
 // GET /api/v0/ons: the ons still waiting to react, oldest first, those
@@ -382,9 +382,9 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 			writeError(w, http.StatusNotFound, noOn)
 			return
 		}
-		// One that starts an automation is not there for who may not read what it
-		// refers to. Any other is refused by its session, as it always was.
-		if _, seen := a.seenBy(c).onSeen(on); !seen && on.Action.Automation != "" {
+		// One that starts an automation, or that names no session, is not there for who
+		// may not read it. Any other is refused by its session, as it always was.
+		if _, seen := a.seenBy(c).onSeen(on); !seen && (on.Action.Automation != "" || on.Session == "" && !c.ownsKey(on.AsksWith())) {
 			writeError(w, http.StatusNotFound, noOn)
 			return
 		}

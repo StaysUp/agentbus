@@ -405,6 +405,8 @@ Your root key sees all of them. To share, name the thing on the key that made it
 - `read` on `Session::*` shares every session the key opened, to read. Nobody
   sends to one, runs a command in it or opens another beside it with that alone.
   Share `startTurn` too to let the keys below send.
+- A timer that names no session cannot be shared: only its key, and those above
+  it, see it.
 - `forbid startTurn` on a session holds where another key shares it. In a key's
   own sessions it does nothing: name the agent there.
 - On a key that did not make the thing, such a line only narrows.

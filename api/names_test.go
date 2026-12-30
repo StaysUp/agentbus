@@ -88,6 +88,12 @@ var wordsOnly = map[string]string{
 func TestEveryNameSaysWhatItNames(t *testing.T) {
 	t.Parallel()
 	excused, words, seen := map[string]bool{}, map[string]bool{}, map[reflect.Type]bool{}
+	// A name is used again, so it says only whether it may itself be told.
+	byID := func(at, kind, by string) {
+		if by != "" && (kind == "automation" || kind == "agent") {
+			t.Errorf("%s is told by a name, %s, which another thing may have by now: name it by an id", at, by)
+		}
+	}
 	var look func(ty reflect.Type, inEvent, inList bool)
 	look = func(ty reflect.Type, inEvent, inList bool) {
 		for ty.Kind() == reflect.Pointer || ty.Kind() == reflect.Slice {
@@ -133,6 +139,7 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 			case !slices.Contains(nameKinds, kind) || in.Kind() != reflect.String && f.Type.Kind() != reflect.Pointer:
 				t.Errorf("%s names a %q, of a %s", at, kind, in)
 			}
+			byID(at, kind, by)
 			of := ty
 			if in.Kind() == reflect.Struct {
 				of = in // it is named by a field of its own
@@ -165,6 +172,8 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 		for i := range ty.NumField() {
 			if f := ty.Field(i); f.Tag.Get("names") != "" {
 				got = append(got, f.Name)
+				kind, by, _ := named(f)
+				byID(ty.Name()+"."+f.Name, kind, by)
 			}
 		}
 		if strings.Join(got, " ") != want {
@@ -808,7 +817,7 @@ func TestAReasonIsForItsStarterAndTheKeysReaders(t *testing.T) {
 	}
 
 	// A timer's start that was skipped.
-	parent := makeKeyAs(t, x.env, token, "parent")
+	parent := makeKeyAs(t, x.env, blind, "parent") // below both, so its timer is theirs to see
 	timer := x.made(t, parent.Key, `{"every":"1h","key":"parent","turn":{"agent":"Writer","prompt":"hi"}}`).ID
 	narrow(parent.ID, "1", `{"action":"startTurn","on":"Agent::Writer"}`)
 	x.goes(t, time.Hour)

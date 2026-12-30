@@ -152,12 +152,14 @@ func (r *eventReader) hideBy(v reflect.Value, at string) {
 	}
 }
 
-// nameKinds are the kinds of thing a tag may name.
-var nameKinds = []string{"session", "turn", "run", "automation", "agent", "key"}
+// nameKinds are the kinds of thing a tag may name. ran is the automation a run was of,
+// by the run. automation and agent are of a name alone, which may be used again: what
+// goes with the name is never tagged so (TestEveryNameSaysWhatItNames).
+var nameKinds = []string{"session", "turn", "run", "ran", "automation", "agent", "key"}
 
 // kept is what decides who is told a reason that was kept: who wrote it (nil: before
 // 0.7.6, AgentBus), and the key the run or the start acted with and its automation,
-// "" for a timer's.
+// by its id, "" for a timer's.
 type kept struct {
 	of              *event.ErrorOf
 	key, automation string
@@ -184,7 +186,7 @@ func (r *eventReader) reason(text string, k kept) string {
 	if k.of != nil && k.of.Author == event.ErrorAgentBus && told[k.of.Kind] != "" {
 		why = k.of.Kind
 	}
-	if text == "" || r.all || k.key != "" && (k.key == ownKey(r.c) || (k.automation == "" || r.automation(k.automation)) && r.key(k.key, "")) {
+	if text == "" || r.all || k.key != "" && (k.key == ownKey(r.c) || (k.automation == "" || r.c.readsAdded(k.automation)) && r.key(k.key, "")) {
 		return text
 	}
 	return told[why] + "; your key may not read the details"
@@ -199,6 +201,8 @@ func (r *eventReader) names(kind, value, action string) bool {
 		return r.turn(action, value)
 	case "run":
 		return r.run(value)
+	case "ran":
+		return r.ran(value)
 	case "automation":
 		return r.automation(value)
 	case "agent":

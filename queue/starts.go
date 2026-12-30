@@ -164,14 +164,14 @@ func (q *Queue) AutomationOns(team string, ids []string) (map[string][]Automatio
 	return out, rows.Err()
 }
 
-// OnKey is the id of the key that on id asks with, a timer's or an automation's,
-// one that ended too; "" for none.
-func (q *Queue) OnKey(team, id string) (key string, err error) {
-	err = q.rd.QueryRow(`SELECT COALESCE(json_extract(action, '$.key'), json_extract(timer, '$.key'), '') FROM ons WHERE id = ? AND team = ?`, id, team).Scan(&key)
+// OnOwner is the key that on id asks with, a timer's or an automation's, and the id of
+// the automation it starts, of one that ended too; "" for none.
+func (q *Queue) OnOwner(team, id string) (key, automation string, err error) {
+	err = q.rd.QueryRow(`SELECT COALESCE(json_extract(action, '$.key'), json_extract(timer, '$.key'), ''), COALESCE(json_extract(action, '$.automation'), '') FROM ons WHERE id = ? AND team = ?`, id, team).Scan(&key, &automation)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return "", "", nil
 	}
-	return key, err
+	return key, automation, err
 }
 
 // FireRun keeps that firing f started run, and has record write the run's start

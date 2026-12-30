@@ -1,12 +1,18 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/store"
 )
 
 func allowing(rules ...policy.Rule) policy.Spec {
@@ -163,8 +169,183 @@ func TestWhatIsSharedToReadTakesNoAct(t *testing.T) {
 }
 
 // A name may be used again. What the one that had it before made stays its own key's: the
+// run and its events, the on that starts it and why it skipped, and a removed agent.
+func TestANameUsedAgainHandsNothingOver(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	a, b := x.alice, x.bob
+	// An automation that starts itself, and skips once.
+	timed := func(p person) string {
+		return "package: timed\nkind: automation\nversion: 1\ntitle: " + p.word + "\ndescription: D.\nneeds: {agents: [" + p.agentName + "]}\non: {schedule: {every: 1h}, call: {}}\nsteps:\n  - id: ask\n    uses: ask_agent\n    with: {agent: " + p.agentName + ", prompt: " + p.word + "}\n"
+	}
+	x.added(t, a.key.Key, timed(a), nil)
+	x.goes(t, time.Hour)
+	x.goes(t, time.Hour)
+	run := x.runsOf(t, "timed")[0].ID
+	on := ""
+	for _, o := range x.list(t) {
+		if o.Automation == "timed" {
+			on = o.ID
+		}
+	}
+	remove := func(path string) {
+		t.Helper()
+		if code, raw := with(t, x.env, a.key.Key, "DELETE", path, ""); code != http.StatusNoContent {
+			t.Fatalf("DELETE %s: %d %s", path, code, raw)
+		}
+		x.loop(t)
+	}
+	remove("/api/v0/automations/timed")
+	remove("/api/v0/agents/" + string(a.agent))
+	x.added(t, b.key.Key, timed(b), nil)
+	taken := x.agentBy(t, b.key.Key, a.agentName)
+	x.loop(t)
+	tellDue(t, x.env)
+
+	path := "/api/v0/automations/runs/" + run
+	if code, raw := with(t, x.env, b.key.Key, "GET", path, ""); code != http.StatusNotFound {
+		t.Errorf("Bob reads Alice's run: %d %.200s", code, raw)
+	}
+	if code, raw := with(t, x.env, a.key.Key, "GET", path, ""); code != http.StatusOK {
+		t.Errorf("Alice reads her run: %d %.200s", code, raw)
+	}
+	_, list := with(t, x.env, b.key.Key, "GET", "/api/v0/automations/runs?automation=timed", "")
+	if strings.Contains(list, run) {
+		t.Errorf("Bob lists Alice's run: %s", list)
+	}
+	tell := func(p person) string {
+		kind := event.Kind("x.end." + p.key.Name)
+		if _, _, err := x.store.Append(event.Event{ID: "evt_end_" + p.key.Name, Kind: kind, Session: p.session, Time: x.at}); err != nil {
+			t.Fatal(err)
+		}
+		// A key's events are read by lines, not by who made it, and an agent's key is
+		// named by the agent.
+		all := strings.Split(streamUntil(t, x.env, p.key.Key, string(kind)), "\n\n")
+		return strings.Join(slices.DeleteFunc(all, func(e string) bool { return strings.Contains(e, "event: key.") }), "\n\n")
+	}
+	bob, alice := tell(b), tell(a)
+	for what, w := range map[string]string{"run": run, "on": on, "agent": string(a.agent), "word": a.word} {
+		if w == "" {
+			t.Fatalf("no %s to look for", what)
+		}
+		if i := strings.Index(bob, w); i >= 0 {
+			t.Errorf("Bob's stream tells of Alice's %s %s: %.300s", what, w, bob[max(0, i-200):])
+		}
+		if what != "word" && !strings.Contains(alice, w) {
+			t.Errorf("Alice's stream lacks her own %s %s", what, w)
+		}
+	}
+	if !strings.Contains(bob, string(taken)) {
+		t.Error("Bob's stream lacks his own agent")
+	}
+}
+
 // A stream stays open while a name goes to another's thing. What is told by a name alone,
+// such as what a refusal names, is asked of who has it by then.
+func TestAStreamLearnsThatANameIsAnothersToo(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	a, b := x.alice, x.bob
+	chain, err := x.q.Chain(queue.DefaultTeam, a.key.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := x.api.callerFor(run.KeyGrant(x.api.grantOwner(), a.key.ID, a.key.Name, chain))
+	r := x.api.eventsFor(c, "streamEvents")
+	tells := func(on string) bool {
+		data, err := json.Marshal(event.Event{Kind: event.ActionRefused, Resource: on, PolicyChain: []string{a.key.ID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ok := r.serves(data)
+		return ok
+	}
+	on := []string{policy.Named(policy.Automation, a.autoName), policy.Named(policy.Agent, a.agentName)}
+	for _, on := range on {
+		if !tells(on) {
+			t.Fatalf("%s is hers alone, and is not told", on)
+		}
+	}
+	for _, path := range []string{"/api/v0/automations/" + a.autoName, "/api/v0/agents/" + string(a.agent)} {
+		if code, raw := with(t, x.env, a.key.Key, "DELETE", path, ""); code != http.StatusNoContent {
+			t.Fatalf("DELETE %s: %d %s", path, code, raw)
+		}
+	}
+	x.loop(t)
+	from := x.store.Last()
+	x.added(t, b.key.Key, strings.NewReplacer("gap_scan", a.autoName, "Scout", b.agentName, "Steward", b.agentName).Replace(strings.Replace(gapScan, "[Scout, Steward]", "[Scout]", 1)), nil)
+	x.agentBy(t, b.key.Key, a.agentName)
+	x.loop(t)
+	tellDue(t, x.env)
+	recs, err := x.store.After(from, store.Filter{}, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.know(recs); err != nil {
+		t.Fatal(err)
+	}
+	for _, on := range on {
+		if tells(on) {
+			t.Errorf("%s is Bob's now, and Alice's stream still tells what was refused on it", on)
+		}
+	}
+}
+
 // The title of the automation a turn is of is told by its run: to who reads that
+// automation, and not to who has one of its name now.
+func TestATitleIsOfItsRunsAutomation(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	file := func(title, agent string) string {
+		return "package: titled\nkind: automation\nversion: 1\ntitle: " + title + "\ndescription: D.\nneeds: {agents: [" + agent + "]}\non: {call: {}}\nsteps:\n  - id: ask\n    uses: ask_agent\n    with: {agent: " + agent + ", prompt: go}\n"
+	}
+	x.added(t, token, file("wallaby", "Writer"), nil)
+	s := x.theTurn(t, x.run(t, token, "titled", `{}`), "ask").Session
+	if code, raw := with(t, x.env, token, "DELETE", "/api/v0/automations/titled", ""); code != http.StatusNoContent {
+		t.Fatalf("remove: %d %s", code, raw)
+	}
+	x.loop(t)
+	x.added(t, x.bob.key.Key, file("numbat", x.bob.agentName), nil)
+	x.lines(t, x.keyID(t), allowing(policy.Rule{Action: "read", On: "Session::" + s}))
+	for _, path := range []string{"/api/v0/sessions/" + s, "/api/v0/turns?session=" + s} {
+		if _, raw := with(t, x.env, token, "GET", path, ""); !strings.Contains(raw, "wallaby") {
+			t.Errorf("the first key reads no title at %s: %.300s", path, raw)
+		}
+		if code, raw := with(t, x.env, x.bob.key.Key, "GET", path, ""); code != http.StatusOK || !strings.Contains(raw, s) || strings.Contains(raw, "wallaby") {
+			t.Errorf("Bob at %s: %d %.300s", path, code, raw)
+		}
+	}
+}
+
+// An on that names no session, such as a timer whose every turn opens one, is its key's.
+func TestAnOnOfNoSessionIsItsKeys(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	on := x.made(t, x.alice.key.Key, `{"every":"1h","key":"alice","turn":{"agent":"Painter","prompt":"quokka again"}}`).ID
+	tellDue(t, x.env)
+	lists := func(bearer string) bool {
+		_, raw := with(t, x.env, bearer, "GET", "/api/v0/ons", "")
+		return strings.Contains(raw, on)
+	}
+	if lists(x.bob.key.Key) {
+		t.Error("Bob lists Alice's timer")
+	}
+	if !lists(x.alice.key.Key) || !lists(token) {
+		t.Error("Alice or the first key does not list it")
+	}
+	code, raw := with(t, x.env, x.bob.key.Key, "DELETE", "/api/v0/ons/"+on, "")
+	if noCode, none := with(t, x.env, x.bob.key.Key, "DELETE", "/api/v0/ons/on_0000000000000000", ""); code != noCode || raw != none {
+		t.Errorf("Bob removes it: %d %s, of none: %d %s", code, raw, noCode, none)
+	}
+	kind := event.Kind("x.end")
+	if _, _, err := x.store.Append(event.Event{ID: "evt_end", Kind: kind, Session: x.bob.session, Time: x.at}); err != nil {
+		t.Fatal(err)
+	}
+	if got := streamUntil(t, x.env, x.bob.key.Key, string(kind)); strings.Contains(got, on) {
+		t.Error("Bob's stream tells of it")
+	}
+}
+
 // A session as 0.8.0 wrote it names the keys it belongs to, sorted, and not which opened
 // it. The record says that by its origin: the turn that asked, the run whose step did, or
 // the timer. That key's lines share it, and no other's.

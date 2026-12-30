@@ -1438,7 +1438,7 @@ type Origin struct {
 	Run        string `json:"run,omitempty" doc:"automation: the run, as GET /api/v0/automations/runs/{id} reads it. result, of a run: the run whose result this is."`
 	Step       string `json:"step,omitempty" doc:"automation: the step of the run that started the turn."`
 	// Title is never recorded: the turn views fill it as they are read.
-	Title string `json:"title,omitempty" names:"automation:Automation,leave" doc:"automation, and result of a run: the automation's title, from its file as the run started with it. Only on the turns and the sessions the API answers with (GET /api/v0/turns, GET /api/v0/sessions, and one of either), never in the record. Absent when your key may not read the automation."`
+	Title string `json:"title,omitempty" names:"ran:Run,leave" doc:"automation, and result of a run: the automation's title, from its file as the run started with it. Only on the turns and the sessions the API answers with (GET /api/v0/turns, GET /api/v0/sessions, and one of either), never in the record. Absent when your key may not read the automation."`
 }
 
 // StepOrigin is the origin of what a step of an automation's run makes: a turn,

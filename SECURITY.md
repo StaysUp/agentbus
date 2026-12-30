@@ -106,6 +106,9 @@ or a delivery into a session of another key needs a line that shares it for that
 act, such as `startTurn` on `Session::<id>`, as well as the right to start the
 agent. A trigger is asked again each time it delivers.
 
+**A name is not an owner.** What an agent or an automation did stays with the key
+that made it, after it is removed and when another takes its name.
+
 The table shows what each may do by default, with a key nobody narrowed. A turn
 works in a folder of yours, or in a scratch when its session has no folder.
 

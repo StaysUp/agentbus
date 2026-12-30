@@ -573,7 +573,7 @@ func runFacts(start event.Event, end *event.Event) RunFacts {
 	f := RunFacts{ID: of.Run, Automation: of.Name, Version: of.Version, State: queue.TurnWorking, Trigger: of.Trigger, Started: start.Time}
 	if end != nil {
 		f.State, f.Error, f.FailedStep, f.Ended = end.State, end.Error, end.Automation.Step, &end.Time
-		f.Kept = kept{of: end.ErrorOf, key: of.KeyID, automation: of.Name}
+		f.Kept = kept{of: end.ErrorOf, key: of.KeyID, automation: of.ID}
 	}
 	return f
 }
@@ -641,7 +641,7 @@ func (a *API) runView(st *runState) (RunView, error) {
 		}
 		if e := s.ended; e != nil {
 			x.State, x.Error, x.Ended, x.Result, x.Turn, x.Session = e.State, e.Error, &e.Time, e.Automation.Answer, e.Automation.Turn, e.Automation.Session
-			x.Run, x.Kept = e.Automation.Started, kept{of: e.ErrorOf, key: of.KeyID, automation: of.Name}
+			x.Run, x.Kept = e.Automation.Started, kept{of: e.ErrorOf, key: of.KeyID, automation: of.ID}
 		} else if s.started != nil {
 			j, found, err := a.cfg.Queue.StepTurn(queue.DefaultTeam, queue.Step{Run: st.id(), Step: s.def.ID}, stepIdem(st.id(), s.def.ID))
 			if err != nil {

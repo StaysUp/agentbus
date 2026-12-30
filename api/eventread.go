@@ -43,6 +43,9 @@ type eventReader struct {
 	// turns are the sessions of turns, and runs the automations of runs, found once
 	// and never changed.
 	turns, runs map[string]string
+	// ranOf are the automations of runs, by id, and ons who each on is of.
+	ranOf map[string]string
+	ons   map[string]onOwner
 	// sent are the fields shows changed, by their JSON names: a text or a list as it
 	// is told, nil for one left out.
 	sent map[string]any
@@ -50,7 +53,7 @@ type eventReader struct {
 
 // eventsFor is c's reads of the events a route serves; action is the route's.
 func (a *API) eventsFor(c *caller, action string) *eventReader {
-	return &eventReader{a: a, c: c, action: action, all: policy.SeesAll(c.Chain) && policy.Everything(c.Chain) && c.InFolder, sessions: map[string]bool{}, keys: map[string]string{}, turns: map[string]string{}, runs: map[string]string{}, sent: map[string]any{}}
+	return &eventReader{a: a, c: c, action: action, all: policy.SeesAll(c.Chain) && policy.Everything(c.Chain) && c.InFolder, sessions: map[string]bool{}, keys: map[string]string{}, turns: map[string]string{}, runs: map[string]string{}, ranOf: map[string]string{}, ons: map[string]onOwner{}, sent: map[string]any{}}
 }
 
 // serves is the event data holds as the caller is sent it, ok false when it may
@@ -99,7 +102,7 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 	}
 	r.hideBy(reflect.ValueOf(&e), "")
 	if e.Error != "" && (e.On != nil || e.Automation != nil) {
-		if text := r.reason(e.Error, r.a.keptOf(&e)); text != e.Error {
+		if text := r.reason(e.Error, r.keptOf(&e)); text != e.Error {
 			r.sent["error"] = text
 		}
 	}
@@ -139,17 +142,17 @@ func resent(data []byte, path string, told any) ([]byte, error) {
 
 // keptOf is what decides who reads the error of e, an event of an on or an
 // automation. A key that cannot be read now is none.
-func (a *API) keptOf(e *event.Event) kept {
+func (r *eventReader) keptOf(e *event.Event) kept {
 	if e.On != nil {
-		key, _ := a.cfg.Queue.OnKey(queue.DefaultTeam, e.On.ID)
-		return kept{of: e.ErrorOf, key: key, automation: e.On.Automation}
+		of, _ := r.onOwner(e.On.ID)
+		return kept{of: e.ErrorOf, key: of.key, automation: of.automation}
 	}
 	of, id := e.Automation, runStartedID(e.Automation.Run)
 	if of.Run == "" {
 		id = automationAddedID(of.ID)
 	}
-	k := kept{of: e.ErrorOf, automation: of.Name}
-	if evs, err := a.cfg.Store.EventsByID(id); err == nil && len(evs) > 0 {
+	k := kept{of: e.ErrorOf, automation: of.ID}
+	if evs, err := r.a.cfg.Store.EventsByID(id); err == nil && len(evs) > 0 {
 		k.key = evs[0].Automation.KeyID
 	}
 	return k
@@ -359,7 +362,64 @@ func byTurn(r *eventReader, e *event.Event) bool {
 
 // byOn asks as GET /api/v0/ons does.
 func byOn(r *eventReader, e *event.Event) bool {
-	return e.On != nil && r.c.keepsIn("listOns", e.JobSession) && r.shows(e, "listOns")
+	if e.On == nil {
+		return false
+	}
+	if r.all {
+		return true
+	}
+	var of onOwner
+	if e.On.Automation != "" || e.JobSession == "" {
+		var err error
+		if of, err = r.onOwner(e.On.ID); err != nil || e.On.Automation != "" && of.automation == "" {
+			return false // nothing says whose it is
+		}
+	}
+	return r.on(e.JobSession, of.key, of.automation) && r.shows(e, "listOns")
+}
+
+// on says the caller is told of an on that delivers to session: the session's, and, for
+// one that starts an automation, by its id, whoever reads that; one that names neither is
+// its key's.
+func (r *eventReader) on(session, key, automation string) bool {
+	if !r.c.keepsIn("listOns", session) {
+		return false
+	}
+	if automation != "" {
+		return r.c.readsAdded(automation)
+	}
+	return session != "" || r.c.ownsKey(key)
+}
+
+// onOwner is the key an on asks with and the id of the automation it starts, which are
+// set once.
+type onOwner struct{ key, automation string }
+
+func (r *eventReader) onOwner(id string) (onOwner, error) {
+	if of, ok := r.ons[id]; ok {
+		return of, nil
+	}
+	key, automation, err := r.a.cfg.Queue.OnOwner(queue.DefaultTeam, id)
+	if err != nil {
+		return onOwner{}, err
+	}
+	of := onOwner{key, automation}
+	if of != (onOwner{}) {
+		r.ons[id] = of
+	}
+	return of, nil
+}
+
+// ran says the caller reads the automation run was of.
+func (r *eventReader) ran(run string) bool {
+	id := found(r.ranOf, run, func(run string) (string, error) {
+		evs, err := r.a.cfg.Store.EventsByID(runStartedID(run))
+		if err != nil || len(evs) == 0 {
+			return "", err
+		}
+		return evs[0].Automation.ID, nil
+	})
+	return id != "" && r.c.readsAdded(id)
 }
 
 func byAutomation(action string) eventGuard {
@@ -399,9 +459,9 @@ func (r *eventReader) turn(action, id string) bool {
 	return session != "" && r.c.keepsIn(action, session)
 }
 
-// automation says the caller reads the automation of this name, there or not.
+// automation says the caller may be told this name of an automation, there or not.
 func (r *eventReader) automation(name string) bool {
-	return r.may("getAutomation", policy.Named(policy.Automation, name))
+	return r.c.readsName("getAutomation", policy.Automation, name)
 }
 
 // agentCalled says the caller reads the agent a text names, by its name in any
@@ -409,9 +469,9 @@ func (r *eventReader) automation(name string) bool {
 func (r *eventReader) agentCalled(name string) bool {
 	id, why := r.a.namedAgentID(r.c, ids.AgentID(name))
 	if why != "" {
-		return r.may("getAgent", policy.Named(policy.Agent, name))
+		return r.c.readsName("getAgent", policy.Agent, name)
 	}
-	return r.agent(id)
+	return r.agent(id) || r.c.readsName("getAgent", policy.Agent, name)
 }
 
 // seenBy is c's reads for an answer that names things c did not: agents, sessions,
@@ -429,15 +489,16 @@ func (r *eventReader) agentNamed(name string) (id ids.AgentID, seen bool) {
 	if _, err := r.a.resolveAgent(r.c, id); err != nil {
 		return "", false
 	}
-	return id, r.agentCalled(name)
+	return id, r.agent(id)
 }
 
 // automationNamed is the automation of that name, alike.
 func (r *eventReader) automationNamed(name string) (automation, bool, error) {
-	if !r.automation(name) {
-		return automation{}, false, nil
+	of, there, err := r.a.liveAutomation(name)
+	if err != nil || !there || !r.c.readsAdded(of.ID) {
+		return automation{}, false, err
 	}
-	return r.a.liveAutomation(name)
+	return of, true, nil
 }
 
 func byWorkspace(action string) eventGuard {
@@ -490,7 +551,7 @@ func (r *eventReader) agent(id ids.AgentID) bool {
 	if name == "" {
 		name = string(id)
 	}
-	return r.may("getAgent", policy.Named(policy.Agent, name))
+	return r.c.Decide(policy.Ask{Action: "getAgent", On: policy.Named(policy.Agent, name), Made: r.c.madeAgent(id)}).Allow
 }
 
 // workspace says the caller may do action in every session of ws it sees
@@ -514,9 +575,9 @@ func (r *eventReader) object(on string) bool {
 	case policy.Session:
 		return r.session(name)
 	case policy.Agent:
-		return r.may("getAgent", on)
+		return r.c.readsEvery("getAgent", typ, name)
 	case policy.Automation:
-		return r.may("getAutomation", on)
+		return r.c.readsEvery("getAutomation", typ, name)
 	case policy.Integration:
 		return r.may("getIntegration", "") // as its route asks
 	case policy.KeyType:

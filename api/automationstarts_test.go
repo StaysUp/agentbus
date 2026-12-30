@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -1734,6 +1735,17 @@ func TestAnOnIsReadByAllItRefersTo(t *testing.T) {
 		x.automationOf(t, name, name)
 	}
 	w := x.session(t, "Writer")
+	// Whose each on is, as the queue keeps it: the timer's is the reader's own (readerOf).
+	db, err := sql.Open("sqlite", "file:"+x.jobsDB+"?_pragma=busy_timeout(60000)&_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for id, of := range map[string][2]any{"on_1": {nil, `{"key":"k"}`}, "on_2": {`{"automation":"A"}`, nil}, "on_3": {`{"automation":"B"}`, nil}, "on_4": {`{"automation":"B"}`, nil}, "on_5": {`{"automation":"B"}`, nil}} {
+		if _, err := db.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, created, off, action, timer) VALUES(?, ?, 'x', '', '', '{}', 1, 1, ?, ?)`, id, queue.DefaultTeam, of[0], of[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
 	on := func(id string, o event.On) event.Event {
 		return event.Event{ID: id, Kind: event.OnSkipped, On: &o}
 	}

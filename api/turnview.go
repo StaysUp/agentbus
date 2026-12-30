@@ -379,7 +379,7 @@ func (a *API) withTitles(c *caller, origins []**event.Origin) error {
 	see := a.seenBy(c)
 	for _, o := range origins {
 		told := **o
-		told.Title = titles[told.Run]
+		told.Title, see.ranOf[told.Run] = titles[told.Run].Title, titles[told.Run].Automation
 		see.shows(&told, "getTurn")
 		*o = &told
 	}
