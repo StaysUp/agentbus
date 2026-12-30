@@ -518,7 +518,7 @@ func (a *API) changeMachineLabel(w http.ResponseWriter, r *http.Request, id stri
 	case err != nil:
 		a.internal(w)
 	default:
-		writeJSON(w, http.StatusOK, runnerInfo(rn, a.cfg.Now()))
+		a.writeRunner(w, r, rn.MachineID())
 	}
 }
 

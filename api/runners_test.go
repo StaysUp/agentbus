@@ -324,12 +324,14 @@ func TestSetTurnsAtOnce(t *testing.T) {
 
 // A label set through the API is on the machine's row, beside its runner's
 // -labels, stays across a beat, and each set and removal is recorded with who
-// did it. Only a key that may set permissions sets one.
+// did it. Both answer with the row GET gives. Only a key that may set
+// permissions sets one.
 func TestMachineLabels(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	const machine = "con_00000000000000cc"
-	rn, err := e.q.RegisterRunner(queue.DefaultTeam, "box", []string{"agentbus"}, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Machine: machine})
+	rn, err := e.q.RegisterRunner(queue.DefaultTeam, "box", []string{"agentbus"}, queue.HashToken(queue.NewID("tok_")),
+		&queue.Capabilities{Machine: machine, Inventory: &queue.Inventory{Turns: queue.Class{Total: 3}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,6 +356,9 @@ func TestMachineLabels(t *testing.T) {
 	code, raw := with(t, e, installer.Key, "PUT", path+"claude@2.1.358", "")
 	if v := row(raw); code != 200 || !slices.Equal(v.Labels, []string{"agentbus", "claude@2.1.358"}) || !slices.Equal(v.LabelsSet, []string{"claude@2.1.358"}) {
 		t.Fatalf("set: %d %s", code, raw)
+	}
+	if _, get := with(t, e, reader, "GET", "/api/v0/runners/"+machine, ""); raw != get {
+		t.Errorf("set answers %s, GET %s", raw, get)
 	}
 	if code, raw := with(t, e, installer.Key, "PUT", path+"claude@2.1.358", ""); code != 200 {
 		t.Fatalf("set again: %d %s", code, raw)
@@ -389,6 +394,9 @@ func TestMachineLabels(t *testing.T) {
 	code, raw = with(t, e, installer.Key, "DELETE", path+"claude@2.1.358", "")
 	if v := row(raw); code != 200 || !slices.Equal(v.Labels, []string{"gpu"}) || len(v.LabelsSet) != 0 {
 		t.Fatalf("remove: %d %s", code, raw)
+	}
+	if _, get := with(t, e, reader, "GET", "/api/v0/runners/"+machine, ""); raw != get {
+		t.Errorf("remove answers %s, GET %s", raw, get)
 	}
 	if _, err := jobs.RecordDue(e.q, e.store, nil); err != nil {
 		t.Fatal(err)
