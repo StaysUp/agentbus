@@ -645,9 +645,10 @@ known prefixes of common vendors, a private key block, a password in a URL, and
 what follows a label such as `password:`, a flag such as `--token`, or `Bearer`.
 The same holds for what an integration's tool answers. Where an answer
 is JSON, a label hides to the end of the string it stands in, or the value of
-the field it names, so the rest of a list stays. A string that ends with the
+the field it names, so the rest of a list stays. A field that is `null`, `true`,
+`false` or empty stays as it is. A string that ends with the
 label, and a field's name that holds one with more after it, hide all that
-follows.
+follows. An answer that is hidden to its end says so in a line after it.
 Ordinary ids, hashes and blockchain addresses are left as they are.
 
 What this does not cover:
@@ -666,7 +667,8 @@ What this does not cover:
 - **Other encodings.** A key in base64 or in URL escapes is not found in text.
   JSON escapes are read, also for JSON inside a JSON string, up to eight levels
   deep. A key AgentBus knows only by its look may not be found when it is
-  written with escapes.
+  written with escapes, nor may a label. The name of a field is, where an
+  integration's answer is JSON.
 - **Forgotten values.** Each process remembers up to 1 MB of values and drops
   the oldest. It keeps AgentBus's own keys, stored keys, and the secrets of
   turns that are running. The token of a machine you have not approved yet can

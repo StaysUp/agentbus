@@ -143,3 +143,17 @@ func TestAnAnswersListStaysWhole(t *testing.T) {
 		t.Errorf("control makes it %q", again)
 	}
 }
+
+// A plain text hidden to its end says so (#827), once, though the runner and control both
+// read it.
+func TestAnAnswerThatIsCutSaysSo(t *testing.T) {
+	const want = "PR 1: credentials: [hidden]\n" + redact.RestHidden
+	h := answering(map[string]any{"content": []map[string]any{{"type": "text", "text": "PR 1: credentials: skip two tests\nPR 2: second"}}})
+	a := RunLocal(context.Background(), "t", LocalCall{Endpoint: httptestServer(t, h, false) + "/mcp", Tool: "look"})
+	if a.Text != want {
+		t.Errorf("the runner sends %q (%s)", a.Text, a.Failed)
+	}
+	if again := redact.Text(a.Text); again != want {
+		t.Errorf("control makes it %q", again)
+	}
+}

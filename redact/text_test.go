@@ -17,7 +17,7 @@ func TestTextHidesToTheEndOfAValueOfJSON(t *testing.T) {
 		{"on lines of its own", "{\n  \"password\" : \"x y\",\n  \"n\": 1\n}", "{\n  \"password\" : \"[hidden]\",\n  \"n\": 1\n}"},
 		{"a header in a body", `{"body":"send\nAuthorization: Bearer abc\nand more","state":"open"}`,
 			`{"body":"send\nAuthorization: [hidden]","state":"open"}`},
-		{"a number, a word", `{"password":1234,"id":1234,"token":null}`, `{"password":"[hidden]","id":1234,"token":"[hidden]"}`},
+		{"a number", `{"password":1234,"id":1234}`, `{"password":"[hidden]","id":1234}`},
 		{"an object, its keys too", `{"api_keys":{"live_opaque":true,"b":[{}]},"id":7}`, `{"api_keys":"[hidden]","id":7}`},
 		{"a list, once", `{"passwords":[1,1,1],"id":7}`, `{"passwords":"[hidden]","id":7}`},
 		{"names that are no secret's", `{"key":"PROJ-12","max_tokens":5,"title":"key: rotate","body":"foreign_key: users\nmore"}`,
@@ -67,9 +67,85 @@ func TestTextHidesWhatRunsOverStrings(t *testing.T) {
 func TestTextThatIsNoJSONIsAString(t *testing.T) {
 	for _, s := range []string{"", "plain", "password: a b\nc", `[{"title":"token: x"`, `"token: x"`, "{} token: x", "[a] token: x\n{}", "a {\"token\":1,\"b\":2}",
 		`["password: see below"](https://ex.com) after it`, `{"msg":"password: x"} on its line`, "[\n\"password: x\"\n] on its line\nand after"} {
-		if got := Text(s); got != String(s) {
-			t.Errorf("Text(%q) = %q, String gives %q", s, got, String(s))
+		want := String(s)
+		if want != s {
+			want += "\n" + RestHidden
 		}
+		if got := Text(s); got != want {
+			t.Errorf("Text(%q) = %q, want %q", s, got, want)
+		}
+	}
+}
+
+// A text hidden to its end says so (#827), once, however often it is read. One that
+// lost no more than a value says nothing.
+func TestTextSaysThatItIsCut(t *testing.T) {
+	for _, c := range []struct {
+		name, in, want string
+		cut            bool
+	}{
+		{"a label", "PR 1: credentials: skip\nPR 2: second\n", "PR 1: credentials: [hidden]", true},
+		{"a header", "X-Signature: abc\nbody", "X-Signature: [hidden]", true},
+		{"a flag", "ran tool --token abc\nthen this", "ran tool --token [hidden]", true},
+		{"a label on the line before JSON", "password: a\n" + `{"n":1}`, "password: [hidden]", true},
+		{"JSON a string's last word cuts", `[{"title":"Rotate the credentials: "},{"title":"second"}]`, `[{"title":"Rotate the credentials: [hidden]`, true},
+		{"a label's value in JSON", `[{"title":"credentials: a"},{"title":"second"}]`, `[{"title":"credentials: [hidden]"},{"title":"second"}]`, false},
+		{"a private key with no end", "its file\n-----BEGIN PRIVATE KEY-----\nMIIE\nmore", "its file\n[hidden]", true},
+		{"a private key", "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\nmore", "[hidden]\nmore", false},
+		{"a key by its shape", "used sk-ant-abcdefghijklmnop", "used [hidden]", false},
+		{"nothing after the label", "PR 1: first\ncredentials:", "PR 1: first\ncredentials:", false},
+		{"no secret", "PR 1: first\nPR 2: second", "PR 1: first\nPR 2: second", false},
+	} {
+		want := c.want
+		if c.cut {
+			want += "\n" + RestHidden
+		}
+		got := Text(c.in)
+		if got != want {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, got, want)
+		}
+		if again := Text(got); again != got {
+			t.Errorf("%s: a second pass changes it to %q", c.name, again)
+		}
+	}
+	if got := String(RestHidden); got != RestHidden {
+		t.Errorf("the line itself is hidden in: %q", got)
+	}
+}
+
+// A field's name is read as JSON reads it, so one written with an escape says that a
+// secret comes, as the same name without one does.
+func TestTextReadsANameWrittenWithAnEscape(t *testing.T) {
+	for _, c := range []struct{ name, in, want string }{
+		{"a string", `{"tok\u0065n":"a b","next":"kept"}`, `{"tok\u0065n":"[hidden]","next":"kept"}`},
+		{"a string with a quote in it", `{"tok\u0065n":"a\"}, b","next":"kept"}`, `{"tok\u0065n":"[hidden]","next":"kept"}`},
+		{"a number", `{"p\u0061ssword":1234,"id":1234}`, `{"p\u0061ssword":"[hidden]","id":1234}`},
+		{"an object", `{"api\u005fkeys":{"live":"a","b":[1]},"id":7}`, `{"api\u005fkeys":"[hidden]","id":7}`},
+		{"in a list, with white space", "2 found\n[ {\"\\u0074oken\" : \"a\"},\n {\"n\":2} ]", "2 found\n[ {\"\\u0074oken\" : \"[hidden]\"},\n {\"n\":2} ]"},
+		{"a value a shape is in", `{"tok\u0065n":"x sk-ant-abcdefghijklmnop y","next":"kept"}`, `{"tok\u0065n":"[hidden]","next":"kept"}`},
+		{"no secret in it", `{"tok\u0065n":null,"p\u0061ssword":"","next":"kept"}`, `{"tok\u0065n":null,"p\u0061ssword":"","next":"kept"}`},
+		{"no secret's name", `{"titl\u0065":"a","max_tok\u0065ns":5}`, `{"titl\u0065":"a","max_tok\u0065ns":5}`},
+	} {
+		got := Text(c.in)
+		if got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+		if again := Text(got); again != got {
+			t.Errorf("%s: a second pass changes it to %s", c.name, again)
+		}
+	}
+}
+
+// A field with a secret's name and no secret in it stays as it is: an agent can then tell
+// a token that is not set from one it may not see.
+func TestTextKeepsAValueThatHoldsNoSecret(t *testing.T) {
+	const s = `{"token":null,"secret":false,"api_key":true,"password":"","secrets":[],"credentials":{ },"next":"kept"}`
+	if got := Text(s); got != s {
+		t.Errorf("got %s\nwant %s", got, s)
+	}
+	// One in a list or an object may be told from what is beside it, so that is hidden whole.
+	if got, want := Text(`{"secrets":[null],"credentials":{"a":false}}`), `{"secrets":"[hidden]","credentials":"[hidden]"}`; got != want {
+		t.Errorf("got %s\nwant %s", got, want)
 	}
 }
 

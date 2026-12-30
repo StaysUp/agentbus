@@ -145,7 +145,7 @@ var Shapes = []Shape{
 	// lies between. One cut before its END is hidden to the end of the text;
 	// one whose BEGIN was cut, by pemEnds. A CERTIFICATE or PUBLIC KEY block
 	// is left whole.
-	{"a PEM private key", regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\z)`), false},
+	{"a PEM private key", pemKey, false},
 }
 
 // The rules that know a secret by its place.
@@ -275,15 +275,15 @@ func readings(s string) (texts [2]string, n int) {
 // hides less because another went first. known are values the caller knows
 // are secret; one shorter than 6 bytes is not looked for, as it would hide
 // ordinary words. String of its own result is that result.
-func String(s string, known ...string) string { return hide(s, rest, nil, known...) }
+func String(s string, known ...string) string { return hide(s, rest, nil, nil, known...) }
 
 // hide is String, where rest is the place of what follows a name that says a secret
-// comes. values are the parts that are a whole value of JSON.
-func hide(s string, rest func(text string, i int) (int, int), values map[[2]int]bool, known ...string) string {
+// comes. values are the parts that are a whole value of JSON, and sp the parts found
+// before.
+func hide(s string, rest func(text string, i int) (from, to int), values map[[2]int]bool, sp spans, known ...string) string {
 	if s == "" {
 		return s
 	}
-	var sp spans
 	Known.replacer().find(s, sp.add)
 	if len(known) > 0 {
 		nested(s, true, func(text string, add func(i, j int)) {
@@ -377,7 +377,7 @@ func allStarts(re *regexp.Regexp, s string) [][2]int {
 // rest is the place of the text from i to its end, or nothing when that is
 // exactly Marker: hidden already, or when a JSON name's value starts at i and is
 // empty (emptyValue).
-func rest(s string, i int) (int, int) {
+func rest(s string, i int) (from, to int) {
 	if i >= len(s) || s[i:] == Marker || emptyValue(s, i) {
 		return 0, 0
 	}
@@ -408,6 +408,15 @@ func jsonNameEnd(s string) bool {
 	}
 	name := s[q+1:]
 	return name != "" && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == ""
+}
+
+// pemKey is a private key, and its END line, or nothing where the text ends first.
+var pemKey = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\z)`)
+
+// pemRunsOut says a private key of s has no END line, so all from its BEGIN is hidden.
+func pemRunsOut(s string) bool {
+	all := pemKey.FindAllStringSubmatchIndex(s, -1)
+	return len(all) > 0 && all[len(all)-1][2] == len(s)
 }
 
 var pemLine = regexp.MustCompile(`-----(BEGIN|END) ([A-Z0-9 ]+)-----`)
@@ -447,7 +456,7 @@ func isWord(w string) bool {
 // secret's name and separator or its flag (group 1): the rest of the text (rest),
 // whatever its shape. No reading of the value decides where a
 // secret ends: it only hides more, and only in error text.
-func namedSpans(re *regexp.Regexp, s string, rest func(string, int) (int, int), add func(i, j int)) {
+func namedSpans(re *regexp.Regexp, s string, rest func(text string, i int) (from, to int), add func(i, j int)) {
 	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
 		add(rest(s, m[3]))
 	}
