@@ -198,6 +198,33 @@ func (a *API) registerTimer(w http.ResponseWriter, r *http.Request, data []byte)
 	} else if !c.decide(a, w, "registerOn", policy.New(policy.Session)) {
 		return
 	}
+	turn, err := json.Marshal(body.Turn)
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	timer := queue.Timer{Every: body.Every, Cron: body.Cron, Timezone: body.Timezone, At: body.At, Key: key, Turn: turn}
+	respond := func(on queue.On, err error) {
+		var bad *queue.ScheduleError
+		switch {
+		case errors.As(err, &bad):
+			invalid(bad.Error())
+		case a.writeKeyEnded(w, r, err):
+		case errors.Is(err, queue.ErrKeyConflict):
+			writeError(w, http.StatusConflict, onKeyUsed)
+		case err != nil:
+			a.internal(w)
+		default:
+			v := onView(on)
+			a.writeShown(w, c, http.StatusCreated, &v, "registerOn")
+		}
+	}
+	// A request sent again gets the timer its key made: the key is looked up
+	// before the agent and the folder are, which may be gone since.
+	if on, err := a.cfg.Queue.TimerOfKey(queue.DefaultTeam, timer, body.IdempotencyKey, maker); !errors.Is(err, queue.ErrNotFound) {
+		respond(on, err)
+		return
+	}
 	// The turn is checked as it will be when it is due, now, so a timer that
 	// could start nothing is refused to its maker's face.
 	as, _, ok := a.timerCaller(w, key, maker)
@@ -218,26 +245,7 @@ func (a *API) registerTimer(w http.ResponseWriter, r *http.Request, data []byte)
 			return
 		}
 	}
-	turn, err := json.Marshal(body.Turn)
-	if err != nil {
-		a.internal(w)
-		return
-	}
-	on, err := a.cfg.Queue.RegisterTimer(queue.DefaultTeam, queue.Timer{Every: body.Every, Cron: body.Cron, Timezone: body.Timezone, At: body.At, Key: key, Turn: turn},
-		body.Turn.Session, body.IdempotencyKey, maker)
-	var bad *queue.ScheduleError
-	switch {
-	case errors.As(err, &bad):
-		invalid(bad.Error())
-	case a.writeKeyEnded(w, r, err):
-	case errors.Is(err, queue.ErrKeyConflict):
-		writeError(w, http.StatusConflict, onKeyUsed)
-	case err != nil:
-		a.internal(w)
-	default:
-		v := onView(on)
-		a.writeShown(w, c, http.StatusCreated, &v, "registerOn")
-	}
+	respond(a.cfg.Queue.RegisterTimer(queue.DefaultTeam, timer, body.Turn.Session, body.IdempotencyKey, maker))
 }
 
 // timerTurnShape is why t can be no turn, whatever the record holds, "" when it
