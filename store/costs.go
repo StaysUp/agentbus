@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
+	"strconv"
 	"time"
 )
 
@@ -69,27 +71,23 @@ func (q CostQuery) times() (from, to int64) {
 	return from, to
 }
 
-// costsSQL sums the replies of a time range by turn, and by what is missing
-// from each. Its arguments are the range's first time, the time it ends
-// before, and the highest seq. Each field is spelled as events_costs spells
-// it, so no reply's row is read. replies is materialized for that: grouping by a
-// field of data itself made SQLite read every reply's row
-// (TestHotReadsUseTheirIndexes).
-const costsSQL = `WITH replies AS MATERIALIZED (SELECT session, turn,
-			COALESCE(json_extract(data, '$.key_id'), '') AS starting,
-			COALESCE(json_extract(data, '$.agent_key_id'), '') AS acting,
-			COALESCE(json_extract(data, '$.to'), '') AS agent,
-			COALESCE(json_extract(data, '$.model'), '') AS model,
-			json_extract(data, '$.cost_usd') AS usd,
+// costsSQL reads each reply of a time range from events_costs so Go can sum its
+// decimal cost_usd without SQLite floating-point drift. Its arguments are the
+// range's first time, the time it ends before, and the highest seq. Each field
+// is spelled as events_costs spells it, so no reply's row is read.
+const costsSQL = `SELECT session, turn,
 			CASE WHEN COALESCE(json_extract(data, '$.cost_complete'), 0) = 1 THEN ''
 				WHEN json_extract(data, '$.cost_usd') IS NOT NULL THEN '` + CostPartial + `'
 				WHEN COALESCE(json_type(data, '$.usage'), 'null') = 'object' THEN '` + CostNoPrice + `'
-				ELSE '` + CostNoUsage + `' END AS why
-			FROM events INDEXED BY events_costs
-			WHERE kind = 'model.responded' AND time >= ? AND time < ? AND seq <= ?)
-		SELECT session, turn, why, CASE WHEN why = '' THEN '' ELSE model END AS missing,
-			starting, acting, agent, COUNT(*), COALESCE(SUM(usd), 0)
-		FROM replies GROUP BY session, turn, starting, acting, agent, why, missing`
+				ELSE '` + CostNoUsage + `' END AS why,
+			CASE WHEN COALESCE(json_extract(data, '$.cost_complete'), 0) = 1 THEN ''
+				ELSE COALESCE(json_extract(data, '$.model'), '') END AS missing,
+			COALESCE(json_extract(data, '$.key_id'), ''),
+			COALESCE(json_extract(data, '$.agent_key_id'), ''),
+			COALESCE(json_extract(data, '$.to'), ''),
+			COALESCE(json_extract(data, '$.cost_usd'), 0)
+		FROM events INDEXED BY events_costs
+		WHERE kind = 'model.responded' AND time >= ? AND time < ? AND seq <= ?`
 
 // turnAgentSQL is the agent a turn's start names. Arguments: session, turn.
 const turnAgentSQL = `SELECT COALESCE(json_extract(data, '$.agent_id'), '') FROM events INDEXED BY events_turn_started
@@ -113,12 +111,15 @@ func (s *Store) Costs(q CostQuery) ([]TurnCost, error) {
 	// replies of no turn, a harness's checks as it starts, can be of several in
 	// one session: each key and agent has a TurnCost of its own.
 	type key struct{ session, turn, starting, acting, agent string }
+	type missingKey struct{ model, why string }
 	at := map[key]int{}
 	var out []TurnCost
+	var sums []big.Rat
+	var missingAt []map[missingKey]int
 	for rows.Next() {
 		var r TurnCost
 		var n NotCounted
-		if err := rows.Scan(&r.Session, &r.Turn, &n.Why, &n.Model, &r.StartingKey, &r.ActingKey, &r.Agent, &n.Calls, &r.USD); err != nil {
+		if err := rows.Scan(&r.Session, &r.Turn, &n.Why, &n.Model, &r.StartingKey, &r.ActingKey, &r.Agent, &r.USD); err != nil {
 			return nil, fmt.Errorf("store: sum costs: %w", err)
 		}
 		k := key{session: r.Session, turn: r.Turn}
@@ -130,14 +131,30 @@ func (s *Store) Costs(q CostQuery) ([]TurnCost, error) {
 			i = len(out)
 			at[k] = i
 			out = append(out, TurnCost{Session: r.Session, Turn: r.Turn, Dropped: dropAll || dropped[r.Session]})
+			sums = append(sums, big.Rat{})
+			missingAt = append(missingAt, nil)
 		}
 		t := &out[i]
 		t.StartingKey, t.ActingKey, t.Agent = max(t.StartingKey, r.StartingKey), max(t.ActingKey, r.ActingKey), max(t.Agent, r.Agent)
-		t.Calls += n.Calls
-		t.USD += r.USD
+		t.Calls++
+		addDecimalCost(&sums[i], r.USD)
 		if n.Why != "" {
+			mk := missingKey{n.Model, n.Why}
+			if m := missingAt[i]; m != nil {
+				if idx, exists := m[mk]; exists {
+					t.NotCounted[idx].Calls++
+					continue
+				}
+			} else {
+				missingAt[i] = map[missingKey]int{}
+			}
+			n.Calls = 1
+			missingAt[i][mk] = len(t.NotCounted)
 			t.NotCounted = append(t.NotCounted, n)
 		}
+	}
+	for i := range out {
+		out[i].USD, _ = sums[i].Float64()
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: sum costs: %w", err)
@@ -203,4 +220,14 @@ func (s *Store) CostsLost(q CostQuery) (all bool, sessions []string, err error) 
 // it.
 func (s *Store) dropsSince(from, hi int64) (all bool, named map[string]bool, err error) {
 	return s.dropsWhere(`time >= ? AND seq <= ?`, from, hi)
+}
+
+func addDecimalCost(dst *big.Rat, v float64) {
+	if v == 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return
+	}
+	var add big.Rat
+	if _, ok := add.SetString(strconv.FormatFloat(v, 'g', -1, 64)); ok {
+		dst.Add(dst, &add)
+	}
 }

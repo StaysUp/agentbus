@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 )
@@ -176,5 +177,75 @@ func TestCostsOfNoTurnStayWithTheirOwnAgent(t *testing.T) {
 	one, nine := got["key_a key_1 a_1"], got["key_b key_9 a_9"]
 	if len(list) != 2 || one.Calls != 2 || one.USD != 3 || nine.Calls != 1 || nine.USD != 10 {
 		t.Errorf("costs of no turn: %+v, want a_1's 2 calls at 3 and a_9's 1 at 10", list)
+	}
+}
+
+// Store.Costs sums decimal cost_usd values without SQLite floating-point drift,
+// including multi-class calls stamped by cost.Default().Stamp while keeping
+// sub-cent totals intact and grouping unpriced calls by model and reason.
+func TestCostsDecimalSumAndStampedCalls(t *testing.T) {
+	s := newStore(t)
+	appendReply := func(turn string, usd float64) {
+		mustAppend(t, s, turnCost("s1", turn, usd, true))
+	}
+
+	const want = 0.80
+	appendReply("t-70-10", 0.70)
+	appendReply("t-70-10", 0.10)
+	appendReply("t-40-40", 0.40)
+	appendReply("t-40-40", 0.40)
+
+	// Every two-call cent split summing to $0.80 must match exact 0.80.
+	for cents := 1; cents <= 79; cents++ {
+		tid := fmt.Sprintf("pair-%d", cents)
+		appendReply(tid, float64(cents)/100)
+		appendReply(tid, float64(80-cents)/100)
+	}
+
+	// Sub-cent totals stay strictly below 0.80.
+	appendReply("t-sub-under", 0.7999)
+	appendReply("t-sub-under", 0.00005)
+	appendReply("t-sub-exact", 0.7999)
+	appendReply("t-sub-exact", 0.0001)
+
+	// Producer-to-store regression (#666): two stamped Sonnet calls ($0.30 + $0.50).
+	table := cost.Default()
+	stamp := func(u *event.Usage) {
+		e := ev(event.ModelResponded, "s1")
+		e.Vendor = string(cost.Anthropic)
+		e.Model = "claude-sonnet-5-5"
+		e.Turn = "t-stamped"
+		e.Usage = u
+		table.Stamp(&e)
+		mustAppend(t, s, e)
+	}
+	stamp(&event.Usage{InputTokens: 50_000, OutputTokens: 20_000, ServiceTier: "standard"})
+	stamp(&event.Usage{InputTokens: 50_000, OutputTokens: 35_000, CacheWriteTokens: 20_000, CacheWrite5mTokens: 20_000, ServiceTier: "standard"})
+
+	// Repeated unpriced calls in one turn merge into one NotCounted entry.
+	for range 2 {
+		noPrice := turnCost("s1", "t-missing", 0, false)
+		noPrice.Model = "unknown-model"
+		noPrice.CostUSD = nil
+		mustAppend(t, s, noPrice)
+	}
+
+	got := costsBy(t, s, CostQuery{})
+	if got["t-70-10"].USD != want || got["t-40-40"].USD != want || got["t-stamped"].USD != want {
+		t.Fatalf("70+10=%.17g, 40+40=%.17g, stamped=%.17g; want %.17g",
+			got["t-70-10"].USD, got["t-40-40"].USD, got["t-stamped"].USD, want)
+	}
+	for cents := 1; cents <= 79; cents++ {
+		tid := fmt.Sprintf("pair-%d", cents)
+		if got[tid].USD != want {
+			t.Fatalf("%s: got %.17g, want %.17g", tid, got[tid].USD, want)
+		}
+	}
+	if !(got["t-sub-under"].USD < want) || got["t-sub-exact"].USD != want {
+		t.Fatalf("sub-cent under=%.17g exact=%.17g, want < %.17g and == %.17g",
+			got["t-sub-under"].USD, got["t-sub-exact"].USD, want, want)
+	}
+	if miss := got["t-missing"]; len(miss.NotCounted) != 1 || miss.NotCounted[0].Calls != 2 || miss.NotCounted[0].Model != "unknown-model" {
+		t.Fatalf("NotCounted grouping = %+v, want 1 entry with Calls=2", miss.NotCounted)
 	}
 }

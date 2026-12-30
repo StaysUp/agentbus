@@ -14,8 +14,11 @@ package api
 import (
 	"cmp"
 	"encoding/json"
+	"math"
+	"math/big"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -340,16 +343,22 @@ type costGroup struct {
 	sum  costAdder
 }
 
-// costAdder adds turns' costs up.
+// costAdder adds turns' costs up in exact decimal so multi-turn splits avoid
+// binary floating-point drift.
 type costAdder struct {
-	usd     float64
+	usd     big.Rat
 	calls   int
 	dropped bool
 	missing map[CostNotCounted]int // by model and why, its Calls 0
 }
 
 func (s *costAdder) add(t store.TurnCost) {
-	s.usd += t.USD
+	if t.USD != 0 && !math.IsNaN(t.USD) && !math.IsInf(t.USD, 0) {
+		var add big.Rat
+		if _, ok := add.SetString(strconv.FormatFloat(t.USD, 'g', -1, 64)); ok {
+			s.usd.Add(&s.usd, &add)
+		}
+	}
 	s.calls += t.Calls
 	s.dropped = s.dropped || t.Dropped
 	for _, n := range t.NotCounted {
@@ -371,6 +380,7 @@ func (s *costAdder) out() CostSum {
 		return cmp.Or(cmp.Compare(y.Calls, x.Calls), cmp.Compare(x.Model, y.Model), cmp.Compare(x.Why, y.Why))
 	})
 	out.CostComplete = out.NotCountedCalls == 0 && !s.dropped
-	out.CostUSD = event.KnownCost(s.usd, out.CostComplete)
+	usd, _ := s.usd.Float64()
+	out.CostUSD = event.KnownCost(usd, out.CostComplete)
 	return out
 }

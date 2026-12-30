@@ -6,8 +6,11 @@ package cost
 
 import (
 	"fmt"
+	"math"
+	"math/big"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -198,6 +201,11 @@ func key(v Vendor, model string) string { return string(v) + "/" + model }
 // Price prices one call.
 func (t *Table) Price(c Call) Result {
 	r := Result{Complete: true}
+	var sum big.Rat
+	finish := func() Result {
+		r.USD, _ = sum.Float64()
+		return r
+	}
 	miss := func(format string, a ...any) {
 		r.Complete = false
 		r.Missing = append(r.Missing, fmt.Sprintf(format, a...))
@@ -239,19 +247,19 @@ func (t *Table) Price(c Call) Result {
 			miss("no per-use price for server tool %s on %s", name, c.Vendor)
 			continue
 		}
-		r.USD += float64(n) * rate
+		addDecimal(&sum, n, rate, 1, 1)
 	}
 
 	p, ok := t.Lookup(c.Vendor, c.Model)
 	if !ok {
 		miss("no price for model %s/%s", c.Vendor, c.Model)
-		return r
+		return finish()
 	}
 
 	tier, err := normaliseTier(c.Vendor, c.Speed, c.ServiceTier)
 	if err != "" {
 		miss("%s", err)
-		return r
+		return finish()
 	}
 
 	tiers := p.Tiers
@@ -261,14 +269,14 @@ func (t *Table) Price(c Call) Result {
 	rates, ok := tiers[tier]
 	if !ok {
 		miss("no price for tier %s on %s", tier, p.Model)
-		return r
+		return finish()
 	}
 
 	mult := 1.0
 	if c.DataResidency {
 		if p.Residency == 0 {
 			miss("no data residency multiplier for %s", p.Model)
-			return r
+			return finish()
 		}
 		mult = p.Residency
 	}
@@ -283,9 +291,28 @@ func (t *Table) Price(c Call) Result {
 			miss("no price for %s tokens on %s", cl, p.Model)
 			continue
 		}
-		r.USD += float64(n) * rate * mult / 1e6
+		addDecimal(&sum, n, rate, mult, 1_000_000)
 	}
-	return r
+	return finish()
+}
+
+// addDecimal accumulates n * rate * mult / per in exact decimal so per-call
+// totals avoid binary floating-point rounding drift before conversion to float64.
+func addDecimal(dst *big.Rat, n int64, rate, mult float64, per int64) {
+	if n == 0 || rate == 0 || mult == 0 || math.IsNaN(rate) || math.IsInf(rate, 0) || math.IsNaN(mult) || math.IsInf(mult, 0) {
+		return
+	}
+	var r, m big.Rat
+	if _, ok := r.SetString(strconv.FormatFloat(rate, 'g', -1, 64)); !ok {
+		return
+	}
+	if _, ok := m.SetString(strconv.FormatFloat(mult, 'g', -1, 64)); !ok {
+		return
+	}
+	term := big.NewRat(n, per)
+	term.Mul(term, &r)
+	term.Mul(term, &m)
+	dst.Add(dst, term)
 }
 
 func (c Call) tokens() map[Class]int64 {

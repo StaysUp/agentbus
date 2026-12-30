@@ -355,3 +355,31 @@ func TestACopyTurnReadsCostsAsItsKeyMay(t *testing.T) {
 		t.Errorf("the person's total: %s", costLine(l))
 	}
 }
+
+// GET /api/v0/costs adds turns' decimal costs cleanly so 70¢ + 10¢ matches
+// 40¢ + 40¢ while keeping sub-cent totals intact.
+func TestCostsExactDecimalTotals(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	costTurn{id: "t1", session: "s_a"}.start(t, e).reply(t, e, 0, "m", 0.70)
+	costTurn{id: "t2", session: "s_a"}.start(t, e).reply(t, e, time.Minute, "m", 0.10)
+	costTurn{id: "t3", session: "s_b"}.start(t, e).reply(t, e, 0, "m", 0.40)
+	costTurn{id: "t4", session: "s_b"}.start(t, e).reply(t, e, time.Minute, "m", 0.40)
+	costTurn{id: "t5", session: "s_sub"}.start(t, e).reply(t, e, 0, "m", 0.7999)
+	costTurn{id: "t6", session: "s_sub"}.start(t, e).reply(t, e, time.Minute, "m", 0.00005)
+
+	l := costsAs(t, e, token, "by=session")
+	bySession := map[string]float64{}
+	for _, r := range l.Costs {
+		if r.CostUSD == nil {
+			t.Fatalf("row %s has nil cost_usd", r.ID)
+		}
+		bySession[r.ID] = *r.CostUSD
+	}
+	if bySession["s_a"] != 0.80 || bySession["s_b"] != 0.80 {
+		t.Fatalf("s_a=%.17g, s_b=%.17g; want both equal 0.8", bySession["s_a"], bySession["s_b"])
+	}
+	if !(bySession["s_sub"] < 0.80) {
+		t.Fatalf("sub-cent session total = %.17g, want < 0.8", bySession["s_sub"])
+	}
+}
