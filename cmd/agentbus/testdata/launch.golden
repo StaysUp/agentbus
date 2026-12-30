@@ -3356,6 +3356,7 @@ turn.started agent="claude" continuity="" replay_from="" model="" context=""
 context.added instructions=445 mcp_instructions=101
 run.ended resume_id="sid-0"
 home <agenthomes>/made/agents/a_0123456789abcdef
+home <agenthomes>/made/agents/a_0123456789abcdef.memory ""
 === codex agent made from 0.7.8, its home on a key
 --- turn t_1 harness="codex" access="api" model=""
 arg "-c"
@@ -3453,3 +3454,4 @@ turn.started agent="claude" continuity="" replay_from="" model="" context=""
 context.added instructions=445 mcp_instructions=101
 run.ended resume_id="sid-0"
 home <agenthomes>/made/agents/a_0123456789abcdef
+home <agenthomes>/made/agents/a_0123456789abcdef.memory ""

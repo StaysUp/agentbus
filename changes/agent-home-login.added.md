@@ -12,7 +12,7 @@
   as before. Codex and Antigravity agents still load what the folder names.
 - **An agent package can give its agent memory files**, with `memory` in its
   spec: up to 20 `.md` files, written into the agent's own home on each
-  machine. Each is given once: from then on it is the agent's, and AgentBus
+  machine. Each is given once to each home: from then on it is the agent's, and AgentBus
   never overwrites or removes it. `memory` can also be set on an agent with
   `home: agent` made from now on.
 - **A runner older than control's no longer starts these agents' turns.** The
