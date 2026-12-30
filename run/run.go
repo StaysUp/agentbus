@@ -539,7 +539,7 @@ func (t *Turn) Ended() Ended { <-t.done; return t.end }
 // names the entry) did not start.
 func homeFilesWhy(why string) string {
 	return event.Named(why, "a home_files entry cannot be used, and its path is too long to show here", func(why string) string {
-		return why + ", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings."
+		return why + ", so the turn did not start. Fix it on this runner."
 	})
 }
 

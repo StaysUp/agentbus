@@ -31,15 +31,16 @@ One release, when it is solid. There is no 0.7.9: what was planned for it ships 
   It is attached while its runner runs: stop the runner and nothing is left running there.
 - **The guide covers machines:** how to join one, approve it and label it, so your assistant can do it.
 
-Smaller releases follow, 0.8.1 and on, when they are needed. The first thing they bring: each key sees
-only its own work and that of the keys below it, unless a policy line shares more.
+Smaller releases follow when they are needed, with fixes and polish. The first is planned:
+
+- **0.8.1, each key sees only its own work** and that of the keys below it, unless a policy line shares
+  more. So two people can work on one control without mixing. And a spend limit on a key, checked when a
+  turn starts.
 
 ## Then
 
-- **0.9, almost ready for production:** a team on one control. A person or a team is a key. Work runs
-  on the machines of whoever started it first, with cost and a spend limit per key. Then polish.
-- **1.0, production:** one build, three ways to run it: on one PC, hosted by us for a team, or in your
-  own cloud. With a promise on upgrades.
+- **0.9, the polishing release:** almost ready for production, from what people report on 0.8.
+- **1.0, stable:** you can build on it, with a promise on upgrades.
 
 Your own assistant can do each of these with a key, the guide and the API.
 

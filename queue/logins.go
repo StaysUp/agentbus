@@ -56,7 +56,7 @@ const (
 const LoginTTL = 15 * time.Minute
 
 // MaxPendingLogins bounds the sign-ins waiting at once, so a caller who may
-// ask (anyone who reaches control) cannot fill the Runners page.
+// ask (anyone who reaches control) cannot fill the Machines page.
 const MaxPendingLogins = 20
 
 var (

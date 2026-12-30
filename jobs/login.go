@@ -6,13 +6,13 @@ package jobs
 //   - POST /api/v0/runner/login, with no token: the machine asks. The reply
 //     holds a short code for the machine to show and the runner token it
 //     will use, which works for nothing yet.
-//   - The person types that code on the Runners page to approve the machine
+//   - The person types that code on the Machines page to approve the machine
 //     (Server.ApproveLogin), or refuses it. The pending list never holds the
 //     code, so approving needs the machine's own screen.
 //   - GET /api/v0/runner/login, with that token: the machine asks how it
 //     stands, until approved, refused or expired.
 //   - DELETE /api/v0/runner/login, with that token: the machine stops
-//     waiting (agentbus join on Ctrl-C), so the Runners page lists it no
+//     waiting (agentbus join on Ctrl-C), so the Machines page lists it no
 //     more.
 //
 // A machine may bring a code someone who may approve a machine made ahead
@@ -44,7 +44,7 @@ const LoginPoll = 2 * time.Second
 
 // LoginStarted is the answer to POST /api/v0/runner/login.
 type LoginStarted struct {
-	Login string `json:"login" doc:"The sign-in's id, as the Runners page lists it."`
+	Login string `json:"login" doc:"The sign-in's id, as the Machines page lists it."`
 	// Code is shown on the machine, as XXXX-XXXX; the person types it.
 	Code string `json:"code" doc:"The code the machine shows, such as BCDF-GHJK. The person types it to approve the machine. Empty for a machine that came with a join code: it is approved already."`
 	// Token is the runner token the machine uses once approved. Shown once.
@@ -127,7 +127,7 @@ func RunnerNameOK(name string) bool {
 }
 
 // checkName refuses a name with a control character: a sign-in's name comes
-// from anyone who reaches control, and the Runners page shows it.
+// from anyone who reaches control, and the Machines page shows it.
 func checkName(name string) bool {
 	for _, r := range name {
 		if r < 0x20 || r == 0x7f {
@@ -160,7 +160,7 @@ func (s *Server) loginStart(w http.ResponseWriter, r *http.Request) {
 	code := newCode()
 	l, err := s.cfg.Queue.StartLogin(queue.DefaultTeam, b.Name, b.Labels, queue.HashToken(rt), code, b.Capabilities)
 	if errors.Is(err, queue.ErrTooManyLogins) {
-		fail(w, http.StatusTooManyRequests, "too many machines are waiting for approval: approve or refuse them on the Runners page, or wait 15 minutes")
+		fail(w, http.StatusTooManyRequests, "too many machines are waiting for approval: approve or refuse them on the Machines page, or wait 15 minutes")
 		return
 	}
 	if err != nil {
