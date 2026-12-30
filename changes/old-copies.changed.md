@@ -11,3 +11,9 @@
 - **A session opened long ago from a copy is now as any other.** One that works
   in no folder may ask an agent that runs with no box (`box: none`). The keys
   decide, as they do everywhere else. Before, that ask was refused.
+- **A folder inside an old copy can show in the folder list again,** if it was
+  used in the last 30 days, and a session can work there. The old copies are
+  plain folders of yours now, in `~/.local/share/agentbus-runner/work/copies` on
+  each machine (or `work/copies` in your `AGENTBUS_RUNNER_HOME`). One may hold
+  work you never applied: look before you remove it. AgentBus removes none of
+  them.

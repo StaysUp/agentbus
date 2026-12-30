@@ -230,6 +230,45 @@ func (x *xproc) directWorkspace(f xFolder) string {
 	return w.Workspace
 }
 
+// TestXProcAFolderInAnOldCopyIsAsAnyOther: what an earlier release left of a copy is
+// the person's folder. Named as one, it is listed, and a session on it works there and
+// nowhere else in it.
+func TestXProcAFolderInAnOldCopyIsAsAnyOther(t *testing.T) {
+	t.Parallel()
+	x := startServer(t, "claude")
+	x.setAgentEnv("ABTEST_FAKE_WRITE=b.txt=written by the agent\n")
+	root := t.TempDir()
+	old := filepath.Join(newCopies(root), "ws_0123456789abcdef")
+	inside, beside := filepath.Join(old, "app"), filepath.Join(newCopies(root), "ws_fedcba9876543210")
+	for _, dir := range []string{inside, beside} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("never applied\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	was := treeOf(t, beside)
+	x.startRunnerAt(x.base, "laptop", root, inside)
+	f := x.folders()
+	if len(f) != 1 || f[0].Name != "app" {
+		t.Fatalf("listed: %+v, want the folder in the old copy", f)
+	}
+	code, raw := x.post("/api/v0/sessions", map[string]any{"workspace": x.directWorkspace(f[0])})
+	var s struct{ Session string }
+	if code != http.StatusCreated || json.Unmarshal(raw, &s) != nil {
+		t.Fatalf("a session there: %d %s", code, raw)
+	}
+	x.waitTurnEnd(lifeTurn(t, x, s.Session, "claude", "write").Turn, "completed")
+	if b, err := os.ReadFile(filepath.Join(inside, "b.txt")); err != nil || len(b) == 0 {
+		t.Errorf("the turn's file: %q %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(inside, "a.txt")); err != nil || string(b) != "never applied\n" {
+		t.Errorf("what was there: %q %v", b, err)
+	}
+	sameTree(t, "the copy beside it", beside, was)
+}
+
 // TestXProcAnOldCopyIsNeverTouched: a copy 0.7.6 left, with its record, its
 // temps, its cache and what a close had set aside, is the same to the byte
 // after a runner's start, a tight disk, days without use, its session's

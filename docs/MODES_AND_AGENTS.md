@@ -92,8 +92,11 @@ Copy is gone. AgentBus makes no copy of a folder, and runs nothing in an old one
   works with no folder. Make a new agent from **Packages** for work on a folder.
 - **The old copies stay on disk,** in
   `~/.local/share/agentbus-runner/work/copies` on each machine (or `work/copies`
-  in your `AGENTBUS_RUNNER_HOME`). AgentBus does not show, change or remove them.
-  Once you need nothing in them, you can delete that folder yourself.
+  in your `AGENTBUS_RUNNER_HOME`). They are plain folders of yours: one may hold
+  work you never applied. AgentBus removes none of them, and changes one only when
+  you start a session on it. A folder inside one can show in the folder list, as
+  any folder you used lately. Once you need nothing in them, you can delete that
+  folder yourself.
 
 ## Agents from packages
 

@@ -88,7 +88,7 @@ func upgradeFromV070(t *testing.T, keepSignIn bool) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Rename(newCopies(home), old+copiesSuffix070); err != nil {
+	if err := os.Mkdir(old+copiesSuffix070, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(stateOf(root), 0o700); err != nil {

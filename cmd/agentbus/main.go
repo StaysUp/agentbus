@@ -876,7 +876,6 @@ func start(c config) (*service, error) {
 		if skew := c.clockSkew; skew > 0 {
 			fr.SetClock(func() time.Time { return time.Now().Add(skew) })
 		}
-		fr.CopiesIn(copiesIn(c.work))
 		for _, f := range c.folders {
 			if _, err := fr.Register(f); err != nil {
 				st.Close()
@@ -1154,7 +1153,7 @@ func start(c config) (*service, error) {
 		// Every walled turn runs in a wall (package wall) that writes only its
 		// own folders and each agent CLI's state, and hides the runner's
 		// state/ whole, and each folder it was told to hide (-hide: up's
-		// control data folder). What a turn uses (its copy, temp, cache,
+		// control data folder). What a turn uses (its scratch, cache,
 		// home) is in work/, where it reads only its own. The person's
 		// folders (folders.json) are on no list: they are shown, and the
 		// allow-list refuses them as it refuses all else.

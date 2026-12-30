@@ -86,7 +86,8 @@ func realRunnerFolder(root string) (string, error) {
 func stateOf(root string) string { return filepath.Join(root, runnerStateDir) }
 func workOf(root string) string  { return filepath.Join(root, runnerWorkDir) }
 
-// copiesIn is where the runner with work folder work makes its copies.
+// copiesIn is where a release before 0.7.7 made its copies in the work folder work.
+// Nothing is made there now, and what is there is the person's to remove.
 func copiesIn(work string) string { return filepath.Join(work, workCopiesDir) }
 
 // scratchIn is where the runner with work folder work keeps the scratch folder of
@@ -108,7 +109,7 @@ func agentHomesIn(work string) string { return filepath.Join(work, workHomesDir,
 // makeWork makes work/ and its folders before any turn runs, and answers
 // where session homes are.
 func makeWork(work string) (string, error) {
-	for _, dir := range []string{work, copiesIn(work), scratchIn(work), cachesIn(work), filepath.Join(work, workHomesDir), sessionHomesIn(work), agentHomesIn(work)} {
+	for _, dir := range []string{work, scratchIn(work), cachesIn(work), filepath.Join(work, workHomesDir), sessionHomesIn(work), agentHomesIn(work)} {
 		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 			return "", fmt.Errorf("%s could not be made", dir)
 		}
