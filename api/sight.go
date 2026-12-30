@@ -37,6 +37,12 @@ const (
 	openNothing = "it names nothing a key made"
 )
 
+// What the routes' descriptions say of sight and of a share.
+const (
+	sightDoc = "A key sees what it and the keys below it made, and nothing else: another key's is left out here, and by its id it is answered as one that is not there (404). The key that made a thing shares it with the keys below by an allow line with an on that names it. The root key sees everything."
+	shareDoc = "An allow line with an on, on the key that made an agent, a session or an automation, also shares it with every key below, for the action it names: read on Agent::Codex shows Codex, and startTurn on Agent::Codex lets it be asked. A line with no on shares nothing, and on any other key a line with an on only narrows. "
+)
+
 // checkOpen says why rt is refused, or "": a route of an agent, a session or an
 // automation is held by its maker and is never open, and any other says why it is.
 func checkOpen(rt route) string {

@@ -72,6 +72,24 @@ itself and those below it, never one above or beside it. The same holds for what
 belongs to a key: an agent, an automation or an on is changed or removed with a
 key it belongs to, or one above it.
 
+**A key sees what it and the keys below it made, and nothing else.** Another
+key's agents, sessions and automations are not listed. By their id they are
+answered as ones that are not there (404), so an answer does not tell that one
+exists. This holds for reading, sending, stopping, searching and the event
+stream alike, through the API and through an agent's tools. The root key sees
+everything. An agent sees itself and its own sessions. It does not see the
+other agents of the key that made it, until that key names them.
+
+**A key shares by a line.** An allow line with an `on`, on the key that made the
+thing, shows it to every key below that one, for the action it names. A line
+with no `on` shares nothing. It never gives a right that another line refuses.
+
+What sight does not hold yet: keys, machines and their folders, integrations,
+settings, the names of secrets, plan usage, and a workspace no session works in.
+Lines alone decide those. A key's row names its agent by id. Two keys whose
+agents run on one machine still share that machine: see below what an agent can
+reach there.
+
 **A turn acts with one key: its agent's.** Whoever asks is checked once, when
 they ask: may their key start that agent. After that no line of the key that
 asked decides anything. Only its end does (see Revoking a key). So a narrow key that may start an
@@ -89,7 +107,7 @@ works in a folder of yours, or in a scratch when its session has no folder.
 | | An API key | A turn in a folder | A turn in a scratch |
 |---|---|---|---|
 | Start turns and ask agents | yes | yes, in its own session and those that belong to its key | the same, but in none that works in a folder |
-| Read sessions, turns and costs | all | all | all |
+| Read sessions, turns and costs | what its key sees | what its agent's key sees, and the turn that asked it | the same |
 | Stop turns, rename sessions | yes | yes | yes |
 | Have a session's replies delivered | yes | yes | only to a session in its own scratch |
 | Make a workspace on a folder | yes | yes | no |
@@ -102,9 +120,8 @@ works in a folder of yours, or in a scratch when its session has no folder.
 **The lines on its key take a "yes" away.** `forbid permissions` takes the
 changes to agents, secrets, machines, integrations and keys. The four general
 packages (Claude, Codex, Antigravity and OpenCode) bring that line. To keep an
-agent from other sessions, write lines, such as `forbid read on Session::**`. A
-line cannot say "all but its own" yet, so that one also takes away its own
-session.
+agent from the sessions a key above shares, forbid them, such as `forbid read on
+Session::s_plan`.
 
 **An agent can ask a stronger agent.** A turn acts with the key of the agent that
 runs it, not of the one that asked. So an agent whose key is narrow, but may

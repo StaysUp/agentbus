@@ -36,6 +36,26 @@ func Held(on string) bool {
 	return held[typ] && name != "" && name != "*"
 }
 
+// Losing is what to tell who gives a key that had no allow list, was, one that shares a
+// thing, now: a list is all the key may do, so the rest goes unless it is written too. ""
+// when nothing does.
+func Losing(was, now Spec) string {
+	if was.Allow != nil || !slices.ContainsFunc(now.Allow, func(r Rule) bool { return r.On != "" && held[typeOf(r.On)] }) {
+		return ""
+	}
+	var gone []string
+	for _, l := range Levels() {
+		if !slices.ContainsFunc(now.Allow, func(r Rule) bool { return r.Action == l.String() && r.On == "" }) {
+			gone = append(gone, l.String())
+		}
+	}
+	if len(gone) == 0 {
+		return ""
+	}
+	return "allow: this key had no list, so it could do all that the key above it may. Now it may do only what these lines say, and so may every key below it. " +
+		"To share and lose nothing, also add a line for each level it should keep, with no on. These have none: " + strings.Join(gone, ", ")
+}
+
 // SeesAll says the acting key of chain is a root, which sees every thing.
 func SeesAll(chain []Link) bool { return len(chain) == 1 }
 

@@ -188,7 +188,7 @@ func TestPatchAKey(t *testing.T) {
 	}
 	code, raw := patch(token, mid.ID, `{"version":1,"policy":{"allow":[{"action":"read"},{"action":"permissions"},{"action":"startTurn","on":"Agent::Nobody"}]}}`)
 	var v KeyView
-	if code != http.StatusOK || json.Unmarshal([]byte(raw), &v) != nil || v.Version != 2 || len(v.Warnings) != 1 || !strings.HasPrefix(v.Warnings[0], "allow[2].on: ") {
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &v) != nil || v.Version != 2 || len(v.Warnings) != 2 || !strings.HasPrefix(v.Warnings[0], "allow[2].on: ") || !strings.HasPrefix(v.Warnings[1], "allow: this key had no list") {
 		t.Fatalf("the root narrows mid: %d %s", code, raw)
 	}
 	if code, raw := with(t, e, low.Key, "POST", "/api/v0/sessions", `{}`); code != http.StatusForbidden || !strings.Contains(raw, mid.ID+": no allow matches") {

@@ -529,7 +529,8 @@ var routes = slices.Concat([]route{
 			"Page older sessions with before set to the next_before of the page before, and store and after set to the first page's store and seq: those pin the snapshot, so a session that gains activity meanwhile keeps its place and no page skips it. Stream from the list's store and seq to follow new events.\n\n" +
 			"Each session's state is its latest turn's state (the turn asked for last), read when the page is read: a session stores no state of its own. One read of the queue serves the whole page, never one per row, and store and after do not pin it. Follow a turn's events, or read the list again, to see it change.\n\n" +
 			"Each session's agent_name is its agent's name, kept after the agent is removed, for a caller that may read that agent (listAgents). It is read when the page is read, once for the whole page, and store and after do not pin it.\n\n" +
-			"Each session's last is the time of its last activity, so a screen can show which sessions are old. AgentBus itself calls none old, and archives none by itself.",
+			"Each session's last is the time of its last activity, so a screen can show which sessions are old. AgentBus itself calls none old, and archives none by itself.\n\n" +
+			sightDoc,
 		query: []param{
 			{name: "before", doc: "The previous page's next_before: it names that page's last session, and this page is the sessions after it.", integer: true, min: 1},
 			{name: "limit", doc: "Sessions per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit},
@@ -629,7 +630,7 @@ var routes = slices.Concat([]route{
 	{method: "GET", path: "/api/v0/agents", op: "listAgents", level: policy.Read, in: inNone, res: policy.Agent,
 		tag:     "Agents",
 		summary: "List agents",
-		doc: "The saved agents, in the order they were made. A turn names one in agent, by its id or its name. " +
+		doc: "The saved agents, in the order they were made. A turn names one in agent, by its id or its name. " + sightDoc + " An agent sees itself. " +
 			"ready says whether all that the package an agent was made from needs is met, and why names the first need that is not, with how to meet it. No turn is refused or held for it: one on a machine without its program ends failed, and says how to install it.\n\n" +
 			"A new data folder starts with none, under agentbus up as under agentbus server: make one from a package (GET /api/v0/packages?kind=agent lists them, claude and codex among them), or from a package file of your own. A harness's name alone is no agent. " +
 			"A data folder that already had agents keeps them.",

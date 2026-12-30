@@ -2,6 +2,7 @@ package policy
 
 import (
 	"math/rand"
+	"strings"
 	"testing"
 )
 
@@ -77,5 +78,30 @@ func TestSightGivesNoRight(t *testing.T) {
 	}
 	if seen < 500 || hidden < 500 {
 		t.Fatalf("too few cases met: %d seen, %d hidden", seen, hidden)
+	}
+}
+
+// The first list of a key takes away all it does not hold: who shares by it is told,
+// and who writes the levels too, or shares nothing, is not.
+func TestLosing(t *testing.T) {
+	t.Parallel()
+	share := Rule{Action: "read", On: "Agent::Codex"}
+	whole := Root()
+	whole.Allow = append(whole.Allow, share)
+	for _, c := range []struct {
+		name     string
+		was, now Spec
+		says     string // "" for nothing
+	}{
+		{"a share alone", Spec{}, Spec{Allow: []Rule{share}}, "read, write, delete, send, permissions"},
+		{"with one level", Spec{}, Spec{Allow: []Rule{{Action: "read"}, share}}, ": write, delete, send, permissions"},
+		{"with every level", Spec{}, whole, ""},
+		{"it had a list", Spec{Allow: []Rule{{Action: "read"}}}, Spec{Allow: []Rule{share}}, ""},
+		{"no share", Spec{}, Spec{Allow: []Rule{{Action: "read"}}}, ""},
+		{"a forbid alone", Spec{}, Spec{Forbid: []Rule{share}}, ""},
+	} {
+		if got := Losing(c.was, c.now); (got != "") != (c.says != "") || !strings.HasSuffix(got, c.says) {
+			t.Errorf("%s: %q, want it to end in %q", c.name, got, c.says)
+		}
 	}
 }

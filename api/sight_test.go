@@ -436,3 +436,20 @@ func TestATimerLosesASessionNoLongerShared(t *testing.T) {
 		t.Errorf("once it is not: %d turns", n)
 	}
 }
+
+// A key with no list that is given a share is told what goes with it, and it is not refused.
+func TestAFirstShareSaysWhatGoes(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	share := policy.Rule{Action: "read", On: "Agent::Painter"}
+	k := x.lines(t, x.alice.key.ID, policy.Spec{Allow: []policy.Rule{share}})
+	if len(k.Warnings) != 1 || !strings.Contains(k.Warnings[0], "Now it may do only what these lines say") {
+		t.Errorf("a share alone: %q", k.Warnings)
+	}
+	x.lines(t, x.alice.key.ID, policy.Spec{})
+	all := policy.Root()
+	all.Allow = append(all.Allow, share)
+	if k := x.lines(t, x.alice.key.ID, all); len(k.Warnings) != 0 {
+		t.Errorf("with every level: %q", k.Warnings)
+	}
+}

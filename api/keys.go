@@ -177,7 +177,7 @@ type keyPatchBody struct {
 type KeyView struct {
 	queue.Key
 	Inherits []string `json:"inherits" doc:"The keys above it, the nearest first, the root key last. Each must let a request pass."`
-	Warnings []string `json:"warnings,omitempty" doc:"On the reply to a change: what in its policy matches nothing now, such as a line that names an agent that does not exist yet, or is not applied in this release. The policy is kept as sent."`
+	Warnings []string `json:"warnings,omitempty" doc:"On the reply to a change: what in its policy matches nothing now, such as a line that names an agent that does not exist yet, or is not applied in this release; and, when lines that share a thing are the first a key gets, that it now may do only what its lines say. The policy is kept as sent."`
 	// SignIn is the calling sign-in, on GET /api/v0/keys/me only.
 	SignIn *queue.SignIn `json:"signin,omitempty" doc:"On GET /api/v0/keys/me, when the call came through a cockpit sign-in of the key: that sign-in. DELETE /api/v0/keys/{id}/signins/{signin} with its id signs this browser out."`
 }
@@ -253,6 +253,7 @@ var apiKeyRoutes = []route{
 		tag:     "API keys",
 		summary: "Create an API key",
 		doc: "Make an API key. It starts with everything the key that makes it may do, and policy only takes away: allow absent keeps every line of its maker, allow present keeps only those, allow [] keeps none, and forbid takes away. made_by is the key this was sent with, through a cockpit sign-in of it too; for a key an agent's turn makes, that agent's own key (by_turn then names the turn). A key made by a turn keeps working after that turn ends. Every request with the new key must pass every key up that chain too, so narrowing a key above narrows it, and revoking one ends it. " +
+			shareDoc +
 			"A new allow line must be covered by the lines of every key above it that has an allow list, read as text: the same action or its level, and the same object or a pattern that takes it. One that is not is refused with 403, naming the key that does not cover it. A line may name an agent, a session or a key that does not exist yet: it is kept, warnings says so, and it matches nothing until there is one. " +
 			"The reply holds the key's value this once; control keeps only its hash. Every call made with it is recorded under its name: by on what it changes, key_name in from on the turns it starts, a key.created event with its policy, and a line in the service log. Its value never is. " +
 			"The caller's policy must allow createKey on Key::<name>. If the record cannot be written the key is not made: 500. An agent's own key is made with the agent (POST /api/v0/agents), never here.",
@@ -823,6 +824,7 @@ func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	c := callerOf(r)
 	actor, _ := json.Marshal(jobs.EventBy(c.actor()))
+	was, wasErr := a.cfg.Keys.Key(queue.DefaultTeam, id) // the change is of this one: its version is checked
 	k, err := a.cfg.Keys.UpdateKey(queue.DefaultTeam, id, c.actor(), *body.Version, spec, actor, a.cfg.Now())
 	refused := func(why string) {
 		a.refuse(w, c, policy.Ask{Action: "updateKey", On: policy.Named(policy.KeyType, id)}, policy.Decision{Rule: why})
@@ -866,6 +868,11 @@ func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	v.Warnings = spec.Warnings(a.existsFor(c))
+	if wasErr == nil && was.Policy != nil {
+		if why := policy.Losing(*was.Policy, spec); why != "" {
+			v.Warnings = append(v.Warnings, why)
+		}
+	}
 	writeJSON(w, http.StatusOK, v)
 }
 

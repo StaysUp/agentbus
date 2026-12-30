@@ -385,6 +385,26 @@ with all that one may do. Its policy only takes away:
   anything but `/`, and `**` matches anything. Agent names can hold a `/`, so write `Agent::**` for
   every agent.
 
+**A key sees what it and the keys below it made, and nothing else.** Give two
+people a key each and neither sees the other's agents, sessions or automations.
+Your root key sees all of them. To share, name the thing on the key that made it:
+
+```json
+{"allow": [
+  {"action": "read"}, {"action": "write"}, {"action": "delete"},
+  {"action": "send"}, {"action": "permissions"},
+  {"action": "read", "on": "Agent::Codex"},
+  {"action": "startTurn", "on": "Agent::Codex"}]}
+```
+
+- Every key below this one now sees Codex and may ask it, and may not change it.
+- The first five lines keep what the key could do. A list is all a key may do, so
+  a key that had none loses the rest without them. The reply warns you.
+- An agent has a key too, below the one that made it. So your agents see each
+  other only once you name them like this.
+- `read` on `Session::*` shares every session the key opened.
+- On a key that did not make the thing, such a line only narrows.
+
 **An integration is used by a line too.** The action is `use` on `Integration::github`. Each call is
 also at a level: a clone or a fetch is `read`, a push or a new pull request is `write`. This keeps an
 agent to reading GitHub:
