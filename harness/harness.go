@@ -561,7 +561,9 @@ type Turn struct {
 	// OnlyTools says the turn loads no MCP server but the tool server
 	// (Tools): none of its config folder's, and none of the folder it works
 	// in (a project's .mcp.json). An agent with a home of its own made from
-	// 0.7.8 gets its servers as integrations, through the tool server.
+	// 0.7.8 gets its servers as integrations, through the tool server. Only
+	// claude has a switch for it (--strict-mcp-config): codex and agy have
+	// none AgentBus uses, so theirs still load what the folder's files name.
 	OnlyTools bool
 	// InWall says AgentBus's own wall (package wall) holds every process of
 	// the turn. The harness's own sandbox is

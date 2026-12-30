@@ -98,6 +98,11 @@ func (claude) Info() Info {
 		// and a renewal locks ~/.claude.lock and ~/.claude/.oauth_refresh.lock
 		// there. Left unset, the store is the config folder's, which holds
 		// no login ("Not logged in").
+		// The same pin goes in --settings: on Linux a settings.json in the
+		// agent's home that set the store elsewhere left claude logged out, and
+		// with the pin, empty, in --settings it was logged in again (claude
+		// auth status, 2.1.353 and 2.1.358, 2026-12-29; on macOS it was logged
+		// in either way). ANTHROPIC_CONFIG_DIR in the home changed nothing.
 		MachineLogin: map[string]string{"CLAUDE_SECURESTORAGE_CONFIG_DIR": ""},
 		HomeLogin: &HomeLogin{Login: []string{"auth", "login"}, Logout: []string{"auth", "logout"},
 			Clear: append([]string{"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",

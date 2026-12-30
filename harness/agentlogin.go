@@ -45,30 +45,24 @@ func ValidAgentLogin(l string) bool {
 }
 
 // machineLoginPins are the pins of a command of info on the machine's
-// login from the agent home home: the switch at the home, every Clear
-// variable at nothing, and each MachineLogin variable at its value. ok is
-// false for a harness that cannot (no MachineLogin or no HomeLogin).
+// login from the agent home home: HomeLoginPins, but with each MachineLogin
+// variable at its value. So every other store points into the home and every
+// credential variable is cleared, and only the machine's own login is left.
+// ok is false for a harness that cannot (no MachineLogin or no HomeLogin).
 func machineLoginPins(info Info, home string) (pins map[string]string, ok bool) {
 	if info.MachineLogin == nil || info.HomeLogin == nil {
 		return nil, false
 	}
-	name, value, ok := HomeSwitch(info, home)
-	if !ok {
-		return nil, false
-	}
-	pins = map[string]string{name: value}
-	for _, k := range info.HomeLogin.Clear {
-		pins[k] = ""
-	}
+	pins = HomeLoginPins(info, home)
 	maps.Copy(pins, info.MachineLogin)
-	return pins, true
+	return pins, pins != nil
 }
 
 // MachineLoginEnv is env for a turn of info on the machine's login, its
-// config in the agent home home: the switch set, every Clear variable
-// removed, and each MachineLogin variable set to its value, an empty one
-// too (claude's store variable, empty, is the machine's default login).
-// ok is false for a harness that cannot run so.
+// config in the agent home home: each pin of machineLoginPins in place of
+// what env held, a pin at nothing removed, but a MachineLogin variable set to
+// its value, an empty one too (claude's store variable, empty, is the
+// machine's default login). ok is false for a harness that cannot run so.
 func MachineLoginEnv(info Info, home string, env []string) (out []string, ok bool) {
 	pins, ok := machineLoginPins(info, home)
 	if !ok {
@@ -82,26 +76,23 @@ func MachineLoginEnv(info Info, home string, env []string) (out []string, ok boo
 	}
 	return withEnv(slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
-		return slices.Contains(info.HomeLogin.Clear, k)
+		_, pinned := pins[k]
+		return pinned
 	}), set), true
 }
 
 // MachineLoginCommand is the argv after the program of a turn of info on
-// the machine's login, before args: the entry's Pin, then every Clear
-// variable at nothing in the tool's settings layer (HomeLogin.Settings).
-// The MachineLogin variables stay out of that layer: claude reads an empty
-// value there as unset, which would look for the login in the agent's
-// home. Nil for a harness that cannot run so.
+// the machine's login, before args: the entry's Pin, then machineLoginPins in
+// the tool's settings layer (HomeLogin.Settings), above any settings file the
+// agent or the folder has, so none moves the login or the config folder. Nil
+// for a harness that cannot run so.
 func MachineLoginCommand(info Info, home string, args []string) []string {
-	if _, ok := machineLoginPins(info, home); !ok {
+	pins, ok := machineLoginPins(info, home)
+	if !ok {
 		return slices.Clone(args)
 	}
 	out := slices.Clone(info.HomeLogin.Pin)
 	if info.HomeLogin.Settings != nil {
-		pins := map[string]string{}
-		for _, k := range info.HomeLogin.Clear {
-			pins[k] = ""
-		}
 		out = append(out, info.HomeLogin.Settings(pins)...)
 	}
 	return append(out, args...)

@@ -109,12 +109,24 @@ func (a AgentHomes) Make(agent ids.AgentID) (dir, why string) {
 		}
 		return "", agentHomeMade
 	}
+	// A new home was given no memory files, whatever an earlier one the person
+	// moved away was given. Before the home's own record, so a home the runner
+	// takes for made never has an earlier home's list.
+	if err := homefiles.StartRecord(a.memoryRecord(agent)); err != nil {
+		return "", agentHomeMade
+	}
 	// A new home's record lists no home_files yet (homefiles.CopyGrants).
 	if err := homefiles.StartRecord(a.Record(agent)); err != nil {
 		return "", agentHomeMade
 	}
 	return dir, ""
 }
+
+// memoryRecord is the record of the memory files the runner gave agent's
+// home (homefiles.WriteTexts): <Made>/agents/<agent id>.memory, outside the
+// home, beside its signed-in records. A "." is in no agent id. It belongs to
+// one home: Make starts it again with each home it makes.
+func (a AgentHomes) memoryRecord(agent ids.AgentID) string { return a.Record(agent) + ".memory" }
 
 // signInRecord is the runner's record that its own probe once read agent's
 // home signed in to harness here: <Made>/agents/<agent id>.<harness>.signed-in.
@@ -244,13 +256,6 @@ func (e *Engine) homes() AgentHomes { return AgentHomes{Dir: e.cfg.AgentHomes, M
 
 // agentHomeRecord is the record of agent's home in HomesMade.
 func (e *Engine) agentHomeRecord(agent ids.AgentID) string { return e.homes().Record(agent) }
-
-// agentMemoryRecord is the record of the memory files the runner wrote
-// into agent's home: <HomesMade>/agents/<agent id>.memory, outside the
-// home, beside its signed-in records. A "." is in no agent id.
-func (e *Engine) agentMemoryRecord(agent ids.AgentID) string {
-	return e.homes().Record(agent) + ".memory"
-}
 
 // memoryWhy is why a turn did not start when its memory files could not
 // be written: the TextsError's fixed words, else fixed words of its own.
@@ -435,7 +440,7 @@ func (e *Engine) setUpAgentHome(agent ids.AgentID, h harness.Harness, env []stri
 	if built {
 		if i.ConfigDir != "" {
 			var err error
-			if written, _, err = homefiles.WriteTexts(dir, i.ConfigDir, e.agentMemoryRecord(agent), ht.memory); err != nil {
+			if written, err = homefiles.WriteTexts(dir, i.ConfigDir, e.homes().memoryRecord(agent), ht.memory); err != nil {
 				return agentHomeSet{memoryWhy: memoryWhy(err)}
 			}
 		}

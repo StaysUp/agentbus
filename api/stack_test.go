@@ -94,7 +94,9 @@ func stackEnv(t *testing.T, s stack) *env {
 	// A boxed turn runs in a wall. These tests are not about the wall, so the
 	// stand-in runs the harness as it is (run/wall_integration_test.go and
 	// package wall test the wall itself).
-	runCfg := run.Config{Store: st, BaseURL: base, ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", Wire: s.wire, Settings: cfgStore,
+	// As every real runner, it keeps agents' homes: a new agent has one.
+	homes := t.TempDir()
+	runCfg := run.Config{AgentHomes: filepath.Join(homes, "agents"), HomesMade: filepath.Join(homes, "made"), Store: st, BaseURL: base, ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", Wire: s.wire, Settings: cfgStore,
 		RunGrace: s.grace, OutputGrace: s.outputGrace, Wall: passWall,
 		// Its turns' scripts print a result line first and then hold, which
 		// no harness does: the done grace would end every held turn.

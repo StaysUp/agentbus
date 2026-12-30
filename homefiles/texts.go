@@ -2,19 +2,16 @@ package homefiles
 
 // An agent's memory files: texts the agent's own fields give (agents'
 // memory), written into its home on a runner, under its tool's config
-// folder. The runner writes each once, and again only while the home's
-// file still holds what it wrote: a file the agent has changed, and any
-// file it did not write, is the agent's and is never overwritten or
-// removed. A record outside the home, one line per file it wrote, holds the
-// sha256 of what it wrote.
+// folder. The runner gives each file once. From then on it is the agent's:
+// the runner never overwrites it, never writes it again and never removes it.
+// So nothing it does can meet an edit of a turn that runs at the same time. A
+// record outside the home, one path per line, names the files given.
 
 import (
 	"bufio"
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/rand"
 	"errors"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -80,171 +77,149 @@ func textPathWhy(p string) string {
 	return ""
 }
 
-// WriteTexts writes texts, each at its path under dir (the tool's config
-// folder, relative to home), into home, and keeps record, the runner's
-// record of what it wrote there, outside the home. Run at the start of each
-// turn, with the agent's home lock held.
+// WriteTexts gives texts, each at its path under dir (the tool's config
+// folder, relative to home), to the home, and adds them to record, the
+// runner's record of what it gave there, outside the home. Run at the start
+// of each turn, with the agent's home lock held.
 //
-// A text is written when nothing is at its place and the record lists no
-// file there, or when the home's file still holds exactly what the runner
-// last wrote (its sha256 in the record) and the text has changed. A file
-// the record lists that the agent changed or removed leaves the record: the runner
-// never writes it again. A file the runner did not write, a folder or a
-// link at a text's place, stays as it is. A text no longer given is removed
-// only while the home's file holds what the runner wrote. It never removes
-// a folder, and every step in the home goes through an os.Root at it, so a
-// link there never leads out.
+// A text whose path the record names is never looked at again, whatever
+// became of the file and whatever the text is now. The record names a file by
+// its path from the home, so a change of the agent's tool, whose config
+// folder is another, gives the files there anew. Where something is at a
+// text's place already, or a link or file is where a folder on its way would
+// be, that is the agent's: it stays, and the text counts as given.
 //
-// A file the runner wrote that the agent removed stays removed.
-//
-// written are the paths it wrote this time, kept those it left as the agent
-// has them (changed, removed, or never the runner's), both relative to dir
-// and sorted.
-func WriteTexts(home, dir, record string, texts map[string]string) (written, kept []string, err error) {
+// Every step goes through an os.Root at the config folder, so a link there
+// never leads out of it. written are the paths written this time, relative to
+// dir and sorted.
+func WriteTexts(home, dir, record string, texts map[string]string) (written []string, err error) {
 	if why := CheckTexts(texts); why != "" {
-		return nil, nil, &TextsError{Why: why}
+		return nil, &TextsError{Why: why}
 	}
 	if dir == "" || filepath.IsAbs(dir) || !underHome(filepath.Clean(dir)) {
-		return nil, nil, &TextsError{Why: "the tool keeps no config folder in the agent's home"}
+		return nil, &TextsError{Why: "the tool keeps no config folder in the agent's home"}
 	}
+	dir = filepath.Clean(dir)
 	b, err := readRecord(record)
 	if err != nil {
-		return nil, nil, &TextsError{Why: "the record of the files written earlier could not be read"}
+		return nil, &TextsError{Why: "the record of the files written earlier could not be read"}
 	}
-	was, ok := parseTextRecord(b)
+	given, ok := parseTextRecord(b)
 	if !ok {
-		return nil, nil, &TextsError{Why: "the record of the files written earlier is not one this runner wrote"}
+		return nil, &TextsError{Why: "the record of the files written earlier is not one this runner wrote"}
 	}
-	root, err := os.OpenRoot(home)
+	name := func(p string) string { return filepath.ToSlash(dir) + "/" + p }
+	todo := slices.DeleteFunc(slices.Sorted(maps.Keys(texts)), func(p string) bool { return given[name(p)] })
+	if len(todo) == 0 {
+		return nil, nil
+	}
+	root, err := configRoot(home, dir)
 	if err != nil {
-		return nil, nil, &TextsError{Why: "the agent's home could not be opened"}
+		return nil, &TextsError{Why: "the tool's config folder in the agent's home could not be opened"}
 	}
 	defer root.Close()
-	now := map[string]string{}
-	for _, p := range slices.Sorted(maps.Keys(texts)) {
-		at := filepath.Join(dir, filepath.FromSlash(p))
-		want := sum([]byte(texts[p]))
-		have, state := fileSum(root, at)
-		prior, listed := was[p]
-		switch {
-		case state == missing && !listed:
-			// Nothing there, and never written: written now.
-		case state == regular && listed && have == prior:
-			if have == want {
-				now[p] = prior
-				continue
-			}
-		default:
-			kept = append(kept, p)
-			continue
+	for _, p := range todo {
+		ok, err := writeNew(root, filepath.FromSlash(p), texts[p])
+		if err != nil {
+			return nil, &TextsError{Why: "a memory file could not be written"}
 		}
-		if err := writeText(root, at, texts[p]); err != nil {
-			return nil, nil, &TextsError{Why: "a memory file could not be written"}
+		if ok {
+			written = append(written, p)
 		}
-		now[p] = want
-		written = append(written, p)
+		given[name(p)] = true
 	}
-	for _, p := range slices.Sorted(maps.Keys(was)) {
-		if _, given := texts[p]; given {
-			continue
-		}
-		at := filepath.Join(dir, filepath.FromSlash(p))
-		if have, state := fileSum(root, at); state == regular && have == was[p] {
-			if err := root.Remove(at); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return nil, nil, &TextsError{Why: "a memory file no longer given could not be removed"}
-			}
-		}
+	if err := writeRecord(record, formatTextRecord(given)); err != nil {
+		return nil, &TextsError{Why: "the record of the files written could not be kept"}
 	}
-	if err := writeRecord(record, formatTextRecord(now)); err != nil {
-		return nil, nil, &TextsError{Why: "the record of the files written could not be kept"}
-	}
-	return written, kept, nil
+	return written, nil
 }
 
-// File states at a text's place.
-const (
-	missing = iota
-	regular
-	other // a folder, a link, a pipe: never the runner's
-)
-
-// fileSum is the sha256 of the regular file at rel in root, read without
-// following a link or waiting on a pipe, and what is there.
-func fileSum(root *os.Root, rel string) (string, int) {
-	fi, err := root.Lstat(rel)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", missing
-	}
-	if err != nil || !fi.Mode().IsRegular() {
-		return "", other
-	}
-	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+// configRoot opens dir in home, made when it is missing, as a root of its
+// own. A link there may lead elsewhere in the home, never out of it.
+func configRoot(home, dir string) (*os.Root, error) {
+	h, err := os.OpenRoot(home)
 	if err != nil {
-		return "", other
+		return nil, err
 	}
-	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return "", other
+	defer h.Close()
+	if err := h.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
 	}
-	h := sha256.New()
-	// Bigger than any text it could have written: it differs, so it is kept.
-	if _, err := io.Copy(h, io.LimitReader(f, MaxTextBytes+1)); err != nil {
-		return "", other
-	}
-	return hex.EncodeToString(h.Sum(nil)), regular
+	return h.OpenRoot(dir)
 }
 
-// writeText writes text at rel in root, whole: to a new file beside it,
-// renamed over its place, which is missing or a file the runner wrote.
-func writeText(root *os.Root, rel, text string) error {
-	if err := root.MkdirAll(filepath.Dir(rel), 0o700); err != nil {
-		return err
+// writeNew writes text at rel in root when nothing is there, whole or not at
+// all: to a file of a random name beside it, then linked into place, which
+// fails when a file has come there meanwhile. False, with no error, when the
+// place, or a folder on its way, is taken.
+func writeNew(root *os.Root, rel, text string) (bool, error) {
+	parent := filepath.Dir(rel)
+	for at := ""; parent != "."; {
+		rest := strings.TrimPrefix(strings.TrimPrefix(parent, at), string(filepath.Separator))
+		if rest == "" {
+			break
+		}
+		part, _, _ := strings.Cut(rest, string(filepath.Separator))
+		at = filepath.Join(at, part)
+		fi, err := root.Lstat(at)
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return false, err
+		}
+		if !fi.IsDir() {
+			return false, nil
+		}
 	}
-	tmp := rel + ".agentbus-new"
-	if err := root.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	if _, err := root.Lstat(rel); err == nil {
+		return false, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
 	}
+	if err := root.MkdirAll(parent, 0o700); err != nil {
+		return false, err
+	}
+	tmp := filepath.Join(parent, ".agentbus-"+rand.Text())
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
-		return err
+		return false, err
 	}
+	defer func() { _ = root.Remove(tmp) }()
 	_, err = f.WriteString(text)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil {
-		err = root.Rename(tmp, rel)
-	}
 	if err != nil {
-		_ = root.Remove(tmp)
+		return false, err
 	}
-	return err
+	if err := root.Link(tmp, rel); errors.Is(err, fs.ErrExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
-func sum(b []byte) string {
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
-}
-
-// parseTextRecord reads a record of written texts: one line per file, its
-// sha256 in hex, a tab, its path. ok is false for anything else.
-func parseTextRecord(b []byte) (map[string]string, bool) {
-	out := map[string]string{}
+// parseTextRecord reads a record of given texts: one path per line, from the
+// home, ending in .md. ok is false for anything else.
+func parseTextRecord(b []byte) (map[string]bool, bool) {
+	out := map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	for sc.Scan() {
-		h, p, found := strings.Cut(sc.Text(), "\t")
-		if !found || len(h) != 64 || strings.Trim(h, "0123456789abcdef") != "" || textPathWhy(p) != "" {
+		p := sc.Text()
+		if !strings.HasSuffix(p, ".md") || !underHome(filepath.Clean(filepath.FromSlash(p))) {
 			return nil, false
 		}
-		out[p] = h
+		out[p] = true
 	}
 	return out, sc.Err() == nil
 }
 
-func formatTextRecord(m map[string]string) []byte {
+func formatTextRecord(given map[string]bool) []byte {
 	var b bytes.Buffer
-	for _, p := range slices.Sorted(maps.Keys(m)) {
-		b.WriteString(m[p] + "\t" + p + "\n")
+	for _, p := range slices.Sorted(maps.Keys(given)) {
+		b.WriteString(p + "\n")
 	}
 	return b.Bytes()
 }

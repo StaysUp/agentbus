@@ -74,8 +74,8 @@ func TestXProcPackageAgentOnTheMachinesLogin(t *testing.T) {
 	if err := json.Unmarshal([]byte(rep.Args[i+1]), &set); err != nil {
 		t.Fatal(err)
 	}
-	if v, ok := set.Env["CLAUDE_SECURESTORAGE_CONFIG_DIR"]; ok {
-		t.Errorf("--settings sets the login store to %q", v)
+	if v, ok := set.Env["CLAUDE_SECURESTORAGE_CONFIG_DIR"]; !ok || v != "" {
+		t.Errorf("--settings sets the login store to %q (set %v), want pinned empty, so no settings file moves it", v, ok)
 	}
 	for _, k := range xprocClaudeClear {
 		if v, ok := set.Env[k]; !ok || v != "" {
