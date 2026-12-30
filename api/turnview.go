@@ -475,6 +475,24 @@ func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
 	writeJSON(w, http.StatusOK, OneTurn{list.ID(), list.Last(), one[0]})
 }
 
+// TurnReply is the answer to GET /api/v0/turns/{id}/reply.
+type TurnReply struct {
+	Reply string `json:"reply" doc:"The whole reply to the last main model call, empty when there is no reply text."`
+}
+
+func (a *API) turnReply(w http.ResponseWriter, r *http.Request, id string) {
+	t, ok := a.turnByID(w, r, id)
+	if !ok {
+		return
+	}
+	_, reply, _, err := a.cfg.Store.TurnText(t.Session, t.ID)
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, TurnReply{Reply: reply})
+}
+
 // oneTurn reads turn id, as its session query picks it. It has answered when
 // err is set or found is false.
 func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, bool, error) {

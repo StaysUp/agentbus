@@ -120,6 +120,7 @@ var turnTokenDoc = map[string]string{
 	"stopRun":            "A turn token stops a run as its key's lines allow stopRun on its automation, its own step's run too.",
 	"listTurns":          docSessionQuery,
 	"getTurn":            docTurn,
+	"turnReply":          docTurn,
 	"turnCalls":          docTurn,
 	"turnTools":          docTurn,
 	"turnProcesses":      docTurn,

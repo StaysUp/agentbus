@@ -42,6 +42,10 @@ func TestQueuedTurnIsKnownAndStops(t *testing.T) {
 		one.Turn.Prompt != "wait for a runner" || one.Turn.Kind != "turn" || one.Turn.Asked == nil || one.Turn.Number != 0 || !one.Turn.Started.IsZero() {
 		t.Fatalf("GET the queued turn: %d %+v", code, one.Turn)
 	}
+	var reply map[string]any
+	if code := getJSON(t, e, "/api/v0/turns/"+st.Turn+"/reply", &reply); code != 200 || len(reply) != 1 || reply["reply"] != "" {
+		t.Errorf("queued reply: %d %v, want an empty reply", code, reply)
+	}
 	// It has not started, so it has no started; asked says when it was asked.
 	if _, raw := do(t, e.req(t, "GET", "/api/v0/turns/"+st.Turn, nil)); strings.Contains(raw, `"started"`) || !strings.Contains(raw, `"asked"`) {
 		t.Errorf("the queued turn: %s", raw)

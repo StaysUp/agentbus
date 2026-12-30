@@ -1,6 +1,9 @@
 package api
 
 import (
+	"encoding/json"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,5 +45,69 @@ func TestTurnShowsEveryAnswer(t *testing.T) {
 	}
 	if one.Turn.Reply != "the command finished" {
 		t.Errorf("reply %q, want the last answer", one.Turn.Reply)
+	}
+	var only map[string]string
+	if code := getJSON(t, e, "/api/v0/turns/t1/reply", &only); code != 200 || len(only) != 1 || only["reply"] != one.Turn.Reply {
+		t.Errorf("GET reply: %d %v, want only the last answer", code, only)
+	}
+}
+
+func TestTurnReplySession(t *testing.T) {
+	t.Parallel()
+	e := mcpEnv(t)
+	now := time.Now().UTC()
+	for _, s := range []string{"s1", "s2"} {
+		appendAll(t, e.store,
+			event.Event{ID: s + "a", Kind: event.TurnStarted, Session: s, Turn: "t1", Time: now},
+			event.Event{ID: s + "b", Kind: event.ModelRequested, Session: s, Turn: "t1", Time: now, Exchange: s},
+			event.Event{ID: s + "c", Kind: event.ModelResponded, Session: s, Turn: "t1", Time: now, Exchange: s, Text: s},
+		)
+	}
+	const path = "/api/v0/turns/t1/reply"
+	narrow := keyWith(t, e, token, "narrow", `"policy":{"forbid":[{"action":"getTurn","on":"Session::s2"}]}`)
+	for _, q := range []string{"", "?session=s2"} {
+		if code := direct(t, e, narrow.Key, "GET", path+q, ""); code != 403 {
+			t.Errorf("GET %s: %d, want 403 for s2", path+q, code)
+		}
+	}
+	code, raw := with(t, e, narrow.Key, "GET", path+"?session=s1", "")
+	var got map[string]string
+	if code != 200 || json.Unmarshal([]byte(raw), &got) != nil || got["reply"] != "s1" {
+		t.Errorf("reply in s1: %d %s", code, raw)
+	}
+	if code := getJSON(t, e, path+"?session=other", nil); code != 404 {
+		t.Errorf("missing turn: %d, want 404", code)
+	}
+}
+
+func TestReadAPILongTurnReply(t *testing.T) {
+	t.Parallel()
+	e := mcpEnv(t)
+	want := "a" + strings.Repeat("é", maxCallReply/2) + "\nend"
+	now := time.Now().UTC()
+	ev := func(id string, kind event.Kind, exchange, text string) event.Event {
+		return event.Event{ID: id, Kind: kind, Time: now, Session: "s1", Turn: "t1", Exchange: exchange, Text: text}
+	}
+	side := ev("e5", event.ModelRequested, "x2", "")
+	side.Side = true
+	appendAll(t, e.store,
+		ev("e1", event.TurnStarted, "", "prompt"),
+		ev("e2", event.ModelRequested, "x1", ""),
+		ev("e3", event.ModelResponded, "x1", want),
+		ev("e4", event.TurnCompleted, "x1", ""),
+		side, ev("e6", event.ModelResponded, "x2", "side reply"),
+	)
+	read := func(from int) string {
+		_, v := rpc(t, e, mcpReadTok, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_api","arguments":{"path":"/api/v0/turns/t1/reply","from":`+strconv.Itoa(from)+`}}}`)
+		return resultText(v)
+	}
+	first, note, _ := strings.Cut(read(0), "\n[part: ")
+	if !strings.Contains(note, "from "+strconv.Itoa(len(first))+" for the next part") {
+		t.Fatalf("no next part after %d bytes: %q", len(first), note)
+	}
+	last, _, _ := strings.Cut(read(len(first)), "\n[part: ")
+	var got map[string]string
+	if err := json.Unmarshal([]byte(first+last), &got); err != nil || len(got) != 1 || got["reply"] != want {
+		t.Errorf("joined reply: %v, %d bytes, want the whole %d-byte answer alone", err, len(got["reply"]), len(want))
 	}
 }

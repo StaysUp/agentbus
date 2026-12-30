@@ -113,6 +113,8 @@ func TestOpenAPIResponsesMatch(t *testing.T) {
 	check(t, doc, e, "GET", "/api/v0/turns/t_1", "", true, 200)
 	check(t, doc, e, "GET", "/api/v0/turns/t_1?session=s1", "", true, 200)
 	check(t, doc, e, "GET", "/api/v0/turns/t_none", "", true, 404)
+	check(t, doc, e, "GET", "/api/v0/turns/t_1/reply", "", true, 200)
+	check(t, doc, e, "GET", "/api/v0/turns/t_none/reply", "", true, 404)
 	check(t, doc, e, "GET", "/api/v0/turns/t_1/calls?limit=2", "", true, 200)
 	check(t, doc, e, "GET", "/api/v0/turns/t_1/tools", "", true, 200)
 	check(t, doc, e, "GET", "/api/v0/turns/t_1/record", "", true, 200)
