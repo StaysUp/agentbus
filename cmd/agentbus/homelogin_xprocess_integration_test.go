@@ -281,7 +281,7 @@ func TestXProcAgentOwnLoginInItsHome(t *testing.T) {
 		!strings.HasPrefix(want, "env -u ") || !strings.Contains(want, " CLAUDE_CONFIG_DIR="+conf+" ") || !strings.HasSuffix(want, " auth login") {
 		t.Fatalf("the reported home: %+v, want home %s and line %s", row, home, want)
 	}
-	if want := "Claude Code isn't logged in for this agent on r. Copy the login line from the agent's page (GET /api/v0/runners has it too) and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."; first != want {
+	if want := "Claude Code isn't logged in for this agent on r. Copy the login line from Sign-ins on the agent's page in the cockpit and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."; first != want {
 		t.Errorf("the first turn's error %q, want %q", first, want)
 	}
 	if second := g.refused(t, own, "still not"); second != first {
@@ -355,7 +355,7 @@ func TestXProcAgentOwnLoginInItsHome(t *testing.T) {
 		t.Fatalf("the turn after sign-out: %d %+v", code2, st2)
 	}
 	g.x.waitTurnEnd(st2.Turn, "failed")
-	if _, raw := g.x.get("/api/v0/turns/" + st2.Turn); !strings.Contains(string(raw), `"error":"Claude Code is logged out for this agent on r. Copy the login line from the agent's page (GET /api/v0/runners has it too) and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."`) {
+	if _, raw := g.x.get("/api/v0/turns/" + st2.Turn); !strings.Contains(string(raw), `"error":"Claude Code is logged out for this agent on r. Copy the login line from Sign-ins on the agent's page in the cockpit and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."`) {
 		t.Errorf("the refused turn does not say where the login line is: %s", raw)
 	}
 	if !strings.Contains(row.Line, " auth login") || !strings.Contains(row.Line, "CLAUDE_CONFIG_DIR="+conf) {
@@ -392,7 +392,7 @@ func TestXProcCodexOwnLoginInItsHome(t *testing.T) {
 	if want := "env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=" + conf + ` codex -c '` + pin + `' login`; row.Line != want || row.Home != home {
 		t.Fatalf("the reported home: %+v, want line %s", row, want)
 	}
-	if want := "Codex isn't logged in for this agent on r. Copy the login line from the agent's page (GET /api/v0/runners has it too) and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."; first != want {
+	if want := "Codex isn't logged in for this agent on r. Copy the login line from Sign-ins on the agent's page in the cockpit and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."; first != want {
 		t.Errorf("the first turn's error %q, want %q", first, want)
 	}
 	if _, err := os.Lstat(auth); !errors.Is(err, fs.ErrNotExist) {

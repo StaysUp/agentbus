@@ -25,7 +25,7 @@ import (
 // judged by the machine's login alone.
 func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
-	const how = " Copy the login line from the agent's page (GET /api/v0/runners has it too) and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."
+	const how = " Copy the login line from Sign-ins on the agent's page in the cockpit and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."
 	notSignedIn := func(label string) string { return label + " isn't logged in for this agent on r." + how }
 	for _, c := range []struct {
 		name   string
