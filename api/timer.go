@@ -39,7 +39,7 @@ import (
 // request needs.
 type OnTurn struct {
 	Agent          ids.AgentText `json:"agent,omitempty" names:"agent,leave" doc:"The saved agent, by its id or its name, as POST /api/v0/turns takes it. Required without session. Never shell."`
-	Prompt         string        `json:"prompt" doc:"The prompt of every turn the timer starts: from 1 byte to 256 KiB, no NUL byte."`
+	Prompt         string        `json:"prompt" doc:"The prompt of every turn the timer starts: from 1 byte to 256 KiB, not only white space, no NUL byte."`
 	Model          string        `json:"model,omitempty" doc:"The model, as POST /api/v0/turns takes it. Absent: the agent's."`
 	TimeoutMinutes int           `json:"timeout_minutes,omitempty" doc:"The most minutes each turn may run, from 1 to 240. Absent: 180."`
 	Session        string        `json:"session,omitempty" doc:"The session every turn runs in, one after the other. Absent: each turn opens a new session."`

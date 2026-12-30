@@ -47,8 +47,8 @@ type SavedAgent struct {
 	Home        string            `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions). An agent with home agent made from 0.7.8 on has login, which says the login its turns use, and a home that holds nothing of yours: only its own memory files and no home_files. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. The folder's own CLAUDE.md, AGENTS.md and .claude files still load. One saved before 0.7.8 has no login: on access subscription its turns run on a login of the home's own or end failed with the line that logs it in, and never use your own. Set when the agent is created, and fixed after."`
 	Login       string            `json:"login,omitempty" doc:"For an agent whose home is its own, made from 0.7.8 on: which login its turns use, read-only. machine: the tool's own login on the machine that runs the turn, the one its user logged in there, with the tool's settings in the agent's home (Claude Code). If the tool is not logged in there, the turn ends failed, naming the tool and the machine. home: a login kept in the agent's home on each machine, which you log in there (Codex and agy; GET /api/v0/runners lists each home's line under logins). none: a key, with no login of the tool's; the turn never uses one of the machine's. Set from harness and access when the agent is made, and again when an edit changes either. Absent: an agent saved before 0.7.8, whose turns run as they always did; it never gets one."`
 	Memory      map[string]string `json:"memory,omitempty" doc:"The agent's memory files, path to text, written into its home on each machine under the tool's config folder at its next turn there. Each file is given once to each home, and again only under another tool's config folder when the agent's harness changes, or in a home made anew: from then on it is the agent's, and AgentBus never overwrites it, writes it again or removes it. Only an agent with login has them. Absent: none."`
-	Ready       bool              `json:"ready" doc:"One machine seen in the last minute has all of from.needs, and the agent's own harness; a harness that is not its own is not counted. For an agent with no from.needs, whose turns are held to none: some machine has each name its package in this release needs. True for an agent made from no package, or from one that needs nothing. It does not say whether the harness is signed in: GET /api/v0/harnesses does."`
-	Why         string            `json:"why,omitempty" doc:"When not ready: the need that is not met, with how to meet it, in the package's own words."`
+	Ready       bool              `json:"ready" doc:"Its key, and every key above it, still works, and one machine seen in the last minute has all of from.needs, and the agent's own harness; a harness that is not its own is not counted. For an agent with no from.needs, whose turns are held to none: some machine has each name its package in this release needs. True for an agent made from no package, or from one that needs nothing. It does not say whether the harness is signed in: GET /api/v0/harnesses does."`
+	Why         string            `json:"why,omitempty" doc:"When not ready: why, in the words a turn on it is refused with when its key has ended, else the need that is not met, with how to meet it, in the package's own words."`
 	NeedsNote   string            `json:"needs_note,omitempty" doc:"For an agent made from an older version of its package, when the package now needs a system or a version of something and the agent is not held to it: what it needs now, and how to be held to it. One sentence or two of at most 300 bytes for a person. Absent otherwise."`
 	Created     time.Time         `json:"created"`
 	Updated     time.Time         `json:"updated"`
@@ -90,10 +90,16 @@ const (
 	tooManyAgs  = "too many agents; remove some first"
 )
 
-// saved is ag as c reads it. found is onRunners, one for a whole list.
-func (a *API) saved(c *caller, ag agents.Agent, found func() (machinesNow, error)) SavedAgent {
+// saved is ag as c reads it. found is onRunners and known the keys asked
+// already, one of each for a whole list. An agent whose key, or one above it,
+// has ended is not ready, in the words its turns are refused with: that why
+// comes first, as a send meets it before any machine.
+func (a *API) saved(c *caller, ag agents.Agent, found func() (machinesNow, error), known map[string]error) SavedAgent {
 	list, note := a.needsOfAgent(ag)
 	_, why := a.needsNow(c, packages.Package{Needs: &packages.Needs{Runner: list}}, nil, found)
+	if ended, err := a.agentKeyEnded(ag.KeyID, known); err == nil && ended != nil {
+		why = a.endedWhy(c, ended) + keyEndedSo
+	}
 	return SavedAgent{Viewed: viewOf(ag.ID), Ready: why == "", Why: why, NeedsNote: note, ID: ag.ID, Name: ag.Name, Description: ag.Description, Owner: ag.Owner, Harness: ag.Harness, Access: ag.Access, Model: ag.Model,
 		KeyEnv: ag.KeyEnv, KeyID: ag.KeyID, From: ag.From, Mode: ag.Mode, Home: ag.Home, Login: ag.Login, Memory: ag.Memory, Created: ag.Created, Updated: ag.Updated}
 }
@@ -107,12 +113,12 @@ func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list := a.cfg.Agents.List()
-	out, found := make([]SavedAgent, 0, len(list)), a.onRunners()
+	out, found, known := make([]SavedAgent, 0, len(list)), a.onRunners(), map[string]error{}
 	c := callerOf(r)
 	for _, ag := range list {
 		// One the caller's policy may not read is left out.
 		if c.keeps("listAgents", c.agent(ag.ID)) {
-			out = append(out, a.saved(c, ag, found))
+			out = append(out, a.saved(c, ag, found, known))
 		}
 	}
 	a.writeShown(w, c, http.StatusOK, &AgentList{out}, "listAgents")
@@ -131,7 +137,7 @@ func (a *API) getSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAgent)
 		return
 	}
-	out := a.saved(callerOf(r), ag, a.onRunners())
+	out := a.saved(callerOf(r), ag, a.onRunners(), map[string]error{})
 	a.writeShown(w, callerOf(r), http.StatusOK, &out, "getAgent")
 }
 
@@ -276,7 +282,7 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 	if a.agentFailed(w, r, err) {
 		return
 	}
-	out := a.saved(callerOf(r), ag, a.onRunners())
+	out := a.saved(callerOf(r), ag, a.onRunners(), map[string]error{})
 	out.Policy = &lines
 	out.Warnings = lines.Warnings(a.existsFor(callerOf(r)))
 	a.writeShown(w, callerOf(r), http.StatusCreated, &out, "createAgent")
@@ -370,7 +376,7 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 	if a.notAbove(w, r, question{do: "updateAgent", of: of}, err) || a.agentFailed(w, r, err) {
 		return
 	}
-	out := a.saved(callerOf(r), ag, a.onRunners())
+	out := a.saved(callerOf(r), ag, a.onRunners(), map[string]error{})
 	if renamed {
 		out.Warnings = a.linesNaming(callerOf(r), old.Name)
 	}
