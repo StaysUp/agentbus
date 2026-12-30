@@ -62,6 +62,9 @@ type Shape struct {
 
 // mayMatch says sh may match in s: it has no hints, or s holds one of them.
 func (sh Shape) mayMatch(s string) bool {
+	if sh.re == ownShape {
+		return mayHoldOwn(s)
+	}
 	if sh.hints == nil {
 		return true
 	}
@@ -152,7 +155,7 @@ var Shapes = []Shape{
 	// made since 0.6.15). A key that was an older install's main token has
 	// no prefix: 64 hex digits look like a SHA-256, so only its value finds
 	// it (known.go), on a start that reads it from the token file.
-	{Name: "an AgentBus token", re: ownShape, hints: []string{"abe_", "abo_", "abq_", "abr_", "abs_", "abt_", "abm_", "abp_"}},
+	{Name: "an AgentBus token", re: ownShape},
 	// Personal (glpat-), deploy (gldt-), runner (glrt-) and pipeline
 	// trigger (glptt-) tokens.
 	{Name: "a GitLab token", re: regexp.MustCompile(`(?:\b|_)gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}`), hints: []string{"glpat-", "gldt-", "glrt-", "glptt-"}},

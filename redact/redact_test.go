@@ -595,6 +595,9 @@ func TestEveryShapeIsTested(t *testing.T) {
 // one of its hints, or the row would never look at it.
 func TestEveryShapeHasALiteralToSkipTo(t *testing.T) {
 	for _, sh := range Shapes {
+		if sh.re == ownShape {
+			continue // mayHoldOwn looks for it
+		}
 		if prefix, _ := sh.re.LiteralPrefix(); prefix == "" && sh.hints == nil {
 			t.Errorf("shape %q has no literal prefix and no hints", sh.Name)
 		}
