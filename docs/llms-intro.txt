@@ -72,6 +72,7 @@ agent does. A session shows its latest turn's.
 
 ```
 read_api /api/v0/turns/T?wait=25          # answers when the turn ends, or after 25 seconds
+read_api /api/v0/turns/T/reply            # just the last reply, empty if there is no text
 read_api /api/v0/turns/T/tools            # its edits and commands, with what they answered
 read_api /api/v0/turns?session=S          # a session's turns, newest first
 read_api /api/v0/sessions/S/search?q=cache
