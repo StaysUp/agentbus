@@ -11,7 +11,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -25,12 +24,16 @@ func BenchmarkListsOfManyKeys(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	q, err := queuetest.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		b.Fatal(err)
 	}
 	b.Cleanup(func() { q.Close(); st.Close() })
-	ks := keysIn(q, token)
+	root, err := q.CreateKey(queue.DefaultTeam, "root", policy.Root(), nil, HashOf(token), time.Now())
+	if err != nil {
+		b.Fatal(err)
+	}
+	ks := queueKeys{q, root.ID}
 	var made []string
 	for i := range keys - 1 {
 		k, err := q.CreateKey(queue.DefaultTeam, fmt.Sprintf("k%d", i), policy.Spec{}, queue.PersonBy(queue.Cause{}, ks.first, "", ""), HashOf(fmt.Sprintf("tok%d", i)), time.Now())
