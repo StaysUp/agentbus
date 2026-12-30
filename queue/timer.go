@@ -162,19 +162,12 @@ func (q *Queue) RegisterTimer(team string, t Timer, session, idem string, maker 
 			return err
 		}
 		if idem != "" {
-			was, err := onByKey(tx, team, idem)
-			switch {
-			case err == nil:
-				had, err := json.Marshal(was.Timer)
-				if err != nil {
-					return fmt.Errorf("queue: register on: %w", err)
-				}
-				if string(had) != string(tm) {
-					return ErrKeyConflict
-				}
+			was, err := timerByKey(tx, team, string(tm), idem)
+			if err == nil {
 				o = was
 				return nil
-			case !errors.Is(err, ErrNotFound):
+			}
+			if !errors.Is(err, ErrNotFound) {
 				return err
 			}
 		}
@@ -200,6 +193,44 @@ func (q *Queue) RegisterTimer(team string, t Timer, session, idem string, maker 
 	}
 	q.tell()
 	return o, nil
+}
+
+// TimerOfKey is the timer idem already made, over or not, for a caller that must
+// answer a request sent again before it reads what may have changed since, such as
+// the timer's agent. It refuses as RegisterTimer does: ErrKeyConflict when idem
+// made an on of other fields. ErrNotFound: idem made none.
+func (q *Queue) TimerOfKey(team string, t Timer, idem string, maker Maker) (o On, err error) {
+	if idem == "" {
+		return On{}, ErrNotFound
+	}
+	tm, err := json.Marshal(t)
+	if err != nil {
+		return On{}, fmt.Errorf("queue: read on: %w", err)
+	}
+	err = q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{maker.Key, maker.Turn, t.Key}); err != nil {
+			return err
+		}
+		o, err = timerByKey(tx, team, string(tm), idem)
+		return err
+	})
+	return o, err
+}
+
+// timerByKey is the timer idem made, when its fields are tm, a Timer in JSON.
+func timerByKey(tx *sql.Tx, team, tm, idem string) (On, error) {
+	was, err := onByKey(tx, team, idem)
+	if err != nil {
+		return On{}, err
+	}
+	had, err := json.Marshal(was.Timer)
+	if err != nil {
+		return On{}, fmt.Errorf("queue: read on: %w", err)
+	}
+	if string(had) != tm {
+		return On{}, ErrKeyConflict
+	}
+	return was, nil
 }
 
 // StartTimer asks for the turn of timer on, due as f says, with f in the job's
