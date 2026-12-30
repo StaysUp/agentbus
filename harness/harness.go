@@ -88,8 +88,11 @@ type Info struct {
 	// OwnSandbox: outside AgentBus's wall it runs every command of a turn in
 	// a sandbox of its own (codex's --sandbox, read-only or workspace-write),
 	// so a command AgentBus runs for the turn would get more than the turn.
-	// Inside the wall (Turn.InWall) that sandbox is off.
+	// With its limits off (Turn.LimitsOff) that sandbox is off.
 	OwnSandbox bool
+	// LimitsOnAsRoot: run as root it refuses to start with its permission checks
+	// off, so a turn with no wall there keeps them (run's limitsFor).
+	LimitsOnAsRoot bool
 	// StatusArgs is its own sign-in status command: exit 0 signed in, 1
 	// not, unless ReadStatus reads its answer. Its output can name the
 	// account: only the fields Plan's Account lists are read, into a one-way
@@ -529,6 +532,18 @@ type Writes struct {
 	Protect []string
 }
 
+// Holds says one of folders holds a file of protect.
+func Holds(folders, protect []string) bool {
+	for _, f := range folders {
+		for _, p := range protect {
+			if p == f || strings.HasPrefix(p, strings.TrimSuffix(f, "/")+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Turn is what one turn's command line is built from.
 type Turn struct {
 	// Hint, when not empty, goes in as an instruction of the harness's own,
@@ -571,9 +586,14 @@ type Turn struct {
 	// ("sandbox_apply: Operation not permitted", measured 2026-11-11 on macOS
 	// 13.0.1) and a nested bwrap weakens the outer one on Linux. Its own
 	// permission checks are off too, outside the folder as well: nobody is
-	// there to answer one, and the wall is the limit. Outside the wall the
-	// harness keeps both, with every command allowed.
+	// there to answer one, and the wall is the limit. It means more than that:
+	// what a harness does not save there, and what it refuses there. A rule of
+	// the limits alone reads LimitsOff.
 	InWall bool
+	// NoLimits says the turn runs with no wall and with those two off all the
+	// same: a new agent's with no box (run's limitsFor). Without it a turn with no
+	// wall keeps both, with every command allowed.
+	NoLimits bool
 	// Access is how the turn's agent reaches its model: "" or
 	// Subscription, OpenRouter or API. A harness whose flags differ by
 	// access reads it (agy's provider).
@@ -583,6 +603,12 @@ type Turn struct {
 	// (StdinPrompter), on no command line at all.
 	Prompt string
 }
+
+// LimitsOff says the harness's own sandbox and permission checks are off for t: in
+// AgentBus's wall, or with none for a turn of NoLimits. One whose folder is left out
+// of what it may edit (Writes.Edit) keeps them outside the wall, since they alone
+// keep it so.
+func (t Turn) LimitsOff() bool { return t.InWall || t.NoLimits && len(t.Writes.Edit) > 0 }
 
 // Replacement is one of a harness's own tools, or the tool in one mode, that
 // an AgentBus tool replaces on a turn with the tool server (Info.Replacements).

@@ -165,6 +165,48 @@ func TestXProcANewAgentRunsWithoutTheBox(t *testing.T) {
 	}
 }
 
+// What a codex agent with no box may hand over, across processes. A new one, with a
+// home of its own, starts with codex's sandbox off, and its command runs. One with
+// the person's home keeps the sandbox, as one saved before does, and its command is
+// refused: control decides by what the runner says it started.
+func TestXProcANewCodexAgentHandsACommandOver(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	out, report := filepath.Join(dir, "answer"), filepath.Join(dir, "report")
+	call, _ := json.Marshal(map[string]any{"name": "run_command", "arguments": map[string]any{"command": "echo handed over"}})
+	x := startServerEnv(t, nil, "codex")
+	x.setModelKey("openai", "sk-fake-openai-0123456789abcdef")
+	x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=hand it over", "ABTEST_FAKE_MCP="+string(call), "ABTEST_FAKE_MCP_OUT="+out, "ABTEST_FAKE_OUT="+report)
+	x.addRunner("far", realTemp(t))
+	f := x.folders()[0]
+	for _, c := range []struct{ home, sandbox, says string }{
+		{"agent", "danger-full-access", `\"state\":\"submitted\"`},
+		{"person", "workspace-write", "own sandbox"},
+	} {
+		_, _ = os.Remove(out), os.Remove(report)
+		code, raw := x.post("/api/v0/agents", map[string]any{"name": "Codex " + c.home, "harness": "codex", "access": "api", "mode": "direct", "home": c.home})
+		var a struct{ ID, Box string }
+		if code != 201 || json.Unmarshal(raw, &a) != nil || a.Box != "none" {
+			t.Fatalf("home %s: %d %s", c.home, code, raw)
+		}
+		session, _ := sessionIn(t, x, f)
+		turn := startAs(t, x, x.tok, session, a.ID, "hand it over").Turn
+		if state, why := waitEndedState(t, x, turn); state != queue.TurnCompleted {
+			t.Fatalf("home %s: %s %q", c.home, state, why)
+		}
+		args := readReport(t, report).Args
+		if i := slices.Index(args, "--sandbox"); i < 0 || i+1 >= len(args) || args[i+1] != c.sandbox {
+			t.Errorf("home %s: started with %q, want --sandbox %s", c.home, args, c.sandbox)
+		}
+		if b, err := os.ReadFile(out); err != nil || !strings.Contains(string(b), c.says) {
+			t.Errorf("home %s: run_command answered %s, %v; want %s", c.home, b, err, c.says)
+		}
+		if l := wallLevelOf(t, x, session, turn); l != "direct" {
+			t.Errorf("home %s: wall %q", c.home, l)
+		}
+	}
+}
+
 // A command a turn hands over, by run_command or by ask_agent naming shell, in the
 // folder as it is, runs as the turn does: with no wall for a turn with none, and
 // in the wall for one in it. It is no way out of the box.

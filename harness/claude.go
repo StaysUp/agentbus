@@ -147,6 +147,10 @@ func (claude) Info() Info {
 		},
 		ToolServer:      true,
 		NoSessionInWall: true,
+		// "--dangerously-skip-permissions cannot be used with root/sudo
+		// privileges for security reasons" (the words in the binary of 2.1.358,
+		// 2026-12-30; not seen live).
+		LimitsOnAsRoot: true,
 		// With the tool server, Claude Code's own agents are hidden, so
 		// AgentBus agents are the only agents the turn sees (his call,
 		// 2026-11-10). Claude Code 2.1.321 (2026-11-11, read from the tool
@@ -386,18 +390,18 @@ func (claude) Args(t Turn) []string {
 	// bypass key in --settings, which wins over the project and user settings.json
 	// alike by command-line precedence.)
 	a := []string{"-p", "--output-format", "json"}
-	// In AgentBus's wall (Turn.InWall) Claude Code's own sandbox is off, as a
+	// With its limits off (Turn.LimitsOff) Claude Code's own sandbox is off, as a
 	// second --settings the engine folds into the gateway one
 	// (CombineSettings): one Seatbelt profile cannot hold a second. The flag
 	// outranks the person's settings.json and a cloned project's alike, so
 	// neither can turn it back on (2.1.332, 2026-11-28: re-check live).
-	if t.InWall {
+	if t.LimitsOff() {
 		a = append(a, "--settings", `{"sandbox":{"enabled":false}}`)
 	}
-	// In the wall its tools ask nothing, outside the folder too, so
+	// And its tools ask nothing, outside the folder too, so
 	// bypassPermissions (listed in claude --help, 2.1.332, 2026-11-28:
-	// re-check live).
-	if t.InWall {
+	// re-check live; 2.1.358, 2026-12-30).
+	if t.LimitsOff() {
 		a = append(a, "--permission-mode", "bypassPermissions")
 	}
 	// In the wall it saves no session: its projects folder is refused there

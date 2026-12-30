@@ -230,12 +230,25 @@ does in your terminal.
 
 **In the box each tool's own checks are off.** AgentBus turns off Claude Code's,
 Codex's, OpenCode's and Antigravity's own permission checks, and Claude Code's
-and Codex's own sandbox: the wall is the limit. With no box, no tool asks before
-a command either. Codex then keeps its own sandbox, which lets it write your
-folder and temp folders only, and it cannot use `run_command`. The other tools'
-own edit tools stay in the folder too, but not the commands they run. On every
-turn each tool's own subagents are off where the tool allows it (the table under
-What each agent gets); an agent asks another with `ask_agent`.
+and Codex's own sandbox: the wall is the limit.
+
+**With no box, a new agent's are off too.** It can edit any file your user
+account can, with its edit tools and its commands. Four kinds of turn keep their
+tool's own limits:
+
+- of an agent saved before 0.7.8, until 0.7.9;
+- of a new agent made with `home: person`;
+- in a folder that holds AgentBus's own data folder;
+- of Claude Code, on a machine whose runner runs as root: it refuses to start
+  there without them.
+
+With those limits, Codex runs in its own sandbox. It can write your folder and
+temp folders only, or nothing in a folder that holds AgentBus's data, and it
+cannot use `run_command`. The other tools' own edit tools stay in the folder, but
+not the commands they run. No tool asks before a command.
+
+On every turn each tool's own subagents are off where the tool allows it (the
+table under What each agent gets); an agent asks another with `ask_agent`.
 
 **What the box needs.** A runner needs srt for every turn in the box, and for no
 other. The release tarball and Homebrew ship AgentBus's own tools, pinned, in
@@ -290,7 +303,7 @@ guide says what each one means.
 | Can ask other agents, run_command | yes | yes | yes | yes | no |
 | Can be the reviewer (asked with ask_agent) | yes | yes | yes | yes | no: it has no model to read a turn |
 | Turned off by AgentBus | its own subagents and agent messaging: it asks with `ask_agent` | its own subagents, ChatGPT apps and plugins | its own subagents | nothing: it cannot turn off its own subagents | none |
-| Known limits | its Chrome browser does not run, since it needs the tool's own sign-in | does not run in the box in a folder that holds AgentBus's own data folder | gets no instructions, only AgentBus's tools; below a git repository's root it runs without edits, since OpenCode would edit the whole repository | gets no instructions, only AgentBus's tools; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
+| Known limits | its Chrome browser does not run, since it needs the tool's own sign-in | does not run in the box in a folder that holds AgentBus's own data folder | gets no instructions, only AgentBus's tools; with its own limits on, it runs without edits below a git repository's root, since OpenCode would edit the whole repository | gets no instructions, only AgentBus's tools; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
 
 ## Logins and keys
 

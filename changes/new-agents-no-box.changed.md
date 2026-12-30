@@ -11,6 +11,11 @@
 - **`forbid permissions` stops an agent that has no box,** as it covers `box`
   too. Add `except: ["box"]` to that line. The reply to a change of a key now
   says whose turns it stops, and a turn it stops says what to add.
-- **A Codex agent with no box cannot use `run_command`.** Codex then keeps its
-  own sandbox. To keep `run_command` until 0.7.9, make the agent with `box`
-  `""`.
+- **A new agent can edit any file your user account can.** With no box, the
+  sandbox and permission checks of its tool are off too: Claude Code, Codex,
+  OpenCode and Antigravity. So a new Codex agent can use `run_command`. On the
+  machine control runs on, it can change AgentBus's own data as well.
+- **Agents you saved before keep their tool's limits until 0.7.9,** also those
+  with `box` `none`. A new agent made with `home: person` keeps them too, and so
+  does any agent in a folder that holds AgentBus's own data folder. A Codex
+  agent with those limits and no box cannot use `run_command`.

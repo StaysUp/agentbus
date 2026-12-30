@@ -38,12 +38,14 @@ exceptions are under [Known limits](#known-limits).
 ## What AgentBus does not protect
 
 - **Anything on its machine, from an agent with no box** (`box: none`), as new
-  agents are unless they [still get it](#what-the-wall-holds). It has no wall. It acts as you there.
+  agents are unless they [still get it](#what-the-wall-holds). It has no wall. It
+  acts as you there. A new agent can edit any file your user account can: its
+  tool's own sandbox and permission checks are off too.
 - **Control, from an agent on control's own machine.** AgentBus is designed for
   control on a machine where no agent runs. `agentbus up` puts both on one
   machine, and that is your responsibility. The wall hides control's data folder
   from an agent in the box. An agent with `box: none` can read the keys there,
-  act as you, and get past every key's lines.
+  act as you, and get past every key's lines. A new one can change them too.
 - **The folder you start an agent on.** In the box it still writes that folder
   at once.
 - **AgentBus, from an agent whose key is wide.** It may do in AgentBus what its
@@ -451,6 +453,18 @@ session with no folder too: that you named no folder does not limit what it
 reaches. One place has the box all the same: a scratch asked for with `scratch`
 `own` whose first agent ran in the box. Your own "!" line has no wall either,
 except in such a scratch, or when your key does not allow `Box::none`.
+
+**With no box, whose tool keeps its own limits.** Those of a new agent are off:
+Codex's sandbox, and the permission checks of Claude Code, Codex, OpenCode and
+Antigravity. It can edit any file your user account can. Four keep them:
+
+- an agent saved before 0.7.8, until 0.7.9;
+- a new agent made with `home: person`;
+- any agent working in a folder that holds AgentBus's own data folder;
+- a Claude Code agent on a machine whose runner runs as root, since Claude Code
+  refuses to start there without them.
+
+They are no boundary: the shell of most of these agents can write anywhere.
 
 **A session with no folder works in scratch,** a folder its runner makes. In the
 box its agent writes there, and in no folder of yours.

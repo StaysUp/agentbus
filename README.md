@@ -316,8 +316,10 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
   can reach, also when the agent works in a scratch.
 - **No command waits for you, and AgentBus refuses none by what it says.**
   Lines on an agent's key limit what it does through AgentBus.
-- **A Codex agent with no box cannot use `run_command`.** Codex then runs its
-  commands in a sandbox of its own, and a command AgentBus runs would be outside it.
+- **A new agent can edit any file your user account can.** It has no box, and
+  its tool's own sandbox and permission checks are off. Agents you saved before
+  0.7.8, and new ones made with `home: person`, keep their tool's own limits when
+  they have no box. A Codex agent of those cannot use `run_command`.
 - **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
   AgentBus yet.
 - **In the box, a Claude turn can stop because Claude's sign-in ran out.** Claude may not be able
