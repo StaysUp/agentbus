@@ -46,6 +46,13 @@ type Turn struct {
 	Harness string      `json:"agent" doc:"From the turn's turn.started. Empty for a turn no run started."`
 	AgentID ids.AgentID `json:"agent_id,omitempty" doc:"From the turn's turn.started: the saved agent that ran it, as GET /api/v0/agents names it. Since 0.6.14 every turn of a session on an agent names the session's agent; turns of an older session may name different agents. Absent for a turn started by harness name alone, or no run started."`
 	Folder  string      `json:"folder" doc:"From the turn's turn.started. Empty for a turn no run started."`
+	// RulesVersion, from the turn's turn.started: the version of the settings
+	// the turn took when it started. Those settings are the home files it
+	// copies, its context, and how its workspace's copy is looked after. What
+	// the turn may do through the API is decided by the key it acts with, not
+	// by this version. It is the same value the event carries, so one read of
+	// a turn says which settings it ran under without a read of the event log.
+	RulesVersion string `json:"rules_version,omitempty" doc:"From the turn's turn.started: the version of the settings the turn took when it started: the home files it copies, its context, and how its workspace's copy is looked after. What the turn may do through the API is decided by the key it acts with, not by this version. Absent for a turn no run started, and for a record from before 0.6.x, which kept none."`
 	// Model and ModelCalls are facts a list carries about a turn's calls. The
 	// last call is the turn's model.requested with the highest seq that is
 	// not a side call (lastCall); its reply is the model.responded of the
@@ -189,7 +196,7 @@ func turnsSQL(where string) string {
 		)
 		SELECT s.seq, s.session, s.turn, s.time,
 			COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
-			COALESCE(json_extract(s.data, '$.folder'), ''), COALESCE(json_extract(s.data, '$.idempotency_key'), ''), COALESCE(json_extract(s.data, '$.message'), ''),
+			COALESCE(json_extract(s.data, '$.folder'), ''), COALESCE(json_extract(s.data, '$.rules_version'), ''), COALESCE(json_extract(s.data, '$.idempotency_key'), ''), COALESCE(json_extract(s.data, '$.message'), ''),
 			COALESCE(json_extract(s.data, '$.origin'), ''),
 			u.calls, COALESCE(json_extract(q.data, '$.model'), ''),
 			CASE WHEN r.kind = 'replay.failed' OR COALESCE(json_extract(r.data, '$.status'), 0) NOT IN (0, 200) THEN ` + errorSQL("r") + ` END,
@@ -352,7 +359,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		var tm int64
 		var origin string
 		var refusal sql.NullString
-		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.IdempotencyKey, &t.Message, &origin,
+		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.RulesVersion, &t.IdempotencyKey, &t.Message, &origin,
 			&t.ModelCalls, &t.Model, &refusal, &t.Number); err != nil {
 			rows.Close()
 			return list, fmt.Errorf("store: read turns: %w", err)
