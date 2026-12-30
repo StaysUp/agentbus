@@ -271,6 +271,9 @@ var (
 	// A labelled scheme ("Authorization: bearer ...") is also hidden by the
 	// named and header rules to the end of its text.
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t\x{a0}]+\\?["']?([A-Za-z0-9._~+/=-]+)`)
+	// The same in ErrorText, whose value is the next word: all up to white
+	// space or a quote (schemeValue).
+	schemeWord = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t\x{a0}]+\\?["'` + "`" + `]?([^\s\x{a0}"'` + "`" + `]+)`)
 	// A shared access signature in a query string (Azure's sig=, #233):
 	// the value after ?sig= or &sig=, to the next & or the end of the URL,
 	// the & written as &amp; (Azure's XML errors) or \u0026 (Go's JSON
@@ -369,31 +372,30 @@ func readings(s string) (texts [2]string, n int) {
 }
 
 // schemeWords are the words a diagnostic puts after Bearer or Basic, read in
-// ErrorText only: the scheme's own nouns ("Basic authentication failed",
-// "Bearer tokens are disabled") and the words that say what went wrong with
-// it ("Bearer unsupported", "Basic realm=", "Bearer rejected"). With a word of
-// letters under 8, they are the only values left there, and only in the
-// forms the word rule leaves alone (schemeProse); every other value is a
-// credential, whatever its length or letters. The list stays this short: a
-// longer one would leave a credential of small letters that spells one of
-// its words. "bearer" and "basic" themselves are prose when repeated as the
-// scheme word ("Bearer Bearer <secret>"), so the credential after them is
-// still hidden.
-var schemeWords = map[string]bool{
-	"required": true, "missing": true, "invalid": true, "expected": true, "expired": true,
-	"unsupported": true, "supported": true, "rejected": true, "refused": true, "disabled": true,
-	"enabled": true, "denied": true, "failed": true, "realm": true, "challenge": true,
-	"scheme": true, "header": true,
-	"auth":           true,
-	"authentication": true,
-	"authorization":  true,
-	"authorisation":  true,
-	"bearer":         true,
-	"basic":          true,
-	"credential":     true,
-	"credentials":    true,
-	"token":          true,
-	"tokens":         true,
+// ErrorText only. There the text says a credential comes next, so the next
+// word is hidden unless it is one of these, whole and exactly as written,
+// whatever its length or letters: the scheme's own nouns ("Basic
+// authentication failed", "Bearer tokens are disabled"), the words that say
+// what went wrong with it ("Bearer unsupported", "Bearer rejected"), and the
+// short words a sentence goes on with ("Bearer or Basic", "Bearer is
+// required"). Each is listed in small letters and with a capital first
+// (init). After one of them the word after it is read the same way, once:
+// "Bearer token FAKE..." and "Bearer Bearer FAKE..." hide the credential. A
+// longer list would leave a credential that spells one of its words.
+var schemeWords = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields(`
+		required missing invalid expected expired unsupported supported rejected
+		refused disabled enabled denied failed malformed empty allowed accepted
+		needed present absent realm challenge scheme schemes header headers prefix
+		type format value auth authentication authorization authorisation access
+		bearer basic credential credentials token tokens login
+		is was are were be been not no and or with without for of in on to from
+		by the a an as only must should may has have had`) {
+		schemeWords[w] = true
+		schemeWords[strings.ToUpper(w[:1])+w[1:]] = true
+	}
 }
 
 // String is s with every credential this process handled (Known), each of
@@ -491,6 +493,9 @@ func find(s string, h how, known ...string) spans {
 	for _, text := range texts[:n] {
 		hints := unmarked(text)
 		sch := re(scheme)
+		if errorText {
+			sch = re(schemeWord)
+		}
 		for _, loc := range allStarts(sch, text) {
 			m := sch.FindStringSubmatchIndex(text[loc[0]:loc[1]])
 			if m == nil {
@@ -510,8 +515,7 @@ func find(s string, h how, known ...string) spans {
 				sp.add(a, b)
 				continue
 			}
-			basic := unmarked(text[loc[0]+m[2]:loc[0]+m[3]]) == "basic"
-			schemeValue(text, a, b, basic, sp.add)
+			schemeValue(text, a, b, sp.add)
 		}
 		for _, sh := range Shapes {
 			if !sh.mayMatch(hints) {
@@ -748,95 +752,75 @@ func isWord(w string) bool {
 // for the schemes and their errors: RFC 7235 (realm), 7617 (Basic: charset),
 // 7616 (Digest's challenge: domain, nonce, opaque, stale, algorithm, qop,
 // userhash), 6750 (Bearer: scope, error, error_description, error_uri) and
-// 9728 (resource_metadata).
+// 9728 (resource_metadata). After a scheme, such a name and "=" is kept, as
+// in Bearer error="invalid_token" or Basic realm="api"; its value is the
+// quoted string after it, which the word stops before.
 var challengeParams = map[string]bool{
 	"realm": true, "charset": true, "domain": true, "nonce": true, "opaque": true,
 	"stale": true, "algorithm": true, "qop": true, "userhash": true, "scope": true,
 	"error": true, "error_description": true, "error_uri": true, "resource_metadata": true,
 }
 
-// maxParam is the longest name of challengeParams and schemeWords.
-const maxParam = len("resource_metadata")
+// maxSchemeWord is the longest word schemeKeeps keeps.
+const maxSchemeWord = len("resource_metadata=")
 
-// authParam says w, a value after a scheme, is a parameter of a challenge:
-// one of challengeParams, then "=", as in Bearer error="invalid_token" or
-// Basic realm=api. Any other name before "=" is a value, and is hidden: a
-// credential of base64 ends in "=" as its padding.
-func authParam(w string) bool {
-	name, _, ok := strings.Cut(w, "=")
-	return ok && challengeParams[name]
+// schemeKeeps says w, a word after a scheme, is kept: one of schemeWords, or
+// one of challengeParams and "=". Prose says it was a word of schemeWords.
+func schemeKeeps(w string) (keep, prose bool) {
+	if schemeWords[w] {
+		return true, true
+	}
+	name, ok := strings.CutSuffix(w, "=")
+	return ok && challengeParams[name], false
 }
 
-// schemeProse says w is one of the scheme's own prose words (schemeWords) in
-// a form the word rule already left alone: small letters, or a capital first
-// and the rest small. Any other casing is hidden as before, so the exception
-// does not widen to AUTHENTICATION or aUTHENTICATION, forms no diagnostic
-// writes. w is read with its padding: "unsupported=" is no word.
-func schemeProse(w string) bool {
-	return isWord(w) && schemeWords[strings.ToLower(w)]
-}
-
-// schemeValue calls add with what ErrorText hides of the value after a scheme
-// word, text[a:b] (basic says the scheme was written "basic"), as hide's
-// readings decide it. A seam inside the value is read as nothing, or as a
-// space that ends it there: each place it may end is read, and what any of
-// them hides is hidden. The value so far is kept as it goes, so that costs
+// schemeValue calls add with what ErrorText hides of the words after a scheme
+// word: the first is text[a:b], and when it is one of schemeWords the one
+// after it on the line is read the same way (nextWord). A word is hidden
+// unless schemeKeeps keeps it. A seam inside a word is read as nothing, or
+// as a space that ends it there: each place it may end is read, and what any
+// of them hides is hidden. The word so far is kept as it goes, so that costs
 // one pass.
-func schemeValue(text string, a, b int, basic bool, add func(i, j int)) {
-	var head []byte    // the value's first bytes, marks left out
-	n, word := 0, true // its length; whether it is a word (isWord)
+func schemeValue(text string, a, b int, add func(i, j int)) {
+	eachEnd(text, a, b, func(k int, w string) {
+		keep, prose := schemeKeeps(w)
+		if !keep {
+			add(a, k)
+		} else if prose {
+			nextWord(text, k, add)
+		}
+	})
+}
+
+// eachEnd calls f with each place k the word text[a:b] may end at, b and
+// each seam inside it, and the word to there with no mark, "" when it is
+// longer than maxSchemeWord: no such word is kept.
+func eachEnd(text string, a, b int, f func(k int, w string)) {
+	var head []byte
+	n := 0
 	for k := a; k <= b; k++ {
 		if (k == b || text[k] == mark) && n > 0 {
 			w := ""
-			if n <= maxParam {
+			if n <= maxSchemeWord {
 				w = string(head)
 			}
-			switch {
-			case n <= maxParam && authParam(w):
-				// Bearer error="invalid_token", Basic realm="api".
-			case n <= maxParam && schemeProse(w):
-				// The value itself is prose (authentication, tokens, etc.):
-				// left as it is, unless a credential follows it on the same
-				// line (afterProse).
-				afterProse(text, k, add)
-			case word && n < 8:
-				// A short ordinary word (letters only, under 8) after the
-				// scheme is not a credential: "Bearer or Basic", "Bearer
-				// header missing". Anything else -- mixed case, digits,
-				// symbols, or a long pure-letter run -- is hidden.
-			case basic && word && n < 16:
-				// Lowercase "basic" is ordinary English as often as it is
-				// an auth scheme ("a basic requirement", "basic validation
-				// failed"). Long pure-letter runs and mixed-case or digit
-				// values are still hidden.
-			default:
-				add(a, k)
-			}
+			f(k, w)
 		}
 		if k == b || text[k] == mark {
 			continue
 		}
-		c := text[k]
-		if !(c >= 'a' && c <= 'z' || n == 0 && c >= 'A' && c <= 'Z') {
-			word = false
-		}
-		if n < maxParam+1 {
-			head = append(head, c)
+		if n <= maxSchemeWord {
+			head = append(head, text[k])
 		}
 		n++
 	}
 }
 
-// afterProse calls add with the place of the token after a prose word ending
-// at i, when that token is no ordinary word: "Basic authentication
-// dXNlcjpwYXNzd29yZA==" hides only the credential, "Basic authentication
-// failed" stays whole. The word test is the old one (isWord under 16
-// letters): here it only spares the English that follows the prose word, so a
-// word-shaped second token stays ambiguous, as it was before #252. A token
-// on the next line is not a credential after the scheme, as in the scheme
-// rule itself. A seam is a space between the two, or inside the token is read
-// as nothing or as a space that ends it, each place it may end read.
-func afterProse(s string, i int, add func(a, b int)) {
+// nextWord calls add with the word after a word of schemeWords that ends at
+// i, on the same line, unless schemeKeeps keeps it: "Basic authentication
+// dXNlcjpwYXNzd29yZA==" hides the credential, "Basic authentication failed"
+// stays whole. A seam is a space between the two.
+func nextWord(s string, i int, add func(a, b int)) {
 	j := i
 	for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == mark) {
 		j++
@@ -844,48 +828,25 @@ func afterProse(s string, i int, add func(a, b int)) {
 	if j == i {
 		return // no separator on this line
 	}
-	n, word, digits, slash, end := 0, true, true, false, -1
-	for k := j; ; k++ {
-		stop := k == len(s) || !(tokenByte(s[k]) || s[k] == mark)
-		if (stop || s[k] == mark) && n > 0 {
-			// Don't hide the English that follows ("authentication
-			// failed"), URL paths or HTTP status codes after prose words:
-			// "Basic auth /v1/users failed" keeps the path, "Basic
-			// authentication 401" keeps the status. A slash anywhere else
-			// (ab/cd123) or a longer run of digits (12345678) is still a
-			// credential.
-			if !(word && n < 16) && !slash && !(digits && n <= 3) {
-				end = k
-			}
-		}
-		if stop {
-			break
-		}
-		c := s[k]
-		if c == mark {
-			continue
-		}
-		if n == 0 {
-			slash = c == '/'
-		}
-		if !(c >= 'a' && c <= 'z' || n == 0 && c >= 'A' && c <= 'Z') {
-			word = false
-		}
-		if c < '0' || c > '9' {
-			digits = false
-		}
-		n++
+	k := j
+	for k < len(s) && !wordStop(s, k) {
+		k++
 	}
-	if end > j {
-		add(j, end)
-	}
+	eachEnd(s, j, k, func(e int, w string) {
+		if keep, _ := schemeKeeps(w); !keep {
+			add(j, e)
+		}
+	})
 }
 
-// tokenByte says c may be part of the value after a scheme (the scheme rule's
-// class).
-func tokenByte(c byte) bool {
-	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
-		c == '.' || c == '_' || c == '~' || c == '+' || c == '/' || c == '=' || c == '-'
+// wordStop says the word after a scheme ends at s[k]: white space, a no-break
+// space or a quote.
+func wordStop(s string, k int) bool {
+	switch s[k] {
+	case ' ', '\t', '\n', '\r', '\f', '\v', '"', '\'', '`':
+		return true
+	}
+	return s[k] == 0xc2 && k+1 < len(s) && s[k+1] == 0xa0
 }
 
 // namedSpans calls add with the place of what follows each match of re, a

@@ -335,14 +335,14 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 }
 
 // ErrorText's rule after a scheme (#252).
-// A credential after Bearer/Basic is hidden: no minimum length exempts
-// mixed-case or digit-bearing values (#252). Short pure-letter words are
-// ordinary text and are kept ("Bearer or Basic", "Bearer header missing").
-// Long pure-letter runs (8+ chars) are treated as credentials.
+// A credential after Bearer/Basic is hidden, whatever its length or letters:
+// only a word of schemeWords is kept ("Bearer or Basic"), so a short word of
+// small letters is hidden too.
 func TestSchemeHidesShortCredentials(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
 		{"Bearer a", "Bearer a"},
-		{"Bearer abc", "Bearer abc"},
+		{"Bearer abc", "Bearer " + Marker},
+		{"Bearer x", "Bearer " + Marker},
 		{"Bearer a1b2c3d", "Bearer " + Marker},
 		{"Basic  a1", "Basic  " + Marker},
 		{"Bearer abcdefghij", "Bearer " + Marker},
@@ -394,23 +394,28 @@ func TestSchemeKeepsProse(t *testing.T) {
 		"Bearer token expired",
 		"Bearer",
 		"Bearer ",
-		// Ordinary words after the scheme: kept when short.
+		// Words of the list after the scheme.
 		"Bearer or Basic",
 		"Bearer header missing",
-		"Basic setup failed",
-		// A second scheme word is prose: the credential after it is hidden,
-		// but the prose word itself stays.
-		"Bearer Bearer abc",
-		"Basic Bearer x",
-		// URL paths and HTTP status codes after prose stay readable.
-		"Basic auth /v1/users failed",
-		"Basic authentication 401",
-		// Lowercase basic is ordinary English: the words after it stay.
-		"a basic requirement",
-		"basic validation failed",
 	} {
 		if got := ErrorText(s); got != s {
 			t.Errorf("changed %q to %q", s, got)
+		}
+	}
+	// Every other word after the scheme, or after a word of the list, is
+	// hidden, whatever it looks like: a second scheme word's credential, a
+	// path, a status code, and the English after a lowercase "basic" too.
+	for in, want := range map[string]string{
+		"Basic setup failed":          "Basic " + Marker + " failed",
+		"Bearer Bearer abc":           "Bearer Bearer " + Marker,
+		"Basic Bearer x":              "Basic Bearer " + Marker,
+		"Basic auth /v1/users failed": "Basic auth " + Marker + " failed",
+		"Basic authentication 401":    "Basic authentication " + Marker,
+		"a basic requirement":         "a basic " + Marker,
+		"basic validation failed":     "basic " + Marker + " failed",
+	} {
+		if got := ErrorText(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
 	}
 }
@@ -450,8 +455,8 @@ func TestSchemeHidesAfterProseWord(t *testing.T) {
 // ErrorText's rule after a scheme (#252).
 // The scheme matches case-insensitively: bearer, BEARER, basic and BASIC all
 // count as schemes, and short credentials after them are hidden. Lowercase
-// "basic" is ordinary English as often as it is a scheme, so ordinary words
-// after it are kept ("a basic requirement", "basic validation failed").
+// "basic" is ordinary English as often as it is a scheme, and the word
+// after it is hidden all the same.
 func TestSchemeCaseInsensitive(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
 		// Case-insensitive scheme matching hides short credentials.
@@ -460,15 +465,14 @@ func TestSchemeCaseInsensitive(t *testing.T) {
 		{"BASIC abcdefghij", "BASIC " + Marker},
 		{"bearer Bearer sk1234567890abcdef", "bearer Bearer " + Marker},
 		{"Basic Bearer sk1234567890abcdef", "Basic Bearer " + Marker},
-		// Lowercase basic is prose: ordinary English after it stays.
-		{"a basic requirement", "a basic requirement"},
-		{"basic validation failed", "basic validation failed"},
+		{"a basic requirement", "a basic " + Marker},
+		{"basic validation failed", "basic " + Marker + " failed"},
 		// Slash credentials and long digit runs are still hidden after prose.
 		{"Basic authentication ab/cd123", "Basic authentication " + Marker},
 		{"Bearer credentials 12345678", "Bearer credentials " + Marker},
-		// URL paths and HTTP status codes after prose stay readable.
-		{"Basic auth /v1/users failed", "Basic auth /v1/users failed"},
-		{"Basic authentication 401", "Basic authentication 401"},
+		// So are paths and status codes: only a word of the list is kept.
+		{"Basic auth /v1/users failed", "Basic auth " + Marker + " failed"},
+		{"Basic authentication 401", "Basic authentication " + Marker},
 	} {
 		got := ErrorText(c.in)
 		if got != c.want {
@@ -483,17 +487,16 @@ func TestSchemeCaseInsensitive(t *testing.T) {
 // ErrorText's rule after a scheme (#252).
 // A credential after Bearer/Basic is hidden when the separator is written
 // as an escape (\uXXXX or %XX), and short credentials are not exempt (#252).
-// Short pure-letter words are ordinary text and are kept; longer runs and
-// mixed-case/digit values are hidden. Escaped prose stays readable,
+// Every word but those of the list is hidden. Escaped prose stays readable,
 // matching the raw case. Quoted (\uXXXX) and unquoted (%XX) escaped-space
 // forms behave the same, and an escaped line break separates like a raw one.
 func TestSchemeAfterEscapedSeparator(t *testing.T) {
 	for in, want := range map[string]string{
-		// Short pure-letter word is ordinary text, kept.
-		`Bearer\u0020abc`: `Bearer\u0020abc`,
-		`Bearer%20abc`:    `Bearer%20abc`,
-		`Basic\u0009x`:    `Basic\u0009x`,
-		`Basic%09x`:       `Basic%09x`,
+		// A short word of letters is hidden too.
+		`Bearer\u0020abc`: `Bearer\u0020` + Marker,
+		`Bearer%20abc`:    `Bearer%20` + Marker,
+		`Basic\u0009x`:    `Basic\u0009` + Marker,
+		`Basic%09x`:       `Basic%09` + Marker,
 		// Longer runs and mixed-case/digit values are hidden.
 		`Bearer\u0020abcdefghij`: `Bearer\u0020` + Marker,
 		`Bearer%20Abcdefgh`:      `Bearer%20` + Marker,
@@ -815,14 +818,15 @@ func TestHidesASecretByItsPlaceAfterAnEscapedSpace(t *testing.T) {
 
 // After Bearer or Basic, String and Text keep 0.7.8's rule, as they also
 // decide whether a package or an integration's answer is refused: a word of
-// letters under 16 is left. ErrorText hides a credential of any length, but
-// leaves a word of letters under 8 and the few words diagnostics put there.
+// letters under 16 is left. ErrorText hides every word there but the few
+// diagnostics put there (schemeWords), whole and as written: "supported,"
+// with its comma is no word of the list.
 func TestSchemeWordsByCaller(t *testing.T) {
 	for _, s := range []string{
 		"Basic required", "Bearer unsupported", "Bearer rejected", "Bearer realm=\"api\"",
 		"Bearer challenge failed", "Basic scheme is disabled", "Bearer header is missing",
 		"Bearer expired", "Basic denied", "Bearer invalid", "Bearer expected",
-		"Bearer supported, Basic enabled", "Basic refused",
+		"Basic refused",
 	} {
 		for name, f := range map[string]func(string) string{
 			"String": func(s string) string { return String(s) }, "Text": Text,
@@ -835,6 +839,7 @@ func TestSchemeWordsByCaller(t *testing.T) {
 	}
 	for _, c := range []struct{ in, errorText, other string }{
 		{"Bearer protocol", "Bearer " + Marker, "Bearer protocol"},
+		{"Bearer supported, Basic enabled", "Bearer " + Marker + " Basic enabled", "Bearer supported, Basic enabled"},
 		{"Bearer s3cr3t", "Bearer " + Marker, "Bearer s3cr3t"},
 		{"Bearer abcdefghijklmno", "Bearer " + Marker, "Bearer abcdefghijklmno"},
 		{"Bearer FAKEtoken0123456789", "Bearer " + Marker, "Bearer " + Marker},
