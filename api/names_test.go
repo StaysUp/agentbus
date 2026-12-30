@@ -157,8 +157,9 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 			t.Errorf("%s is excused and is no field here", name)
 		}
 	}
-	// Of an event itself, and of a turn's origin, the walker reads these alone.
-	for ty, want := range map[reflect.Type]string{reflect.TypeFor[event.Event](): "Owners By JobSession", reflect.TypeFor[event.Origin](): "Title"} {
+	// Of an event itself, and of a turn's origin, the walker reads these alone. A
+	// by has its one rule, by its type (isBy, TestWhoDidItIsToldAsTheyAreRead).
+	for ty, want := range map[reflect.Type]string{reflect.TypeFor[event.Event](): "Owners JobSession", reflect.TypeFor[event.Origin](): "Title"} {
 		var got []string
 		for i := range ty.NumField() {
 			if f := ty.Field(i); f.Tag.Get("names") != "" {

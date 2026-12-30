@@ -56,8 +56,15 @@ func (r *eventReader) walk(v reflect.Value, action, at string) bool {
 		if !f.IsExported() && !f.Anonymous { // the fields of an embedded one are sent
 			continue
 		}
-		kind, by, leave := named(f)
 		in := v.Field(i)
+		if isBy(f) { // who did it, by its one rule
+			if !in.IsNil() && !r.readsBy(in.Interface().(*event.By)) {
+				in.SetZero()
+				r.sent[at+jsonName(f)] = nil
+			}
+			continue
+		}
+		kind, by, leave := named(f)
 		reads := func(x reflect.Value) bool { return x.Len() == 0 || r.names(kind, x.String(), action) }
 		ok := true
 		switch {
@@ -101,6 +108,48 @@ func (r *eventReader) walk(v reflect.Value, action, at string) bool {
 		r.sent[at+jsonName(f)] = nil
 	}
 	return true
+}
+
+// isBy says f is a by: who did what its event records (event.By).
+func isBy(f reflect.StructField) bool {
+	return f.Type == reflect.TypeFor[*event.By]() && jsonName(f) == "by"
+}
+
+// readsBy says the caller may be told who did something: it reads each thing
+// by names, its key, its session and turn (as getTurn reads them) and its
+// agent. It is the one rule for every by: of each event, at any depth
+// (hideBy), and of each view shows tells.
+func (r *eventReader) readsBy(by *event.By) bool {
+	return r.walk(reflect.ValueOf(by).Elem(), "getTurn", "")
+}
+
+// hideBy takes out of v, a struct or a pointer to one, each by at any depth the
+// caller may not be told (readsBy); r.sent says which, by its path from v.
+func (r *eventReader) hideBy(v reflect.Value, at string) {
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return
+	}
+	for i := range v.NumField() {
+		f, in := v.Type().Field(i), v.Field(i)
+		switch {
+		case !f.IsExported() && !f.Anonymous:
+		case isBy(f):
+			if !in.IsNil() && !r.readsBy(in.Interface().(*event.By)) {
+				in.SetZero()
+				r.sent[at+jsonName(f)] = nil
+			}
+		case f.Anonymous && jsonName(f) == "":
+			r.hideBy(in, at)
+		default:
+			r.hideBy(in, at+jsonName(f)+".")
+		}
+	}
 }
 
 // nameKinds are the kinds of thing a tag may name.
