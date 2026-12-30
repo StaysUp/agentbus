@@ -85,6 +85,15 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		lt := &liveTurn{session: session, turn: turn, done: make(chan struct{}), why: map[string]bool{}}
 		lt.end = newEnding(tree, turn, "session="+session+" turn="+turn, rs.grace, rs.logf, lt.done)
 		lt.end.begin(endShutdown)
+		// Complete cleanup before releasing shutdown: reap the child, mark it
+		// exited, and finish the ending so the process tree is fully
+		// terminated before wg.Done() lets StopAll return. Engine.start skips
+		// its own cmd.Wait/lt.exit/ending.finish on this error return, so we
+		// must do it here; otherwise StopAll can return while a child that
+		// ignores SIGTERM still runs.
+		cmd.Wait()
+		lt.exit()
+		lt.end.finish()
 		rs.wg.Done()
 		return http.StatusServiceUnavailable, "the service is stopping", nil
 	}
