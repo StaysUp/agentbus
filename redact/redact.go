@@ -57,6 +57,19 @@ type Shape struct {
 	// took (#570's rule); a look for its literals costs a fraction of that.
 	// nil looks through every text.
 	hints []string
+	// free is re with its borders taken out (borderFree), read only at a
+	// seam (seams.go); nil for a row with no border. freeBounded says its
+	// matches have a longest length (bounded). Both are set by init from re.
+	free        *regexp.Regexp
+	freeBounded bool
+}
+
+func init() {
+	for i := range Shapes {
+		if Shapes[i].free = borderFree(Shapes[i].re); Shapes[i].free != nil {
+			Shapes[i].freeBounded = bounded(Shapes[i].free)
+		}
+	}
 }
 
 // mayMatch says sh may match in s: it has no hints, or s holds one of them.
@@ -124,45 +137,45 @@ func (sh Shape) wordEnd(s string, j int) bool {
 // longer word (myxoxb-...). The _ is kept out of the hidden part (keyStart)
 // (#570).
 var Shapes = []Shape{
-	{"an Anthropic key", regexp.MustCompile(`(?:\b|_)sk-ant-[A-Za-z0-9_-]{8,}`), false, []string{"sk-ant-"}},
-	{"an OpenRouter key", regexp.MustCompile(`(?:\b|_)sk-or-[A-Za-z0-9_-]{8,}`), false, []string{"sk-or-"}},
+	{Name: "an Anthropic key", re: regexp.MustCompile(`(?:\b|_)sk-ant-[A-Za-z0-9_-]{8,}`), hints: []string{"sk-ant-"}},
+	{Name: "an OpenRouter key", re: regexp.MustCompile(`(?:\b|_)sk-or-[A-Za-z0-9_-]{8,}`), hints: []string{"sk-or-"}},
 	// sk-proj-, sk-svcacct-, sk-admin- and the older sk- with no kind.
-	{"an OpenAI key", regexp.MustCompile(`(?:\b|_)sk-[A-Za-z0-9_-]{16,}`), false, []string{"sk-"}},
-	{"a Google API key", regexp.MustCompile(`(?:\b|_)AIza[0-9A-Za-z_-]{20,}`), false, []string{"AIza"}},
-	{"an xAI key", regexp.MustCompile(`(?:\b|_)xai-[A-Za-z0-9_-]{20,}`), false, []string{"xai-"}},
+	{Name: "an OpenAI key", re: regexp.MustCompile(`(?:\b|_)sk-[A-Za-z0-9_-]{16,}`), hints: []string{"sk-"}},
+	{Name: "a Google API key", re: regexp.MustCompile(`(?:\b|_)AIza[0-9A-Za-z_-]{20,}`), hints: []string{"AIza"}},
+	{Name: "an xAI key", re: regexp.MustCompile(`(?:\b|_)xai-[A-Za-z0-9_-]{20,}`), hints: []string{"xai-"}},
 	// Personal (ghp_), OAuth (gho_), app (ghs_, ghu_) and refresh (ghr_)
 	// tokens, and fine-grained personal tokens.
-	{"a GitHub token", regexp.MustCompile(`(?:\b|_)(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`), false, []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}},
+	{Name: "a GitHub token", re: regexp.MustCompile(`(?:\b|_)(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`), hints: []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}},
 	// A long-term (AKIA) or temporary (ASIA) access key id: exactly 20
 	// characters, which no letter or digit touches at either end, though an
 	// underscore may (#644, denied_AKIA..._rejected). Its start is the
 	// (?:\b|_) of the rows above; its end is checked after the match
 	// (wordEnd), as RE2 has no look-ahead, so a longer run of capitals
 	// (ASIAPACIFICREGIONSERVERS) stays.
-	{"an AWS access key id", awsKeyID, false, []string{"AKIA", "ASIA"}},
+	{Name: "an AWS access key id", re: awsKeyID, hints: []string{"AKIA", "ASIA"}},
 	// Header and claims are base64url JSON objects. "{" then a quote or a
 	// space encodes as ey, "{" then a line break or a tab as ew (RFC 7519
 	// allows the white space). The signature may be empty (alg none).
-	{"a JWT", jwt, false, []string{".ey", ".ew"}},
+	{Name: "a JWT", re: jwt, hints: []string{".ey", ".ew"}},
 	// AgentBus's own: turns (abq_), enrollment (abe_), a runner's turn
 	// (abr_), a turn's own (abt_), a turn's stand-in credential (abs_), a
 	// listing of models (abm_), and the person's API keys (abp_, every key
 	// made since 0.6.15). A key that was an older install's main token has
 	// no prefix: 64 hex digits look like a SHA-256, so only its value finds
 	// it (known.go), on a start that reads it from the token file.
-	{"an AgentBus token", ownShape, false, []string{"abe_", "abo_", "abq_", "abr_", "abs_", "abt_", "abm_", "abp_"}},
+	{Name: "an AgentBus token", re: ownShape, hints: []string{"abe_", "abo_", "abq_", "abr_", "abs_", "abt_", "abm_", "abp_"}},
 	// Personal (glpat-), deploy (gldt-), runner (glrt-) and pipeline
 	// trigger (glptt-) tokens.
-	{"a GitLab token", regexp.MustCompile(`(?:\b|_)gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}`), false, []string{"glpat-", "gldt-", "glrt-", "glptt-"}},
+	{Name: "a GitLab token", re: regexp.MustCompile(`(?:\b|_)gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}`), hints: []string{"glpat-", "gldt-", "glrt-", "glptt-"}},
 	// hf_hub_download and npm_config_cache have an _ inside the run.
-	{"a Hugging Face token", regexp.MustCompile(`(?:\b|_)hf_[A-Za-z0-9]{30,}`), false, []string{"hf_"}},
-	{"an npm token", regexp.MustCompile(`(?:\b|_)npm_[A-Za-z0-9]{30,}`), false, []string{"npm_"}},
+	{Name: "a Hugging Face token", re: regexp.MustCompile(`(?:\b|_)hf_[A-Za-z0-9]{30,}`), hints: []string{"hf_"}},
+	{Name: "an npm token", re: regexp.MustCompile(`(?:\b|_)npm_[A-Za-z0-9]{30,}`), hints: []string{"npm_"}},
 	// Bot, user and other xox?- tokens, and app-level tokens in the form
 	// Slack issues them, with a version digit (xapp-1-...): xapp- alone is
 	// also Linux Mint's XApp (xapp-sn-watcher, xapp-gtk3-module).
-	{"a Slack token", regexp.MustCompile(`(?:\b|_)(?:xox[abeoprs]-|xapp-[0-9]-)[A-Za-z0-9-]{10,}`), false, []string{"xox", "xapp-"}},
+	{Name: "a Slack token", re: regexp.MustCompile(`(?:\b|_)(?:xox[abeoprs]-|xapp-[0-9]-)[A-Za-z0-9-]{10,}`), hints: []string{"xox", "xapp-"}},
 	// Secret (sk_) and restricted (rk_) keys, live and test.
-	{"a Stripe key", regexp.MustCompile(`(?:\b|_)(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`), false, []string{"k_live_", "k_test_"}},
+	{Name: "a Stripe key", re: regexp.MustCompile(`(?:\b|_)(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`), hints: []string{"k_live_", "k_test_"}},
 	// These four rows have no \b at either end (found in review, 2026-12-14):
 	// each one's own literal prefix (pypi-, dckr_pat_, do[opr]_v1_, SG.) is
 	// distinctive enough on its own, and \b failed between two word
@@ -179,20 +192,20 @@ var Shapes = []Shape{
 	// rather than stopping short of it; the overlap scan buys nothing
 	// here and costs quadratic work on long input (found in review,
 	// 2026-12-14, round 4).
-	{"a PyPI API token", regexp.MustCompile(`pypi-[A-Za-z0-9_-]*[A-Z][A-Za-z0-9_-]{19,}`), false, nil},
+	{Name: "a PyPI API token", re: regexp.MustCompile(`pypi-[A-Za-z0-9_-]*[A-Z][A-Za-z0-9_-]{19,}`)},
 	// From docker login / docker push stderr. Not glued, same reasoning.
-	{"a Docker Hub personal access token", regexp.MustCompile(`dckr_pat_[A-Za-z0-9_-]{16,}`), false, nil},
+	{Name: "a Docker Hub personal access token", re: regexp.MustCompile(`dckr_pat_[A-Za-z0-9_-]{16,}`)},
 	// A personal (dop_v1_), OAuth access (doo_v1_) or OAuth refresh
 	// (dor_v1_) token, each a 64-digit hex value. The fixed count already
 	// bounds the match at both ends, so dropping \b does not swallow more.
-	{"a DigitalOcean token", regexp.MustCompile(`do[opr]_v1_[0-9a-f]{64}`), true, nil},
+	{Name: "a DigitalOcean token", re: regexp.MustCompile(`do[opr]_v1_[0-9a-f]{64}`), glued: true},
 	// SG.<22 chars>.<43 chars>, the same reasoning as DigitalOcean above.
-	{"a SendGrid API key", regexp.MustCompile(`SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`), true, nil},
+	{Name: "a SendGrid API key", re: regexp.MustCompile(`SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`), glued: true},
 	// A PEM private key, from its BEGIN line through its END line, whatever
 	// lies between. One cut before its END is hidden to the end of the text;
 	// one whose BEGIN was cut, by pemEnds. A CERTIFICATE or PUBLIC KEY block
 	// is left whole.
-	{"a PEM private key", regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\z)`), false, nil},
+	{Name: "a PEM private key", re: regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\z)`)},
 }
 
 // secretFlag is a command-line flag whose name says its value is a secret,
@@ -403,34 +416,56 @@ var schemeWords = map[string]bool{
 // hides less because another went first. known are values the caller knows
 // are secret; one shorter than 6 bytes is not looked for, as it would hide
 // ordinary words. String of its own result is that result.
-func String(s string, known ...string) string { return hide(s, rest, nil, false, known...) }
+func String(s string, known ...string) string { return hide(s, how{rest: rest}, known...) }
 
 // ErrorText is String for text that says why something failed: it also hides
 // the value after a secret flag in a command printed with its arguments in
-// quotes (quotedFlag). String leaves that alone, as it also decides whether a
-// package or an integration's answer is taken, and a page of setup steps
-// often holds "args": ["--api-key", "YOUR_KEY"].
-func ErrorText(s string, known ...string) string { return hide(s, rest, nil, true, known...) }
+// quotes (quotedFlag), and after Bearer or Basic it hides a credential of any
+// length (the scheme rule). String leaves both alone, as it also decides
+// whether a package or an integration's answer is taken, and a page of setup
+// steps often holds "args": ["--api-key", "YOUR_KEY"].
+func ErrorText(s string, known ...string) string {
+	return hide(s, how{rest: rest, errorText: true}, known...)
+}
 
-// hide is String, where rest is the place of what follows a name that says a secret
-// comes. values are the parts that are a whole value of JSON. errorText says s is
-// error text (ErrorText).
-func hide(s string, rest func(text string, i int) (int, int), values map[[2]int]bool, errorText bool, known ...string) string {
-	if s == "" {
-		return s
-	}
-	return find(s, rest, errorText, known...).apply(s, values)
+// ErrorTextAtSeams is ErrorText of s, a text something unseen was taken out
+// of, such as a terminal's colour codes: seams are the places in s, in
+// order, where it was (seams.go). At a seam a row counts with no border. With
+// no seam it is ErrorText, so a caller that takes such a text out first hides
+// all that ErrorText hides, and in the same marks.
+func ErrorTextAtSeams(s string, seams []int, known ...string) string {
+	return hide(s, how{rest: rest, errorText: true, seams: seams}, known...)
 }
 
 // Find is the places in s, as byte ranges [i, j), that ErrorText replaces by
-// Marker: in no order, and some may overlap. For a caller that reads one text
-// in more than one way and hides in it what any of them finds.
+// Marker: in no order, and some may overlap.
 func Find(s string, known ...string) [][2]int {
-	return find(s, rest, true, known...)
+	return find(s, how{rest: rest, errorText: true}, known...)
+}
+
+// how says how hide reads a text.
+type how struct {
+	// rest is the place of what follows a name that says a secret comes.
+	rest func(text string, i int) (int, int)
+	// values are the parts that are a whole value of JSON.
+	values map[[2]int]bool
+	// errorText says the text is error text (ErrorText).
+	errorText bool
+	// seams are where something unseen was taken out (ErrorTextAtSeams).
+	seams []int
+}
+
+// hide is s with what h's reading finds hidden.
+func hide(s string, h how, known ...string) string {
+	if s == "" {
+		return s
+	}
+	return find(s, h, known...).apply(s, h.values)
 }
 
 // find is what hide hides in s.
-func find(s string, rest func(text string, i int) (int, int), errorText bool, known ...string) spans {
+func find(s string, h how, known ...string) spans {
+	rest, errorText := h.rest, h.errorText
 	var sp spans
 	Known.replacer().find(s, sp.add)
 	if len(known) > 0 {
@@ -513,7 +548,7 @@ func find(s string, rest func(text string, i int) (int, int), errorText bool, kn
 				continue
 			}
 			if sh.re == jwt {
-				jwtSpans(text, sp.add)
+				jwtSpans(jwt, text, sp.add)
 				continue
 			}
 			if sh.glued {
@@ -542,6 +577,9 @@ func find(s string, rest func(text string, i int) (int, int), errorText bool, kn
 		if errorText {
 			quotedSpan(text, rest, sp.add)
 		}
+		if len(h.seams) > 0 {
+			seamSpans(text, h.seams, sp.add)
+		}
 	}
 	return sp
 }
@@ -557,9 +595,9 @@ var jwt = regexp.MustCompile(`(?:\b|_)e[wy][A-Za-z0-9_-]{8,}\.e[wy][A-Za-z0-9_-]
 // that dot ends where this one does, so nothing is missed. allStarts would
 // read a long header again from each _ey in it, quadratic work; here each
 // part between dots is read a few times at most.
-func jwtSpans(s string, add func(int, int)) {
+func jwtSpans(re *regexp.Regexp, s string, add func(int, int)) {
 	for off := 0; ; {
-		m := jwt.FindStringIndex(s[off:])
+		m := re.FindStringIndex(s[off:])
 		if m == nil {
 			return
 		}
