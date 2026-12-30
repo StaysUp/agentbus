@@ -405,3 +405,23 @@ func TestCleanTextKeepsBytesThatAreNotUTF8(t *testing.T) {
 		}
 	}
 }
+
+// An 8-bit control string left open ends at the next 8-bit control, as
+// ECMA-48 allows none in its body: it takes only its introducer, and the
+// next sequence is read on its own. Each unended string was read to its
+// line's end, so a text of them cost its length squared.
+func TestAnOpenControlStringEndsAtTheNextC1(t *testing.T) {
+	for _, c := range [][2]string{
+		{"0;title\u009b31m done\u009c", ""},
+		{"0;title\u0090q\x07", ""},
+		{"0;title\u009c", "0;title\u009c"},
+	} {
+		if n := stringEnd(c[0], true); c[0][:n] != c[1] {
+			t.Errorf("stringEnd(%q) = %d", c[0], n)
+		}
+	}
+	in := "Error: \u009d0;agent \u009b1mghp_FAKEfake0123456789FAKEfake0123\u009b0m"
+	if got := errorTail([]byte(in+"\n"), false); got != "Error: 0;agent [hidden]" {
+		t.Errorf("errorTail(%q) = %q", in, got)
+	}
+}

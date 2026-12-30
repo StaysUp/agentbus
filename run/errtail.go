@@ -162,8 +162,11 @@ func inRange(s string, lo, hi byte) int {
 }
 
 // stringEnd is the length of a control string's body and its end (ST, or
-// for an OSC BEL too), or 0 when a line break or another ESC comes first, or
-// the text ends.
+// for an OSC BEL too), or 0 when a line break, another ESC or another 8-bit
+// control comes first, or the text ends. ECMA-48 allows no C1 control in a
+// string's body, and stopping at one keeps the scan linear: a text of
+// unended 8-bit strings ("\u009da" again and again) was read to its line's
+// end from each of them, quadratic work.
 func stringEnd(s string, bel bool) int {
 	for k := 0; k < len(s); k++ {
 		switch {
@@ -172,6 +175,8 @@ func stringEnd(s string, bel bool) int {
 		case strings.HasPrefix(s[k:], "\x1b\\"), strings.HasPrefix(s[k:], "\u009c"):
 			return k + 2
 		case s[k] == '\n', s[k] == 0x1b:
+			return 0
+		case s[k] == 0xc2 && k+1 < len(s) && s[k+1] >= 0x80 && s[k+1] <= 0x9f: // U+0080 to U+009F
 			return 0
 		}
 	}
