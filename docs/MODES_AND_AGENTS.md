@@ -345,7 +345,7 @@ no line to run for it. An agent on a key has `login: none` and never uses a logi
 A Codex or Antigravity agent with `home: agent` (`login: home`), and a Claude Code one saved
 before 0.7.8 (no `login`), on a subscription, runs on a login of its own on each machine. It
 never uses yours. Until its home on a machine is signed in, its turns there end with a sentence that
-names the machine and says where to copy its login line: the agent's page, or `GET /api/v0/runners`. The first turn there makes the home and ends so. `GET /api/v0/runners`
+name and says where to copy its login line: the agent's page under Logins (`Library -> Agents` in the cockpit), while API callers can read `logins[].line` from `GET /api/v0/runners`. The first turn there makes the home and ends so. `GET /api/v0/runners`
 lists each agent home on each machine under `logins`: its path, whether it is signed in, and
 `line`, the tool's own sign-in line for that home. Run that line on the machine, as you, such as:
 
