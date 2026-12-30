@@ -200,6 +200,31 @@ var Shapes = []Shape{
 // are the two ways a command is printed around it.
 const secretFlag = `--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|account[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|passphrase|credential)`
 
+// One argument of a command as printers quote it, which quotedFlag reads for
+// the flag and its value alike:
+//
+//   - '...' or "..." in Python's and PHP's repr, Ruby's inspect, Rust's
+//     Debug, Go's %q and %#v, JSON, PowerShell and a shell's quotes;
+//   - `...` in Node's util.inspect, when the argument holds both quotes,
+//     and in Go's %#q;
+//   - b'...' and b"..." in Python's repr of bytes;
+//   - $'...' in bash's set -x and printf %q, for an argument with a control
+//     character in it.
+//
+// Each quote may be escaped any number of times, as in JSON inside a JSON
+// string. Java's Arrays.toString and List.toString quote nothing
+// ([mysql, --password, x]), and are not read: with no quotes, such a list
+// is also how prose lists flags.
+const (
+	quoteChar = "[\"'`]"
+	argOpen   = `(?:[bB]|\$)?\\*` + quoteChar
+	argClose  = `\\*` + quoteChar
+	// argSep is what stands between two arguments: white space, or a comma
+	// with white space around it, a line break or a tab escaped any number
+	// of times too (Node and Rust print a long list one argument a line).
+	argSep = `(?:(?:\s|\\+[nrt])*,(?:\s|\\+[nrt])*|(?:\s|\\+[nrt])+)`
+)
+
 // The rules that know a secret by its place.
 var (
 	// A name that says its value is a secret, and its separator: key=...,
@@ -224,17 +249,17 @@ var (
 	// namedSpans hides what follows it, as it does after a name.
 	flag = regexp.MustCompile(`(?i)(?:^|\s)(` + secretFlag + `\s+)\S`)
 	// The same flag as one argument of a command printed with each argument
-	// in quotes: ['--password', 'x'] (Python, Node), ["--password","x"]
-	// (JSON), "--password" "x" (Go's %q, Rust, a shell). The quotes, and the
-	// white space between arguments, may be escaped any number of times, as
-	// in JSON inside a JSON string. The value must be in quotes too: "option
-	// '--token' is required" is a message about a flag and stays.
-	quotedFlag = regexp.MustCompile(`(?i)["'](` + secretFlag + `\\*["'](?:(?:\s|\\+[nrt])*,(?:\s|\\+[nrt])*|(?:\s|\\+[nrt])+))\\*["']`)
-	// What follows a quoted flag when it is another flag and no value: one of
-	// two dashes, or a secret flag of one, whole. "one of '--token',
-	// '-password' is required" stays. Any other value of one leading dash is
-	// hidden, as a token can start with one.
-	nextFlag = regexp.MustCompile(`(?i)^\\*["'](?:--|` + secretFlag + `\\*["'])`)
+	// in quotes (argOpen, argClose), the arguments apart by white space or a
+	// comma (argSep), and its value the next quoted argument. The value must
+	// be quoted too: "option '--token' is required" is a message about a
+	// flag and stays.
+	quotedFlag = regexp.MustCompile(`(?i)` + quoteChar + `(` + secretFlag + argClose + argSep + `)` + argOpen)
+	// A quoted argument that is another option, not a value: one or two
+	// dashes and small-letter words joined by - or _, then "=" or the
+	// argument's end. "one of '--token', '--password' is required" and
+	// '--token', '-password' stay; "--FAKEvalue", "--abc123", "-" and "--"
+	// are values, and hidden.
+	nextFlag = regexp.MustCompile(`^` + argOpen + `--?[a-z]+(?:[-_][a-z]+)*(?:=|` + argClose + `)`)
 	// The password in a URL: scheme://user:password@host, as Go's url.Parse
 	// splits it: the user runs to the first : and may hold an @ (an e-mail,
 	// user@tenant) or be empty (redis://:password@host); the password runs

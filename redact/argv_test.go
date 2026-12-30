@@ -123,3 +123,44 @@ func TestStringLeavesAQuotedCommand(t *testing.T) {
 		}
 	}
 }
+
+// Every way printers quote one argument, for the flag and its value alike,
+// and a value that starts with two dashes but looks like no option (review
+// of #631's fix). Made up.
+func TestHidesAFlagsValueAsEachPrinterQuotesIt(t *testing.T) {
+	for _, c := range []struct{ name, in, want string }{
+		{"Node's backticks, a value with both quotes",
+			"spawnargs: [ '--api-key', `FAKE'va\"lue` ]", "spawnargs: [ '--api-key', [hidden]"},
+		{"Python's bytes", `[b'printf', b'--password', b'FAKEvalue']`, `[b'printf', b'--password', [hidden]`},
+		{"Python's bytes, double quotes", `[b"--password", b"FAKE'value"]`, `[b"--password", [hidden]`},
+		{"bash's set -x", `+ mysql '--password' $'FAKE\nvalue'`, `+ mysql '--password' [hidden]`},
+		{"Ruby's inspect", `["mysql", "--password", "FAKEvalue"]`, `["mysql", "--password", [hidden]`},
+		{"PowerShell", `& mysql '--password' 'FAKE''value'`, `& mysql '--password' [hidden]`},
+		{"Rust's pretty Debug", "args: [\n        \"--password\",\n        \"FAKEvalue\",\n    ]",
+			"args: [\n        \"--password\",\n        [hidden]"},
+		{"Go's %#q", "[`psql` `--password` `FAKEvalue`]", "[`psql` `--password` [hidden]"},
+		{"a value of two dashes and capitals", `["--password","--FAKEvalue"]`, `["--password",[hidden]`},
+		{"a value of two dashes and digits", `["--password","--hunter2"]`, `["--password",[hidden]`},
+		{"a value of two dashes alone", `["--password","--"]`, `["--password",[hidden]`},
+		{"a value of two dashes and a space", `["--password","--fake value"]`, `["--password",[hidden]`},
+		{"an option, then the value", `["--token","--verbose","--password","FAKEvalue"]`,
+			`["--token","--verbose","--password",[hidden]`},
+		{"an option with =, then the value", `["--token","--log-level=debug","--password","FAKEvalue"]`,
+			`["--token","--log-level=debug","--password",[hidden]`},
+	} {
+		if got := ErrorText(c.in); got != c.want {
+			t.Errorf("%s:\n in   %q\n got  %q\n want %q", c.name, c.in, got, c.want)
+		}
+	}
+	for _, s := range []string{
+		`error: one of '--token', '--password' is required`,
+		"error: one of `--token`, `--password` is required",
+		`["x","--token","--log-level=debug"]`,
+		`[b'x', b'--token', b'--no-cache']`,
+		`["x","--token","--dry_run"]`,
+	} {
+		if got := ErrorText(s); got != s {
+			t.Errorf("changed:\n in  %q\n got %q", s, got)
+		}
+	}
+}
