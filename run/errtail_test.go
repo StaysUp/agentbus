@@ -441,3 +441,39 @@ func TestErrorTailReadsARawEightBitControl(t *testing.T) {
 		}
 	}
 }
+
+// Two codes around and inside a key, neither of which leaves a border once
+// it is removed: every reading of the text missed it (review of #345's fix).
+// One reading with its seams finds it. Made up.
+func TestErrorTailHidesAKeyBetweenTwoCodes(t *testing.T) {
+	for in, want := range map[string]string{
+		"AKIA\x1b[31mFAKEFAKEFAKE1234\x1b[0msuffix":                 "[hidden]suffix",
+		"x\x1b[1mghp_FAKEfake\x1b[0m0123456789FAKEfake0123\x1b[0mz": "x[hidden]",
+		"bad\x1b[36msk-ant-api03-FAKEfake0123\x07":                  "bad[hidden]",
+	} {
+		if got := errorTail([]byte(in+"\n"), false); got != want {
+			t.Errorf("errorTail(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// What a text with no control code gives is redact.ErrorText's, its marks
+// too: a part of a JSON number hides the whole number, as a quoted Marker
+// (review: cleanText marked the bytes it found and gave
+// {"count":[hidden]90[hidden]90}).
+func TestCleanTextIsErrorTextWithNoCode(t *testing.T) {
+	hide := []string{"12345678"}
+	for _, s := range []string{
+		`{"count":12345678901234567890}`,
+		`{"a":[1,12345678,3],"b":"x 12345678 y"}`,
+		"password: FAKEvalue\nnext line",
+		`Command '['mysql', '--password', 'FAKEvalue']' failed`,
+		"Bearer s3cr3t was refused",
+		"plain words, ghp_FAKEfake0123456789FAKEfake0123, more",
+		"",
+	} {
+		if got, want := cleanText(s, hide...), redact.ErrorText(s, hide...); got != want {
+			t.Errorf("cleanText(%q) = %q, ErrorText %q", s, got, want)
+		}
+	}
+}

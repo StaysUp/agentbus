@@ -437,12 +437,6 @@ func ErrorTextAtSeams(s string, seams []int, known ...string) string {
 	return hide(s, how{rest: rest, errorText: true, seams: seams}, known...)
 }
 
-// Find is the places in s, as byte ranges [i, j), that ErrorText replaces by
-// Marker: in no order, and some may overlap.
-func Find(s string, known ...string) [][2]int {
-	return find(s, how{rest: rest, errorText: true}, known...)
-}
-
 // how says how hide reads a text.
 type how struct {
 	// rest is the place of what follows a name that says a secret comes.

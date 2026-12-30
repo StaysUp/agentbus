@@ -8,7 +8,6 @@ package run
 
 import (
 	"bytes"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -184,88 +183,38 @@ func stringEnd(s string, bel bool) int {
 }
 
 // cleanText is s with no terminal control sequence (controlCodes) and no
-// control character but newlines and tabs, and with what redact finds
-// hidden. Nothing a sequence becomes is right for every key: removed, a
-// key it started or split is seen; as a space, so is a key it joined to the
-// word before it; and its rest left in place after its ESC is dropped, as
-// before, a "[" or "]8;;" still ends a key it would otherwise join to the
-// next word. So s is read four ways: every sequence removed, every sequence
-// a space, only control characters dropped, and only colour codes (a CSI
-// with ESC) removed. A part found in any is hidden in the text, which is the
-// first. A text with no sequence reads the same each way, so it is read once.
+// control character but newlines and tabs, as a terminal shows it, with what
+// redact finds hidden. Each place something was taken out is a seam
+// (redact.ErrorTextAtSeams): a key a sequence split is whole in the text, and
+// a key a sequence stood against, a word glued on its other side, still
+// counts there. One reading of the text, and with no sequence in it, it is
+// redact.ErrorText's.
 func cleanText(s string, hide ...string) string {
 	codes := controlCodes(s)
-	whole := read(s, codes, "")
-	readings := []reading{whole}
-	if len(codes) > 0 {
-		var colours [][2]int
-		for _, c := range codes {
-			if strings.HasPrefix(s[c[0]:], "\x1b[") && c[1]-c[0] > 2 {
-				colours = append(colours, c)
-			}
-		}
-		readings = append(readings, read(s, codes, " "), read(s, nil, ""), read(s, colours, ""))
-	}
-	hidden := make([]bool, len(s))
-	for _, rd := range readings {
-		// In order, each byte marked once: a name's part runs to the end of
-		// the text, so many names overlap on most of it.
-		found := redact.Find(string(rd.text), hide...)
-		sort.Slice(found, func(a, b int) bool { return found[a][0] < found[b][0] })
-		done := 0
-		for _, p := range found {
-			for k := max(p[0], done); k < p[1]; k++ {
-				hidden[rd.at[k]] = true
-			}
-			done = max(done, p[1])
+	var text strings.Builder
+	text.Grow(len(s))
+	var seams []int
+	seam := func() {
+		if n := len(seams); n == 0 || seams[n-1] != text.Len() {
+			seams = append(seams, text.Len())
 		}
 	}
-	// One Marker for each run of hidden bytes, a removed code inside it too.
-	var out strings.Builder
-	in := false
-	for k, c := range whole.text {
-		if hidden[whole.at[k]] {
-			if !in {
-				out.WriteString(redact.Marker)
-			}
-			in = true
-			continue
-		}
-		in = false
-		out.WriteByte(c)
-	}
-	return out.String()
-}
-
-// A reading of a text: its bytes, and where each one is in the text.
-type reading struct {
-	text []byte
-	at   []int
-}
-
-// read is s with each of codes, places in s in order, written as as (at
-// the code's start) and every other control character but newlines and tabs
-// dropped. Bytes that are not UTF-8 are kept one at a time.
-func read(s string, codes [][2]int, as string) reading {
-	var rd reading
 	for i := 0; i < len(s); {
 		if len(codes) > 0 && codes[0][0] == i {
-			for k := 0; k < len(as); k++ {
-				rd.text, rd.at = append(rd.text, as[k]), append(rd.at, i)
-			}
+			seam()
 			i = codes[0][1]
 			codes = codes[1:]
 			continue
 		}
 		r, w := utf8.DecodeRuneInString(s[i:])
-		if !unicode.IsControl(r) || r == '\n' || r == '\t' {
-			for k := i; k < i+w; k++ {
-				rd.text, rd.at = append(rd.text, s[k]), append(rd.at, k)
-			}
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			seam()
+		} else {
+			text.WriteString(s[i : i+w])
 		}
 		i += w
 	}
-	return rd
+	return redact.ErrorTextAtSeams(text.String(), seams, hide...)
 }
 
 // errorLines are the non-empty lines of b, a child's stderr, as UTF-8 with
