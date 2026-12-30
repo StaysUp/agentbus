@@ -220,7 +220,8 @@ const secretFlag = `--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access
 //     Debug, Go's %q and %#v, JSON, PowerShell and a shell's quotes;
 //   - `...` in Node's util.inspect, when the argument holds both quotes,
 //     and in Go's %#q;
-//   - b'...' and b"..." in Python's repr of bytes;
+//   - b'...' and b"..." in Python's repr of bytes, u'...' in Python 2's of
+//     text;
 //   - $'...' in bash's set -x and printf %q, for an argument with a control
 //     character in it.
 //
@@ -230,7 +231,7 @@ const secretFlag = `--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access
 // is also how prose lists flags.
 const (
 	quoteChar = "[\"'`]"
-	argOpen   = `(?:[bB]|\$)?\\*` + quoteChar
+	argOpen   = `(?:[bBuU]|\$)?\\*` + quoteChar
 	argClose  = `\\*` + quoteChar
 	// argSep is what stands between two arguments: white space, or a comma
 	// with white space around it, a line break or a tab escaped any number

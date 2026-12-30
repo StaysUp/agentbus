@@ -164,3 +164,11 @@ func TestHidesAFlagsValueAsEachPrinterQuotesIt(t *testing.T) {
 		}
 	}
 }
+
+// Python 2's repr writes text as u'...'. Made up.
+func TestHidesAFlagsValueInPython2Text(t *testing.T) {
+	in := `[u'mysql', u'--password', u'FAKEvalue']`
+	if got, want := ErrorText(in), `[u'mysql', u'--password', [hidden]`; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
