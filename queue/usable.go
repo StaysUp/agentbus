@@ -87,23 +87,51 @@ func placeRefusal(spec Spec, w *Workspace) string {
 // timer's and a step's (createAt), a delivered result (deliver) and one that goes on
 // (continueTurn). So does Start.
 func (q *Queue) turnRefusal(db querier, team, kind string, spec Spec, session ids.SessionID) (*ModeRefused, error) {
+	return q.placedRefusal(db, nil, team, kind, spec, session)
+}
+
+// places is what turnRefusal reads of each workspace, by its key, for one call
+// of one team that asks it of many jobs, as offering a turn its notes and
+// claiming them do (noteLive): the workspace's row in the queue, and whether
+// control's record says turns run there. Each is read once for the call; the
+// rule asked of each job is the same.
+type places map[ids.WorkspaceID]*place
+
+type place struct {
+	w            *Workspace
+	runs, placed bool // placed: q.place was asked, and runs is its answer
+}
+
+// placedRefusal is turnRefusal, its reads kept in seen (nil keeps none).
+func (q *Queue) placedRefusal(db querier, seen places, team, kind string, spec Spec, session ids.SessionID) (*ModeRefused, error) {
 	if kind != KindTurn && kind != KindExec {
 		return nil, nil
 	}
-	w, err := workspaceOf(db, Job{Team: team, Session: string(session), Spec: spec})
-	if err != nil {
-		return nil, err
-	}
-	if ws := CopyKey(spec.Workspace, string(session)); ws != "" && spec.Scratch == "" && q.place != nil {
-		runs, err := q.place(ws)
+	ws := CopyKey(spec.Workspace, string(session))
+	p := seen[ws]
+	if p == nil {
+		w, err := workspaceOf(db, Job{Team: team, Session: string(session), Spec: spec})
 		if err != nil {
 			return nil, err
 		}
-		if !runs {
+		p = &place{w: w}
+		if seen != nil {
+			seen[ws] = p
+		}
+	}
+	if ws != "" && spec.Scratch == "" && q.place != nil {
+		if !p.placed {
+			runs, err := q.place(ws)
+			if err != nil {
+				return nil, err
+			}
+			p.runs, p.placed = runs, true
+		}
+		if !p.runs {
 			spec.NotUsable = PlaceNotUsable
 		}
 	}
-	return turnRefusalIn(kind, spec, w), nil
+	return turnRefusalIn(kind, spec, p.w), nil
 }
 
 // turnRefusalIn is turnRefusal of a turn or a command by its spec and its

@@ -348,8 +348,9 @@ func (q *Queue) pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 		return nil, err
 	}
 	var out []Note
+	seen := places{} // the session's workspace, read once for all its notes
 	for _, n := range all {
-		ok, err := q.noteLive(tx, j, n.job)
+		ok, err := q.noteLive(tx, seen, j, n.job)
 		if err != nil {
 			return nil, err
 		}
@@ -363,7 +364,8 @@ func (q *Queue) pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 // noteLive says whether a note whose message is job (empty for a note of
 // AgentBus's own) may be offered to turn job to, or claimed: the job's agent's
 // key is live (jobLive), the one rule every turn is held to at its use, this version
-// would run the job (turnRefusal), as Start asks of one that is taken, and the
+// would run the job (turnRefusal, its reads of a workspace kept in seen for the
+// call), as Start asks of one that is taken, and the
 // two carry the same runs (carries.go), and to belongs to the message's keys (joins).
 // Offering a note and claiming it are its uses (private report, 2026-12-14:
 // a message a revoke could not withdraw, as a working turn held its note,
@@ -373,7 +375,7 @@ func (q *Queue) pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 // its lane, and ends cancelled, reason revoked, when a runner would take it
 // (revokedJob), or failed, as this version does not run it (Start), which withdraws
 // the note for good (pendingNote).
-func (q *Queue) noteLive(tx *sql.Tx, to Job, job string) (bool, error) {
+func (q *Queue) noteLive(tx *sql.Tx, seen places, to Job, job string) (bool, error) {
 	if job == "" {
 		return true, nil
 	}
@@ -387,7 +389,7 @@ func (q *Queue) noteLive(tx *sql.Tx, to Job, job string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("queue: read job: %w", err)
 	}
-	if no, err := q.turnRefusal(tx, m.Team, m.Kind, m.Spec, ids.SessionID(m.Session)); err != nil || no != nil {
+	if no, err := q.placedRefusal(tx, seen, m.Team, m.Kind, m.Spec, ids.SessionID(m.Session)); err != nil || no != nil {
 		return false, err
 	}
 	var same bool
@@ -550,6 +552,7 @@ func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) 
 		if j.Kind != KindTurn || j.Session == "" || j.Turn == "" {
 			return nil
 		}
+		seen := places{} // the session's workspace, read once for all the notes
 		for _, id := range ids {
 			var job sql.NullString
 			err := tx.QueryRow(`SELECT job FROM notes WHERE id = ? AND team = ? AND session = ?`, id, j.Team, j.Session).Scan(&job)
@@ -562,7 +565,7 @@ func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) 
 			if !job.Valid {
 				continue
 			}
-			ok, err := q.noteLive(tx, j, job.String)
+			ok, err := q.noteLive(tx, seen, j, job.String)
 			if err != nil {
 				return err
 			}
