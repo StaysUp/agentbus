@@ -65,7 +65,7 @@ var keptFields = map[string][]string{
 		"Origin.Agent", "Applied.By.Agent", "Discarded.By.Agent", "Failed.By.Agent", "Removed.Agent", "Updated.By.Agent", "Added.From.Agent", "Unexpected.Where", "Unexpected.Value", "Unexpected.Field",
 		"Plan.Subscription", "Plan.Connection", "Plan.Window", "Package.Package", "Package.Source",
 		// What a package needs of a machine: the package's own words and
-		// names, which anyone may read in the package lists.
+		// names, checked to hold no secret (packages.Parse).
 		"Package.Needs.Name", "Package.Needs.Version", "Package.Needs.OS", "Package.Needs.How", "Package.Needs.Short", "Package.Needs.URL",
 		// A secret's name, never its value.
 		"Secret",

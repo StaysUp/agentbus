@@ -140,7 +140,7 @@ func TestXProcATurnWaitsForTheMachineItsPackageNeeds(t *testing.T) {
 func TestXProcAnAgentFromAFileRunsWhereItsNeedsAre(t *testing.T) {
 	t.Parallel()
 	x := startServerEnv(t, nil, "claude")
-	x.setAgentEnv("ABTEST_FAKE_MARK=made.txt")
+	x.setAgentEnv("PATH="+fakeAgentOnlyDir(t, "claude")+":/usr/bin:/bin", "ABTEST_FAKE_MARK=made.txt")
 	x.addRunner("without")
 	x.addRunner("with")
 	with, ok := x.runnerNamed("with")
