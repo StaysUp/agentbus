@@ -232,12 +232,17 @@ func TestOddRoleShapeStillParses(t *testing.T) {
 	wantKinds(t, evs, event.ModelResponded, event.TurnCompleted)
 }
 
-// A stream cut inside the next line keeps what was already seen.
+// A stream cut inside the next line, or with a line that is not JSON, keeps
+// what was already seen.
 func TestReportsKeptOnStreamParseError(t *testing.T) {
-	body := stream(
+	seen := stream(
 		`{"type":"message_start","message":{"model":"m","usage":{"input_tokens":1,"output_tokens":1}}}`,
-		`{"type":"new_vendor_event"}`) + `data: {"type":"content_blo`
-	evs, err := Adapter{}.ResponseEvents(200, "text/event-stream", []byte(body))
+		`{"type":"new_vendor_event"}`)
+	evs := respond(t, "text/event-stream", seen+`data: {"type":"content_blo`)
+	wantKinds(t, evs, event.ModelResponded, event.SchemaUnexpected)
+	wantUnexpected(t, evs, event.Unexpected{Where: "stream.event", Value: "new_vendor_event"})
+
+	evs, err := Adapter{}.ResponseEvents(200, "text/event-stream", []byte(seen+stream(`{"type":}`)))
 	if err == nil {
 		t.Fatal("want a parse error")
 	}
