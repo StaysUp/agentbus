@@ -940,3 +940,18 @@ func TestOpenAPITellsARoutesOwn403(t *testing.T) {
 		t.Fatal("no route lists a 403 of its own")
 	}
 }
+
+// A caller of the API can find where to read an agent home's sign-in line
+// from GET /api/v0/runners and RunnerInfo.logins in the OpenAPI description.
+func TestOpenAPIDescribesAgentHomeLoginLine(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t)
+	runnersOp := doc.Paths.Value("/api/v0/runners").Get
+	if runnersOp == nil || !strings.Contains(runnersOp.Description, "logins") || !strings.Contains(runnersOp.Description, "line") {
+		t.Fatalf("GET /api/v0/runners description does not explain logins[].line: %q", runnersOp.Description)
+	}
+	loginProp := doc.Components.Schemas["SavedAgent"].Value.Properties["login"]
+	if loginProp == nil || !strings.Contains(loginProp.Value.Description, "/api/v0/runners") || !strings.Contains(loginProp.Value.Description, "logins") {
+		t.Fatalf("SavedAgent.login does not point API callers to GET /api/v0/runners logins: %+v", loginProp)
+	}
+}
