@@ -252,7 +252,8 @@ func TestAFilesNeedsAreToldToWhoMayReadTheAgent(t *testing.T) {
 		t.Helper()
 		onJobs(t, e, `UPDATE runners SET name = 'secret-mac', caps = json_set(caps, '$.os', 'darwin', '$.clis', json(?))`, `[{"name":"claude","installed":true,"version":"`+version+`"}]`)
 	}
-	noAgents := keyWith(t, e, token, "no agents", `"policy":{"forbid":[{"action":"listAgents"}]}`).Key
+	noAgents := keyWith(t, e, token, "no agents", `"policy":{"forbid":[{"action":"listAgents"},{"action":"getAgent"}]}`).Key
+	oneRead := keyWith(t, e, token, "one read", `"policy":{"forbid":[{"action":"listAgents"},{"action":"listRunners"}]}`).Key
 	noMachines := keyWith(t, e, token, "no machines", `"policy":{"forbid":[{"action":"listRunners"}]}`).Key
 	for _, c := range []struct {
 		name, body string
@@ -263,7 +264,7 @@ func TestAFilesNeedsAreToldToWhoMayReadTheAgent(t *testing.T) {
 		has("3.1")
 		queued := startTurnOf(t, e, sess, ag.ID)
 		has("2.1.353")
-		for tok, told := range map[string]bool{token: true, noMachines: true, noAgents: !c.file} {
+		for tok, told := range map[string]bool{token: true, noMachines: true, oneRead: true, noAgents: !c.file} {
 			code, raw := with(t, e, tok, "POST", "/api/v0/turns", `{"session":"`+sess+`","prompt":"more"}`)
 			reason, why := waitsOf(t, e, tok, queued)
 			if code != http.StatusConflict || reason != "needs_unmet" || why == "" {
@@ -278,6 +279,26 @@ func TestAFilesNeedsAreToldToWhoMayReadTheAgent(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// An automation's step reads a waiting turn with a key that may read the agent, and
+// the run keeps the answer for others: it says that the turn waits for its needs,
+// and nothing of what the file names.
+func TestARunKeepsNothingOfAFilesNeeds(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	ag := saveAgent(t, x.env, "POST", "/api/v0/agents", withFile(porter(`{"runner":[{"name":"samtool","how":"h"}]}`, ""), `,"name":"Filed"`))
+	_, waits, _ := postTurnBody(t, x.env, `{"agent":"`+string(ag.ID)+`","prompt":"hi"}`)
+	if reason, why := waitsOf(t, x.env, token, waits.Turn); reason != "needs_unmet" || !strings.Contains(why, "samtool") {
+		t.Fatalf("the person is told %q %q", reason, why)
+	}
+	x.add(t, "package: look\nkind: automation\nversion: 1\ntitle: L\ndescription: L.\non: {call: {}}\nsteps:\n  - {id: look, uses: call_api, with: {method: GET, path: /api/v0/turns/"+waits.Turn+"}}\n")
+	run := x.run(t, token, "look", `{}`)
+	x.want(t, run, "completed", "completed")
+	code, raw := with(t, x.env, token, "GET", "/api/v0/automations/runs/"+run, "")
+	if code != http.StatusOK || !strings.Contains(raw, "needs_unmet") || strings.Contains(raw, "samtool") {
+		t.Errorf("the run keeps: %d %s", code, raw)
 	}
 }
 

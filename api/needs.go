@@ -144,7 +144,7 @@ func (a *API) needsOfAgent(ag agents.Agent) (list []needs.RunnerNeed, note strin
 // that goes into the record has those: others read it there.
 func (a *API) needsWhy(c *caller, err error) string {
 	var unmet *queue.NeedsError
-	if !errors.As(err, &unmet) || c.saved || !a.seesAgent(c, unmet.Agent()) {
+	if !errors.As(err, &unmet) || !a.seesAgent(c, unmet.Agent()) {
 		return ""
 	}
 	if !seesMachines(c) {
@@ -153,18 +153,20 @@ func (a *API) needsWhy(c *caller, err error) string {
 	return unmet.Named()
 }
 
-// seesAgent says c may read the saved agent id, so it may be told what it needs.
+// seesAgent says c may read the saved agent id, by either read, so an answer about
+// something else may say what it needs. Not one that goes into the record (saved):
+// others read it there. Every such answer asks this.
 func (a *API) seesAgent(c *caller, id ids.AgentID) bool {
-	if a.cfg.Agents == nil {
+	if a.cfg.Agents == nil || c.saved {
 		return false
 	}
 	ag, err := a.cfg.Agents.Get(id)
-	return err == nil && c.keeps("listAgents", agentNamed(ag))
+	return err == nil && (c.keeps("getAgent", agentNamed(ag)) || c.keeps("listAgents", agentNamed(ag)))
 }
 
-// seesMachines says c may list the machines, so it may be told a machine's name
-// and what is on it.
-func seesMachines(c *caller) bool { return c.keeps("listRunners", "") }
+// seesMachines says c may list the machines, so an answer about something else may
+// say a machine's name and what is on it, but for one that goes into the record.
+func seesMachines(c *caller) bool { return !c.saved && c.keeps("listRunners", "") }
 
 // turnNeeds is what all the turns of an agent made from p need, on the harness
 // p gives it. known is false while its maker picks the harness, so which of those

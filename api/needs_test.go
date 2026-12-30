@@ -560,7 +560,7 @@ func TestNeedsNameAMachineOnlyToWhoMayListIt(t *testing.T) {
 	queued := startTurnOf(t, e, sess, ag.ID)
 	has("2.1.353")
 	plain := keyWith(t, e, token, "plain", `"policy":{"forbid":[{"action":"listRunners"}]}`).Key
-	noAgents := keyWith(t, e, token, "no agents", `"policy":{"forbid":[{"action":"listAgents"}]}`).Key
+	noAgents := keyWith(t, e, token, "no agents", `"policy":{"forbid":[{"action":"listAgents"},{"action":"getAgent"}]}`).Key
 
 	const named = "Secret keeper cannot run on secret-mac: its package test_role needs claude >=3, and secret-mac has 2.1.353. Run brew there."
 	const unnamed = "This agent cannot run on its session's machine: it needs claude >=3, which that machine does not have. Install claude there."
