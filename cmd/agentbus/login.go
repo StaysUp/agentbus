@@ -170,6 +170,12 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 	if !ok {
 		return 2
 	}
+	// A -name, checked as jobs.RunnerNameOK checks it (control's checks
+	// and UTF-8), before anything is made or asked.
+	if !nameOK(c.runnerName) {
+		fmt.Fprintf(stderr, "agentbus join: %s\n", nameRule)
+		return 2
+	}
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		fmt.Fprintf(stderr, "agentbus join: the runner's folder %s could not be made\n", home)
 		return 1

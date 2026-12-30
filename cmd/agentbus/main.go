@@ -1,6 +1,6 @@
 // Command agentbus runs the framework on this machine.
 //
-//	agentbus up [-listen 127.0.0.1:8787] [-origin http://localhost:5173]
+//	agentbus up [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-name NAME]
 //	agentbus server [-listen 127.0.0.1:8787]
 //	agentbus runner -server URL
 //	agentbus version

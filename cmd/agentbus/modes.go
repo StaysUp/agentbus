@@ -22,9 +22,11 @@ import (
 	"io"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
 )
@@ -68,7 +70,16 @@ func (c config) modeName() string {
 	return c.mode
 }
 
-const usage = `usage: agentbus up     [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-replay=false] [-open]
+// nameRule is what up and join say of a -name jobs.RunnerNameOK refuses.
+var nameRule = "-name must be 1 to " + strconv.Itoa(jobs.MaxRunnerName) + " bytes of UTF-8 with no ASCII control characters"
+
+// nameOK says a -name is left out (the host name) or passes
+// jobs.RunnerNameOK.
+func nameOK(name string) bool {
+	return name == "" || jobs.RunnerNameOK(name)
+}
+
+const usage = `usage: agentbus up     [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-name NAME] [-replay=false] [-open]
        agentbus server [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-replay=false]
        agentbus runner -server URL [-name NAME] [-folder DIR]... [-hide DIR]... [-labels a,b] [-listen 127.0.0.1:0] [-replay=false]
        agentbus open   [-listen 127.0.0.1:8787] [-print]   (a new one-time sign-in link for the running up or server; opens it here)
@@ -151,6 +162,11 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 		finishWithin = fl.Duration("finish-within", 0, "on SIGTERM, take no more jobs and let the running ones finish for at most this long, such as 3h, then stop them; a runner with none stops at once, and a second SIGTERM or Ctrl-C stops them now. 0, the default, stops them at once on SIGTERM, as docker stop expects")
 		gatewayMode = fl.String("gateway", gatewayServer, "kept for commands from before 0.5.10; server is the only value. A runner gets its agents' credentials from control, never from this machine")
 	}
+	if c.mode == modeUp {
+		// The built-in runner's name, handed on to it (spawnRunner) as a
+		// runner's own -name is.
+		runnerName = fl.String("name", "", "this machine's name on the Machines page; default the host name. It counts when the machine registers: one that is registered keeps its name")
+	}
 	if c.mode == modeRunner {
 		for _, a := range args[1:] {
 			if a == "-enroll-token-file" || strings.HasPrefix(a, "-enroll-token-file=") || strings.HasPrefix(a, "--enroll-token-file") {
@@ -165,6 +181,17 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 	if fl.NArg() > 0 {
 		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", name, fl.Arg(0))
 		return c, false
+	}
+	if c.mode == modeUp {
+		// Checked as join checks its own (login.go), before anything
+		// starts, so a -name follows one rule whether up or join sends
+		// it. Left out, it is the host name, as before. A runner's own
+		// -name is not checked: only up's built-in runner sends it.
+		if !nameOK(*runnerName) {
+			fmt.Fprintf(stderr, "%s: %s\n", name, nameRule)
+			return c, false
+		}
+		c.runnerName = *runnerName
 	}
 	// compat 0.6.7: drop -max-runs; compat 0.6.11: drop -capacity. A command
 	// from before either keeps starting, told where the limit is now.

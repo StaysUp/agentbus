@@ -1091,8 +1091,8 @@ func (s *Server) checkEnroll(b EnrollRequest) string {
 	if !speaks(b.Protocol) {
 		return protocolWhy
 	}
-	if b.Name == "" || len(b.Name) > 128 || b.Capacity < 0 || b.Capacity > MaxCapacity || len(b.Labels) > 64 {
-		return "name must be 1 to 128 bytes, capacity (ignored) 0 to 64, and at most 64 labels"
+	if b.Name == "" || len(b.Name) > MaxRunnerName || b.Capacity < 0 || b.Capacity > MaxCapacity || len(b.Labels) > 64 {
+		return "name must be 1 to " + strconv.Itoa(MaxRunnerName) + " bytes, capacity (ignored) 0 to 64, and at most 64 labels"
 	}
 	if msg := checkLabels(b.Labels); msg != "" {
 		return msg

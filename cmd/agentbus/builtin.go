@@ -345,12 +345,16 @@ func held(path string) bool {
 	return false
 }
 
-// spawnRunner starts the built-in runner from this program, in a session of
-// its own, so the person's Ctrl-C to up and the terminal closing reach up
-// only. Its own lines go to logs/runner.out.
-func (s *service) spawnRunner(rc config) error {
+// builtinArgs is the command line of up's built-in runner, rc.
+func builtinArgs(rc config) []string {
 	// Its turns at once is its machine's row's on control, as for any runner.
 	args := []string{modeRunner, "-server", rc.server}
+	// up's -name, which the runner uses only when it registers. One
+	// argument, so a name that reads like a flag is never taken for one by
+	// the runner's scan of its arguments (parse: -enroll-token-file).
+	if rc.runnerName != "" {
+		args = append(args, "-name="+rc.runnerName)
+	}
 	if rc.noReplay {
 		args = append(args, "-replay=false")
 	}
@@ -360,7 +364,14 @@ func (s *service) spawnRunner(rc config) error {
 	for _, h := range rc.hide {
 		args = append(args, "-hide", h)
 	}
-	cmd := exec.Command(rc.self, args...)
+	return args
+}
+
+// spawnRunner starts the built-in runner from this program, in a session of
+// its own, so the person's Ctrl-C to up and the terminal closing reach up
+// only. Its own lines go to logs/runner.out.
+func (s *service) spawnRunner(rc config) error {
+	cmd := exec.Command(rc.self, builtinArgs(rc)...)
 	// The runner works its folder out by the rule (runnerFolder), from the
 	// environment up has, and never reads AGENTBUS_HOME: it is not passed on.
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "AGENTBUS_HOME=") })

@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
@@ -108,6 +109,21 @@ func ShowCode(code string) string {
 // or spaces.
 func normalCode(s string) string {
 	return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(s))
+}
+
+// MaxRunnerName is the longest machine name control takes, in bytes, on an
+// enroll or a sign-in (checkEnroll).
+const MaxRunnerName = 128
+
+// RunnerNameOK says name passes control's checks of a machine's name: an
+// enroll's 1 to MaxRunnerName bytes (checkEnroll), and a sign-in's no ASCII
+// control character (checkName). It must be UTF-8 too: the runner sends it
+// in JSON, which writes each invalid byte as U+FFFD, three bytes, so control
+// would read another name, or a longer one (found in review on #813: 43
+// bytes of 0xff arrived as 129). up and join check a -name with it before
+// they send it.
+func RunnerNameOK(name string) bool {
+	return name != "" && len(name) <= MaxRunnerName && utf8.ValidString(name) && checkName(name)
 }
 
 // checkName refuses a name with a control character: a sign-in's name comes
