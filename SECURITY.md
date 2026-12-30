@@ -646,23 +646,36 @@ shared access signature's `sig` in a URL's query, and what follows a label such
 as `password:` or `AccountKey=`, a flag such as `--token` or `--account-key`,
 or `Bearer` and `Basic`.
 A prefix counts at the start of a word or right after an `_`
-(`invalid_auth_xoxb-...`), not inside a longer word, and an AWS key id is
-touched by no letter or digit at its end. Right after an `_`, AgentBus's own
-count only with the hex they are made of, so a name such as
-`mean_abs_percentage_error` stays.
-After `Bearer` or `Basic`, any value is hidden but a word of letters under 8,
-or one of the scheme's own words such as `authentication`, so `Basic
-authentication failed` stays. After a lowercase `basic`, a word of letters
-under 16 stays too.
+(`invalid_auth_xoxb-...`), not inside a longer word; PyPI's, Docker Hub's,
+DigitalOcean's and SendGrid's count inside one too, as each is distinctive on
+its own. An AWS key id is touched by no letter or digit at its end. Right
+after an `_`, AgentBus's own count only with the hex they are made of, so a
+name such as `mean_abs_percentage_error` stays. After `Bearer` or `Basic`, a
+value of 8 characters or more is hidden, unless it is a word of letters under
+16.
 The same holds for what an integration's tool answers. Where an answer
 is JSON, a label hides to the end of the string it stands in, or the value of
 the field it names, so the rest of a list stays. A string that ends with the
 label, and a field's name that holds one with more after it, hide all that
 follows.
-In error text, a flag counts in a printed list of quoted arguments too, such
-as `["--token", "..."]`, when its value is in quotes.
-In a run's error output, a terminal's colour and control codes are removed, and
-a key is looked for with them removed, read as spaces, and left in place.
+Error text alone hides more, as it decides nothing else:
+
+- After `Bearer` or `Basic`, any value but a word of letters under 8, a
+  challenge's parameter (`error="invalid_token"`), the scheme's own words
+  (`authentication`, `token` and the like) and the words diagnostics put
+  there: `required`, `missing`, `invalid`, `expected`, `expired`,
+  `unsupported`, `supported`, `rejected`, `refused`, `disabled`, `enabled`,
+  `denied`, `failed`, `realm`, `challenge`, `scheme` and `header`. Any other
+  word of 8 letters or more is hidden there; after a lowercase `basic`, a word
+  of letters under 16 stays.
+- The value after a flag in a printed list of quoted arguments, such as
+  `["--token", "..."]` or `[b'--token', b'...']`, in any of the quotes
+  printers write. A value that looks like another option (dashes and
+  small-letter words, such as `--verbose`) is taken for one and stays.
+- In a run's error output, a terminal's colour and control codes are taken out
+  before it is read. Where one stood inside a key or against it, the key counts
+  with no word border, so a code cannot keep it whole.
+
 Ordinary ids, hashes and blockchain addresses are left as they are.
 
 What this does not cover:

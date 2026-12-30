@@ -1,3 +1,3 @@
 - **A secret after a flag is hidden in a quoted command too**: error text such
-  as `['mysql', '--password', '...']`, as Python, Node, Go and JSON print a
-  command, kept the value.
+  as `['mysql', '--password', '...']`, as Python, Node, Ruby, Rust, Go, JSON,
+  PowerShell and the shells print a command, kept the value.
