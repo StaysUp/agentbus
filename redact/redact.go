@@ -101,20 +101,15 @@ func mayHoldOwn(s string) bool {
 	}
 }
 
-// awsKeyID is an AWS access key id. Its start is checked by awsKeyStart, since
-// RE2 has no look-behind to say "not after a letter or digit" in the pattern.
-var awsKeyID = regexp.MustCompile(`(?:AKIA|ASIA)[0-9A-Z]{16}`)
+// awsKeyID is the AWS row's shape: wordEnd reads the end of its matches.
+var awsKeyID = regexp.MustCompile(`(?:\b|_)(?:AKIA|ASIA)[0-9A-Z]{16}`)
 
-// awsKeyStart is whether a match of awsKeyID at i may start there: the start
-// of the text, or after a byte that is not a letter or digit. An underscore
-// before the key is allowed (denied_AKIA...), a letter before it is not
-// (XAKIA... is one word, not a key).
-func awsKeyStart(text string, i int) bool {
-	if i == 0 {
-		return true
-	}
-	c := text[i-1]
-	return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9')
+// wordEnd says the match of sh that ends at j in s is not the start of a
+// longer word: a row of a fixed length, the AWS row, is no key when a letter
+// or a digit comes right after it. Every other row's match runs on to the
+// end of its word already.
+func (sh Shape) wordEnd(s string, j int) bool {
+	return sh.re != awsKeyID || j == len(s) || !wordByte(s[j])
 }
 
 // Shapes are the kinds of credential known by their look. Per-vendor facts
@@ -138,12 +133,13 @@ var Shapes = []Shape{
 	// Personal (ghp_), OAuth (gho_), app (ghs_, ghu_) and refresh (ghr_)
 	// tokens, and fine-grained personal tokens.
 	{"a GitHub token", regexp.MustCompile(`(?:\b|_)(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`), false, []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}},
-	// A long-term (AKIA) or temporary (ASIA) access key id. No \b at either
-	// end (found 2026-12-22, #644): _ is a word character, so a key glued to
-	// words by underscores (denied_AKIA..._rejected) had no boundary. The
-	// fixed count bounds the match at its end; its start must follow no
-	// letter or digit (awsKeyStart), so XAKIA... stays unmatched.
-	{"an AWS access key id", awsKeyID, true, []string{"AKIA", "ASIA"}},
+	// A long-term (AKIA) or temporary (ASIA) access key id: exactly 20
+	// characters, which no letter or digit touches at either end, though an
+	// underscore may (#644, denied_AKIA..._rejected). Its start is the
+	// (?:\b|_) of the rows above; its end is checked after the match
+	// (wordEnd), as RE2 has no look-ahead, so a longer run of capitals
+	// (ASIAPACIFICREGIONSERVERS) stays.
+	{"an AWS access key id", awsKeyID, false, []string{"AKIA", "ASIA"}},
 	// Header and claims are base64url JSON objects. "{" then a quote or a
 	// space encodes as ey, "{" then a line break or a tab as ew (RFC 7519
 	// allows the white space). The signature may be empty (alg none).
@@ -481,15 +477,16 @@ func find(s string, rest func(text string, i int) (int, int), errorText bool, kn
 			}
 			if sh.glued {
 				for _, m := range allStarts(sh.re, text) {
-					if sh.re == awsKeyID && !awsKeyStart(text, m[0]) {
-						continue
-					}
 					sp.add(keyStart(text, m[0]), m[1])
 				}
 				continue
 			}
+			// A match wordEnd refuses holds no key that starts inside it: one
+			// would follow a letter or a digit of it.
 			for _, m := range sh.re.FindAllStringIndex(text, -1) {
-				sp.add(keyStart(text, m[0]), m[1])
+				if sh.wordEnd(text, m[1]) {
+					sp.add(keyStart(text, m[0]), m[1])
+				}
 			}
 		}
 		// What follows a label, a flag or a header name is hidden as far as

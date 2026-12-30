@@ -43,6 +43,8 @@ func TestHidesEachShape(t *testing.T) {
 		{"Slack app-level", "slack: invalid_auth for xapp-1-A0123456789-1234567890123-FAKEfake0123456789",
 			"FAKEfake0123456789", "slack: invalid_auth for "},
 		{"AWS, between underscores", "denied_AKIAIOSFODNN7EXAMPLE_rejected", "AKIAIOSFODNN7EXAMPLE", "denied_[hidden]_rejected"},
+		{"AWS, an underscore after it only", "denied AKIAIOSFODNN7EXAMPLE_rejected", "AKIAIOSFODNN7EXAMPLE", "denied [hidden]_rejected"},
+		{"AWS, two glued by an underscore", "AKIAIOSFODNN7EXAMPLE_ASIAFAKEFAKEFAKE0123_x", "FAKE0123", "_x"},
 		{"Bearer", "refused header Authorization: Bearer fakeToken0123456789.abc", "fakeToken0123456789", "refused header Authorization: "},
 		{"Bearer alone", "sent Bearer fake.token.0123456789 and was refused", "fake.token.0123456789", " and was refused"},
 		{"JWT", "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.FAKEsignature0123456789_-abc is expired",
@@ -310,6 +312,9 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
 		"the key file must hold a PEM private key",
 		"upload failed for pypi-release-candidate-2026-build",
+		// A run of capitals longer than an AWS key id that starts like one
+		// is a word, not a key with letters after it (#644).
+		"region ASIAPACIFICREGIONSERVERS is down",
 		// A prefix inside a longer word is no prefix, underscore or not (#570).
 		"myxoxb-1234567890-abcdefghij and task_list_ghp_cache stay",
 		"set use_hf_hub_download and my_npm_config_cache_dir",
