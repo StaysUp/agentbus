@@ -894,7 +894,7 @@ arg "--disallowedTools"
 arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus notice: context, from AgentBus]\n\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (read_api \"/api/v0/turns\"). Your folder may not hold its changes. To read what that turn did, its edits and commands with what they answered, use:\nread_api \"/api/v0/turns/t_0/tools?session=s0\"\nMore of it is there once that turn's state is no longer running. That session's earlier turns: read_api \"/api/v0/turns?session=s0\""
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus notice: context, from AgentBus]\n\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (read_api \"/api/v0/turns\"). Your folder may not hold its changes. To read what that turn did, its edits and commands with what they answered, use:\nread_api \"/api/v0/turns/t_0/tools?session=s0\"\nMore of it is there once that turn's state is no longer running."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -914,7 +914,7 @@ env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=406 asked_by=463 mcp_instructions=101
+context.added instructions=406 asked_by=397 mcp_instructions=101
 run.ended resume_id="sid-0"
 === claude folder with AGENTS.md and a CLAUDE.md of its own, asked
 --- turn t_1 harness="claude" access="" model=""
@@ -936,7 +936,7 @@ arg "--disallowedTools"
 arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nThe AGENTS.md of your working folder:\n\nRun make test before you finish.\n\n[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus notice: context, from AgentBus]\n\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (read_api \"/api/v0/turns\"). Your folder may not hold its changes. To read what that turn did, its edits and commands with what they answered, use:\nread_api \"/api/v0/turns/t_0/tools?session=s0\"\nMore of it is there once that turn's state is no longer running. That session's earlier turns: read_api \"/api/v0/turns?session=s0\""
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nThe AGENTS.md of your working folder:\n\nRun make test before you finish.\n\n[AgentBus notice: context, from AgentBus]\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus notice: context, from AgentBus]\n\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (read_api \"/api/v0/turns\"). Your folder may not hold its changes. To read what that turn did, its edits and commands with what they answered, use:\nread_api \"/api/v0/turns/t_0/tools?session=s0\"\nMore of it is there once that turn's state is no longer running."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -956,7 +956,7 @@ env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added agents_md=114 instructions=406 asked_by=463 mcp_instructions=101
+context.added agents_md=114 instructions=406 asked_by=397 mcp_instructions=101
 run.ended resume_id="sid-0"
 === claude folder with AGENTS.md and CLAUDE.md linked to it
 --- turn t_1 harness="claude" access="" model=""
@@ -2108,7 +2108,7 @@ arg "--json"
 arg "--sandbox"
 arg "danger-full-access"
 arg "-c"
-arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\\n\\n[AgentBus notice: context, from AgentBus]\\n\\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (read_api \\\"/api/v0/turns\\\"). Your folder may not hold its changes. To read what that turn did, its edits and commands with what they answered, use:\\nread_api \\\"/api/v0/turns/t_0/tools?session=s0\\\"\\nMore of it is there once that turn's state is no longer running. That session's earlier turns: read_api \\\"/api/v0/turns?session=s0\\\"\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\\n\\n[AgentBus notice: context, from AgentBus]\\n\\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (read_api \\\"/api/v0/turns\\\"). Your folder may not hold its changes. To read what that turn did, its edits and commands with what they answered, use:\\nread_api \\\"/api/v0/turns/t_0/tools?session=s0\\\"\\nMore of it is there once that turn's state is no longer running.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -2144,7 +2144,7 @@ env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=406 asked_by=463 mcp_instructions=101
+context.added instructions=406 asked_by=397 mcp_instructions=101
 run.ended resume_id="tid-0"
 === codex folder with AGENTS.md and a CLAUDE.md of its own, asked
 --- turn t_1 harness="codex" access="" model=""
@@ -2158,7 +2158,7 @@ arg "--json"
 arg "--sandbox"
 arg "danger-full-access"
 arg "-c"
-arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\\n\\n[AgentBus notice: context, from AgentBus]\\n\\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (read_api \\\"/api/v0/turns\\\"). Your folder may not hold its changes. To read what that turn did, its edits and commands with what they answered, use:\\nread_api \\\"/api/v0/turns/t_0/tools?session=s0\\\"\\nMore of it is there once that turn's state is no longer running. That session's earlier turns: read_api \\\"/api/v0/turns?session=s0\\\"\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\\n\\n[AgentBus notice: context, from AgentBus]\\n\\nAnother agent asked for this work, from session s0, turn t_0. Your own turn's origin says so too (read_api \\\"/api/v0/turns\\\"). Your folder may not hold its changes. To read what that turn did, its edits and commands with what they answered, use:\\nread_api \\\"/api/v0/turns/t_0/tools?session=s0\\\"\\nMore of it is there once that turn's state is no longer running.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -2194,7 +2194,7 @@ env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=406 asked_by=463 mcp_instructions=101
+context.added instructions=406 asked_by=397 mcp_instructions=101
 run.ended resume_id="tid-0"
 === codex folder with AGENTS.md and CLAUDE.md linked to it
 --- turn t_1 harness="codex" access="" model=""

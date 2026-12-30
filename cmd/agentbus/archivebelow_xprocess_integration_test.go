@@ -22,6 +22,7 @@ func TestXProcArchiveTakesTheSessionBelow(t *testing.T) {
 		t.Run(tool, func(t *testing.T) {
 			t.Parallel()
 			x := startServerEnv(t, nil, "claude")
+			x.sharesAll()
 			lead, helper := claudeAgent(t, x, "Lead"), claudeAgent(t, x, "Helper")
 			folder := realTemp(t)
 			hold := filepath.Join(t.TempDir(), "hold")

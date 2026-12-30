@@ -257,6 +257,7 @@ func TestXProcRevokedKeysTurnsFinish(t *testing.T) {
 	gate, gate2 := out("gate"), out("gate2")
 	a, b := realTemp(t), realTemp(t)
 	x := startServerEnv(t, nil, "claude")
+	x.sharesAll()
 	lead, second := saveAgentOf(t, x, "Lead", "direct"), saveAgentOf(t, x, "Second", "direct")
 	ask, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": "ask_agent", "arguments": map[string]any{"agent": second, "prompt": "asked", "report": "none"}}})
@@ -436,6 +437,7 @@ func TestXProcAskAgentContinuesASession(t *testing.T) {
 		"second": []map[string]any{{"files": files}},
 	})
 	x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
+	x.sharesAll()
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+gate, "ABTEST_FAKE_WAIT_PROMPT=root",
 		c.firstVar+"="+c.first, c.afterVar+"=["+c.step1+","+c.step2+"]",
 		"ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_PROMPT=one", "ABTEST_FAKE_STEPS="+string(steps))

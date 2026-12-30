@@ -24,6 +24,7 @@ import (
 func TestXProcReplaceKeySecret(t *testing.T) {
 	t.Parallel()
 	x := startServerEnv(t, nil, "claude")
+	x.sharesAll()
 	release := filepath.Join(t.TempDir(), "release")
 	x.setAgentEnv("ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_WAIT_PROMPT=hold", `ABTEST_FAKE_STDOUT={"type":"result","session_id":"rot","result":"done"}`)
 	x.addRunner("far", t.TempDir())

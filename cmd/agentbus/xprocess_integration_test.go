@@ -36,6 +36,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/testchild"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -198,6 +199,29 @@ func startServerEnv(t *testing.T, extra []string, harnesses ...string) *xproc {
 	x.base = "http://" + addr
 	x.tok = readToken(t, x.serverHome)
 	return x
+}
+
+// sharesAll has the first key share all it makes with every key below it: for a test
+// whose agents or keys use what the first key made. With no such line they see none of
+// it (TestXProcAKeySeesOnlyItsOwn).
+func (x *xproc) sharesAll() {
+	x.t.Helper()
+	var me struct {
+		ID      string
+		Version int
+	}
+	if code, raw := x.get("/api/v0/keys/me"); code != 200 || json.Unmarshal(raw, &me) != nil {
+		x.t.Fatalf("the first key: %d %s", code, raw)
+	}
+	lines := policy.Root()
+	for _, l := range policy.Levels() {
+		for _, typ := range []string{policy.Agent, policy.Session, policy.Automation} {
+			lines.Allow = append(lines.Allow, policy.Rule{Action: l.String(), On: typ + "::**"})
+		}
+	}
+	if code, raw := x.do("PATCH", "/api/v0/keys/"+me.ID, map[string]any{"version": me.Version, "policy": lines}); code != 200 {
+		x.t.Fatalf("share: %d %s", code, raw)
+	}
 }
 
 // whileStopped stops control, runs fn, and starts control again on the same

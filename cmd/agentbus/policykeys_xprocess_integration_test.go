@@ -91,6 +91,7 @@ func TestXProcTheAgentsKeyDecidesFromItsNextTurn(t *testing.T) {
 	}
 	steps, _ := json.Marshal(map[string]any{"first": step("first", true), "second": step("second", false)})
 	x := startServerEnv(t, nil, "claude")
+	x.sharesAll()
 	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(steps), `ABTEST_FAKE_STDOUT={"type":"result","session_id":"narrow","result":"done"}`)
 	x.addRunner("far", t.TempDir())
 	f := x.folders()[0]

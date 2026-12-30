@@ -21,6 +21,7 @@ func startAgentEnv(t *testing.T, workerMode string) (x *xproc, st turnStart, wor
 	t.Helper()
 	folder = t.TempDir()
 	x = startServer(t, "claude")
+	x.sharesAll()
 	save := func(name, mode string) string {
 		t.Helper()
 		agentBody := map[string]any{"home": "person", "name": name, "harness": "claude", "access": "subscription", "mode": mode}

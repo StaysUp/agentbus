@@ -100,6 +100,7 @@ func TestXProcAskedFromScratch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			x := startServerEnv(t, nil, "claude")
+			x.sharesAll()
 			lead := claudeAgent(t, x, "Lead")
 			helper := claudeAgent(t, x, "Helper")
 			tool, in := "ask_agent", map[string]any{"agent": helper, "prompt": "help"}
@@ -171,6 +172,7 @@ func TestXProcAskedFromScratch(t *testing.T) {
 func TestXProcScratchGoesWithItsLastSession(t *testing.T) {
 	t.Parallel()
 	x := startServerEnv(t, nil, "claude")
+	x.sharesAll()
 	lead, helper := claudeAgent(t, x, "Lead"), claudeAgent(t, x, "Helper")
 	// The child shares the parent's scratch (scratch asker), so the scratch has two sessions.
 	args, _ := json.Marshal(map[string]any{"name": "ask_agent", "arguments": map[string]any{"agent": helper, "prompt": "help", "scratch": "asker"}})

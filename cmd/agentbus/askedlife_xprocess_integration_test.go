@@ -26,6 +26,7 @@ import (
 func askedEnv(t *testing.T, folder, asked string, more ...string) (x *xproc, lead, worker, out string) {
 	t.Helper()
 	x = startServer(t, "claude")
+	x.sharesAll()
 	save := func(name, mode string) string {
 		t.Helper()
 		agentBody := map[string]any{"home": "person", "name": name, "harness": "claude", "access": "subscription", "mode": mode}

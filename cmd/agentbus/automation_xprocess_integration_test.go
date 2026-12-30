@@ -122,6 +122,7 @@ func TestXProcAStoppedRunEndsTurnsOnARunner(t *testing.T) {
 	dir := t.TempDir()
 	deep, held := filepath.Join(dir, "deep"), filepath.Join(dir, "held")
 	x := startServerEnv(t, nil, "claude")
+	x.sharesAll()
 	for _, name := range []string{"Scout", "Steward", "Helper"} {
 		claudeAgent(t, x, name)
 	}
@@ -441,6 +442,7 @@ func TestXProcWhoRefusedAStepsModelCall(t *testing.T) {
 	dir := t.TempDir()
 	report, release := filepath.Join(dir, "report"), filepath.Join(dir, "release")
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + vendor.URL}, "claude")
+	x.sharesAll()
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_CALL_AFTER="+freshClaudeBody("scan"),
 		"ABTEST_FAKE_STDERR=Error: the agent's own line", "ABTEST_FAKE_EXIT=1")
 	x.setModelKey("openrouter", testORKey)
@@ -520,6 +522,7 @@ func TestXProcAnAutomationEndsWithItsAddersKey(t *testing.T) {
 	dir := t.TempDir()
 	clock, release := filepath.Join(dir, "clock"), filepath.Join(dir, "release")
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_CLOCK_SKEW_FILE=" + clock}, "claude")
+	x.sharesAll()
 	adder := claudeAgent(t, x, "Adder")
 	claudeAgent(t, x, "Scout")
 	const file = "package: timed\nkind: automation\nversion: 1\ntitle: T\ndescription: D.\nneeds: {agents: [Scout]}\non: {schedule: {every: 2h}}\nsteps:\n  - id: ask\n    uses: ask_agent\n    with: {agent: Scout, prompt: look}\n"

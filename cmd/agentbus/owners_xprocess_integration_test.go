@@ -21,6 +21,7 @@ import (
 func TestXProcASessionBelongsToItsOpenersKey(t *testing.T) {
 	t.Parallel()
 	x := startServerEnv(t, nil, "claude")
+	x.sharesAll()
 	dir := t.TempDir()
 	report, gate := filepath.Join(dir, "report"), filepath.Join(dir, "gate")
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+gate, "ABTEST_FAKE_WAIT_PROMPT=root")

@@ -164,6 +164,7 @@ func TestXProcOneTimeTimer(t *testing.T) {
 	t.Parallel()
 	clock := filepath.Join(t.TempDir(), "clock")
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_CLOCK_SKEW_FILE=" + clock}, "claude")
+	x.sharesAll()
 	claudeAgent(t, x, "Writer")
 
 	// Find Writer's own key and the root key.

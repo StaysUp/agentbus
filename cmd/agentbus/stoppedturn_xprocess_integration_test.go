@@ -67,6 +67,7 @@ func turnSendsNothing(t *testing.T, ends string) {
 		return p.srv.URL
 	}, "ABTEST_FAKE_WRITE=made.txt=by the turn")
 	x := f.x
+	x.sharesAll()
 	x.saveSecret(t, "integration/github", ghMarked)
 	x.setModelKey("openrouter", "sk-or-v1-CONTROL-KEY-FAKE-STOP-0123456789")
 	agents := map[string]string{}
