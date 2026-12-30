@@ -16,9 +16,9 @@ import (
 	"github.com/staysup/agentbus/testwait"
 )
 
-// An opencode turn outside the box, on a runner of its own process, allows
-// exactly the tools control lists for it (tools.listed), each by its whole
-// name. No rule of it matches a tool of a server the person named
+// An opencode turn that keeps its tool's limits, as its folder holds its runner's
+// own data, on a runner of its own process, allows exactly the tools control lists
+// for it (tools.listed), each by its whole name. No rule of it matches a tool of a server the person named
 // agentbus_reports, so their own rule for that server decides.
 func TestXProcOpencodeAllowsOnlyAgentBusTools(t *testing.T) {
 	t.Parallel()
@@ -32,7 +32,8 @@ func TestXProcOpencodeAllowsOnlyAgentBusTools(t *testing.T) {
 	}
 	report := filepath.Join(t.TempDir(), "report")
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_STDOUT=done")
-	x.addRunner("far", t.TempDir())
+	home := t.TempDir()
+	x.startRunnerAt(x.base, "far", home, home)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": ag.ID, "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {

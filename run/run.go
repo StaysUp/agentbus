@@ -1457,13 +1457,13 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		text := ToolServerInstructions
 		added = append(added, event.Added{Kind: event.AddedMCPInstructions, Bytes: len(text), Text: text})
 	}
-	w, noLimits, why := limitsFor(h, t.folder, e.cfg.Protect, t.agentLogin, t.walled, os.Geteuid() == 0)
+	w, noLimits, why := limitsFor(h, t.folder, e.cfg.Protect, t.walled, os.Geteuid() == 0)
 	if why != "" {
 		e.cfg.Logf("run.edit session=%s turn=%s left_out=%s", t.session, t.id, why)
 	}
-	if t.agentLogin != "" && !t.walled && !noLimits {
-		// A new agent that keeps its harness's limits: the folder holds AgentBus's
-		// data, or the harness will not start as root without them.
+	if !t.walled && !noModel && !noLimits {
+		// It keeps its harness's limits: the folder holds AgentBus's data, or the
+		// harness will not start as root without them.
 		e.cfg.Logf("run.limits session=%s turn=%s on=true root=%v", t.session, t.id, os.Geteuid() == 0)
 	}
 	// A harness with no model runs its prompt as a command line: its own
@@ -2338,8 +2338,8 @@ const noWall = "this turn runs in a wall, and this runner cannot build one now"
 //     (harness.Harness.Edit) never writes through a command;
 //   - a harness with its own sandbox (Info.OwnSandbox, codex in a Direct
 //     folder) runs the turn's commands in it, and a command would run outside
-//     it. In AgentBus's wall, and for a new agent with no box, that sandbox is
-//     off (Turn.LimitsOff).
+//     it. That sandbox is off but for a turn that keeps its limits
+//     (Turn.LimitsOff).
 //
 // A Copy turn's wall is no reason here: the turn.started records it
 // (event.Wall), and control runs that turn's command only as a turn that is

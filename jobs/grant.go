@@ -8,8 +8,7 @@ import (
 
 // modeOf is the mode the record says turn job j ran under: direct in a folder of
 // the person's, none for a session with no folder, and none for a turn this version
-// does not run. What its token may do is its key's chain's, and its box
-// is not read from it (queue.WallOf).
+// does not run. What its token may do is its key's chain's.
 func modeOf(j queue.Job) string {
 	if queue.InFolder(j.Kind, j.Spec) {
 		return policy.Direct

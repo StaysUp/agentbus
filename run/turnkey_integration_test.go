@@ -135,7 +135,8 @@ func keyIn(t *testing.T, env string) string {
 // policy. The instructions name call_api, never a program or a variable.
 func TestTurnKeyEveryHarness(t *testing.T) {
 	for _, h := range []string{"claude", "codex", "opencode", "agy"} {
-		for _, copied := range []bool{false, true} {
+		for _, c := range []struct{ copied, data bool }{{false, false}, {false, true}, {true, false}} {
+			copied := c.copied
 			d := t.TempDir()
 			var walls []Wall
 			e, _ := toolsEngine(t, d, &walls)
@@ -143,9 +144,12 @@ func TestTurnKeyEveryHarness(t *testing.T) {
 			if copied {
 				req.Boxed, req.Cache = true, filepath.Join(realDir(t), "cache")
 			}
+			if c.data {
+				e.cfg.Protect = []string{filepath.Join(req.Folder, "token")}
+			}
 			turn, err := e.Start(req)
 			if err != nil {
-				t.Fatalf("%s copy=%v: %v", h, copied, err)
+				t.Fatalf("%s %+v: %v", h, c, err)
 			}
 			<-turn.Done()
 			env, _ := os.ReadFile(filepath.Join(d, "env"))
@@ -381,12 +385,14 @@ func TestAgyToolsFolderNotThroughALinkedTemp(t *testing.T) {
 	}
 }
 
-// Only an opencode turn outside the wall asks control for its tools' names
-// (harness.ToolNamer), once, and allows those. One whose
-// list control does not give does not start, and its hold is closed.
+// Only an opencode turn that keeps its tool's limits, as its folder holds
+// AgentBus's data, asks control for its tools' names (harness.ToolNamer), once,
+// and allows those. One whose list control does not give does not start, and its
+// hold is closed.
 func TestToolNamesAreAskedFor(t *testing.T) {
 	for _, h := range []string{"claude", "codex", "opencode", "agy"} {
-		for _, copied := range []bool{false, true} {
+		for _, c := range []struct{ copied, data bool }{{false, false}, {false, true}, {true, false}} {
+			copied := c.copied
 			d := t.TempDir()
 			var walls []Wall
 			e, _ := toolsEngine(t, d, &walls)
@@ -398,13 +404,16 @@ func TestToolNamesAreAskedFor(t *testing.T) {
 			if copied {
 				req.Boxed, req.Cache = true, filepath.Join(realDir(t), "cache")
 			}
+			if c.data {
+				e.cfg.Protect = []string{filepath.Join(req.Folder, "token")}
+			}
 			turn, err := e.Start(req)
 			if err != nil {
-				t.Fatalf("%s copy=%v: %v", h, copied, err)
+				t.Fatalf("%s %+v: %v", h, c, err)
 			}
 			<-turn.Done()
 			want := 0
-			if h == "opencode" && !copied {
+			if h == "opencode" && c.data {
 				want = 1
 				env, _ := os.ReadFile(filepath.Join(d, "env"))
 				if !strings.Contains(string(env), `"agentbus_call_api":"allow"`) {
@@ -412,7 +421,7 @@ func TestToolNamesAreAskedFor(t *testing.T) {
 				}
 			}
 			if asked != want {
-				t.Errorf("%s copy=%v: asked %d times, want %d", h, copied, asked, want)
+				t.Errorf("%s %+v: asked %d times, want %d", h, c, asked, want)
 			}
 		}
 	}
@@ -421,7 +430,9 @@ func TestToolNamesAreAskedFor(t *testing.T) {
 	var walls []Wall
 	e, _ := toolsEngine(t, d, &walls)
 	noList := func() ([]string, error) { return nil, errors.New("no list") }
-	_, err := e.Start(Request{Harness: "opencode", NewSession: "s0000001", Turn: "t_nolist", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: noList})
+	folder := realDir(t)
+	e.cfg.Protect = []string{filepath.Join(folder, "token")}
+	_, err := e.Start(Request{Harness: "opencode", NewSession: "s0000001", Turn: "t_nolist", Folder: folder, Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: noList})
 	var ref *Refusal
 	if !errors.As(err, &ref) || !strings.Contains(err.Error(), toolsNotListed) {
 		t.Errorf("no list: %v", err)

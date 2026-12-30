@@ -360,7 +360,24 @@ func TestAgentRemovalTakesItsCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := func(sp *queue.Spec) { sp.AgentID, sp.AgentMode, sp.AgentBox = ag.ID, settings.ModeDirect, "" }
+	in := func(sp *queue.Spec) { sp.AgentID, sp.AgentMode = ag.ID, settings.ModeDirect }
+	// ranBoxed makes the row of job id one a release before 0.7.9 ran in the box. No newer
+	// one makes a cache.
+	ranBoxed := func(id string) {
+		t.Helper()
+		db, err := queue.OpenFile(l.jobs, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		res, err := db.Exec(`UPDATE jobs SET spec = json_set(json_remove(spec, '$.agent_box'), '$.wall', 'copy') WHERE id = ?`, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("%d rows of %s, want 1", n, id)
+		}
+	}
 	boxed, command, bare, never := l.machine(), l.machine(), l.machine(), l.machine()
 	ws := l.workspace(boxed)
 	asker := l.turn(boxed, ws, l.session(ws), in)
@@ -371,6 +388,7 @@ func TestAgentRemovalTakesItsCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ranBoxed(j.ID)
 	l.end(boxed, j, at, queue.Result{})
 	// A command an agent's turn handed over is delegated work, which takes a
 	// place of its machine's.
@@ -384,10 +402,11 @@ func TestAgentRemovalTakesItsCache(t *testing.T) {
 	if _, _, err := l.q.Start(command.ID, at.ID, at.Number, time.Minute); err != nil {
 		t.Fatal(err)
 	}
+	ranBoxed(j.ID)
 	l.end(command, j, at, queue.Result{})
 	bs := queue.NewID("s_")
 	l.append(event.Event{ID: "sc_" + bs, Kind: event.SessionCreated, Session: bs})
-	l.ran(bare, l.workspace(bare), bs, in, func(sp *queue.Spec) { sp.AgentBox = "none" })
+	l.ran(bare, l.workspace(bare), bs, in)
 	wn := l.workspace(never)
 	l.ran(never, wn, l.session(wn))
 	if err := l.saved.Remove(ag.ID); err != nil {

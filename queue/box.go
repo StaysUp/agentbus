@@ -1,22 +1,18 @@
 package queue
 
-// Whether a turn runs with no box (DESIGN_one_permission_system.md, section 4).
+// No turn runs in the box (0.7.9, #915), and unboxed is the one place that says
+// so. Every job control writes goes through it, so new, retried, delivered, timer
+// and automation turns do; and so does every job it reads (scanJob), so one an
+// earlier release queued for the box runs without it, its row unchanged.
 //
-// Every turn runs in the box, a wall its runner builds around its processes.
-// A turn runs with none only when three things hold:
+// What an agent, a request, a key's lines or a stored job say of the box decides
+// nothing here. A key whose lines do not allow running without it stops no turn:
+// the API and agentbus up warn of it (api/boxkeys.go). Queue.Start would ask
+// decideBox, and end the turn with refuseBox, to stop them.
 //
-//   - it works in the folder as it is, or in scratch, which holds nothing of
-//     the person's;
-//   - its agent asks (Spec.AgentBox): a saved agent by its box: none, frozen
-//     on the job as its mode is; a command, and an agent of box: asker, as
-//     whoever asks runs (askedBox);
-//   - the key it acts with allows it (policy.BoxAsk).
-//
-// The key is read once, in Start, by the very lines the attempt is pinned with
-// (pinLines): a running turn keeps what it started with, and a change of the
-// key holds from the next turn. A turn whose key says no ends failed there,
-// with the line named. Control ends it, not the runner, so a runner of any
-// version starts nothing.
+// The rest of this file but callerKey, isCommand and refuseStart is how the box was
+// decided before, and nothing calls it: NoBox, scratchRefusal, commandOf, askedBox,
+// decideBox and refuseBox. It goes next.
 
 import (
 	"database/sql"
@@ -30,6 +26,17 @@ import (
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/policy"
 )
+
+// unboxed is spec, a job's of kind, as it runs: a turn with no box and no wall.
+// A turn's job says none in words (AgentBox): a runner of 0.7.8 builds the box for
+// one that says nothing. A boxed scratch is a scratch like any other.
+func unboxed(kind string, spec Spec) Spec {
+	if kind == KindTurn {
+		spec.AgentBox = policy.BoxNone
+	}
+	spec.Wall, spec.ScratchBoxed = "", false
+	return spec
+}
 
 // NoBox says a job of kind with spec is a turn that asks for no box where one
 // may go without. Anything else, a job that says nothing included, is not. In
@@ -174,8 +181,7 @@ func refuseBox(tx *sql.Tx, a Attempt, j Job, d policy.Decision, now time.Time) e
 }
 
 // refuseStart ends job j, taken by attempt a and not started, as failed for
-// reason, with why and its status: refuseBox's end, a boxed scratch's
-// (scratchRefusal), and that of a job this version does not run (turnRefusal).
+// reason, with why and its status: refuseBox's end, and that of a job this version does not run (turnRefusal).
 func refuseStart(tx *sql.Tx, a Attempt, j Job, reason string, status int, why string, now time.Time) error {
 	res, _ := json.Marshal(Result{Refused: why, Status: status})
 	if _, err := tx.Exec(`UPDATE attempts SET state = ?, ended = ?, reason = ?, result = ? WHERE id = ?`,

@@ -114,8 +114,9 @@ gate-groups:
 # that reads AGENTBUS_WALL_REQUIRED is in no entry, when a test skips naming
 # srt without reading it, and when a pattern selects another test or none.
 # (2026-12-28: cmd/agentbus's three TestXProcRealWall* ran nowhere with srt,
-# and one had been wrong on Linux for a while.)
-REAL_BOX := ./wall ./run ./cmd/agentbus=^TestXProcRealWall
+# and one had been wrong on Linux for a while. They went in 0.7.9, when no turn
+# ran in the box any more.)
+REAL_BOX := ./wall ./run
 
 real-box-list:
 	@printf '%s\n' $(REAL_BOX)

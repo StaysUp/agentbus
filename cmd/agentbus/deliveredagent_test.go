@@ -156,7 +156,7 @@ func TestDeliveredResultRefusedByModeLeavesTheSessionFree(t *testing.T) {
 }
 
 // A turn AgentBus queues itself, a result or the go-on turn of a retry, runs on the
-// session's agent as it is now, with its box, in every scratch: one below an old
+// session's agent as it is now, with no box, in every scratch: one below an old
 // copy too, whose agent's key decides as any other's.
 func TestAResultInAScratchRunsAsItsAgentIs(t *testing.T) {
 	t.Parallel()
@@ -206,12 +206,19 @@ func TestAResultInAScratchRunsAsItsAgentIs(t *testing.T) {
 	}{
 		{"s_mid", "s_mid", unboxed.ID, policy.BoxNone},
 		{"s_low", "s_mid", unboxed.ID, policy.BoxNone},
-		{"s_boxed", "s_mid", boxed.ID, ""},
+		{"s_boxed", "s_mid", boxed.ID, policy.BoxNone},
 		{"s_person", "s_person", unboxed.ID, policy.BoxNone},
 	} {
 		sp, why, err := s.deliveredAgent(ids.SessionID(tc.session), queue.Spec{Harness: "claude", AgentID: tc.agent, Scratch: ids.SessionID(tc.scratch)})
-		if err != nil || why != "" || sp.AgentID != tc.agent || sp.AgentBox != tc.box {
+		if err != nil || why != "" || sp.AgentID != tc.agent {
 			t.Errorf("%+v: %+v %q %v", tc, sp, why, err)
+			continue
+		}
+		// The queue decides the box, as it stores the turn in its session's scratch.
+		sp.Prompt, sp.Scratch = "hi", ids.SessionID(tc.scratch)
+		j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", sp, queue.Links{})
+		if err != nil || j.Spec.AgentBox != tc.box {
+			t.Errorf("%+v: queued as %+v, %v", tc, j.Spec, err)
 		}
 	}
 }

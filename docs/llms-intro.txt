@@ -143,9 +143,8 @@ absent): it runs until it ends, is stopped or reaches that limit.
 In a session with no folder, the session's next turn waits for a command: keep it short there.
 `/api/v0/turns/T/processes` lists what still runs.
 
-Inside a turn: your agent's `box` says whether you run in the box, a wall around your processes. `none` is no
-box, as a new agent has. Absent is the box, which goes in 0.7.9. An agent you make while you run in the box
-has the box too. Your shell has no AgentBus program: use the tools.
+Inside a turn: you run as the user account of your runner, with no wall around your processes. `box` on an
+agent is always `none`: leave it out of what you send. Your shell has no AgentBus program: use the tools.
 
 ## Policy and refusals
 

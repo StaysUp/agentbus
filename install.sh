@@ -10,19 +10,14 @@
 #                         as file:///tmp/dist for a local build; needs
 #                         AGENTBUS_VERSION. The GitHub release when unset.
 #
-# On Linux systems that restrict unprivileged user namespaces (Ubuntu 24.04
-# and later), agentbus needs an AppArmor profile for the box, the wall round a
-# turn, without root. A profile is given only to a binary that only root can
-# change, so it is never written for one in ~/.local/bin. Installing as root on such a system puts the binary in
-# /usr/local/bin (unless AGENTBUS_INSTALL_DIR says otherwise), offers the
-# profile, and names any other agentbus that would run without it:
-#
-#   curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh
-#
-# AGENTBUS_APPARMOR=yes or no answers its question without asking. For a
-# binary already in such a folder, the profile alone:
+# No turn needs an AppArmor profile. For an AgentBus before 0.7.9 with agents in
+# the box, on a system that restricts unprivileged user namespaces (Ubuntu 24.04
+# and later), this adds one. The binary must be one only root can change:
 #
 #   curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo sh -s apparmor /usr/local/bin/agentbus
+#
+# Installing such a version (AGENTBUS_VERSION) says so, and adds it as root with
+# AGENTBUS_APPARMOR=yes.
 #
 # To take it away: sudo apparmor_parser -R /etc/apparmor.d/agentbus && sudo rm /etc/apparmor.d/agentbus
 #
@@ -30,11 +25,7 @@
 # the Node.js it runs on, and on Linux bwrap, socat and ripgrep). They come in
 # the release tarball, pinned, and go beside the binary as
 # <install dir>/../libexec/agentbus-tools/<bundle>, where agentbus looks for
-# them. Nothing needs to be installed on the machine. A release without them
-# (an older AGENTBUS_VERSION) needs bwrap, socat and ripgrep on Linux: as root
-# install.sh installs them; otherwise it prints the command. A missing piece
-# never stops the install: the runner probes the wall and reports what is
-# missing. AGENTBUS_WALL=no skips that Linux step.
+# them. Nothing needs to be installed on the machine, and no turn waits for them.
 #
 set -eu
 
@@ -102,46 +93,23 @@ open_to_others() {
   done
 }
 
-# other_binaries names each other agentbus that runs without the profile
-# of $1 when it comes first on PATH: the one on this PATH, and the one in
-# the sudo user's ~/.local/bin, the default without sudo. It names a path it
-# found in quotes and never prints a command that acts on it: a path may
-# hold a space or anything else a shell reads.
-other_binaries() {
-  others=$(command -v agentbus 2>/dev/null || true)
-  if [ -n "${SUDO_USER:-}" ]; then
-    home=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6)
-    [ -z "$home" ] || others="$others
-$home/.local/bin/agentbus"
-  fi
-  printf '%s\n' "$others" | while IFS= read -r o; do
-    [ -n "$o" ] && [ -e "$o" ] || continue
-    [ "$(readlink -f "$o" 2>/dev/null)" = "$1" ] && continue
-    say "Another agentbus, at '$o', has no profile, so the wall stays off when it comes first on PATH."
-    say "Remove the agentbus at '$o', or run $1 directly."
-  done
-}
-
-# linux_wall_tools installs bwrap, socat and ripgrep as root with the
-# system's package manager, or prints the command.
-linux_wall_tools() {
-  missing=
-  for t in bwrap socat rg; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
-  [ -n "$missing" ] || return 0
-  if command -v apt-get >/dev/null 2>&1; then cmd="apt-get install -y bubblewrap socat ripgrep"
-  elif command -v dnf >/dev/null 2>&1; then cmd="dnf install -y bubblewrap socat ripgrep"
-  elif command -v pacman >/dev/null 2>&1; then cmd="pacman -S --noconfirm bubblewrap socat ripgrep"
-  else
-    say "The wall needs bwrap, socat and ripgrep, missing here:$missing. Install them with your package manager."
+# old_box is for a release before 0.7.9, $version, whose agents may run in the
+# box: on a system that needs it, it installs the AppArmor profile for the
+# binary at $1 (root, AGENTBUS_APPARMOR=yes), or says the command.
+old_box() {
+  case "$version" in
+    0.[0-6].* | 0.7.[0-8] | 0.7.[0-8]-*) ;;
+    *) return 0 ;;
+  esac
+  needs_apparmor || return 0
+  if [ "$(id -u)" = 0 ] && [ "${AGENTBUS_APPARMOR:-}" = yes ]; then
+    # In a shell of its own: a refusal says why and the install goes on.
+    (install_apparmor "$1") || true
     return 0
   fi
-  if [ "$(id -u)" = 0 ]; then
-    say "Installing bwrap, socat and ripgrep for the wall"
-    $cmd >/dev/null || say "Could not install them; run: $cmd"
-  else
-    say "The wall needs bwrap, socat and ripgrep, missing here:$missing. Install them once:"
-    say "  sudo $cmd"
-  fi
+  say "agentbus $version cannot build the box here without an AppArmor profile, so agents that have it do not run."
+  say "The profile needs a binary only root can change, such as one in /usr/local/bin. To install both, once:"
+  say "  curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | sudo AGENTBUS_VERSION=$version AGENTBUS_APPARMOR=yes sh"
 }
 
 # install_tools puts AgentBus's tools bundle (pinned) from the unpacked
@@ -156,7 +124,7 @@ linux_wall_tools() {
 tools_installed=
 install_tools() {
   if [ ! -d "$tmp/libexec/agentbus-tools" ]; then
-    say "agentbus $version carries no tools bundle; its wall looks for its tools on PATH."
+    say "agentbus $version carries no tools bundle; its box needs bwrap, socat and ripgrep on PATH on Linux."
     return 0
   fi
   # Absolute and links resolved, as agentbus finds its own folder.
@@ -194,15 +162,6 @@ install_tools() {
   done
   [ -n "${tools_installed:-}" ] && say "Installed AgentBus's tools in $tools"
   return 0
-}
-
-# glibc says this Linux has the C library the tools are built for: glibc's
-# dynamic loader is there. A musl system (Alpine) has none.
-glibc() {
-  case $arch in
-    amd64) [ -e /lib64/ld-linux-x86-64.so.2 ] ;;
-    arm64) [ -e /lib/ld-linux-aarch64.so.1 ] ;;
-  esac
 }
 
 # apparmor_profile prints the profile for the binary at $1: the profile in
@@ -265,9 +224,8 @@ case "$(uname -s)" in
   *) fail "unsupported system $(uname -s); macOS and Linux only" ;;
 esac
 
-# Where AppArmor restricts user namespaces, the wall needs a profile, and a
-# profile is given only to a binary only root can change: as root, the
-# binary goes in /usr/local/bin, not in root's own ~/.local/bin.
+# Where AppArmor restricts user namespaces, releases before 0.7.9 went in
+# /usr/local/bin for root. It stays so, so an update replaces that binary.
 if [ -z "${AGENTBUS_INSTALL_DIR:-}" ] && [ "$os" = linux ] && [ "$(id -u)" = 0 ] && needs_apparmor; then
   dir=/usr/local/bin
 fi
@@ -329,40 +287,7 @@ chmod 755 "$dir/.agentbus.new"
 mv -f "$dir/.agentbus.new" "$dir/agentbus"
 
 say "Installed $dir/agentbus"
-profiled=
-if [ "$os" = linux ] && needs_apparmor; then
-  say ""
-  say "This system's AppArmor allows user namespaces only to a program with a profile. Without one,"
-  say "agentbus cannot build the box, so agents that still have it do not run. Other agents do not need it."
-  # The path checked, printed and given the profile is one: the binary's
-  # own, links resolved, so a command printed here is the one that passed.
-  bin=$(readlink -f "$dir/agentbus" 2>/dev/null) || bin=
-  if [ "$(id -u)" = 0 ] && plain_path "$bin" && [ -z "$(open_to_others "$bin")" ]; then
-    answer="${AGENTBUS_APPARMOR:-}"
-    if [ -z "$answer" ] && [ -r /dev/tty ]; then
-      printf 'Install the AppArmor profile /etc/apparmor.d/agentbus for %s? [y/N] ' "$bin"
-      read -r answer < /dev/tty || answer=
-    fi
-    case "$answer" in
-      y | Y | yes) install_apparmor "$bin"; profiled=$bin ;;
-      *) say "Not installed. To install it later, run once:"
-         say "  curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | sudo sh -s apparmor $bin" ;;
-    esac
-  else
-    say "A profile is given only to a binary that only root can change, at a path of plain characters,"
-    say "so not to $dir/agentbus."
-    say "To have them, install agentbus with its profile into /usr/local/bin, once:"
-    say "  curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh"
-  fi
-  [ -z "$profiled" ] || other_binaries "$profiled"
-fi
-if [ "$os" = linux ] && ! glibc; then
-  say ""
-  say "This system's C library is not supported: AgentBus's tools need glibc (musl, as on Alpine, is not supported)."
-  say "agentbus runs, but agents that still have the box do not run here. Other agents do not need it."
-elif [ "${AGENTBUS_WALL:-yes}" != no ] && [ -z "${tools_installed:-}" ]; then
-  [ "$os" != linux ] || { say ""; linux_wall_tools; }
-fi
+[ "$os" != linux ] || old_box "$dir/agentbus"
 case ":$PATH:" in
   *":$dir:"*) ;;
   *)
@@ -371,13 +296,9 @@ case ":$PATH:" in
     ;;
 esac
 say ""
-if [ -n "$profiled" ]; then
-  say "Next: $profiled up -open"
-else
-  # The binary just installed, by its full path, quoted for the shell: a bare
-  # agentbus may be another one earlier on PATH, or none at all.
-  next_dir=$(CDPATH= cd -P "$dir" && pwd -P)
-  quoted_bin=$(printf '%s' "$next_dir/agentbus" | sed "s/'/'\\\\''/g")
-  say "Next: '$quoted_bin' up -open"
-fi
+# The binary just installed, by its full path, quoted for the shell: a bare
+# agentbus may be another one earlier on PATH, or none at all.
+next_dir=$(CDPATH= cd -P "$dir" && pwd -P)
+quoted_bin=$(printf '%s' "$next_dir/agentbus" | sed "s/'/'\\\\''/g")
+say "Next: '$quoted_bin' up -open"
 say "It opens the cockpit in your browser, signed in."

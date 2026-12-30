@@ -73,7 +73,6 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 				State string `json:"state"`
 			} `json:"turn"`
 		}
-		// A Copy turn waits for the runner's first wall probe.
 		waitFor(t, "turn "+id+" to end", func() bool {
 			code, raw := x.get("/api/v0/turns/" + id)
 			v.Turn.State = ""

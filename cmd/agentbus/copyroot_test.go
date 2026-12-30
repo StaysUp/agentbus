@@ -46,8 +46,6 @@ var copySources = map[string]bool{
 // copyAllowed are "file function call" where such a path may reach a call that
 // looks a path up, as copyReads reports them, each with why it is safe.
 var copyAllowed = []string{
-	// The env of the agent's start; it names folders and opens none.
-	"run/run.go Engine.start func value e.cfg.WallEnv",
 	// Measures an agent's cache before it is cleared, with no turn using it
 	// (cacheUse): WalkDir follows no link, not at the cache's own name, which
 	// no turn can swap, nor below it.

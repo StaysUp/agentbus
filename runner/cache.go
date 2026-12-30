@@ -2,17 +2,15 @@ package runner
 
 // Each agent's build and package cache on this machine (#848): one folder,
 // <Config.Caches>/<key> (owndirs.AgentCacheDir), that every turn of the agent
-// in the box uses, whatever session and folder it works in, so a build one
-// session made is warm in the next. request is the one place that gives a turn
-// its cache.
+// in the box used before 0.7.9. No turn uses one now: a turn with no box has the
+// account's own caches. What is here clears those an older runner left.
 //
-// It is named by the key the turn acts with (queue.Spec.AgentKey), never by the
-// agent the job names: a command an agent hands over runs as no agent
-// (queue/box.go) and acts with that agent's key, so it shares its agent's cache
-// and no other's. The wall hides the runner's work folder and opens only the
-// turn's own folders in it, so no turn reads or writes another key's cache.
+// It is named by the key those turns acted with (queue.Spec.AgentKey), never by the
+// agent the job named: a command an agent hands over runs as no agent
+// (queue/box.go) and acts with that agent's key, so it shared its agent's cache
+// and no other's.
 //
-// Several turns of an agent use it at once. cacheUse counts them, and what
+// cacheUse counts the turns that use a cache, and what
 // clears a cache holds it first (reclaimCache), so none goes under a turn. When
 // a cache was last used is its folder's own change time, which the runner sets
 // as each turn with it ends (markCacheUsed).

@@ -1,7 +1,7 @@
 # Security
 
 This page is for anyone who wants to know what AgentBus protects, what it does
-not, and how to report a problem. It describes AgentBus 0.7.7.
+not, and how to report a problem. It describes AgentBus 0.7.9.
 
 To report a vulnerability, email **security@staysup.io**. Please do not open a
 public issue for one. [What to send](#report-a-vulnerability).
@@ -13,10 +13,6 @@ agent can make a mistake. It can also follow instructions someone planted in a
 file or a web page it reads. AgentBus protects these things from that agent,
 from other users of the machine, and from callers with no key:
 
-- **Your files, from an agent in the box.** The wall refuses every write outside
-  the place the agent works in, its own temp and cache folders, and the state
-  files of the agent tools. An agent that works with no folder writes in a
-  scratch, and not in any folder of yours.
 - **Control of AgentBus.** Nobody can read your work or act through the API
   without a key, a turn's own token or the token of a machine you approved. What
   a turn may do is what the lines on its agent's key allow.
@@ -27,52 +23,44 @@ from other users of the machine, and from callers with no key:
   it. So it is not the agent's own account of what it did. The logins and keys
   AgentBus handles are hidden in it.
 
-**The box goes in 0.7.9.** New agents have none since 0.7.8. An agent saved
-before keeps it until then. What limits an agent is the machine it runs on, and
-what its key may do on control. Work you do not trust belongs on a machine that
-holds none of your keys. Control belongs on a machine of its own.
-
-Until 0.7.9, an agent that still has the box runs inside a wall. The wall's
-exceptions are under [Known limits](#known-limits).
+**AgentBus puts no wall round an agent.** An agent runs as your user on its
+machine, and is trusted as you are there. What limits it is the machine it runs
+on, and what its key may do on control. Work you do not trust belongs on a
+machine that holds none of your keys. Control belongs on a machine of its own.
+Before 0.7.9 an agent could run in a box, a wall that limited what it wrote. It
+is not used any more: [Agents that had the box](#agents-that-had-the-box).
 
 ## What AgentBus does not protect
 
-- **Anything on its machine, from an agent with no box** (`box: none`), as new
-  agents are unless they [still get it](#what-the-wall-holds). It has no wall. It
-  acts as you there. A new agent can edit any file your user account can: its
-  tool's own sandbox and permission checks are off too.
+- **Anything on its machine, from an agent.** It acts as you there. It can read
+  and change any file your user account can: its tool's own sandbox and
+  permission checks are off too.
 - **Control, from an agent on control's own machine.** AgentBus is designed for
   control on a machine where no agent runs. `agentbus up` puts both on one
-  machine, and that is your responsibility. The wall hides control's data folder
-  from an agent in the box. An agent with `box: none` can read the keys there,
-  act as you, and get past every key's lines. A new one can change them too.
-- **The folder you start an agent on.** In the box it still writes that folder
-  at once.
+  machine, and that is your responsibility. An agent there can read and change
+  control's keys and record, act as you, and get past every key's lines.
+- **One agent from another on the same machine.** Each can read and change the
+  other's home, scratch and logins. Use separate machines, or separate user
+  accounts, for work you want kept apart.
 - **AgentBus, from an agent whose key is wide.** It may do in AgentBus what its
-  key may do. That is all you can do, unless you narrow the key. So an agent in
-  the box can get out of it: it saves an agent with `box: none` and asks it, or
-  asks one that has no box already. Forbid `permissions` and `startTurn` to stop
-  that.
+  key may do. That is all you can do, unless you narrow the key.
 - **Your secrets, from an agent that can read your disk.** Every agent can read
   what your terminal reads, such as `~/.ssh`, `~/.aws` and a `.env`, and the
-  network is open. The wall limits writes. It does not stop an agent from
-  sending out what it read. With no box, an agent on a key can also read the
-  logins your tools keep on that machine, which the wall hides from it.
+  network is open. Nothing stops an agent from sending out what it read. An
+  agent on a key can also read the logins your tools keep on that machine.
 - **What a command does elsewhere.** A push, a post or a deploy made with your
-  credentials is real, in the box or not. Nothing undoes it.
+  credentials is real. Nothing undoes it.
 - **You, from code an agent wrote.** Read a change before you merge or run it.
 - **Your data, from your own OS user.** The record and your stored keys are
   plain files that only your OS user can read. They are not encrypted.
 
 **AgentBus reads no command to allow or refuse it, and no call waits for you.** A
-`git push` or an `rm` runs when your own credentials let it, and the box, for an
-agent that still has it. A key's lines limit what a turn does through AgentBus.
+`git push` or an `rm` runs when your own credentials let it. A key's lines limit what a turn does through AgentBus.
 
 ## What a key can do
 
 **Your first key is the root key, and it holds your full authority.** Anyone
-with it controls your agents, and an agent with `box: none` can do on your
-machine what you can. Any other key may do what the key it was made from may do, less what its
+with it controls your agents, and an agent can do on its machine what you can. Any other key may do what the key it was made from may do, less what its
 own policy takes away. Made with no policy, it may do all of it.
 
 **One check decides.** Every request passes only if every key up the chain, from
@@ -127,11 +115,10 @@ the agents it may ask.
 A turn never gets an API key from AgentBus. It gets a token of its own.
 
 **What a policy is not.** It decides what goes through AgentBus's API. It does
-not hold an agent's own processes: that is the wall, and a turn with
-`box: none` has none. Whether an agent may run with none is its key's:
-`{"action": "box", "on": "Box::none"}`, read as each turn starts. `forbid
-permissions` takes it away too, unless the line has `except: ["box"]`. That
-exception gives no other right.
+not hold an agent's own processes. Every agent runs without the box, also one
+whose key does not allow that: the line is kept and stops nothing. AgentBus warns
+of such a key as you change it, and as `agentbus up` starts.
+
 In this release a line on `Model::` or `Folder::` is kept, with a warning, and
 not applied.
 
@@ -264,8 +251,7 @@ Ending the sign-in does not end it, so look for that too.
 **Getting back in.** Run `agentbus open` on the machine. It prints a one-time
 sign-in link and needs no key. It works through a socket in the data folder,
 with a proof that is made new at each start. Only your OS user can read that
-folder. The wall hides it from turns in the box, with the exceptions under
-[Ways past the wall](#ways-past-the-wall). Each sign-in is a sign-in of the
+folder, and so can an agent on the same machine. Each sign-in is a sign-in of the
 root key, or of the key that made its code, as that key is at each call. What
 you make in the browser belongs to that key, so ending a sign-in ends nothing
 else. Past ten sign-ins of one key, the one used longest ago ends. When the
@@ -392,9 +378,8 @@ machine itself, such as a browser for agents. The package's address is then
   port or path. It follows no redirect and uses no proxy.
 - **No token.** A service there that needs one is refused as a package. AgentBus
   sends no secret to a runner for it.
-- **Any agent on that machine can call it directly,** in the box or not, past
-  its key and the record: the box leaves the network open, and such a service
-  asks nobody who they are. So a line on `Integration::` limits what an agent
+- **Any agent on that machine can call it directly,** past its key and the
+  record: such a service asks nobody who they are. So a line on `Integration::` limits what an agent
   does through AgentBus, not what it could do. Run such a service only where
   you trust every agent of the machine with it.
 - **AgentBus does not check what answers there.** Any program on that machine
@@ -405,8 +390,7 @@ machine itself, such as a browser for agents. The package's address is then
   cannot tell what a click or a script does, so an agent that may send there can
   also delete.
 - **A browser may open files of its machine.** BrowserOS shows a `file://`
-  address in a new tab (checked 2026-12-25), also one the box hides from the
-  agent, such as AgentBus's own folders. AgentBus does not look at the address.
+  address in a new tab (checked 2026-12-25), AgentBus's own folders too. AgentBus does not look at the address.
   A key that forbids `send` on the integration stops this through AgentBus, and
   not a direct call.
 
@@ -457,58 +441,35 @@ another `-listen` address. Then the API key guards the API. The paths that lead
 to vendors still answer callers on the same machine only. A machine that joins
 takes no work until you approve it with the code it shows.
 
-## What the wall holds
+## What an agent can reach on its machine
 
-| | In the box | With `box: none` |
-|---|---|---|
-| Wall | yes | none |
-| Can write | where it works (your folder, or its scratch), its own temp folder and home folders, its agent's build cache, and a few state files of the agent tools | anything you can |
-| Can read | what you can, except AgentBus's own folders and other sessions' work | anything you can |
-| Network, Docker, ssh-agent | open | open |
+An agent runs as your user account, in a folder of yours or in a scratch its
+runner makes. That a session names no folder does not limit what it reaches.
 
-**An agent's sessions share one build cache on each machine.** What a turn leaves
-there, such as a build output or a package, a later turn of the same agent may
-run, in another session and on another project. No other agent reads or writes
-it, and AgentBus runs nothing from it outside the box. Use separate agents for
-work you want kept apart.
+| | An agent's turn |
+|---|---|
+| Can write | anything you can |
+| Can read | anything you can |
+| Network, Docker, ssh-agent | open |
 
-**Which agents have the box.** Those saved before 0.7.8 that had it. Of the new
-ones, three kinds, and the reply to the create says so: one you ask it for (`box`
-`""`), one whose key does not allow running without it, and one made by a turn
-that runs in the box.
+**Its tool's own limits are off:** Codex's sandbox, and the permission checks of
+Claude Code, Codex, OpenCode and Antigravity. This holds for every agent, one
+saved before 0.7.8 and one with `home: person` too. They stay on in two places:
 
-**An agent with `box: none` has no wall.** It runs as you. It can read and
-change AgentBus's data folder, with your stored keys and tokens and the record in
-it, when control is on the same machine. There, use it only for an agent you
-trust as you trust yourself. That holds in a
-session with no folder too: that you named no folder does not limit what it
-reaches. One place has the box all the same: a scratch asked for with `scratch`
-`own` whose first agent ran in the box. Your own "!" line has no wall either,
-except in such a scratch, or when your key does not allow `Box::none`.
-
-**With no box, whose tool keeps its own limits.** Those of a new agent are off:
-Codex's sandbox, and the permission checks of Claude Code, Codex, OpenCode and
-Antigravity. It can edit any file your user account can. Four keep them:
-
-- an agent saved before 0.7.8, until 0.7.9;
-- a new agent made with `home: person`;
-- any agent working in a folder that holds AgentBus's own data folder;
-- a Claude Code agent on a machine whose runner runs as root, since Claude Code
-  refuses to start there without them.
+- in a folder that holds AgentBus's own data folder;
+- for a Claude Code agent on a machine whose runner runs as root, since Claude
+  Code refuses to start there without them.
 
 They are no boundary: the shell of most of these agents can write anywhere.
 
-**A session with no folder works in scratch,** a folder its runner makes. In the
-box its agent writes there, and in no folder of yours.
+### Agents that had the box
 
-**In a turn in the box the whole agent runs inside one wall:** its commands,
-hooks, MCP servers and file tools. AgentBus builds it with
-[srt](https://github.com/anthropics/sandbox-runtime). It refuses every write
-that is not on the list above: your code anywhere else, your shell and tool
-config, the shared `/tmp`, and folders on your PATH. It hides the runner's
-record, its sign-in and its folder list, other sessions' scratches and homes, and
-control's data folder. In it the agent tools' own permission checks and sandboxes
-are off: the wall is the limit.
+An agent saved with the box runs without it from the first turn after control is
+updated to 0.7.9, also on a runner of 0.7.8. It keeps its id, key, sessions and
+home. On a runner of 0.7.8 its tool's own limits are on until that runner is
+updated too, and a Codex agent cannot hand over commands (`run_command`)
+meanwhile. Before you update, look at the agents you kept in the box on purpose. Move
+such an agent to a machine that holds nothing it may not reach, or remove it.
 
 [Where agents work, in detail](docs/MODES_AND_AGENTS.md) says what each agent
 gets.
@@ -520,53 +481,20 @@ The [README](README.md#known-limits) has more, on what does not work yet. A
 report that shows only what is written here is not a new vulnerability. A way to
 make one of them worse is.
 
-### Ways past the wall
+### On the machine of an agent
 
-- **Docker can write your folder and read AgentBus's.** Docker runs outside the
-  wall. A turn can ask it to mount any folder you can reach, and write there.
-  Docker is open in the box by design.
+- **Docker can reach past your user account.** A turn can ask it to mount any
+  folder, as you can.
 - **Programs already running on your machine do what a turn asks.** Loopback and
   Unix sockets are open, so a turn can use ssh-agent or any local service.
-- **A runner you start by hand beside `agentbus server` does not hide control's
-  data folder on its own.** Start it with `-hide <control's data folder>`.
-  `agentbus up` does this for you.
-- **On a Mac a walled turn can connect to AgentBus's `open` socket.** It cannot
-  read the proof, so it gets no link.
-
-### Limits of the wall
-
 - **A turn gets the environment the runner started with,** but for AgentBus's
   and git's own variables. A key you exported before you ran `agentbus up` is in
   it.
-- **Some writes in the folder a turn works in are refused too:** `.git/hooks`,
-  `.git/config`, shell startup files, `.mcp.json` and `.claude/commands`. In a
-  scratch asked for with `scratch` `own`, whose first agent runs in the box, git
-  works in full. On a Mac a turn may also write one lock file of the Keychain,
-  outside that folder.
 - **MCP servers in the config an agent reads start with each turn,** reviews
   included. What a server does is outside AgentBus's record.
-- **Antigravity's own subagents cannot be turned off.** They run inside the same
-  wall. Claude Code's, Codex's and OpenCode's are off on every turn.
+- **Antigravity's own subagents cannot be turned off.** Claude Code's, Codex's and OpenCode's are off on every turn.
 - **An Antigravity turn's prompt is on its command line.** Other users of the
   machine may see it in the process list while the turn runs.
-- **Refused writes are recorded in full on a Mac only,** up to 20 a turn, and one
-  can be missed. On Linux the record names a tool call whose output shows the
-  refusal. A write refused with no such output leaves nothing in the record.
-- **Agents try some writes that are refused on purpose,** such as to their
-  plugins, settings and transcripts, which the same tool trusts outside the
-  wall. They work without them. The record marks these `expected`.
-- **On Linux an agent cannot make a new state file in your home.** The wall
-  there allows only the files that exist when the turn starts.
-- **On Linux with bubblewrap older than 0.8, or setuid, Docker and ssh-agent are
-  closed in the box.** With them open, a command could undo the wall.
-  The runner tests this when it starts. If the wall cannot hold either way, it
-  runs no turn in the box.
-- **On Ubuntu 24.04 and later, the box needs AgentBus's AppArmor profile.** Without
-  it the wall may not start, so agents that still have the box do not run. The
-  [README](README.md#known-limits) has the command.
-- **A home folder whose path holds `*`, `?`, `[` or `]` stops turns in the box.** The wall reads such a path as a pattern and refuses to start.
-- **A relative path in your global Cargo config does not resolve in the wall.**
-  Use an absolute one.
 
 ### Processes a turn leaves
 
@@ -738,8 +666,6 @@ when a fix is out.
 
 **In scope:**
 
-- **Getting past the wall.** A write that is not on the wall's list, or a read
-  of AgentBus's own folders or another session's work.
 - **Keys and tokens.** Calling the API without one, using a revoked one, a turn
   doing what the table above says it cannot, or reading a stored key back.
 - **The gateway.** AgentBus sending a login or key anywhere but to its own

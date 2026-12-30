@@ -38,7 +38,7 @@ func TestAStoredSandboxJobNeverStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, a := take(t, q, r)
-	if got.ID != j.ID || InFolder(got.Kind, got.Spec) || got.Spec.Wall != WallCopy {
+	if got.ID != j.ID || InFolder(got.Kind, got.Spec) || got.Spec.Wall != "" {
 		t.Fatalf("taken: %s, in the folder %v, wall %q", got.ID, InFolder(got.Kind, got.Spec), got.Spec.Wall)
 	}
 	if _, _, err := q.Start(r.ID, a.ID, a.Number, lease); !errors.Is(err, ErrStale) {

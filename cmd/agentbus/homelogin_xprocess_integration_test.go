@@ -72,7 +72,6 @@ func newHomeLoginRig(t *testing.T, probeMS string, serverEnv ...string) *homeLog
 	g.root = root
 	fs := g.x.folders()
 	g.folderRef, g.machine = fs[0].Ref, fs[0].Machine
-	waitAnyWall(t, g.x)
 	return g
 }
 

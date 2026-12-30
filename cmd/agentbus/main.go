@@ -40,7 +40,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -681,10 +680,6 @@ type service struct {
 	busy          func() int // the runner's jobs running now (runner.Busy)
 	stopSweep     func()
 	sweepDone     chan struct{}
-
-	// stopWallSay stops up's reading of its machine's wall report
-	// (wallsay.go); nil when none runs.
-	stopWallSay func()
 }
 
 // start opens the store, makes the token if needed, and serves.
@@ -1684,22 +1679,10 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 		wg.Wait()
 		return err
 	}
-	var saidSocketsClosed atomic.Bool
 	cfg := runner.Config{Queue: self, EnrollToken: enrollToken, Name: name,
 		Version: build(debug.ReadBuildInfo()).Version,
 		Engine:  s.eng, Store: s.store, Logf: svcLog.Printf, Say: c.logf, Labels: c.labels,
 		LookPath: c.lookPath, Environ: c.environ,
-		Wall: func(ctx context.Context) wall.Result {
-			w := probeWall(ctx, c.lookPath, c.environ())
-			// Said once: where the person started the runner, and in its
-			// log. The shape of each turn's wall is the runner's to read off
-			// this result (runner, wallReading), never kept here.
-			if w.NoSockets && !saidSocketsClosed.Swap(true) {
-				c.logf("%s", wall.SocketsClosed)
-				svcLog.Printf("runner.wall sockets=closed")
-			}
-			return w
-		},
 		Workdir: copiesIn(c.work), Scratch: scratchIn(c.work), Caches: cachesIn(c.work), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
 		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, SetupHold: c.setupHold, ProbeHold: c.probeHold, LimitAfter: c.limitAfter(),
 		Finishes: filepath.Join(c.home, finishesDir), Outbox: filepath.Join(c.home, outboxDir),
@@ -1969,13 +1952,10 @@ func (c config) cloudCodeOr() *url.URL {
 	return mustParse(cloudCode)
 }
 
-// probeWall and findWall are the wall's probe and finder. This package's
-// tests swap both for a stand-in (wall_standin_test.go), as the fake agent
-// stands in for a harness; package wall tests the real ones.
-var (
-	probeWall = wall.Probe
-	findWall  = wall.Find
-)
+// findWall finds what builds a wall. No turn asks for one (#915), so nothing
+// calls it but this package's tests, which swap it for a stand-in
+// (wall_standin_test.go).
+var findWall = wall.Find
 
 // copyWall builds a turn's wall with srt, found through look on each
 // turn: what the engine runs in place of the harness, in the shape the turn
@@ -2359,9 +2339,6 @@ func (s *service) shutdown() {
 	// process (a test) stops first, while the API still serves it.
 	if s.stopSupervise != nil {
 		s.stopSupervise()
-	}
-	if s.stopWallSay != nil {
-		s.stopWallSay()
 	}
 	if s.inRunner != nil {
 		s.inRunner.stop()

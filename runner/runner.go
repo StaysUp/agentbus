@@ -33,7 +33,6 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/runner/owndirs"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/wall"
@@ -846,10 +845,6 @@ type attempt struct {
 	next    int64 // the next event's sequence number
 	pending []queue.AttemptEvent
 
-	// wallNoSockets is the shape of the turn's wall, from the one reading
-	// of the probe that allowed the turn (wallReading).
-	wallNoSockets bool
-
 	cancel, stale chan struct{} // closed when a heartbeat hears it
 	// signin is control's word that the turn's agent can get no
 	// credential from it now (jobs.AttemptStarted.Signin).
@@ -1518,31 +1513,6 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		}
 		defer r.agentUse.leave(ag)
 	}
-	// Its use of its agent's cache, which nothing clears until it ends.
-	started := false
-	if key := job.Spec.AgentKey; key != "" {
-		if !r.cacheUse.use(ctx, at.stale, key) {
-			return // as above
-		}
-		defer r.cacheUse.leave(key)
-		// A start that was refused is no use of it: a cache that stops its
-		// agent's turns then goes by itself, as an idle one does.
-		defer func() {
-			if started {
-				r.markCacheUsed(key)
-			}
-		}()
-	}
-	// A turn control stamped for a wall this runner cannot build is refused
-	// before its place is made. This only refuses: whether the turn runs in a
-	// wall, and in which shape, is read once its workspace is known (below).
-	if w := wallOf(job); w != "" {
-		if msg, _ := r.wallReading(w); msg != "" {
-			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
-				Result: mustJSON(queue.Result{Refused: msg, Status: http.StatusServiceUnavailable})})
-			return
-		}
-	}
 	if r.cfg.SetupHold != "" {
 		// Test only (AGENTBUS_TEST_SETUP_HOLD): the moment between a turn's
 		// start on control and its setup, held open until the test lets it
@@ -1561,23 +1531,6 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		at.ws = nil
 		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(refused)})
 		return
-	}
-	// One owner for "this turn runs in the box" (boxed), which the request is
-	// built from too: the job, and the workspace's own answer (copyTurn). A continuation
-	// queued by an older build can name a Copy workspace with no isolate in
-	// its spec, so control never stamped it, and its wall was built in the
-	// open shape on a runner that needs Unix sockets closed (found in review
-	// 2026-11-29, t_d30bb016c76d34ec). The one reading of the probe allows
-	// the turn and names its wall's shape.
-	if r.boxed(at) {
-		msg, noSockets := r.wallReading(queue.WallCopy)
-		if msg != "" {
-			at.ws = nil
-			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
-				Result: mustJSON(queue.Result{Refused: msg, Status: http.StatusServiceUnavailable})})
-			return
-		}
-		at.wallNoSockets = noSockets
 	}
 	// The session's earlier turns are read from control's record
 	// (history.go): what this runner still holds of them goes there first,
@@ -1637,7 +1590,6 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(res)})
 		return
 	}
-	started = true
 	at.session = turn.Session
 	at.event("turn.created", map[string]any{"session": turn.Session, "turn": turn.ID})
 	at.flush(ctx)
@@ -1685,17 +1637,6 @@ func (r *Runner) setupStopped(ctx context.Context, at *attempt) bool {
 // errStartNotSent: a turn's start could not be sent to control's record.
 var errStartNotSent = errors.New("runner: the turn's start could not be sent")
 
-// wallOf is the wall control's job says its turn runs in (queue.WallOf):
-// queue.WallCopy, or "" for none, which only a job that asks for no box says.
-// The runner decides nothing of it: whether the turn may
-// have none is control's, settled as the attempt started (queue/box.go). It
-// is never read from the job's stamp (Spec.Wall), which an older control may
-// leave out.
-func wallOf(job queue.Job) string { return queue.WallOf(job.Kind, job.Spec) }
-
-// boxed says the attempt's turn runs in the box: its job says a wall.
-func (r *Runner) boxed(at *attempt) bool { return wallOf(at.job) != "" }
-
 // request is the turn the attempt runs. Its id is the job's turn. A turn
 // job's first turn opens the session the queue named for it; a review opens
 // one of its own, in the reviewed job's folder, as a normal turn (B12).
@@ -1706,19 +1647,9 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		// Who asked goes to the turn as a note of the runner's own, after
 		// the history (run.Request.Note).
 		Note: at.localNote}
-	req.WallNoSockets, req.Scratch = at.wallNoSockets, string(sp.Scratch)
-	// Git works in a boxed scratch as in any folder (queue's scratchBoxed):
-	// the wall keeps no guard of git's names there. The folder of scratches says where the scratch is plain.
-	if sp.ScratchBoxed {
-		req.BoxedScratch = r.cfg.Scratch
-	}
-	// In the box, unless control's job says none.
-	req.Boxed = r.boxed(at)
-	// In the box its commands keep their caches in its agent's cache on this
-	// runner, wherever the turn works, never in the person's cache folders.
-	if r.boxed(at) {
-		req.Cache = owndirs.AgentCacheDir(r.cfg.Caches, sp.AgentKey)
-	}
+	req.Scratch = string(sp.Scratch)
+	// No turn runs in the box (#915), whatever its job says of one. So the engine
+	// builds no wall, and the turn uses the account's own caches.
 	// The agent's token for the API is control's, always: the engine makes
 	// none of its own (0.6.15). Its model calls carry the stand-in, not the
 	// token.
@@ -1893,9 +1824,6 @@ func (r *Runner) workspaceDir(w queue.Workspace) string {
 func (r *Runner) useFolder(at *attempt) *queue.Result {
 	if at.folder == "" {
 		return nil // no folder: the engine still runs the turn, or refuses it
-	}
-	if !r.boxed(at) && r.inScratch(at.folder) {
-		return &queue.Result{Refused: scratchAsFolder, Status: http.StatusForbidden}
 	}
 	return nil
 }

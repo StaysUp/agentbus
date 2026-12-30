@@ -291,7 +291,13 @@ const (
 // copy (queue's turnRefusal, in Start), so a runner of 27 has no such check of its
 // own. A control of 26 has none at the start, so it must hand a runner of 27
 // nothing: it would run that job in the person's folder.
-const ProtocolVersion = 27
+// 28: a runner builds no box and reports no wall (#915). A control of 27 still
+// routes a boxed turn by that report, so it would hand a runner of 28 none, with
+// nothing said; it refuses the runner instead, which says to upgrade control first
+// and waits (runner's OldControlOf). A runner of 27 is still given every job: it
+// runs a turn that says no box with none, and keeps the limits of the tool for an
+// agent saved before 0.7.8 or with home person (MinProtocol stays 26).
+const ProtocolVersion = 28
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is
 // refused at its take and its sign-in, and its row says to update AgentBus there

@@ -93,7 +93,7 @@ func TestXProcModeReachesTheRemoteTurn(t *testing.T) {
 		})
 	}
 
-	builder, lead := saveAgentOf(t, x, "Builder", "boxed"), saveAgentOf(t, x, "Lead", "direct")
+	builder, lead := saveAgentOf(t, x, "Builder", "narrow"), saveAgentOf(t, x, "Lead", "direct")
 	directSession, _, directTok := turn(lead, true)
 	end(directSession)
 

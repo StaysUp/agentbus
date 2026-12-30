@@ -12,7 +12,7 @@ package policy
 // (refreshModels) and the person's own shell line (runShell); the read of what an
 // old event says a copy changed (workspaceChanges, api/eventread.go), so a key
 // that forbids it reads no such event; and box, a turn
-// with no box, which the queue decides as the turn starts (BoxAsk). use is not here: it is filed under the
+// with no box, which nothing asks since 0.7.9 (BoxAsk). use is not here: it is filed under the
 // level of the call (Use).
 var actions = map[string]Level{
 	"callContext":        Read,

@@ -147,8 +147,8 @@ func workspaceOf(t *testing.T, x *xproc, session string) string {
 	return s.Session.Workspace
 }
 
-// 7. After a turn of an agent with its own home, storage shows the agent's home
-// and its cache, and the folder made by hand in work/homes/agents/ as
+// 7. After a turn of an agent with its own home, storage shows the agent's home,
+// and the folder made by hand in work/homes/agents/ as
 // unrecorded, which stays.
 func TestXProcStorageReport(t *testing.T) {
 	t.Parallel()
@@ -177,8 +177,8 @@ func TestXProcStorageReport(t *testing.T) {
 	if open.Bytes <= 0 {
 		t.Errorf("bytes %d, want the folder whole", open.Bytes)
 	}
-	if dirs, err := os.ReadDir(filepath.Join(real, "work", "caches")); err != nil || len(dirs) != 1 {
-		t.Errorf("agents' caches: %v (%v), want the agent's", dirs, err)
+	if dirs, err := os.ReadDir(filepath.Join(real, "work", "caches")); len(dirs) != 0 {
+		t.Errorf("agents' caches: %v (%v), want none: no turn uses one since 0.7.9", dirs, err)
 	}
 	if b, err := os.ReadFile(planted); err != nil || string(b) != "kept by hand\n" {
 		t.Errorf("the planted folder: %q %v", b, err)

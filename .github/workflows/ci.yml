@@ -81,11 +81,10 @@ jobs:
         run: make gate-group G=${{ matrix.group }}
 
   # The real wall on Linux: srt with bwrap, socat and ripgrep, and every
-  # test the Makefile's REAL_BOX names (wall's, run's and cmd/agentbus's
-  # TestXProcRealWall*) with AGENTBUS_WALL_REQUIRED=1, through
-  # tools/ci-realbox.sh, so a missing srt, a wall that does not start or a
-  # skip of a named test fails them (gate-rest and the groups above have no
-  # srt, and skip them). Ubuntu 24.04 lets a program make the user namespace
+  # test the Makefile's REAL_BOX names (wall's and run's) with
+  # AGENTBUS_WALL_REQUIRED=1, through tools/ci-realbox.sh, so a missing srt,
+  # a wall that does not start or a skip of a named test fails them (gate-rest
+  # and the groups above have no srt, and skip them). Ubuntu 24.04 lets a program make the user namespace
   # bwrap needs only under an AppArmor profile, so, as in the apparmor job
   # below, each package's test binary runs from a path only root can change,
   # with the profile install.sh writes for agentbus. Its own job, in
@@ -121,7 +120,7 @@ jobs:
       - name: srt
         run: sh tools/ci-srt.sh install "$RUNNER_TEMP/srt" >> "$GITHUB_PATH"
 
-      # install.sh's list for the wall on Linux (linux_wall_tools).
+      # What srt needs on Linux.
       - name: bwrap, socat and ripgrep
         run: |
           sudo apt-get update -q

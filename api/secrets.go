@@ -59,7 +59,7 @@ const (
 	noSecrets = "this service keeps no secrets: it is not control"
 	// atRestDoc says plainly how control keeps a secret (his answer,
 	// 2026-12-17).
-	atRestDoc = "Control keeps each secret as a plain text file, readable by its OS user only (0600), in the secrets folder of its data folder (0700). It is not encrypted. Anyone who can read your files as you, or a backup of them, can read it. A turn in the box cannot read the data folder; one with no box runs as you and can. "
+	atRestDoc = "Control keeps each secret as a plain text file, readable by its OS user only (0600), in the secrets folder of its data folder (0700). It is not encrypted. Anyone who can read your files as you, or a backup of them, can read it. An agent's turn runs as your user too, on every machine, so on control's own machine it can. "
 	noReadDoc = "A secret can be set and removed, never read back: no route, reply, event or log line holds its value. "
 )
 

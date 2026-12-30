@@ -69,8 +69,7 @@ brew trust --formula staysup/tap/agentbus
 brew install staysup/tap/agentbus
 ```
 
-**From source** (Go 1.27.5 or later). A source build has no cockpit, and not what the box needs
-to run, for agents that still have it. `agentbus up` then prints the one command that installs the full release.
+**From source** (Go 1.27.5 or later). A source build has no cockpit. `agentbus up` then prints the one command that installs the full release.
 
 ```sh
 go install github.com/staysup/agentbus/cmd/agentbus@latest
@@ -86,7 +85,7 @@ control on a machine of its own, with runners on other machines:
 `agentbus server` runs control alone, and `agentbus join` adds a machine.
 `agentbus up` runs both on one machine, the easy way to start. If you keep them
 together, that is your responsibility: an agent there can read control's keys and
-act as you. Only an agent that still has the box cannot.
+act as you.
 
 ## Quickstart
 
@@ -128,8 +127,8 @@ It hands its work over by pushing a branch.
 control. It runs as you there, like your terminal, and reads what your terminal
 reads. Work you do not trust belongs on a machine that holds none of your keys.
 
-**The box goes in 0.7.9.** It is a wall round an agent that limits where it can
-write. New agents have none. An agent you saved before keeps it until then.
+**No agent runs in the box any more.** It was a wall round an agent that limited
+where it could write. An agent you saved with it runs without it from 0.7.9.
 
 [Where agents work, in detail](docs/MODES_AND_AGENTS.md) has the full table.
 
@@ -296,10 +295,6 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
 ## Known limits
 
 - **Windows** is not supported yet.
-- **Ubuntu 24.04 and later:** Without AgentBus's AppArmor profile, the wall may not
-  start, so agents that still have the box do not run. Other agents do not need
-  it. This install puts the profile in place:
-  `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`
 - **Nothing hides your secrets from an agent.** It reads what your terminal reads: `~/.aws`,
   `~/.ssh`, git credentials, a `.env`.
 - **A key's lines cover what an agent does through AgentBus, not what its own shell does.**
@@ -311,29 +306,19 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
 - **Antigravity and OpenCode do not get an agent's role yet,** only AgentBus's tools. Say in the
   message what you want from them. Antigravity also keeps its own subagents on, and OpenCode makes
   no edits when its folder is below a git repository's root.
-- **In the box, a tool that writes outside its own folders is refused.** A cache
-  or state folder AgentBus does not know yet fails with a refused write. Install
-  plugins and tools from your own terminal.
-- **Docker is a way past the box.** An agent can ask it to write any folder you
-  can reach, also when the agent works in a scratch.
 - **No command waits for you, and AgentBus refuses none by what it says.**
   Lines on an agent's key limit what it does through AgentBus.
-- **A new agent can edit any file your user account can.** It has no box, and
-  its tool's own sandbox and permission checks are off. Agents you saved before
-  0.7.8, and new ones made with `home: person`, keep their tool's own limits when
-  they have no box. A Codex agent of those cannot use `run_command`.
+- **An agent can edit any file your user account can.** AgentBus puts no wall
+  round it, and its tool's own sandbox and permission checks are off. They stay
+  on in a folder that holds AgentBus's own data, and for Claude Code where the
+  runner runs as root.
 - **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
   AgentBus yet.
-- **In the box, a Claude turn can stop because Claude's sign-in ran out.** Claude may not be able
-  to save a renewed one from inside the wall. The failed turn says what to do. On your own login, run
-  `claude` once in a terminal on that machine, then send again. On a Mac, an agent with a Claude
-  sign-in of its own needs this after about 8 hours, each time: run the line the turn shows. This
-  stays so until 0.7.9, when the box goes.
 - **After an upgrade, new turns wait for the running ones.** The runner on the old build finishes
   the turns it is running, takes no new ones, then hands over to the new build. Upgrade when no
   long turn is running.
 
-Every deeper case of the wall is in [SECURITY.md](SECURITY.md#limits-of-the-wall).
+More limits are in [SECURITY.md](SECURITY.md#known-limits).
 
 ## Docs
 
@@ -345,7 +330,7 @@ The running service describes its own API, without the token or the internet:
 - `http://127.0.0.1:8787/docs/llms.txt`: the guide, one page for agents in a
   turn and for assistants outside with a key.
 
-Where agents work, the box and what each agent gets:
+Where agents work and what each agent gets:
 [docs/MODES_AND_AGENTS.md](docs/MODES_AND_AGENTS.md).
 
 Running agents on more than one machine is described at `/api/v0/runner/openapi.json`. Third-party

@@ -177,7 +177,7 @@ type keyPatchBody struct {
 type KeyView struct {
 	queue.Key
 	Inherits []string `json:"inherits" doc:"The keys above it, the nearest first, the root key last. Each must let a request pass."`
-	Warnings []string `json:"warnings,omitempty" doc:"On the reply to a change: what in its policy matches nothing now, such as a line that names an agent that does not exist yet, or is not applied in this release; and which agents run without the box and may not any more, with what to change. The policy is kept as sent."`
+	Warnings []string `json:"warnings,omitempty" doc:"On the reply to a change: what in its policy matches nothing now, such as a line that names an agent that does not exist yet, or is not applied in this release; and, when it does not allow running without the box, that this stops no agent, and which run. The policy is kept as sent."`
 	// SignIn is the calling sign-in, on GET /api/v0/keys/me only.
 	SignIn *queue.SignIn `json:"signin,omitempty" doc:"On GET /api/v0/keys/me, when the call came through a cockpit sign-in of the key: that sign-in. DELETE /api/v0/keys/{id}/signins/{signin} with its id signs this browser out."`
 }
@@ -297,7 +297,7 @@ var apiKeyRoutes = []route{
 		summary: "Change a key's policy",
 		doc: "Replace a key's policy, whole, from the version it was read at. A key may only narrow itself: its forbids stay, and nothing new is allowed. A key above it may set any policy that the keys above the changed one cover, so it can give back what it took away. The root key alone changes its own, as it likes. No other key changes it. " +
 			"It applies to the next request of the key and of every key below it, and to a turn when it next starts: a running turn keeps the lines it started with. " +
-			"A line forbid permissions takes box away too: a turn of an agent that runs without the box then ends failed, and warnings in the reply says whose. Write except: [box] on that line to leave them running. " +
+			"A line on box decides nothing since 0.7.9: every turn runs without the box, and warnings in the reply names the agents whose key does not allow that. The word stays known, and a key made under this one is still judged by it. " +
 			"The caller's policy must allow updateKey on the key. A key.updated event keeps the new policy, its version and who changed it.",
 		body: KeyPatch{},
 		replies: []reply{ok(200, KeyView{}, "Changed: the key, with its new version."), badRequest,
@@ -464,7 +464,7 @@ func (a *API) createKey(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	made.Warnings = spec.Warnings(a.existsFor(c))
+	made.Warnings = append(spec.Warnings(a.existsFor(c)), a.boxOfKey(c, made.ID, spec)...)
 	writeJSON(w, http.StatusCreated, made)
 }
 
@@ -866,7 +866,7 @@ func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {
 		a.internal(w)
 		return
 	}
-	v.Warnings = append(spec.Warnings(a.existsFor(c)), a.turnsStopped(c, k.ID)...)
+	v.Warnings = append(spec.Warnings(a.existsFor(c)), a.boxOfKey(c, k.ID, spec)...)
 	writeJSON(w, http.StatusOK, v)
 }
 

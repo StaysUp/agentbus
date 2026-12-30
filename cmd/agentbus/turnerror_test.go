@@ -105,8 +105,6 @@ var longest = map[string]string{
 	"folders.Registry.path": "folders.json",
 	// A model's key: the ones cmd/agentbus gives the relay (modelKey).
 	"credentials.Name.String": "model/" + longestOf([]string{"openrouter", "anthropic", "openai", "gemini", "xai"}),
-	// srt's version, by wall's versionShape.
-	"wall.Probe.v": "1000.1000.1000-" + strings.Repeat("a", 32),
 	// The names of harnesses and of what they reach their model by.
 	"queue.Spec.Harness":  longestOf(harnessNames()),
 	"run.Request.Harness": longestOf(harnessNames()),

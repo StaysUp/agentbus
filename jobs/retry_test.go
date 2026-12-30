@@ -482,24 +482,20 @@ func TestUnreachedTurnContinuesOnTheSessionsAgentNow(t *testing.T) {
 	}
 }
 
-// A continued turn asks for its box as its agent does now. One of box
-// asker keeps the box whoever asked gave it: none for the person.
-func TestAContinuedTurnsBox(t *testing.T) {
-	for _, c := range []struct{ agent, was, now, want string }{
-		{"a_builder", "none", "none", "none"},
-		{"a_builder", "none", "", ""},
-		{"a_builder", "asker", "asker", "none"},
-	} {
+// A continued turn runs with no box, whatever box its agent was saved with, then
+// and now.
+func TestAContinuedTurnHasNoBox(t *testing.T) {
+	for _, c := range []struct{ was, now string }{{"none", "none"}, {"none", ""}, {"", ""}, {"asker", "asker"}} {
 		e := newRetryEnv(t)
 		e.q.ReadRetryAgentWith(func(ids.SessionID, queue.Spec) (queue.Spec, string, error) {
-			return queue.Spec{Harness: "claude", AgentID: ids.AgentID(c.agent), AgentBox: c.now, Access: "subscription"}, "", nil
+			return queue.Spec{Harness: "claude", AgentID: "a_builder", AgentBox: c.now, Access: "subscription"}, "", nil
 		})
-		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: ids.AgentID(c.agent), AgentBox: c.was, Access: "subscription", Prompt: "x"}, queue.Links{}); err != nil {
+		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "a_builder", AgentBox: c.was, Access: "subscription", Prompt: "x"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
 		first := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
 		next := e.queued(t, first.Session)
-		if len(next) != 1 || next[0].Spec.AgentBox != c.want || (next[0].Spec.Wall == "") != (c.want == "none") {
+		if len(next) != 1 || next[0].Spec.AgentBox != "none" || next[0].Spec.Wall != "" {
 			t.Errorf("%+v: %d queued, %+v", c, len(next), next)
 		}
 	}

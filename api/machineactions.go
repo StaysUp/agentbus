@@ -254,8 +254,8 @@ func (a *API) startMachineAction(w http.ResponseWriter, r *http.Request) {
 		a.typedRefused(w, status, msg)
 		return
 	}
-	// A runner acts on its machine with no box, so a turn asks for it only when it
-	// works in the folder as it is: a walled agent never probes the disk.
+	// A turn asks a runner to act on its machine only when it works in the folder as
+	// it is: one in a scratch names no folder of the machine.
 	if reach, err := c.limits.machines(a); err != nil {
 		a.internal(w)
 		return

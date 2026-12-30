@@ -6,7 +6,7 @@ package api
 //   - The person, with an API key: a "!" line in a session's chat. It is
 //     a turn of that session, in its workspace, queued behind its earlier
 //     turns like any turn, so it sees the agent's edits and what it writes is
-//     the session's work to review and apply. The session's box holds it too.
+//     the session's work to review and apply.
 //   - An agent's turn, by the tool run_command: it runs in a new session where
 //     the asking turn works, on the same files, and names no place itself
 //     (placesCommand). The workspace's one line
@@ -42,7 +42,7 @@ const MaxCommandLine = 16 << 10
 
 // Refusals of a shell turn. Fixed wording.
 const (
-	commandBeyondTurn   = "AgentBus runs a command with no wall of its own yet, so it runs one only where it would get no more than your turn may do, and here it would: "
+	commandBeyondTurn   = "AgentBus runs a command only where it would get no more than your turn may do, and here it would: "
 	commandLimitUnknown = "your turn's runner runs an agentbus from before commands, so its record does not say what a command of your turn may do, and the command does not run; run it in your own shell"
 	commandNoStart      = "control's record holds no start of your turn, so it cannot say what a command of your turn may do, and the command does not run"
 	commandBadLine      = "command is required: from 1 byte to 16 KiB, no NUL byte"
@@ -55,7 +55,7 @@ func refuseLimit(w http.ResponseWriter, limit string) {
 }
 
 // commandElsewhere refuses a turn's command that names a place: it runs where
-// the turn works, on the files its caller's own box holds, and nowhere else.
+// the turn works, on the same files, and nowhere else.
 const commandElsewhere = "a command of an agent's turn runs where your turn works, always: leave out session, folder, folder_ref, on and scratch"
 
 // placesCommand says b, a turn's, is a command that names where to run. It is

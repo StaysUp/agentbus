@@ -10,10 +10,15 @@ import (
 	"github.com/staysup/agentbus/policy"
 )
 
-// unboxed is a turn of saved agent id in the folder as it is, that asks for no
-// box.
-func unboxed(id, folder string) Spec {
-	return Spec{Harness: "claude", AgentID: "a_1", AgentMode: policy.Direct, AgentBox: policy.BoxNone, Folder: folder, Prompt: id}
+// inFolder is a turn of saved agent id in the folder as it is.
+func inFolder(id, folder string) Spec {
+	return Spec{Harness: "claude", AgentID: "a_1", AgentMode: policy.Direct, Folder: folder, Prompt: id}
+}
+
+// noBox says j, as a runner is handed it, runs in no box, for a runner of 0.7.8
+// too: its job says none in words, names no wall, and is in no boxed scratch.
+func noBox(j Job) bool {
+	return j.Spec.AgentBox == policy.BoxNone && j.Spec.Wall == "" && !j.Spec.ScratchBoxed && WallOf(j.Kind, j.Spec) == ""
 }
 
 // takeStart takes r's next job and starts it, and answers both.
@@ -27,97 +32,16 @@ func takeStart(t *testing.T, q *Queue, r Runner) (Job, error) {
 	return j, err
 }
 
-// A turn that asks for no box starts while its agent's key allows it, as every
-// key not narrowed does. Under a key that lost the line, itself or one above
-// it, it never starts: the job ends failed with the line named, its attempt
-// has no start, and the runner hears that it is no longer current.
-func TestTheKeyDecidesATurnWithNoBox(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		spec policy.Spec
-		line string // "" runs
-		cure string // what the refusal says to change
-	}{
-		{"not narrowed", policy.Spec{}, "", ""},
-		{"forbid delete", policy.Spec{Forbid: lines("delete")}, "", ""},
-		{"forbid box", policy.Spec{Forbid: lines("box")}, "forbid box", "Take that line off the key"},
-		{"forbid box on none", policy.Spec{Forbid: []policy.Rule{{Action: "box", On: "Box::none"}}}, "forbid box on Box::none", "Take that line off the key"},
-		{"forbid permissions", policy.Spec{Forbid: lines("permissions")}, "forbid permissions", `Add "except": ["box"] to that line`},
-		{"forbid permissions but box", policy.Spec{Forbid: []policy.Rule{{Action: "permissions", Except: []string{"box"}}}}, "", ""},
-		{"forbid permissions but another", policy.Spec{Forbid: []policy.Rule{{Action: "permissions", Except: []string{"createKey"}}}}, "forbid permissions except createKey", `Add "box" to the except of that line`},
-		{"allow read", policy.Spec{Allow: lines("read")}, "no allow matches", `Add {"action": "box", "on": "Box::none"} to its allow list`},
-		{"allow read and box", policy.Spec{Allow: append(lines("read"), policy.Rule{Action: "box", On: "Box::none"})}, "", ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			q, _ := open(t)
-			r := runner(t, q, 5)
-			key := agentKey(t, q, "a_1")
-			// The line is read as the turn starts: narrowed after the ask holds.
-			j := makeJob(t, q, unboxed("p", "/x"))
-			setLines(t, q, key, 1, c.spec)
-			taken, err := takeStart(t, q, r)
-			if taken.ID != j.ID || taken.Spec.Wall != "" {
-				t.Fatalf("took %s with wall %q, want %s with none", taken.ID, taken.Spec.Wall, j.ID)
-			}
-			got := get(t, q, j.ID)
-			if c.line == "" {
-				if err != nil || got.State != Running {
-					t.Fatalf("start: %v, %s; want it running", err, got.State)
-				}
-				// A running turn keeps what it started with.
-				setLines(t, q, key, 2, policy.Spec{Forbid: lines("box")})
-				if got = get(t, q, j.ID); got.State != Running || got.CancelRequested {
-					t.Errorf("narrowed while it runs: %s, cancel %v", got.State, got.CancelRequested)
-				}
-				return
-			}
-			if !errors.Is(err, ErrStale) {
-				t.Errorf("start: %v, want ErrStale", err)
-			}
-			res, _ := ReadResult(got.Result)
-			if strings.Contains(res.Refused, "key_") {
-				t.Errorf("what is kept names the key: %s", res.Refused)
-			}
-			if got.State != Failed || got.Reason != ReasonNoBox || got.Ended == nil || !strings.HasSuffix(res.Refused, "does not allow it: "+c.line+". "+c.cure) {
-				t.Errorf("ended %s %q %q, want failed, with the line %s", got.State, got.Reason, res.Refused, c.line)
-			}
-			if len(got.Attempts) != 1 || got.Attempts[0].State != Failed || got.Attempts[0].Started != nil {
-				t.Errorf("attempts %+v, want one that never started", got.Attempts)
-			}
-			// Its lane is free: the next turn in the folder is taken.
-			setLines(t, q, key, 2, policy.Spec{})
-			makeJob(t, q, unboxed("next", "/x"))
-			if _, err := takeStart(t, q, r); err != nil {
-				t.Errorf("the next turn: %v", err)
-			}
-		})
-	}
-}
-
-// A turn in the box needs no line: under a key with none it runs, boxed, in the
-// folder.
-func TestTheBoxNeedsNoLine(t *testing.T) {
-	q, _ := open(t)
-	r := runner(t, q, 5)
-	setLines(t, q, agentKey(t, q, "a_1"), 1, policy.Spec{Forbid: lines("box")})
-	sp := unboxed("a", "/a")
-	sp.AgentBox = ""
-	makeJob(t, q, sp)
-	if j, err := takeStart(t, q, r); err != nil || j.Spec.Wall != WallCopy {
-		t.Errorf("wall %q, %v; want it started in the wall", j.Spec.Wall, err)
-	}
-}
-
-// A command runs in its caller's box and acts with its caller's key, whatever way
-// it was asked for and whatever the caller of this package put in its spec; so
-// does what it asks for in turn. An agent of box: asker runs in the same box, on
-// its own key.
-func TestACommandTakesItsCallersBoxAndKey(t *testing.T) {
+// A command acts with its caller's key, whatever way it was asked for and whatever
+// the caller of this package put in its spec; so does what it asks for in turn. It
+// runs with no box, one asked for by an agent saved with the box or by an earlier
+// release's turn in a copy too, and so does an agent of box: asker, on its own key.
+func TestACommandTakesItsCallersKeyAndNoBox(t *testing.T) {
 	q, _ := open(t)
 	saveAgents(t, q, "a_open", "a_boxed", "a_copied")
 	of := func(by string) Links { return Links{Chain: &Chain{Root: "s_r", Depth: 1, By: by}} }
 	turn := func(agent string, change func(*Spec)) string {
-		sp := unboxed(agent, "/"+agent)
+		sp := inFolder(agent, "/"+agent)
 		sp.AgentID = ids.AgentID(agent)
 		change(&sp)
 		return makeJob(t, q, sp).Turn
@@ -140,18 +64,17 @@ func TestACommandTakesItsCallersBoxAndKey(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		links Links
-		wall  string
 		key   string
 	}{
-		{"the person's, with no key", Links{}, "", root},
-		{"the person's, with an API key", Links{KeyID: person.ID}, "", person.ID},
-		{"asked by one with no box", of(open), "", agentKey(t, q, "a_open")},
-		{"asked by one in the box", of(boxed), WallCopy, agentKey(t, q, "a_boxed")},
-		{"asked by one in a copy", of(copied), WallCopy, agentKey(t, q, "a_copied")},
-		{"asked by one in the box, whose tree a person's key began", Links{KeyID: person.ID, Chain: of(boxed).Chain}, WallCopy, agentKey(t, q, "a_boxed")},
-		{"by an on of one in the box", Links{MadeBy: boxed}, WallCopy, agentKey(t, q, "a_boxed")},
-		{"by an on of one with no box", Links{MadeBy: open}, "", agentKey(t, q, "a_open")},
-		{"by an on of an API key", Links{MadeBy: person.ID}, "", person.ID},
+		{"the person's, with no key", Links{}, root},
+		{"the person's, with an API key", Links{KeyID: person.ID}, person.ID},
+		{"asked by one with no box", of(open), agentKey(t, q, "a_open")},
+		{"asked by one in the box", of(boxed), agentKey(t, q, "a_boxed")},
+		{"asked by one in a copy", of(copied), agentKey(t, q, "a_copied")},
+		{"asked by one in the box, whose tree a person's key began", Links{KeyID: person.ID, Chain: of(boxed).Chain}, agentKey(t, q, "a_boxed")},
+		{"by an on of one in the box", Links{MadeBy: boxed}, agentKey(t, q, "a_boxed")},
+		{"by an on of one with no box", Links{MadeBy: open}, agentKey(t, q, "a_open")},
+		{"by an on of an API key", Links{MadeBy: person.ID}, person.ID},
 	} {
 		// In a new session and as a follow-up in one that has turns.
 		for _, session := range []string{"", "s_follow"} {
@@ -159,16 +82,16 @@ func TestACommandTakesItsCallersBoxAndKey(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", c.name, err)
 			}
-			if j.Spec.Wall != c.wall || j.Spec.AgentKey != c.key {
-				t.Errorf("%s: wall %q with key %s, want %q with %s", c.name, j.Spec.Wall, j.Spec.AgentKey, c.wall, c.key)
+			if !noBox(j) || j.Spec.AgentKey != c.key {
+				t.Errorf("%s: box %q wall %q with key %s, want none with %s", c.name, j.Spec.AgentBox, j.Spec.Wall, j.Spec.AgentKey, c.key)
 			}
 			next, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "shell", Folder: "/x", Prompt: "ls"}, of(j.Turn))
-			if err != nil || next.Spec.Wall != c.wall || next.Spec.AgentKey != c.key {
-				t.Errorf("%s: the command it asks for has wall %q and key %s, %v; want %q and %s", c.name, next.Spec.Wall, next.Spec.AgentKey, err, c.wall, c.key)
+			if err != nil || !noBox(next) || next.Spec.AgentKey != c.key {
+				t.Errorf("%s: the command it asks for has box %q and key %s, %v; want none and %s", c.name, next.Spec.AgentBox, next.Spec.AgentKey, err, c.key)
 			}
 			asked, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: policy.BoxAsker, Folder: "/x", Prompt: "hi", Session: ids.SessionID(session)}, c.links)
-			if err != nil || asked.Spec.Wall != c.wall || asked.Spec.AgentKey != agentKey(t, q, "claude") {
-				t.Errorf("%s: an agent of box asker has wall %q, %v; want %q, on its own key", c.name, asked.Spec.Wall, err, c.wall)
+			if err != nil || !noBox(asked) || asked.Spec.AgentKey != agentKey(t, q, "claude") {
+				t.Errorf("%s: an agent of box asker has box %q, %v; want none, on its own key", c.name, asked.Spec.AgentBox, err)
 			}
 		}
 	}
@@ -178,9 +101,8 @@ func TestACommandTakesItsCallersBoxAndKey(t *testing.T) {
 	}
 }
 
-// A command can do nothing its caller's key could not. Where that key does not
-// allow running with no box, the command is in it, a person's too; the lines it
-// runs with are that key's; and once that key ends, one that waits never starts.
+// A command acts with its caller's key, a person's too: the lines it runs with are
+// that key's, and once that key ends, one that waits never starts.
 func TestACommandDoesNoMoreThanItsCallersKey(t *testing.T) {
 	for _, asks := range []string{"a turn", "an API key"} {
 		t.Run(asks, func(t *testing.T) {
@@ -189,7 +111,7 @@ func TestACommandDoesNoMoreThanItsCallersKey(t *testing.T) {
 			key := agentKey(t, q, "a_1")
 			links, lane := Links{Chain: &Chain{Root: "s_r", Depth: 1}}, LaneDelegated
 			if asks == "a turn" {
-				asker := makeJob(t, q, unboxed("asker", "/a"))
+				asker := makeJob(t, q, inFolder("asker", "/a"))
 				if _, err := takeStart(t, q, r); err != nil {
 					t.Fatal(err)
 				}
@@ -216,27 +138,14 @@ func TestACommandDoesNoMoreThanItsCallersKey(t *testing.T) {
 				}
 				return j
 			}
-			waits := command("/w")
-			if waits.Spec.Wall != "" {
-				t.Fatalf("under a key that allows it: wall %q, want none", waits.Spec.Wall)
-			}
-			setLines(t, q, key, 1, policy.Spec{Forbid: lines("box")})
-			// The one asked for before is refused as it starts, and says whose key.
-			if _, err := start(); !errors.Is(err, ErrStale) {
-				t.Errorf("start: %v, want ErrStale", err)
-			}
-			got := get(t, q, waits.ID)
-			if res, _ := ReadResult(got.Result); got.State != Failed || got.Reason != ReasonNoBox || strings.Contains(res.Refused, key) || !strings.Contains(res.Refused, "caller's") {
-				t.Errorf("ended %s %q %q, want failed, saying whose key, by no name", got.State, got.Reason, res.Refused)
-			}
-			// The next one is in the box, and runs.
+			setLines(t, q, key, 1, policy.Spec{Forbid: lines("delete")})
 			command("/b")
 			j, err := start()
-			if err != nil || j.Spec.Wall != WallCopy {
-				t.Fatalf("under a key that forbids it: wall %q, %v; want it run in the box", j.Spec.Wall, err)
+			if err != nil {
+				t.Fatal(err)
 			}
 			var pinned string
-			if err := q.db.QueryRow(`SELECT lines FROM attempts WHERE job = ?`, j.ID).Scan(&pinned); err != nil || !strings.Contains(pinned, key) || !strings.Contains(pinned, `"box"`) {
+			if err := q.db.QueryRow(`SELECT lines FROM attempts WHERE job = ?`, j.ID).Scan(&pinned); err != nil || !strings.Contains(pinned, key) || !strings.Contains(pinned, `"delete"`) {
 				t.Errorf("the command runs with the lines %s (%v), want those of %s", pinned, err, key)
 			}
 			last := command("/l")
@@ -281,29 +190,5 @@ func TestWallOfInSQL(t *testing.T) {
 				}
 			}
 		}
-	}
-}
-
-// A runner of an older build runs every turn in the folder as it is with no
-// wall, so it is never handed one that has the box, not even to refuse it. It
-// takes the turn it runs rightly, one with no box. A runner
-// of this build that can build no wall takes the boxed one, and refuses it.
-func TestAnOlderRunnerGetsNoBoxedTurnInTheFolder(t *testing.T) {
-	q, _ := open(t)
-	old := capsRunner(t, q, nil, &Capabilities{Machine: conA, Wall: &WallReport{Engine: "srt", Levels: []string{WallCopy, "sandbox"}}})
-	boxed := unboxed("boxed", "/boxed")
-	boxed.AgentBox = ""
-	waits := makeJob(t, q, boxed)
-	want := makeJob(t, q, unboxed("none", "/none"))
-	if j, _, ok, err := q.Take(old.ID, lease, LaneInteractive); err != nil || !ok || j.ID != want.ID {
-		t.Fatalf("the older runner took %q %v %v, want the turn with no box", j.ID, ok, err)
-	}
-	if j, _, ok, _ := q.Take(old.ID, lease, LaneInteractive); ok {
-		t.Fatalf("the older runner took %s, a boxed turn in the folder", j.Spec.Prompt)
-	}
-	// The older one lists the level, and still does not stand in the way.
-	broken := capsRunner(t, q, nil, &Capabilities{Machine: conB, Wall: &WallReport{Engine: "srt", Problem: "x", InPlace: true}})
-	if j, _, ok, err := q.Take(broken.ID, lease, LaneInteractive); err != nil || !ok || j.ID != waits.ID || j.Spec.Wall != WallCopy {
-		t.Fatalf("this build's runner with no wall took %q %v %v, want the boxed turn, to refuse it", j.ID, ok, err)
 	}
 }

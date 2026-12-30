@@ -1,7 +1,7 @@
 # Where agents work, in detail
 
 The README gives the short version. This page has the details: where an agent
-works, what the wall allows, what each agent gets, logins and keys. How to start
+works, what it can reach, what each agent gets, logins and keys. How to start
 and follow work through the API is in the guide, `/docs/llms.txt` on your
 running service. The code and [SECURITY.md](../SECURITY.md) are the source.
 
@@ -25,13 +25,7 @@ The reply names the new session and its first turn.
   machine, unless the ask sends `scratch` `asker`: then it works in the same
   scratch, one turn at a time. A turn with no folder cannot ask for work on a
   folder.
-- **Git works in a scratch of its own.** When the first agent of a `scratch`
-  `own` runs in the box, everything that runs in that scratch from then on runs
-  in the box, your own commands too, and git works there as in any folder:
-  clone, config, hooks, commit. An agent saved with `"box": "none"`, or changed
-  to it, is refused there; ask it with `scratch` `own` for a scratch of its own.
-  Every other scratch, and your folder, keep the wall's guard of `.git/hooks`
-  and `.git/config`.
+- **Git works there** as in any folder: clone, config, hooks, commit.
 - **The scratch is not storage.** It is removed once every session that works in
   it is archived. If it goes missing from its machine before that, the session's
   next turn does not start, and says so and how to go on.
@@ -52,9 +46,8 @@ that work, the asker does one of three things:
 
 ## On a folder of yours
 
-An agent works in the folder itself, and its edits land there at once. A new
-agent runs as you there, with no wall. One saved before 0.7.8 may still have the
-box, a wall round that folder: see [The box](#the-box).
+An agent works in the folder itself, and its edits land there at once. An
+agent runs as you there: see [What limits an agent](#what-limits-an-agent).
 
 An agent's `mode` is `direct`, the one there is. Its package gives it, or you
 send it with `POST /api/v0/agents`. It is set when the agent is made and never
@@ -67,10 +60,8 @@ machines included. One thing it never does: a turn cannot archive a session,
 whatever its key allows. To let it do less, narrow its key: send `policy` with
 `POST /api/v0/agents`, or change it later with `PATCH /api/v0/keys/{id}`. `GET
 /api/v0/keys` lists each agent's key by `agent`. For example,
-`{"forbid": [{"action": "permissions", "except": ["box"]}]}` keeps it from all of
-the above. The change holds from its next turn. Leave `except` out and it may not
-run without the box either: the turns of an agent that has none then end failed.
-The reply to the change says whose, and what to add.
+`{"forbid": [{"action": "permissions"}]}` keeps it from all of the above. The
+change holds from its next turn.
 
 A command has no mode. To run one in a folder, make a workspace of mode `direct`
 on it and run the command in a session there. Or send no folder: it runs in a
@@ -78,8 +69,7 @@ scratch.
 
 No tool call waits for you, and AgentBus reads no command to allow or refuse it.
 The lines on an agent's key limit what it does in AgentBus and with your
-integrations. For an agent that still has it, the box limits what its commands
-can write.
+integrations.
 
 ## Copies from before 0.7.7
 
@@ -175,115 +165,61 @@ An agent's description is its role, up to 16 KiB. A Claude Code or
 Codex turn is told the whole role. OpenCode and Antigravity turns get no instructions (see Known
 limits below), so they do not get the role either.
 
-## The box
+## What limits an agent
 
-**The box goes in 0.7.9.** It is a wall AgentBus builds around a turn. From then
-on every agent runs without it. What limits an agent is the machine it runs on,
-and what its key may do on control. Work you do not trust belongs on a machine
-that holds none of your keys.
+**The machine it runs on, and what its key may do on control.** AgentBus puts no
+wall round an agent. It runs as your user account: it can read and write what you
+can, with the network, Docker and ssh-agent open. Work you do not trust belongs
+on a machine that holds none of your keys.
 
-**In 0.7.8, a new agent has none:** its `box` is `none`. An agent saved before
-keeps what it has, and an edit that says nothing of `box` changes nothing. To
-take the box off one, send `"box": "none"` in `PUT /api/v0/agents/{id}`. A new
-agent has the box in three cases, and `warnings` in the reply says why:
+**The box is not used since 0.7.9.** It was a wall AgentBus built round a turn.
 
-- you send `"box": ""`;
-- its key does not allow running without it;
-- a turn that runs in the box makes it.
+- **An agent saved with it** keeps its id, key, sessions and home, and runs
+  without it. `GET /api/v0/agents` says `box: none` for every agent.
+- **A scratch that ran everything in the box** goes on with its files, for any
+  agent.
+- **`box` in a request** (`none`, `asker` or `""`) is taken until 1.0 and not
+  used. The reply warns. Another word is refused.
+- **A key that does not allow running without the box** stops no agent. That is a
+  key that forbids `box`, or `permissions` without `except: ["box"]`, or whose
+  allow list does not name it. The reply that makes or changes the key warns and
+  names the agents, and so does `agentbus up` as it starts. The line is kept, and
+  a key made below such a key is still judged by it.
+- **A machine needs nothing for it:** no srt, no Node.js and, on Linux, no bwrap,
+  socat, ripgrep or AppArmor profile.
+- **The build cache each agent had in the box** is not used. A turn uses your
+  account's own caches. The runner clears an old one after 24 hours, or sooner
+  when the disk is tight.
+- **Old turns in the record** still say which wall they had, in `wall` on
+  `turn.started`. Each new turn says `direct`.
 
-| | In the box | With `box: none` |
-|---|---|---|
-| Wall around the agent | srt | none |
-| Writes | where it works (your folder, or its scratch), its own temp folder, its agent's cache, each agent's own state | anywhere you can |
-| Temp folder (`$TMPDIR`) | its own, gone when the turn ends | the same |
-| Network | open | open |
-| Docker, ssh-agent | open | open |
-| Home | yours, with your setup | yours |
-| Secrets | readable | readable |
-| On AgentBus | what its key allows | what its key allows |
+**A command an agent hands over** (`run_command`) runs as the agent's turn does,
+with its key. Your own "!" line runs like your terminal.
 
-- **Its key decides.** The key must allow `{"action": "box", "on": "Box::none"}`. Your root key
-  does, and so does every key nobody narrowed. `forbid box`, `forbid permissions`, or an `allow` list
-  without it takes it away. AgentBus reads the key as each turn starts. A running turn keeps what it
-  started with.
-- **A no ends the turn.** It ends failed, and its error names the line. It never runs in
-  the box instead.
-- **One scratch always has the box.** `box: none` holds in your folder and in a
-  session with no folder. In a scratch asked for with `scratch` `own` whose
-  first agent ran in the box, such an agent is refused.
-- **Out of the box.** An agent in the box whose key may make or change agents can
-  still leave it: it makes one with `"box": "none"` and asks it.
-- **What an agent hands on.** A command (`run_command`) runs in its caller's box
-  and with its caller's key: in the box when the turn that asked is in it, and
-  never able to do what that turn could not. An agent runs as it is saved,
-  whoever asks it: a turn in the box that starts an agent of `box: none` starts
-  it with no box. To stop that, forbid `startTurn` on that agent on the key of
-  the one that asks. One saved with `"box": "asker"` runs in the box of whoever
-  asks it, as a command does. Your own "!" line runs with no wall, like your
-  terminal, except in such a scratch, or when the key that sends it does not
-  allow `Box::none`.
-- **Each agent has one build cache on each machine.** Every turn of it in the box
-  uses it, in your folder or in scratch, and so does a command it
-  hands over. A build one session made is warm in the next. No other agent reads
-  or writes it. The runner makes it, and clears it after 24 hours with no turn of
-  the agent, when the disk is tight, and when you remove the agent. It never
-  clears it while a turn of the agent runs.
-- **Not over AgentBus's own folders.** A turn in a folder that holds AgentBus's data, such as your
-  home, does not start in the box: the wall cannot keep it from writing there.
-- **The runner must be up to date.** Control gives no work to a runner older than 0.7.7.
+**Every turn has a temp folder of its own,** and so has a command it hands over.
+`$TMPDIR` and the like name it. Two turns at once never share one. It goes when
+the turn ends, with all in it: a file that a later turn, or a command it hands
+over, needs belongs in the folder the agent works in. The folders are in `/tmp`.
+Where that is small or kept in memory, set `TMPDIR` for the runner: they are then
+in that folder. A tool that does not read `$TMPDIR` writes the system's temp
+folder. A turn whose temp folder cannot be made runs with the runner's own, and
+the runner's log says so (`run.temp_none`).
 
-**The wall.** In the box the whole agent runs inside one wall that AgentBus
-builds with srt: its commands, hooks, MCP servers and file tools, the same for
-every agent. The agent writes only where it works (your folder, or the session's
-scratch), its own temp folder (`$TMPDIR`; the
-shared `/tmp` is not writable), its agent's package and build cache, and each
-agent tool's own state. Everything else is refused. On a Mac refused writes are in
-the record, up to 20 a turn. On Linux the record names a tool call whose output
-shows the refusal.
-The wall hides AgentBus's data folder (its keys and record). Your setup comes in
-read only. A turn on a tool's own login can read that tool's login, as the tool
-does in your terminal.
+**Each tool's own checks are off.** AgentBus turns off Claude Code's, Codex's,
+OpenCode's and Antigravity's own permission checks, and Codex's own sandbox. An
+agent can edit any file your user account can, with its edit tools and its
+commands. Two kinds of turn keep their tool's own limits:
 
-**Every turn has a temp folder of its own,** in the box or not, and so has a
-command it hands over. `$TMPDIR` and the like name it. Two turns at once never
-share one. It goes when the turn ends, with all in it: a file that a later turn,
-or a command it hands over, needs belongs in the folder the agent works in. The
-folders are in `/tmp`. Where that is small or kept in memory, set `TMPDIR` for
-the runner: they are then in that folder. A tool that does not read `$TMPDIR`
-writes the system's temp folder, as before; in the box that is refused. With no
-box, a turn whose temp folder cannot be made runs with the runner's own, and the
-runner's log says so (`run.temp_none`).
-
-**In the box each tool's own checks are off.** AgentBus turns off Claude Code's,
-Codex's, OpenCode's and Antigravity's own permission checks, and Claude Code's
-and Codex's own sandbox: the wall is the limit.
-
-**With no box, a new agent's are off too.** It can edit any file your user
-account can, with its edit tools and its commands. Four kinds of turn keep their
-tool's own limits:
-
-- of an agent saved before 0.7.8, until 0.7.9;
-- of a new agent made with `home: person`;
-- in a folder that holds AgentBus's own data folder;
+- in a folder that holds AgentBus's own data folder, such as your home;
 - of Claude Code, on a machine whose runner runs as root: it refuses to start
   there without them.
 
-With those limits, Codex runs in its own sandbox. It can write your folder and
-temp folders only, or nothing in a folder that holds AgentBus's data, and it
-cannot use `run_command`. The other tools' own edit tools stay in the folder, but
-not the commands they run. No tool asks before a command.
+In a folder that holds AgentBus's data, Codex runs read-only and cannot use
+`run_command`. The other tools' own edit tools stay in the folder and off
+AgentBus's files, but not the commands they run. No tool asks before a command.
 
 On every turn each tool's own subagents are off where the tool allows it (the
 table under What each agent gets); an agent asks another with `ask_agent`.
-
-**What the box needs.** A runner needs srt for every turn in the box, and for no
-other. The release tarball and Homebrew ship AgentBus's own tools, pinned, in
-`libexec/agentbus-tools` beside `agentbus`: srt, the Node.js it runs on, and on
-Linux bwrap, socat and ripgrep. You install none of them. On Linux they need
-glibc, so on musl (Alpine) turns in the box do not run. No git is among them: an
-agent uses the machine's git, and on a machine without one it has none. A source
-build or `go install` needs srt on PATH, on Node.js 22.12 or later (on Linux
-also bwrap, socat and ripgrep), until it fetches the tools itself.
 
 ## Archive a session
 
@@ -322,14 +258,13 @@ guide says what each one means.
 | | Claude Code | Codex | OpenCode | Antigravity (agy) | Shell |
 |---|---|---|---|---|---|
 | Access | its own login (Claude subscription), or an Anthropic API key | its own login (ChatGPT), or an OpenAI API key | OpenRouter or xAI key (its own login: not yet) | its own login (Google), or a Gemini API key | none: it runs no model |
-| The box: AgentBus's wall around the whole turn | yes, checked live | yes, checked live | yes, checked live | yes, checked live on its own login | a command runs in its caller's box; your own "!" line has none, as The box says |
 | Every model call recorded | yes | yes | yes | yes | no model calls |
 | AgentBus builds each turn's history (own replay) | yes | yes | yes | no: the vendor's own resume | not needed |
 | A note reaches a running turn | yes | yes | yes | at the next turn's start | no |
 | Can ask other agents, run_command | yes | yes | yes | yes | no |
 | Can be the reviewer (asked with ask_agent) | yes | yes | yes | yes | no: it has no model to read a turn |
 | Turned off by AgentBus | its own subagents and agent messaging: it asks with `ask_agent` | its own subagents, ChatGPT apps and plugins | its own subagents | nothing: it cannot turn off its own subagents | none |
-| Known limits | its Chrome browser does not run, since it needs the tool's own sign-in | does not run in the box in a folder that holds AgentBus's own data folder | gets no instructions, only AgentBus's tools; with its own limits on, it runs without edits below a git repository's root, since OpenCode would edit the whole repository | gets no instructions, only AgentBus's tools; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
+| Known limits | its Chrome browser does not run, since it needs the tool's own sign-in | runs read-only in a folder that holds AgentBus's own data folder, and cannot use run_command there | gets no instructions, only AgentBus's tools; with its own limits on, it runs without edits below a git repository's root, since OpenCode would edit the whole repository | gets no instructions, only AgentBus's tools; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
 
 ## Logins and keys
 
@@ -370,9 +305,7 @@ It is the tool's own sign-in, unmodified, with its config folder set to the agen
 Antigravity, `HOME`), started as the agent's turns there are: each `env -u` removes a variable
 they run without, and each `NAME=value` is one they get, so the sign-in keeps the login where the
 turns look: Antigravity stores its login another way when
-it sees an SSH session. The tool keeps the login there and renews it itself, but for one case: on a Mac, Claude Code
-cannot save a renewed login from inside the box. After about 8 hours its turns fail, and you sign the
-home in again by hand, with the line on the agent's page (until 0.7.9, when the box goes). AgentBus never reads, copies or renews it. The
+it sees an SSH session. The tool keeps the login there and renews it itself. AgentBus never reads, copies or renews it. The
 agent's turns on that machine then use it, and no key or token set in the runner's environment or
 in a settings file. A machine reports a new sign-in within about a minute: a turn sent before that
 may still end so, so send it again. The agent's home never holds anything of your login,

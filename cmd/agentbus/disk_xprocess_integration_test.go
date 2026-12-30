@@ -52,6 +52,14 @@ func startDiskRunner(t *testing.T, folders []string, env ...string) *diskRunner 
 	x.setAgentEnv(append([]string{"AGENTBUS_TEST_DISK_FREE=" + file, "ABTEST_FAKE_STDOUT=done", "CLAUDE_CONFIG_DIR=", "ABTEST_FAKE_HOME=1",
 		"ABTEST_FAKE_WRITE=made.txt=made by the turn\n"}, env...)...)
 	root := t.TempDir()
+	// An agent's cache, as a runner before 0.7.9 left it: no turn makes one now.
+	built := filepath.Join(root, "work", "caches", "key_00000000000000aa", "go-build", "ab", "out")
+	if err := os.MkdirAll(filepath.Dir(built), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(built, make([]byte, 64<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { waitRunnerGoneAt(t, root) })
 	cmd := x.startRunnerAt(x.base, "far", root, folders...)
 	real, err := filepath.EvalSymlinks(root)
@@ -75,7 +83,7 @@ func folderWith(t *testing.T) string {
 // and workspace.
 func (d *diskRunner) folderTurn(t *testing.T, folder, prompt string) (session, ws string) {
 	t.Helper()
-	return d.folderTurnOf(t, newAgent(t, d.x, "Boxed", "direct", "person"), folder, prompt) // in the box, so it has a cache
+	return d.folderTurnOf(t, newAgent(t, d.x, "Worker", "direct", "person"), folder, prompt)
 }
 
 // folderTurnOf is folderTurn with agent's turn.
@@ -89,33 +97,14 @@ func (d *diskRunner) folderTurnOf(t *testing.T, agent, folder, prompt string) (s
 	return st.Session, workspaceOf(t, d.x, st.Session)
 }
 
-// caches are the agents' caches on the runner, but those of not.
-func (d *diskRunner) caches(not ...string) []string {
-	dirs, _ := filepath.Glob(filepath.Join(d.real, "work", "caches", "*"))
-	return slices.DeleteFunc(dirs, func(p string) bool { return slices.Contains(not, p) })
-}
-
-// theCache is the one agent's cache on the runner that is none of not.
-func (d *diskRunner) theCache(t *testing.T, not ...string) string {
+// theCache is the one agent's cache on the runner, left by an earlier runner.
+func (d *diskRunner) theCache(t *testing.T) string {
 	t.Helper()
-	got := d.caches(not...)
+	got, _ := filepath.Glob(filepath.Join(d.real, "work", "caches", "*"))
 	if len(got) != 1 {
-		t.Fatalf("agents' caches %v, want one but %v", got, not)
+		t.Fatalf("agents' caches %v, want the one left", got)
 	}
 	return got[0]
-}
-
-// plantBuild writes a build output in an agent's cache, as a tool
-// of its turn would: an empty cache folder takes no blocks on APFS.
-func (d *diskRunner) plantBuild(t *testing.T, cache string) {
-	t.Helper()
-	p := filepath.Join(cache, "go-build", "ab", "out")
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, make([]byte, 64<<10), 0o600); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // tightFree is a free space under the tight mark and above the full one of
@@ -135,15 +124,7 @@ func TestXProcDiskTightClearsQuietCache(t *testing.T) {
 	folder := folderWith(t)
 	d := startDiskRunner(t, []string{folder})
 	session, _ := d.folderTurn(t, folder, "hi")
-	// A build output in its agent's cache, and a turn after it: the walk
-	// measures a part again once a job that names it ended.
 	cache := d.theCache(t)
-	d.plantBuild(t, cache)
-	code, second := d.x.startTurnX(map[string]any{"session": session, "prompt": "build"})
-	if code/100 != 2 {
-		t.Fatalf("the second turn: %d %+v", code, second)
-	}
-	d.x.waitTurnEnd(second.Turn, "completed")
 	ok := waitStorage(t, d.x, "far", "ok with the agent's cache", func(s *xStorage) bool {
 		b, _ := s.kind("caches")
 		return s.State == "ok" && b > 0
@@ -177,36 +158,32 @@ func TestXProcDiskTightClearsQuietCache(t *testing.T) {
 	d.x.waitTurnEnd(again.Turn, "completed")
 }
 
-// Under the tight mark an agent whose turn runs keeps its cache, and the turn
-// its temp folder, while a quiet agent's cache goes.
-func TestXProcDiskTightKeepsRunningCache(t *testing.T) {
+// Under the tight mark a running turn keeps its temp folder, while a cache an
+// earlier runner left goes.
+func TestXProcDiskTightKeepsTheRunningTurnsTemp(t *testing.T) {
 	t.Parallel()
-	quietFolder, runFolder := folderWith(t), folderWith(t)
+	runFolder := folderWith(t)
 	release := filepath.Join(t.TempDir(), "release")
-	d := startDiskRunner(t, []string{quietFolder, runFolder}, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_WAIT_PROMPT=hold")
-	d.folderTurnOf(t, newAgent(t, d.x, "Quiet", "direct", "person"), quietFolder, "hi")
+	d := startDiskRunner(t, []string{runFolder}, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_WAIT_PROMPT=hold")
 	quiet := d.theCache(t)
-	d.plantBuild(t, quiet)
 
 	code, held := d.x.startTurnX(map[string]any{"folder": runFolder, "agent": newAgent(t, d.x, "Busy", "direct", "person"), "prompt": "hold", "mode": "direct"})
 	if code/100 != 2 {
 		t.Fatalf("the held turn: %d %+v", code, held)
 	}
 	waitFor(t, "the held turn running", func() bool { return d.x.turnState(held.Turn) == "working" })
-	waitFor(t, "the running agent's cache", func() bool { return len(d.caches(quiet)) == 1 })
-	running := d.theCache(t, quiet)
-	d.plantBuild(t, running)
 	// The running turn's own temp folder, in the runner's folder of them
 	// (engine.TurnTemps), outside the copies.
 	turnTemps := d.x.turnTempsOf(d.real)
 	var ownTemp string
-	ents, _ := os.ReadDir(turnTemps)
-	ents = slices.DeleteFunc(ents, func(e os.DirEntry) bool { return !e.IsDir() }) // its owner and turn files
-	if len(ents) == 1 {
-		ownTemp = filepath.Join(turnTemps, ents[0].Name())
-	} else {
-		t.Fatalf("the runner's folder of turns' temp folders %s holds %v, want the running turn's", turnTemps, ents)
-	}
+	waitFor(t, "the running turn's temp folder", func() bool {
+		ents, _ := os.ReadDir(turnTemps)
+		ents = slices.DeleteFunc(ents, func(e os.DirEntry) bool { return !e.IsDir() }) // its owner and turn files
+		if len(ents) == 1 {
+			ownTemp = filepath.Join(turnTemps, ents[0].Name())
+		}
+		return len(ents) == 1
+	})
 	ok := waitStorage(t, d.x, "far", "ok", func(s *xStorage) bool { return s.State == "ok" })
 
 	d.setFree(tightFree(t, ok))
@@ -215,9 +192,6 @@ func TestXProcDiskTightKeepsRunningCache(t *testing.T) {
 	})
 	if _, err := os.Lstat(quiet); !os.IsNotExist(err) {
 		t.Errorf("the quiet agent's cache: %v, want it cleared", err)
-	}
-	if _, err := os.Stat(filepath.Join(running, "go-build", "ab", "out")); err != nil {
-		t.Errorf("the running agent's cache: %v, want it kept", err)
 	}
 	if _, err := os.Stat(ownTemp); err != nil {
 		t.Errorf("the running turn's temp folder: %v, want it kept", err)

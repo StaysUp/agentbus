@@ -52,7 +52,6 @@ func askedEnv(t *testing.T, folder, asked string, more ...string) (x *xproc, lea
 	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(steps),
 		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"asked-life"}`)
 	x.addRunner("far", folder)
-	waitWallReport(t, x, "far")
 	return x, lead, worker, out
 }
 

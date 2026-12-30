@@ -26,7 +26,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -136,7 +135,7 @@ const (
 	ReasonTimeout    = "timeout"
 	ReasonExit       = "exit"    // a command (an exec job) exited with a code other than 0
 	ReasonRevoked    = "revoked" // the key it acts with ended before it was taken (live.go)
-	ReasonNoBox      = "box"     // its agent asks for no box, and the agent's key does not allow it (box.go)
+	ReasonNoBox      = "box"     // before 0.7.9: its agent asked for no box, and its key did not allow it. Only read
 )
 
 // DefaultTeam is the one team every job and runner belongs to for now. The id
@@ -407,14 +406,10 @@ type Spec struct {
 	Scratch ids.SessionID `json:"scratch,omitempty"`
 	// ScratchOwn, on a job in a scratch: its session was asked for with
 	// scratch own (event.Event.ScratchOwn). Control fills it from the record,
-	// never a caller; only the first start in the scratch reads it, to mark
-	// the scratch (scratchBoxed).
+	// never a caller. Nothing reads it since the box is not used.
 	ScratchOwn bool `json:"scratch_own,omitempty"`
-	// ScratchBoxed: the job works in a boxed scratch (scratchBoxed), read
-	// with the job every time, never stored. Everything in such a scratch
-	// runs in the box (NoBox), what cannot is refused at its start
-	// (refuseScratchBoxed), and its runner starts the wall in the wall's own
-	// folder, so git works there (run.Request.BoxedScratch).
+	// ScratchBoxed: a control of 0.7.8 or before says so of a job in a boxed
+	// scratch. Never set since: no turn runs in the box (unboxed).
 	ScratchBoxed bool   `json:"scratch_boxed,omitempty"`
 	Prompt       string `json:"prompt"`
 	Model        string `json:"model,omitempty"`
@@ -430,12 +425,9 @@ type Spec struct {
 	// workspace gives it more room than this is never made (ModeRefusal).
 	// Empty for a command: it runs in its workspace's mode.
 	AgentMode string `json:"agent_mode,omitempty"`
-	// AgentBox is policy.BoxNone for a turn that asks for no box, else empty:
-	// the box. The control plane fills it with AgentMode from the saved agent
-	// (agents.Agent.Box), never the caller; for a command, and an agent of box:
-	// asker, the write that makes the job settles it (askedBox). It is an ask: Start
-	// decides it by the agent's key (box.go), and only a turn it lets start
-	// runs. A runner that reads no such field, or another word, builds the box.
+	// AgentBox is policy.BoxNone on every turn job control writes or reads
+	// (unboxed): no turn runs in the box. It is still sent, since a runner of
+	// 0.7.8 builds the box for a turn whose job does not say none.
 	AgentBox string `json:"agent_box,omitempty"`
 	// AgentHome: the home of the saved agent the turn runs on (agents.Agent.Home),
 	// filled by the control plane with AgentMode, never by the caller. "agent"
@@ -513,11 +505,9 @@ type Spec struct {
 	// may run before the runner stops it.
 	Command        string `json:"command,omitempty"`
 	CommandTimeout int64  `json:"command_timeout,omitempty"`
-	// Wall is the wall the turn's processes run in (package wall on the
-	// runner), filled by control, never by a caller: WallCopy for every turn
-	// but one in the folder as it is that asks for no box (WallOf). A job with
-	// one goes only to a runner that reports it can build it (wallTake), and
-	// any other runner refuses it. It is not part of the request's hash.
+	// Wall is the wall a release before 0.7.9 ran the turn's processes in:
+	// "" on every job control writes or reads (unboxed). A row stored before
+	// keeps its word. It is not part of the request's hash.
 	Wall string `json:"wall,omitempty"`
 	// TimeLimit, for a turn: the most seconds it may run before its runner
 	// stops it, as a stop does, and it ends failed with reason timeout. 0 is
@@ -709,8 +699,7 @@ type Job struct {
 // person's as it is, the one rule for it on control. One in scratch has no such
 // folder, so it puts work only in its own line, and one this version does not run
 // (Spec.NotUsable) works in none. The
-// turn's reach is read from it (jobs.TurnGrant); what it may do and its box are not
-// (WallOf).
+// turn's reach is read from it (jobs.TurnGrant); what it may do is not.
 func InFolder(kind string, spec Spec) bool {
 	return kind == KindTurn && spec.Scratch == "" && spec.NotUsable == ""
 }
@@ -743,7 +732,8 @@ type ModeRefused struct{ Why string }
 
 func (e *ModeRefused) Error() string { return e.Why }
 
-// WallOf is the wall a job of kind with spec runs in, the one rule for it:
+// WallOf is the wall a release before 0.7.9 ran a job of kind with spec in. Nothing
+// asks it any more (unboxed). The rule was:
 // "" for a job that is no turn, and for a turn that runs with no box
 // (NoBox); WallCopy for every other turn.
 // Control stamps it on the job and routes the job by it to a runner that can
@@ -1896,18 +1886,13 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		tree := treeOf(kind, links, session)
 		// New work is made only with live keys: those of who asks (runsFor), and
 		// the one it acts with itself, which it carries too.
-		// What a turn asks of the box, and the wall that follows from it, are
-		// control's to decide (box.go), never a caller's.
 		switch {
 		case kind == KindTurn && isCommand(spec):
-			if spec, err = commandOf(tx, team, spec, links); err != nil {
+			if spec.AgentKey, err = callerKey(tx, team, links); err != nil {
 				return err
 			}
 		case kind == KindTurn:
 			if spec.AgentKey, err = keyOfAgent(tx, spec); err != nil {
-				return err
-			}
-			if spec.AgentBox, err = askedBox(tx, team, spec, links); err != nil {
 				return err
 			}
 		case kind == KindExec:
@@ -1916,7 +1901,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 				return err
 			}
 		}
-		spec.Wall = WallOf(kind, spec)
+		spec = unboxed(kind, spec)
 		if err := live(tx, team, []string{spec.AgentKey}); err != nil {
 			return err
 		}
@@ -2195,7 +2180,7 @@ func (q *Queue) TurnOfKey(team string, k Asked) (job Job, found bool, err error)
 // turn, with no verdict in core). They stay in an older DB, unreferenced.
 var jobCols = `id, team, kind, state, COALESCE(idem_key, ''), spec, links, COALESCE(attempt, ''), COALESCE(turn, ''), cancel, reason, result, COALESCE(session, ''), created, updated, ended, COALESCE(tree, ''),
 	COALESCE((SELECT b.session FROM jobs b WHERE b.team = jobs.team AND b.turn = json_extract(jobs.links, '$.chain.by') LIMIT 1), ''), not_before, COALESCE(end_seq, 0), COALESCE(owner, ''),
-	EXISTS(SELECT 1 FROM attempts ta WHERE ta.job = jobs.id), ` + scratchMachine + `, ` + scratchBoxed("jobs")
+	EXISTS(SELECT 1 FROM attempts ta WHERE ta.job = jobs.id), ` + scratchMachine
 
 // stored is l as a job keeps it. Who asked is kept once, as the asking turn
 // (Chain.By); the session that turn ran in is its own job's, read back with
@@ -2218,22 +2203,17 @@ func scanJob(s scanner) (Job, error) {
 	var created, updated int64
 	var ended, notBefore sql.NullInt64
 	var bySession, scratchOn string
-	var boxed bool
 	if err := s.Scan(&j.ID, &j.Team, &j.Kind, &j.State, &j.IdempotencyKey, &spec, &links, &j.Attempt, &j.Turn, &j.CancelRequested,
-		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.EndSeq, &j.Owner, &j.Taken, &scratchOn, &boxed); err != nil {
+		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.EndSeq, &j.Owner, &j.Taken, &scratchOn); err != nil {
 		return j, err
 	}
 	j.Spec = readSpec(spec)
 	if scratchOn != "" {
 		j.Spec.Machine = scratchOn
 	}
-	// The scratch's mark, read every time, never the stored spec's.
-	j.Spec.ScratchBoxed = boxed
-	// The wall is worked out on every job read (WallOf), never the stored
-	// stamp, so every runner is handed it: one queued before control stamped
-	// it (a build before 0.6.9) too, and an older runner then refuses it rather
-	// than run the turn without the wall (found in review 2026-11-28).
-	j.Spec.Wall = WallOf(j.Kind, j.Spec)
+	// Whatever the row says of a box, no turn runs in one (box.go). The row
+	// stays as it was written.
+	j.Spec = unboxed(j.Kind, j.Spec)
 	_ = json.Unmarshal([]byte(links), &j.Links)
 	if c := j.Links.Chain; c != nil && c.By != "" {
 		c.BySession = bySession // the asking turn's own job's session
@@ -2582,7 +2562,7 @@ func takeSQL(kinds string) string {
 				AND (j.kind IN ` + folderKinds + ` OR ` + jobCopyKey("j") + ` IS NULL OR NOT EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team)
 					OR EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team AND ` + copyHeldBy("s", "r") + ` AND s.closed IS NULL))
 				AND ((j.kind NOT IN ` + laneKinds + ` AND j.kind != '` + KindExec + `') OR NOT EXISTS (SELECT 1 FROM jobs o WHERE o.team = j.team AND o.id != j.id AND (` + laneTake() + `)))
-				AND (` + machineTake + `) AND (` + labelsTake + `) AND (` + harnessTake + `) AND (` + needsTake + `) AND (` + wallTake + `) AND (` + removeTake + `) AND (` + scratchTake + `)
+				AND (` + machineTake + `) AND (` + labelsTake + `) AND (` + harnessTake + `) AND (` + needsTake + `) AND (` + removeTake + `) AND (` + scratchTake + `)
 				ORDER BY j.created, j.id LIMIT 1`
 }
 
@@ -2605,7 +2585,7 @@ func busySQL(kinds string) string {
 
 // takeArgs are takeSQL's arguments, through boundNow: the time comes last.
 func takeArgs(runnerID, team string, now time.Time) []any {
-	return []any{runnerID, team, nanos(now.Add(-RunnerFresh)), nanos(now.Add(-RunnerFresh)), nanos(now)}
+	return []any{runnerID, team, nanos(now.Add(-RunnerFresh)), nanos(now)}
 }
 
 // revokedJob ends queued job id as cancelled, reason revoked, when a key it
@@ -2964,8 +2944,8 @@ func (q *Queue) RenewLeases(lease time.Duration) (int, error) {
 // ended runner_lost). cancel is true when the job was asked to stop: the
 // runner then finishes it as cancelled.
 //
-// A turn that asks for no box its key does not allow never starts: it ends
-// failed here, and the runner, of any version, hears ErrStale and drops it.
+// A turn that may not start (turnRefusal) ends failed here, and the runner, of any
+// version, hears ErrStale and drops it.
 func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duration) (att Attempt, cancel bool, err error) {
 	err = q.tx(func(tx *sql.Tx) error {
 		now := q.txNow()
@@ -2974,9 +2954,7 @@ func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duratio
 			return err
 		}
 		if a.State == Taken {
-			// The turn keeps the lines it starts with (live.go), and its box is
-			// decided by those same lines (box.go), before it is running. Work
-			// whose key ended since it was taken does not run.
+			// The turn keeps the lines it starts with (live.go). Work whose key ended since it was taken does not run.
 			ended := jobLive(tx, j.Team, j.ID)
 			if ended != nil && !errors.Is(ended, ErrTreeRevoked) {
 				return ended
@@ -2993,17 +2971,9 @@ func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duratio
 					return refuseStart(tx, a, j, ReasonSetup, status, no.Why, now)
 				}
 			}
-			// What cannot run in a boxed scratch's box never starts there.
-			if why := scratchRefusal(j.Kind, j.Spec); ended == nil && why != "" {
-				return refuseStart(tx, a, j, ReasonNoBox, http.StatusForbidden, why, now)
-			}
 			if ended == nil && j.Kind == KindTurn {
-				chain, err := pinLines(tx, j, a.ID)
-				if err != nil {
+				if _, err := pinLines(tx, j, a.ID); err != nil {
 					return err
-				}
-				if d := decideBox(j, chain); !d.Allow {
-					return refuseBox(tx, a, j, d, now)
 				}
 			}
 			if _, err := tx.Exec(`UPDATE attempts SET state = ?, started = ?, lease_until = ? WHERE id = ?`,
@@ -3030,7 +3000,7 @@ func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duratio
 		return err
 	})
 	if errors.Is(err, ErrStale) {
-		q.wake() // it may have ended the turn (refuseBox), and freed its lane
+		q.wake() // it may have ended the turn (refuseStart), and freed its lane
 	}
 	return att, cancel, err
 }

@@ -39,59 +39,54 @@ func firstOf(t *testing.T, x *xproc, agent, prompt string) turnStart {
 }
 
 // One call starts work on either of two runners that hold no folder. The turn
-// runs in its session's scratch, boxed unless its agent asks otherwise, and the
+// runs in its session's scratch, with no wall, and the
 // session stays on that runner. The record names no folder of it.
 func TestXProcAFirstTurnWithNoFolder(t *testing.T) {
 	t.Parallel()
-	for box, wall := range map[string]string{"": "copy", "none": "direct"} {
-		t.Run("box="+box, func(t *testing.T) {
-			t.Parallel()
-			x := startServerEnv(t, nil, "claude")
-			x.setAgentEnv("ABTEST_FAKE_MARK=made.txt")
-			x.addRunner("one")
-			x.addRunner("two")
-			agent := boxAgent(t, x, "Writer", box)
-			st := firstOf(t, x, agent, "hi")
-			if l := wallLevelOf(t, x, st.Session, st.Turn); l != wall {
-				t.Errorf("its wall is %q, want %q", l, wall)
-			}
-			on, off := "one", "two"
-			if _, there := scratchOn(x, on, st.Session); !there {
-				on, off = off, on
-			}
-			dir, there := scratchOn(x, on, st.Session)
-			if _, err := os.Stat(filepath.Join(dir, "made.txt")); !there || err != nil {
-				t.Fatalf("what the turn wrote is in no runner's scratch: %v", err)
-			}
-			kept := filepath.Join(dir, "kept.txt")
-			if err := os.WriteFile(kept, []byte("x"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			for i := range 3 {
-				next := startAs(t, x, x.tok, st.Session, agent, "more")
-				if state, why := waitEndedState(t, x, next.Turn); state != queue.TurnCompleted {
-					t.Fatalf("turn %d: %s %q", i+2, state, why)
-				}
-			}
-			if _, err := os.Stat(kept); err != nil {
-				t.Errorf("the scratch did not last: %v", err)
-			}
-			if _, there := scratchOn(x, off, st.Session); there {
-				t.Errorf("a later turn ran on %s, away from the session's files", off)
-			}
-			_, raw := x.get("/api/v0/sessions/" + st.Session + "/events")
-			if strings.Contains(string(raw), dir) || strings.Contains(string(raw), workOf(x.runnerHomes[on])) {
-				t.Error("the record names the scratch's path on its machine")
-			}
-			if !strings.Contains(string(raw), "You have no working folder of the person's. You work in the session's scratch folder") {
-				t.Error("the turn is not told that it has no folder")
-			}
-			for _, e := range x.sessionEvents(st.Session) {
-				if e.FolderRef != "" || e.Kind == event.WorkspaceCreated {
-					t.Errorf("%s says a folder: %q", e.Kind, e.FolderRef)
-				}
-			}
-		})
+	x := startServerEnv(t, nil, "claude")
+	x.setAgentEnv("ABTEST_FAKE_MARK=made.txt")
+	x.addRunner("one")
+	x.addRunner("two")
+	agent := claudeAgent(t, x, "Writer")
+	st := firstOf(t, x, agent, "hi")
+	if l := wallLevelOf(t, x, st.Session, st.Turn); l != "direct" {
+		t.Errorf("its wall is %q, want direct", l)
+	}
+	on, off := "one", "two"
+	if _, there := scratchOn(x, on, st.Session); !there {
+		on, off = off, on
+	}
+	dir, there := scratchOn(x, on, st.Session)
+	if _, err := os.Stat(filepath.Join(dir, "made.txt")); !there || err != nil {
+		t.Fatalf("what the turn wrote is in no runner's scratch: %v", err)
+	}
+	kept := filepath.Join(dir, "kept.txt")
+	if err := os.WriteFile(kept, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		next := startAs(t, x, x.tok, st.Session, agent, "more")
+		if state, why := waitEndedState(t, x, next.Turn); state != queue.TurnCompleted {
+			t.Fatalf("turn %d: %s %q", i+2, state, why)
+		}
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("the scratch did not last: %v", err)
+	}
+	if _, there := scratchOn(x, off, st.Session); there {
+		t.Errorf("a later turn ran on %s, away from the session's files", off)
+	}
+	_, raw := x.get("/api/v0/sessions/" + st.Session + "/events")
+	if strings.Contains(string(raw), dir) || strings.Contains(string(raw), workOf(x.runnerHomes[on])) {
+		t.Error("the record names the scratch's path on its machine")
+	}
+	if !strings.Contains(string(raw), "You have no working folder of the person's. You work in the session's scratch folder") {
+		t.Error("the turn is not told that it has no folder")
+	}
+	for _, e := range x.sessionEvents(st.Session) {
+		if e.FolderRef != "" || e.Kind == event.WorkspaceCreated {
+			t.Errorf("%s says a folder: %q", e.Kind, e.FolderRef)
+		}
 	}
 }
 
@@ -105,8 +100,8 @@ func TestXProcAskedFromScratch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			x := startServerEnv(t, nil, "claude")
-			lead := boxAgent(t, x, "Lead", "")
-			helper := boxAgent(t, x, "Helper", "")
+			lead := claudeAgent(t, x, "Lead")
+			helper := claudeAgent(t, x, "Helper")
 			tool, in := "ask_agent", map[string]any{"agent": helper, "prompt": "help"}
 			switch name {
 			case "ask_agent asker":
@@ -176,7 +171,7 @@ func TestXProcAskedFromScratch(t *testing.T) {
 func TestXProcScratchGoesWithItsLastSession(t *testing.T) {
 	t.Parallel()
 	x := startServerEnv(t, nil, "claude")
-	lead, helper := boxAgent(t, x, "Lead", ""), boxAgent(t, x, "Helper", "")
+	lead, helper := claudeAgent(t, x, "Lead"), claudeAgent(t, x, "Helper")
 	// The child shares the parent's scratch (scratch asker), so the scratch has two sessions.
 	args, _ := json.Marshal(map[string]any{"name": "ask_agent", "arguments": map[string]any{"agent": helper, "prompt": "help", "scratch": "asker"}})
 	out := filepath.Join(t.TempDir(), "mcp-out")
@@ -265,7 +260,7 @@ func TestXProcAScratchThatIsGoneIsSaid(t *testing.T) {
 	x := startServerEnv(t, nil, "claude")
 	x.setAgentEnv("ABTEST_FAKE_MARK=made.txt")
 	x.addRunner("one")
-	agent := boxAgent(t, x, "Writer", "")
+	agent := claudeAgent(t, x, "Writer")
 	st := firstOf(t, x, agent, "hi")
 	dir, there := scratchOn(x, "one", st.Session)
 	if !there {

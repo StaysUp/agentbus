@@ -35,7 +35,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/staysup/agentbus/netjail"
 	"github.com/staysup/agentbus/proctag"
 )
 
@@ -54,14 +53,6 @@ const (
 // with the mounter's credentials.
 var mountCaps = []uintptr{unix.CAP_SYS_ADMIN, unix.CAP_DAC_OVERRIDE, unix.CAP_DAC_READ_SEARCH,
 	unix.CAP_FOWNER, unix.CAP_CHOWN, unix.CAP_MKNOD, unix.CAP_FSETID}
-
-// usernsPerm begins the child's reason when Linux refused it permission,
-// so the parent adds apparmorHint.
-const usernsPerm = "perm: "
-
-// apparmorHint is what to do when AppArmor refuses the namespace: what is
-// missing and the one command that adds it; "" when AppArmor is not why.
-func apparmorHint() string { return netjail.AppArmorAdvice() }
 
 // userns runs the service in its own namespace where it should: for up and
 // runner, on Linux, not root, unless AGENTBUS_USERNS=off. done is true when
@@ -100,7 +91,7 @@ func userns(args []string, getenv func(string) string, stderr io.Writer) (code i
 func usernsStart(logf func(string, ...any)) (int, bool) {
 	outside := func(why string) (int, bool) {
 		runtime.UnlockOSThread()
-		logf("%s", outsideLine(why, apparmorHint()))
+		logf("%s", outsideLine(why))
 		return 0, false
 	}
 	r, w, err := os.Pipe()
@@ -144,9 +135,6 @@ func usernsStart(logf func(string, ...any)) (int, bool) {
 		var errno syscall.Errno
 		if errors.As(err, &errno) {
 			why += ": " + errno.Error()
-			if errno == syscall.EACCES || errno == syscall.EPERM {
-				why += apparmorHint()
-			}
 		}
 		return outside(why)
 	}
@@ -158,13 +146,7 @@ func usernsStart(logf func(string, ...any)) (int, bool) {
 			// The child ended before it could say: a signal, or a crash.
 			return exitCode(cmd), true
 		}
-		why := strings.TrimSuffix(line, "\n")
-		// The child was refused permission: the advice is made here,
-		// outside its namespace, where root's files show their owner.
-		if rest, ok := strings.CutPrefix(why, usernsPerm); ok {
-			why = rest + apparmorHint()
-		}
-		return outside(why)
+		return outside(strings.TrimSuffix(line, "\n"))
 	}
 	go func() {
 		for s := range sig {
@@ -186,14 +168,9 @@ func usernsStart(logf func(string, ...any)) (int, bool) {
 }
 
 // outsideLine is what up and runner say at start when they run outside a
-// namespace. When AppArmor is why (issue #146: Ubuntu 24.04 with the default
-// install), the wall cannot start either, so it is one plain line: turns in the
-// box cannot run (issue #271), why, and the one command that lifts it.
-func outsideLine(why, advice string) string {
-	if advice != "" && strings.HasSuffix(why, advice) {
-		return "Agents that still have the box cannot run on this machine; other agents do not need it" + advice
-	}
-	return "running outside a user namespace, so a session's copy is not an overlay mount: " + why
+// namespace: why, and that every turn runs all the same.
+func outsideLine(why string) string {
+	return "running outside a user namespace, which no turn needs: " + why
 }
 
 func exitCode(cmd *exec.Cmd) int {
@@ -224,11 +201,7 @@ func usernsInside(root string, logf func(string, ...any)) (int, bool) {
 	// Mounts made here never reach the host; a host mount made later, such
 	// as a drive plugged in, still reaches here.
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_SLAVE, ""); err != nil {
-		why := "the namespace was made but cannot mount (make-rslave: " + errnoText(err) + ")"
-		if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
-			why = usernsPerm + why
-		}
-		return refuse(why)
+		return refuse("the namespace was made but cannot mount (make-rslave: " + errnoText(err) + ")")
 	}
 	// The ambient capabilities let this process mount; the agents it starts
 	// must not inherit them. Every thread holds its own set.

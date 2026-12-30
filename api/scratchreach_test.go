@@ -30,11 +30,11 @@ func TestWorkBelowAnOldCopyIsAsAnyInAScratch(t *testing.T) {
 	grants[tok] = asTurn(t, e, run.Grant{Session: id, Root: above, Depth: 1}, "Writer")
 	for range 2 {
 		var st Started
-		for agent, box := range map[string]string{"Open": policy.BoxNone, "Writer": ""} {
+		for _, agent := range []string{"Open", "Writer"} {
 			code, raw := callAs(t, e, tok, "POST", "/api/v0/turns", `{"agent":"`+agent+`","prompt":"hi","scratch":"asker"}`)
 			started := startedOf(t, code, raw)
-			if sp := turnJob(t, e, started.Turn).Spec; sp.AgentBox != box || string(sp.Scratch) != id {
-				t.Errorf("%s asks %s: box %q in scratch %q, want %q in %s", tok, agent, sp.AgentBox, sp.Scratch, box, id)
+			if sp := turnJob(t, e, started.Turn).Spec; sp.AgentBox != policy.BoxNone || string(sp.Scratch) != id {
+				t.Errorf("%s asks %s: box %q in scratch %q, want none in %s", tok, agent, sp.AgentBox, sp.Scratch, id)
 			}
 			if agent == "Writer" {
 				st = started

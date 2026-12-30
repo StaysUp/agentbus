@@ -12,8 +12,8 @@
 # (as tools/pack-tools.sh does). The version is read from wall/wall.go, never
 # typed here or in the workflow: TestWallPinAgrees holds packaging/srt to
 # it, and the install fails when the srt it made says another version.
-# On Linux srt also needs bwrap, socat and ripgrep: install.sh's list
-# (linux_wall_tools), which the workflow installs with apt-get.
+# On Linux srt also needs bwrap, socat and ripgrep, which the workflow installs
+# with apt-get.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)

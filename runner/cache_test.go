@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner/owndirs"
 	"github.com/staysup/agentbus/testwait"
@@ -37,35 +36,6 @@ func cacheRunner(t *testing.T, at time.Time, keys ...string) *Runner {
 }
 
 func (r *Runner) built(key string) string { return filepath.Join(r.cfg.Caches, key, buildFile) }
-
-// Every boxed turn that acts with one key gets one cache, whatever its session
-// and wherever it works: in a folder, in scratch, and a command the
-// agent hands over, which runs as no agent. Another key's turn gets another,
-// and a turn with no box none.
-func TestOneCacheForEachAgent(t *testing.T) {
-	r := cacheRunner(t, time.Now())
-	folder := &queue.Workspace{Kind: queue.WorkspaceFolder}
-	mine := filepath.Join(r.cfg.Caches, cacheKey)
-	for _, c := range []struct {
-		name string
-		spec queue.Spec
-		ws   *queue.Workspace
-		want string
-	}{
-		{"folder", queue.Spec{Session: "s_3", AgentID: "a_1", AgentKey: cacheKey, FolderRef: "fld_1"}, folder, mine},
-		{"scratch", queue.Spec{Session: "s_4", AgentID: "a_1", AgentKey: cacheKey, Scratch: "s_4"}, nil, mine},
-		{"its command", queue.Spec{Session: "s_5", Harness: "shell", AgentID: "shell", AgentKey: cacheKey, Scratch: "s_4"}, nil, mine},
-		{"another agent's command", queue.Spec{Session: "s_6", Harness: "shell", AgentID: "shell", AgentKey: otherKey, Scratch: "s_6"}, nil, filepath.Join(r.cfg.Caches, otherKey)},
-		{"no box", queue.Spec{Session: "s_7", AgentID: "a_1", AgentKey: cacheKey, FolderRef: "fld_1", AgentBox: policy.BoxNone}, folder, ""},
-		{"a key that is no name", queue.Spec{Session: "s_8", AgentID: "a_1", AgentKey: "../" + otherKey, Scratch: "s_8"}, nil, ""},
-	} {
-		at := tried(r, queue.Job{Kind: queue.KindTurn, Spec: c.spec})
-		at.ws = c.ws
-		if got := r.request(context.Background(), at).Cache; got != c.want {
-			t.Errorf("%s: cache %q, want %q", c.name, got, c.want)
-		}
-	}
-}
 
 // With room on the disk, an agent's cache idle for a day goes, one used within
 // the day stays, and so does an idle one while a turn of its agent runs, until

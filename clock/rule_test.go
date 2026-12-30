@@ -99,7 +99,6 @@ var clockAllowed = map[string]int{
 	"cmd/agentbus/builtin.go": 4,
 	"cmd/agentbus/finish.go":  1, // a runner's -finish-within, the person's own limit (real)
 	"cmd/agentbus/signin.go":  1, // how long a sign-in page is kept
-	"cmd/agentbus/wallsay.go": 1, // a runner seen within RunnerFresh (real)
 	// Only tests import these: testwait's own wait, a child's stack dump.
 	"testwait/testwait.go":   7,
 	"testchild/testchild.go": 1,

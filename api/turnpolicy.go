@@ -65,5 +65,5 @@ func (a *API) withAgent(spec *queue.Spec, ag agents.Agent) {
 // itself (queue.AgentOf).
 func AgentSpec(ag agents.Agent) queue.Spec {
 	return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, AgentName: ag.Name, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model,
-		AgentMode: ag.Mode, AgentBox: ag.Box, AgentHome: ag.Home, AgentLogin: ag.Login}
+		AgentMode: ag.Mode, AgentHome: ag.Home, AgentLogin: ag.Login}
 }

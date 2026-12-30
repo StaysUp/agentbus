@@ -77,7 +77,7 @@ func agentbusBinary(t *testing.T) string {
 		var errb bytes.Buffer
 		// The test build refuses the machine's real root of turns' temp
 		// folders (engine.TurnTempRootVar): a runner a test starts with no
-		// root of the test's own (ownEnv) starts no walled turn.
+		// root of the test's own (ownEnv) gives its turns no temp folder.
 		cmd := exec.Command("go", "build", "-tags", "agentbustest", "-o", out, "github.com/staysup/agentbus/cmd/agentbus")
 		cmd.Stderr = &errb
 		if err := cmd.Run(); err != nil {
@@ -101,8 +101,8 @@ func agentbusBinary(t *testing.T) string {
 func fakeAgentDir(t *testing.T, harnesses ...string) string {
 	t.Helper()
 	dir := fakeAgentOnlyDir(t, harnesses...)
-	// The wall's stand-in (wall_standin_test.go), so the runner's probe
-	// passes and its Copy turns run.
+	// The wall's stand-in (wall_standin_test.go), for a test that says no
+	// turn runs in it.
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

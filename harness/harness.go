@@ -595,7 +595,7 @@ type Turn struct {
 	// the limits alone reads LimitsOff.
 	InWall bool
 	// NoLimits says the turn runs with no wall and with those two off all the
-	// same: a new agent's with no box (run's limitsFor). Without it a turn with no
+	// same: every agent's, but where run's limitsFor says no. Without it a turn with no
 	// wall keeps both, with every command allowed.
 	NoLimits bool
 	// Access is how the turn's agent reaches its model: "" or

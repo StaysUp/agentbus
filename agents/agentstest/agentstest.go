@@ -1,5 +1,5 @@
-// Package agentstest gives a test an agent saved in Copy mode, or one saved
-// before 0.7.8 with no login (SavedBefore). Copy is retired (0.7.7): no agent
+// Package agentstest gives a test an agent saved in Copy mode, one saved
+// before 0.7.8 with no login (SavedBefore), or one saved with a box (SavedBoxed). Copy is retired (0.7.7): no agent
 // is made or changed to mode copy any more, and one saved in it before keeps
 // it. A test of how such an agent goes on gets one the way one exists now: its
 // row in the agents' store (agents.Backend) rewritten, then read back by
@@ -72,6 +72,33 @@ func SavedBefore(t testing.TB, b agents.Backend, s *agents.Store, id ids.AgentID
 	ag, err = again.Get(id)
 	if err != nil || ag.Login != "" {
 		t.Fatalf("agentstest: read again: %+v %v, want no login", ag, err)
+	}
+	return ag, again
+}
+
+// SavedBoxed makes the saved agent id of s, in b, one a release before 0.7.9
+// saved with box word: "" for the box, or asker. It answers the agents read
+// again from b, as a start of control reads them.
+func SavedBoxed(t testing.TB, b agents.Backend, s *agents.Store, id ids.AgentID, word string) (agents.Agent, *agents.Store) {
+	t.Helper()
+	ag, err := s.Get(id)
+	if err != nil {
+		t.Fatalf("agentstest: %v", err)
+	}
+	ag.Box = word
+	data, err := json.Marshal(ag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetAgent(string(id), data, agentrow.Change{Keys: []string{string(id) + ".box"}}); err != nil {
+		t.Fatalf("agentstest: the agent could not be saved with box %q: %v", word, err)
+	}
+	again, err := agents.Open(b, ag.Owner, nil)
+	if err != nil {
+		t.Fatalf("agentstest: the agents could not be read again: %v", err)
+	}
+	if ag, err = again.Get(id); err != nil || ag.Box != word {
+		t.Fatalf("agentstest: read again: %+v %v, want box %q", ag, err, word)
 	}
 	return ag, again
 }

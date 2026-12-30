@@ -7,183 +7,97 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/agents/agentstest"
 	"github.com/staysup/agentbus/packages/packagestest"
+	"github.com/staysup/agentbus/queue"
 )
 
-// theBox is what an agent's box is told as: "none", or "the box" for the word
-// that is not there.
-func theBox(ag SavedAgent) string {
-	if ag.Box == "" {
-		return "the box"
-	}
-	return ag.Box
-}
-
-// A new agent runs without the box, by hand and from a package, unless the body
-// says otherwise or its key refuses that. Then it has the box, and the reply says
-// why: a turn of it with none would only end failed.
-func TestANewAgentHasNoBox(t *testing.T) {
+// Every agent runs without the box, and every reply says so, whatever word the
+// request names. A word is taken with a warning that it is not used;
+// leaving it out, or null, says nothing.
+func TestEveryAgentIsMadeWithNoBox(t *testing.T) {
 	t.Parallel()
-	const goes = "The box goes in 0.7.9"
-	const permissions = `{"policy":{"forbid":[{"action":"permissions"}]}}`
-	const but = `{"policy":{"forbid":[{"action":"permissions","except":["box"]}]}}`
 	const byHand = `"harness":"claude","access":"subscription","mode":"direct"`
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	narrow := keyWith(t, e, token, "narrow", `"policy":{"forbid":[{"action":"box"}]}`)
 	for i, c := range []struct {
-		name, who, needs, body, box, warns string
+		name, body string
+		warns      bool
 	}{
-		{"by hand", token, "", byHand, "none", ""},
-		{"box null is not said", token, "", byHand + `,"box":null`, "none", ""},
-		{"box none", token, "", byHand + `,"box":"none"`, "none", ""},
-		{"box said empty", token, "", byHand + `,"box":""`, "the box", "box: The box goes in 0.7.9"},
-		{"box asker", token, "", byHand + `,"box":"asker"`, "asker", "box: The box goes in 0.7.9"},
-		{"its lines forbid permissions", token, "", byHand + `,"policy":{"forbid":[{"action":"permissions"}]}`, "the box", "its key does not allow running without it: forbid permissions. " + goes},
-		{"its lines forbid permissions, but box", token, "", byHand + `,"policy":{"forbid":[{"action":"permissions","except":["box"]}]}`, "none", ""},
-		{"its lines allow and leave box out", token, "", byHand + `,"policy":{"allow":[{"action":"read"}]}`, "the box", "no allow matches. " + goes},
-		{"its maker's key forbids box", narrow.Key, "", byHand, "the box", "its key does not allow running without it: forbid box. " + goes},
-		{"from a package", token, but, `"from":{"package":"test_role"}`, "none", ""},
-		{"from a package that forbids permissions", token, permissions, `"from":{"package":"test_role"}`, "the box", "forbid permissions. " + goes},
-		{"from a package, box said empty", token, but, `"from":{"package":"test_role"},"box":""`, "the box", "box: The box goes in 0.7.9"},
+		{"not said", ``, false},
+		{"null", `,"box":null`, false},
+		{"none", `,"box":"none"`, true},
+		{"empty, which was the box", `,"box":""`, true},
+		{"asker", `,"box":"asker"`, true},
 	} {
-		if c.needs != "" {
-			servePackage(t, e, "1", c.needs)
+		check := func(how string, ag SavedAgent) {
+			t.Helper()
+			said := strings.Join(ag.Warnings, "; ")
+			if want := map[bool]string{true: boxNotUsed}[c.warns]; ag.Box != "none" || said != want {
+				t.Errorf("%s, %s: box %q, warnings %q; want none, %q", how, c.name, ag.Box, said, want)
+			}
+			if stored, err := e.api.cfg.Agents.Get(ag.ID); err != nil || stored.Box != "none" {
+				t.Errorf("%s, %s: stored box %q, %v", how, c.name, stored.Box, err)
+			}
 		}
-		code, raw := with(t, e, c.who, "POST", "/api/v0/agents", packagestest.Agent(fmt.Sprintf(`{"name":"A%d",%s}`, i, c.body)))
-		var ag SavedAgent
-		if code != http.StatusCreated || json.Unmarshal([]byte(raw), &ag) != nil {
-			t.Errorf("%s: %d %s", c.name, code, raw)
-			continue
-		}
-		said := strings.Join(ag.Warnings, "; ")
-		if theBox(ag) != c.box || (c.warns == "") != (said == "") || !strings.Contains(said, c.warns) || strings.Contains(said, "key_") {
-			t.Errorf("%s: %s, warnings %q; want %s, %q", c.name, theBox(ag), said, c.box, c.warns)
-		}
-		// What it reads back is what the reply said.
-		if stored, err := e.api.cfg.Agents.Get(ag.ID); err != nil || stored.Box != ag.Box {
-			t.Errorf("%s: stored box %q, %v; the reply said %q", c.name, stored.Box, err, ag.Box)
+		made := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(fmt.Sprintf(`{"name":"A%d",%s%s}`, i, byHand, c.body)))
+		check("made", made)
+		check("edited", saveAgent(t, e, "PUT", "/api/v0/agents/"+string(made.ID), fmt.Sprintf(`{"name":"A%d","harness":"claude","access":"subscription"%s}`, i, c.body)))
+	}
+	// A package's agent names no box of its own: the request beside it may.
+	servePackage(t, e, "1", roleNeeds)
+	for body, warns := range map[string]string{``: "", `,"box":"none"`: boxNotUsed} {
+		ag := saveAgent(t, e, "POST", "/api/v0/agents", fmt.Sprintf(`{"from":{"package":"test_role"},"name":"Role %d"%s}`, len(body), body))
+		if said := strings.Join(ag.Warnings, "; "); ag.Box != "none" || strings.Contains(said, "box: AgentBus takes") != (warns != "") || !strings.Contains(said, warns) {
+			t.Errorf("a package with %q: box %q, warnings %q; want none, %q", body, ag.Box, ag.Warnings, warns)
 		}
 	}
 }
 
-// The refusal of a box nobody knows says what to send for each, and each does that.
-func TestABoxNobodyKnowsIsToldTheWords(t *testing.T) {
+// Another word is refused, as before.
+func TestABoxNobodyKnowsIsRefused(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	make := func(box string) (int, string) {
-		return with(t, e, token, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"B`+box+`","harness":"claude","access":"subscription","mode":"direct","box":"`+box+`"}`))
-	}
-	code, raw := make("wall")
+	code, raw := with(t, e, token, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"B","harness":"claude","access":"subscription","mode":"direct","box":"wall"}`))
 	var no struct{ Error string }
-	if json.Unmarshal([]byte(raw), &no) != nil || code != http.StatusBadRequest || no.Error != `box must be none or asker, or "" for the box, which goes in 0.7.9` {
+	if json.Unmarshal([]byte(raw), &no) != nil || code != http.StatusBadRequest || !strings.HasPrefix(no.Error, `box must be none, asker or ""`) {
 		t.Fatalf("%d %s", code, raw)
 	}
-	for word, want := range map[string]string{"none": "none", "asker": "asker", "": "the box"} {
-		var ag SavedAgent
-		if code, raw := make(word); code != http.StatusCreated || json.Unmarshal([]byte(raw), &ag) != nil || theBox(ag) != want {
-			t.Errorf("%q: %d %s, want %s", word, code, raw, want)
-		}
-	}
 }
 
-// An agent saved before has no word of the box, and that is the box: an edit
-// that says nothing of it changes nothing.
-func TestAnAgentSavedBeforeKeepsItsBox(t *testing.T) {
+// An agent stored with a box, or with the asker's, keeps its id, its key and its home. Its
+// replies say it has none, its turns run in none, and no edit rewrites the stored word.
+func TestAnAgentStoredWithABoxRunsWithNone(t *testing.T) {
 	t.Parallel()
-	e := newJobsEnv(t)
-	withAgents(t, e)
-	old, err := e.api.cfg.Agents.Create(agents.Fields{Name: "Old", Harness: "claude", Access: "subscription", Mode: "direct"})
-	if err != nil || old.Box != "" {
-		t.Fatalf("%+v, %v", old, err)
-	}
-	got := saveAgent(t, e, "PUT", "/api/v0/agents/"+string(old.ID), `{"name":"Old, edited","harness":"claude","access":"subscription","model":"m-two"}`)
-	if theBox(got) != "the box" || len(got.Warnings) != 0 {
-		t.Errorf("edited: %s, warnings %q", theBox(got), got.Warnings)
-	}
-}
-
-// A turn in the box makes an agent: it has the box too, and the reply says why.
-// Else an agent would leave its box by making another. Without the word, that is:
-// one whose key may say box none says it, as before. A turn with no box makes
-// one with none.
-func TestAnAgentMadeInTheBoxHasIt(t *testing.T) {
-	t.Parallel()
-	e := newJobsEnv(t)
-	withAgents(t, e)
-	jobTurnTokens(e)
-	const kind = `"harness":"claude","access":"subscription","mode":"direct"`
-	for _, c := range []struct{ maker, box, warns string }{
-		{"", "the box", "the turn that made it runs in the box. The box goes in 0.7.9"},
-		{"none", "none", ""},
-	} {
-		maker := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Maker `+c.maker+`",`+kind+`,"box":"`+c.maker+`"}`))
-		turn := startTurnOf(t, e, e.newSession(t, t.TempDir(), false), maker.ID)
-		make := func(name, more string) SavedAgent {
-			t.Helper()
-			code, raw := with(t, e, "tok_"+turn, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"`+name+c.maker+`",`+kind+more+`}`))
-			var ag SavedAgent
-			if code != http.StatusCreated || json.Unmarshal([]byte(raw), &ag) != nil {
-				t.Fatalf("made by a turn of box %q: %d %s", c.maker, code, raw)
-			}
-			return ag
-		}
-		ag := make("Made", "")
-		if said := strings.Join(ag.Warnings, "; "); theBox(ag) != c.box || (c.warns == "") != (said == "") || !strings.Contains(said, c.warns) {
-			t.Errorf("made by a turn of box %q: %s, warnings %q; want %s, %q", c.maker, theBox(ag), said, c.box, c.warns)
-		}
-		if ag := make("Asked", `,"box":"none"`); ag.Box != "none" {
-			t.Errorf("box none said by a turn of box %q: %s", c.maker, theBox(ag))
-		}
-	}
-}
-
-// box is kept by an edit that leaves it out and taken back by an empty one. The
-// reply says when it will not give a turn with no box: the agent works in a copy,
-// or its key has lost the line.
-func TestAnAgentsBox(t *testing.T) {
-	e := newJobsEnv(t)
-	withAgents(t, e)
-	const start = `{"name":"Lead","harness":"claude","access":"subscription"`
-	send := func(method, path, rest string, code int, box, warns string) SavedAgent {
-		t.Helper()
-		body := start + rest + `}`
-		if method == "POST" {
-			body = packagestest.Agent(body)
-		}
-		resp, raw := do(t, e.req(t, method, path, strings.NewReader(body)))
+	for _, word := range []string{"", "asker"} {
+		e := newJobsEnv(t)
+		withAgents(t, e)
+		was := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Old","harness":"claude","access":"subscription","mode":"direct","home":"agent"}`))
+		_, e.api.cfg.Agents = agentstest.SavedBoxed(t, e.q, e.api.cfg.Agents, was.ID, word)
+		_, raw := with(t, e, token, "GET", "/api/v0/agents/"+string(was.ID), "")
 		var got SavedAgent
-		if resp.StatusCode != code || json.Unmarshal([]byte(raw), &got) != nil {
-			t.Fatalf("%s %s: %d %s", method, rest, resp.StatusCode, raw)
+		if json.Unmarshal([]byte(raw), &got) != nil || got.ID != was.ID || got.KeyID != was.KeyID || got.Home != "agent" || got.Box != "none" {
+			t.Errorf("stored %q: read as %s", word, raw)
 		}
-		if said := strings.Join(got.Warnings, "; "); got.Box != box || (warns == "") != (said == "") || !strings.Contains(said, warns) {
-			t.Errorf("%s %s: box %q, warnings %q; want %q, %q", method, rest, got.Box, said, box, warns)
+		turn := startTurnOf(t, e, e.newSession(t, t.TempDir(), false), was.ID)
+		jobs, err := e.q.JobsByTurns(queue.DefaultTeam, []string{turn})
+		if err != nil {
+			t.Fatal(err)
 		}
-		return got
+		if sp := jobs[turn].Spec; sp.AgentBox != "none" || sp.AgentID != was.ID || sp.AgentHome != queue.HomeAgent {
+			t.Errorf("stored %q: its turn: %+v", word, sp)
+		}
+		saveAgent(t, e, "PUT", "/api/v0/agents/"+string(was.ID), `{"name":"Newer","harness":"claude","access":"subscription","home":"agent"}`)
+		if after, err := e.api.cfg.Agents.Get(was.ID); err != nil || after.Name != "Newer" || after.Box != word {
+			t.Errorf("stored %q: after an edit %+v, %v", word, after, err)
+		}
 	}
-	const agents = "/api/v0/agents"
-	made := send("POST", agents, `,"mode":"direct","box":"none"`, http.StatusCreated, "none", "")
-	path := agents + "/" + string(made.ID)
-	send("PUT", path, ``, http.StatusOK, "none", "")
-	// One saved in Copy mode, by a release before 0.7.7, is edited like any.
-	e.copyAgent(t, made.ID)
-	send("PUT", path, `,"mode":"copy"`, http.StatusOK, "none", "")
-	// Back in the box, for as long as there is one.
-	send("PUT", path, `,"box":""`, http.StatusOK, "", "box: The box goes in 0.7.9")
-	send("PUT", path, ``, http.StatusOK, "", "")
-	if resp, _ := do(t, e.req(t, "DELETE", path, nil)); resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("remove: %d", resp.StatusCode)
-	}
-	send("POST", agents, `,"mode":"direct","box":"none","policy":{"forbid":[{"action":"permissions"}]}`, http.StatusCreated, "none", `forbid permissions. Add "except": ["box"] to that line`)
 }
 
-// A line that takes the box's word away from agents that run without it: their
-// next turns will end failed, so the reply to the change says which, and the
-// cure. The line may be on the agent's own key or on one above it. An agent in
-// the box is not named, nor one the caller may not read.
-func TestAKeysChangeSaysWhoseTurnsItStops(t *testing.T) {
+// A key that does not allow running without the box stops no agent (0.7.9). The
+// reply that makes or changes it says so, and names the agents that run all the same.
+func TestAKeyThatWantsTheBoxSaysItStopsNoAgent(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
@@ -198,7 +112,9 @@ func TestAKeysChangeSaysWhoseTurnsItStops(t *testing.T) {
 		return ag
 	}
 	lead := made("Lead", "")
-	made("Boxed", `,"box":""`)
+	if len(lead.Warnings) != 0 {
+		t.Errorf("an agent on a key that is not narrowed: %q", lead.Warnings)
+	}
 	version := map[string]int{}
 	change := func(id, policy string) string {
 		t.Helper()
@@ -211,7 +127,8 @@ func TestAKeysChangeSaysWhoseTurnsItStops(t *testing.T) {
 		return strings.Join(k.Warnings, "; ")
 	}
 	const permissions, but = `{"forbid":[{"action":"permissions"}]}`, `{"forbid":[{"action":"permissions","except":["box"]}]}`
-	const says = `box: the turns of Lead with no box will end failed under this key: forbid permissions. Add "except": ["box"] to that line`
+	const says = `box: the key does not allow running without the box (forbid permissions), and there is no box since 0.7.9. ` +
+		`It stops none of its agents: Lead can run without the box. Add "except": ["box"] to that line to end this warning`
 	for _, id := range []string{lead.KeyID, above.ID} {
 		if got := change(id, permissions); got != says {
 			t.Errorf("%s: %q, want %q", id, got, says)
@@ -220,43 +137,77 @@ func TestAKeysChangeSaysWhoseTurnsItStops(t *testing.T) {
 			t.Errorf("%s, box left out: %q, want no warning", id, got)
 		}
 	}
-	// One that runs as its asker does is named too: only its turns with no box end.
-	change(above.ID, `{}`)
-	asks := made("Asks", `,"box":"asker"`)
-	if got := change(asks.KeyID, permissions); got != strings.Replace(says, "Lead", "Asks", 1) {
-		t.Errorf("box asker: %q", got)
+	// The agent it stops nothing of runs: its turn is taken and starts.
+	change(above.ID, permissions)
+	if turn := startTurnOf(t, e, e.newSession(t, t.TempDir(), false), lead.ID); turn == "" {
+		t.Error("its turn did not start")
 	}
-	change(asks.KeyID, but)
-	if resp, _ := do(t, e.req(t, "DELETE", "/api/v0/agents/"+string(asks.ID), nil)); resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("remove: %d", resp.StatusCode)
+	// An agent made under such a key is told of itself.
+	const own = "It does not stop the agent."
+	change(above.ID, `{"forbid":[{"action":"box"}]}`)
+	if ag := made("Under", ""); len(ag.Warnings) != 1 || !strings.Contains(ag.Warnings[0], own) {
+		t.Errorf("made under it: %q", ag.Warnings)
+	}
+	change(above.ID, `{}`)
+	if ag := made("Own lines", `,"policy":{"forbid":[{"action":"box"}]}`); len(ag.Warnings) != 1 || !strings.Contains(ag.Warnings[0], "(forbid box)") || !strings.Contains(ag.Warnings[0], own) {
+		t.Errorf("made with its own line: %q", ag.Warnings)
 	}
 	// Many are not all named.
 	for i := range 6 {
 		made(fmt.Sprintf("More %d", i), "")
 	}
-	if got := change(above.ID, permissions); !strings.Contains(got, "the turns of Lead, More 0, More 1, More 2, More 3 and 2 more with no box will end failed") {
+	if got := change(above.ID, permissions); !strings.Contains(got, "none of its agents: Lead, Under, Own lines, More 0, More 1 and 4 more can run") {
 		t.Errorf("many: %q", got)
+	}
+	// A key with no agent says it of a line on box itself, and not of a wider one.
+	for policy, want := range map[string]string{
+		`{"forbid":[{"action":"box"}]}`:                  "(forbid box), and there is no box since 0.7.9. It will stop no agent. Take that line off the key to end this warning",
+		`{"forbid":[{"action":"box","on":"Box::none"}]}`: "(forbid box)",
+		permissions:                     "",
+		`{"allow":[{"action":"read"}]}`: "",
+		`{"allow":[{"action":"box","on":"Box::none"}]}`: "",
+	} {
+		code, raw := with(t, e, token, "POST", "/api/v0/keys", `{"name":"k","policy":`+policy+`}`)
+		var k KeyView
+		if code != http.StatusCreated || json.Unmarshal([]byte(raw), &k) != nil {
+			t.Fatalf("%s: %d %s", policy, code, raw)
+		}
+		if said := strings.Join(k.Warnings, "; "); (want == "") != (said == "") || !strings.Contains(said, want) {
+			t.Errorf("a key with %s: %q, want %q", policy, said, want)
+		}
 	}
 }
 
-// A caller that may not read an agent is not told its name.
-func TestAKeysChangeNamesNoAgentUnread(t *testing.T) {
+// It names no agent the caller may not read, only how many.
+func TestAKeyThatWantsTheBoxNamesNoAgentUnread(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	lead := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Hidden","harness":"claude","access":"subscription","mode":"direct"}`))
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Hidden","harness":"claude","access":"subscription","mode":"direct"}`))
 	blind := keyWith(t, e, token, "blind", `"policy":{"forbid":[{"action":"read","on":"Agent::**"}]}`)
 	code, raw := with(t, e, blind.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`))
-	if code != http.StatusCreated {
+	var ag SavedAgent
+	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &ag) != nil || ag.KeyID == "" {
 		t.Fatalf("%d %s", code, raw)
 	}
-	// Its own agent it may change, and not read by name.
-	var ag SavedAgent
-	if json.Unmarshal([]byte(raw), &ag) != nil || ag.KeyID == "" || lead.KeyID == "" {
-		t.Fatal(raw)
-	}
 	code, raw = with(t, e, blind.Key, "PATCH", "/api/v0/keys/"+ag.KeyID, `{"version":1,"policy":{"forbid":[{"action":"permissions"}]}}`)
-	if code != http.StatusOK || strings.Contains(raw, "Below") || strings.Contains(raw, "Hidden") || !strings.Contains(raw, "the turns of 1 agent with no box will end failed") {
+	if code != http.StatusOK || strings.Contains(raw, "Below") || strings.Contains(raw, "Hidden") || !strings.Contains(raw, "none of its agents: 1 agent can run without the box") {
 		t.Errorf("%d %s", code, raw)
+	}
+}
+
+// up says at its start which agents have such a key, and nothing when none has.
+func TestWhatUpSaysOfKeysThatWantTheBox(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	say := func() string { return BoxKeysSay(e.api.cfg.Agents.List(), e.api.cfg.Keys.Chain) }
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Free","harness":"claude","access":"subscription","mode":"direct"}`))
+	if got := say(); got != "" {
+		t.Errorf("no such key: %q", got)
+	}
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","policy":{"forbid":[{"action":"permissions"}]}}`))
+	if got := say(); !strings.HasPrefix(got, "The keys of these agents do not allow running without the box: Lead. There is no box since 0.7.9, so they run without it. ") {
+		t.Errorf("one such key: %q", got)
 	}
 }

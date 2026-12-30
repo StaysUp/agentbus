@@ -368,8 +368,7 @@ func (l agentLimits) watch(a *API, w http.ResponseWriter, body *OnRequest) (stri
 
 // machines: a turn that works in the folder as it is has every machine, as the
 // person does. One in scratch has the folders of its own workspace only,
-// so none, and never the machine's home: a runner looks at a disk with no
-// box, so this is what keeps the box's folders the turn's own there too.
+// so none, and never the machine's home.
 func (l agentLimits) machines(a *API) (machineReach, error) {
 	if l.g.InFolder {
 		return machineReach{every: true}, nil

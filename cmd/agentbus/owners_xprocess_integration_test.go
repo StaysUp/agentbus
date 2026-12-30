@@ -25,7 +25,7 @@ func TestXProcASessionBelongsToItsOpenersKey(t *testing.T) {
 	report, gate := filepath.Join(dir, "report"), filepath.Join(dir, "gate")
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+gate, "ABTEST_FAKE_WAIT_PROMPT=root")
 	x.addRunner("far", t.TempDir(), t.TempDir(), t.TempDir())
-	lead, beside, helper := saveAgentOf(t, x, "Lead", "direct"), saveAgentOf(t, x, "Beside", "direct"), saveAgentOf(t, x, "Helper", "boxed")
+	lead, beside, helper := saveAgentOf(t, x, "Lead", "direct"), saveAgentOf(t, x, "Beside", "direct"), saveAgentOf(t, x, "Helper", "narrow")
 	// at is a turn of agent at work in folder i: its session, and its token.
 	at := func(i int, agent string) (session, tok string) {
 		t.Helper()

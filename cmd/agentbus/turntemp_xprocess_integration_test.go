@@ -21,7 +21,7 @@ import (
 // (tmux-501/default is 16, an ssh-agent's folder and agent.<pid> about 27).
 const fakeSocketName = "agentbus-test-socket-0123456789abcdef.sk"
 
-// turnTempsOf is the folder of walled turns' temp folders of the runner
+// turnTempsOf is the folder of turns' temp folders of the runner
 // whose folder is root, as the runner works it out from its own
 // environment: its root (engine.TurnTempRootOfTestBuild) and its data
 // folder. Every test that names a runner's temp folder asks this.
@@ -48,7 +48,7 @@ func (x *xproc) turnTempsOf(root string) string {
 
 // A runner removes what a crash left in its own folder of turns' temp
 // folders as it starts, and keeps another runner's beside it, with control
-// and the runner in separate processes. A walled turn's TMPDIR is then a new
+// and the runner in separate processes. A turn's TMPDIR is then a new
 // folder in it, short enough that the agent binds a Unix socket there, and
 // the folder is gone once the turn ends.
 func TestXProcTurnTempsOfARunner(t *testing.T) {
@@ -88,7 +88,6 @@ func TestXProcTurnTempsOfARunner(t *testing.T) {
 		t.Errorf("another runner's turn's temp folder: %q %v, want it kept", b, err)
 	}
 
-	waitWallReport(t, x, "far")
 	code, st := x.startTurnX(map[string]any{"folder": folder, "agent": "claude", "prompt": "bind", "mode": "direct"})
 	if code/100 != 2 {
 		t.Fatalf("the turn: %d %+v", code, st)
@@ -99,7 +98,7 @@ func TestXProcTurnTempsOfARunner(t *testing.T) {
 	// there.
 	if real, err := filepath.EvalSymlinks(filepath.Dir(mine)); err == nil && len(real)+1+8+1+8+1+len(fakeSocketName) <= 103 {
 		if b, err := os.ReadFile(filepath.Join(folder, "bound.txt")); err != nil || string(b) != "ok" {
-			t.Errorf("the walled turn could not bind a socket in its TMPDIR, in %s", mine)
+			t.Errorf("the turn could not bind a socket in its TMPDIR, in %s", mine)
 		}
 	} else {
 		t.Logf("not checked: the bind, in a root %s too long for a socket (a runner inside an older build's turn)", filepath.Dir(mine))
@@ -138,7 +137,7 @@ func TestXProcEveryTurnHasItsOwnTemp(t *testing.T) {
 	x.addRunner("far", folder)
 	mine := x.turnTempsOf(x.runnerHomes["far"])
 
-	agent := boxAgent(t, x, "Open", "none")
+	agent := claudeAgent(t, x, "Open")
 	session, _ := sessionIn(t, x, x.folders()[0])
 	inFolder := startAs(t, x, x.tok, session, agent, "hi")
 	start := func(body map[string]any) turnStart {
@@ -220,7 +219,7 @@ func TestXProcAnUnboxedTurnsTempGoesAfterACutOff(t *testing.T) {
 	rn := x.startSweepRunner(t, home, folder)
 	x.waitFolders(1)
 	session, _ := sessionIn(t, x, x.folders()[0])
-	turn := startAs(t, x, x.tok, session, boxAgent(t, x, "Open", "none"), "hi").Turn
+	turn := startAs(t, x, x.tok, session, claudeAgent(t, x, "Open"), "hi").Turn
 	tmp := ""
 	for _, kv := range readReport(t, filepath.Join(folder, "report.json")).Env {
 		if v, ok := strings.CutPrefix(kv, "TMPDIR="); ok {

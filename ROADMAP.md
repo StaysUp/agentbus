@@ -23,7 +23,8 @@ The basic direction. Not a dated plan. Each issue sits in a milestone, so you ca
   pull request. This took the place of Copy and Apply, which are gone.
 - **0.7.8, agents from packages:** every new agent starts from a package, has a home of its own, and runs only on a
   machine that has what it needs.
-- **0.7.9, the box goes:** what limits an agent is the machine it runs on, and what its key may do.
+- **0.7.9, the box goes:** no agent runs in it any more. What limits an agent is the machine it
+  runs on, and what its key may do.
 - **0.7.10, knowledge:** any agent can search a folder of markdown notes and add to it, by your rules.
 
 ## Then

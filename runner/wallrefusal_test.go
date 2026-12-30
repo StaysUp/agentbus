@@ -33,23 +33,3 @@ func TestWallRefusal(t *testing.T) {
 		t.Errorf("the wall package builds %q; the queue names %s", wall.Levels, queue.WallCopy)
 	}
 }
-
-// A turn is boxed by its job, never by the stamp control keeps for older
-// runners. One in a copy is refused before this is asked
-// (TestNothingRunsForACopy).
-func TestBoxed(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		spec queue.Spec
-		want bool
-	}{
-		{"in the folder", queue.Spec{}, true},
-		{"in the folder, no box", queue.Spec{AgentBox: "none"}, false},
-		{"no box, stamped", queue.Spec{AgentBox: "none", Wall: queue.WallCopy}, false},
-	} {
-		at := &attempt{job: queue.Job{Kind: queue.KindTurn, Spec: c.spec}}
-		if got := (&Runner{}).boxed(at); got != c.want {
-			t.Errorf("%s: boxed %v, want %v", c.name, got, c.want)
-		}
-	}
-}

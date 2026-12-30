@@ -169,7 +169,7 @@ func TestXProcACommandOutlivesARestartOfControl(t *testing.T) {
 		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
 	x.addRunner("far", folder)
 	session, ws := sessionIn(t, x, x.folders()[0])
-	asker := startAs(t, x, x.tok, session, boxAgent(t, x, "Lead", ""), "root")
+	asker := startAs(t, x, x.tok, session, claudeAgent(t, x, "Lead"), "root")
 	var rep fakeReport
 	waitFor(t, "the asking turn's token", func() bool {
 		raw, err := os.ReadFile(out)
@@ -226,108 +226,57 @@ func TestXProcACommandOutlivesARestartOfControl(t *testing.T) {
 }
 
 // While a command runs, with control and its runner each a process of its own,
-// in the box and with none: the turns the person sends to the session that
+// the turns the person sends to the session that
 // handed it over run and end, before and after a restart of control. A second
 // command waits for the first.
 func TestXProcTurnsRunBesideACommand(t *testing.T) {
 	t.Parallel()
-	for _, how := range []string{"boxed", "direct"} {
-		t.Run(how, func(t *testing.T) {
-			t.Parallel()
-			folder, gates := realTemp(t), realTemp(t)
-			out := filepath.Join(t.TempDir(), "mcp-out")
-			gate := filepath.Join(gates, "gate")
-			args, _ := json.Marshal(map[string]any{"name": "run_command", "arguments": map[string]any{
-				"command": "until [ -e " + gate + " ]; do sleep 0.05; done; echo x >> by-commands.txt"}})
-			x := startServerEnv(t, nil, "claude")
-			x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=run it", "ABTEST_FAKE_MCP="+string(args), "ABTEST_FAKE_MCP_OUT="+out,
-				"ABTEST_FAKE_WRITE_PROMPT=talk", "ABTEST_FAKE_WRITE=by-turn.txt=x",
-				`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
-			x.addRunner("far", folder)
-			session, _ := sessionIn(t, x, x.folders()[0])
-			lead := saveAgentOf(t, x, "Lead", how)
-			turn := func(prompt string) {
-				t.Helper()
-				if state, why := waitEndedState(t, x, startAs(t, x, x.tok, session, lead, prompt).Turn); state != queue.TurnCompleted {
-					t.Fatalf("turn %s: %s %q", prompt, state, why)
-				}
-			}
-			turn("run it")
-			first := commandOf(t, out)
-			waitFor(t, "the command to run", func() bool { return x.turnState(first) == "working" })
-			turn("talk")
-			if _, err := os.Stat(filepath.Join(folder, "by-turn.txt")); err != nil {
-				t.Errorf("what the turn wrote is not in the folder: %v", err)
-			}
-			turn("run it")
-			second := commandOf(t, out)
-			still := func(when string) {
-				t.Helper()
-				if a, b := x.turnState(first), x.turnState(second); a != "working" || b != "submitted" {
-					t.Fatalf("%s: the first command is %s and the second %s, want working and submitted", when, a, b)
-				}
-			}
-			still("after the turns")
-			x.whileStopped(func() {})
-			turn("again")
-			still("after a restart of control")
-			if err := os.WriteFile(gate, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			for _, id := range []string{first, second} {
-				if state, why := waitEndedState(t, x, id); state != queue.TurnCompleted {
-					t.Errorf("command %s: %s %q", id, state, why)
-				}
-			}
-			if b, err := os.ReadFile(filepath.Join(folder, "by-commands.txt")); err != nil || string(b) != "x\nx\n" {
-				t.Errorf("the commands wrote %q (%v)", b, err)
-			}
-		})
-	}
-}
-
-// With real srt: a command is refused the write its caller is refused, and may
-// make the one its caller may. A turn in the box writes in its folder and
-// nowhere beside it, and so does the command it hands over; with no box, both
-// write outside it. It skips where srt cannot run, as inside another sandbox:
-// run it outside one.
-func TestXProcRealWallHoldsACommandAsItsCaller(t *testing.T) {
-	t.Parallel()
-	folder, outside, root := realTemp(t), realTemp(t), t.TempDir()
-	x := startServerEnv(t, nil, "claude")
-	signInRunner(t, x.base, x.tok, root, "real")
+	folder, gates := realTemp(t), realTemp(t)
+	out := filepath.Join(t.TempDir(), "mcp-out")
+	gate := filepath.Join(gates, "gate")
 	args, _ := json.Marshal(map[string]any{"name": "run_command", "arguments": map[string]any{
-		"command": "echo x > in-by-command; echo x > " + filepath.Join(outside, "by-command")}})
-	mcpOut := filepath.Join(folder, "mcp-out") // the turn in the box writes it
-	// Real srt from PATH, behind the fake agent: no stand-in.
-	env := append(ownEnv(t).Environ(), runnerFolderEnv(root),
-		"PATH="+fakeAgentOnlyDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"ABTEST_FAKE_AGENT=1", "ABTEST_FAKE_STDOUT=done", "ABTEST_FAKE_MCP_PROMPT=run it", "ABTEST_FAKE_MCP="+string(args), "ABTEST_FAKE_MCP_OUT="+mcpOut,
-		"ABTEST_FAKE_WRITE_PROMPT=run it", "ABTEST_FAKE_WRITE=in-by-turn=x;"+filepath.Join(outside, "by-turn")+"=x",
-		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
-	env = append(env, x.agentEnv...)
-	x.spawn(t, "runner:real", []string{"runner", "-server", x.base, "-name", "real", "-folder", folder, "-replay=false", "-hide", x.serverHome}, env, reRunnerReady)
-	needRealWall(t, x, "real")
-	x.waitFolders(1)
-	files := []string{filepath.Join(folder, "in-by-turn"), filepath.Join(folder, "in-by-command"), filepath.Join(outside, "by-turn"), filepath.Join(outside, "by-command")}
-	for _, box := range []string{"", "none"} {
-		for _, f := range append([]string{mcpOut}, files...) {
-			_ = os.Remove(f)
+		"command": "until [ -e " + gate + " ]; do sleep 0.05; done; echo x >> by-commands.txt"}})
+	x := startServerEnv(t, nil, "claude")
+	x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=run it", "ABTEST_FAKE_MCP="+string(args), "ABTEST_FAKE_MCP_OUT="+out,
+		"ABTEST_FAKE_WRITE_PROMPT=talk", "ABTEST_FAKE_WRITE=by-turn.txt=x",
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
+	x.addRunner("far", folder)
+	session, _ := sessionIn(t, x, x.folders()[0])
+	lead := claudeAgent(t, x, "Lead")
+	turn := func(prompt string) {
+		t.Helper()
+		if state, why := waitEndedState(t, x, startAs(t, x, x.tok, session, lead, prompt).Turn); state != queue.TurnCompleted {
+			t.Fatalf("turn %s: %s %q", prompt, state, why)
 		}
-		session, _ := sessionIn(t, x, x.folders()[0])
-		st := startAs(t, x, x.tok, session, boxAgent(t, x, "Lead"+box, box), "run it")
-		if state, why := waitEndedState(t, x, st.Turn); state != queue.TurnCompleted {
-			t.Fatalf("box %q: the asking turn: %s %q", box, state, why)
+	}
+	turn("run it")
+	first := commandOf(t, out)
+	waitFor(t, "the command to run", func() bool { return x.turnState(first) == "working" })
+	turn("talk")
+	if _, err := os.Stat(filepath.Join(folder, "by-turn.txt")); err != nil {
+		t.Errorf("what the turn wrote is not in the folder: %v", err)
+	}
+	turn("run it")
+	second := commandOf(t, out)
+	still := func(when string) {
+		t.Helper()
+		if a, b := x.turnState(first), x.turnState(second); a != "working" || b != "submitted" {
+			t.Fatalf("%s: the first command is %s and the second %s, want working and submitted", when, a, b)
 		}
-		want := map[string]string{"": queue.TurnFailed, "none": queue.TurnCompleted}[box]
-		if state, why := waitEndedState(t, x, commandOf(t, mcpOut)); state != want {
-			t.Errorf("box %q: the command: %s %q, want %s", box, state, why, want)
+	}
+	still("after the turns")
+	x.whileStopped(func() {})
+	turn("again")
+	still("after a restart of control")
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{first, second} {
+		if state, why := waitEndedState(t, x, id); state != queue.TurnCompleted {
+			t.Errorf("command %s: %s %q", id, state, why)
 		}
-		for i, f := range files {
-			_, err := os.Stat(f)
-			if wrote := err == nil; wrote != (i < 2 || box == "none") {
-				t.Errorf("box %q: %s written: %v", box, f, wrote)
-			}
-		}
+	}
+	if b, err := os.ReadFile(filepath.Join(folder, "by-commands.txt")); err != nil || string(b) != "x\nx\n" {
+		t.Errorf("the commands wrote %q (%v)", b, err)
 	}
 }

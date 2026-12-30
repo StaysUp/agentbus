@@ -62,8 +62,8 @@ func TestCommandLimit(t *testing.T) {
 	}
 }
 
-// Whose turns run with their harness's own limits off with no box: an agent's made
-// from 0.7.8 on with a home of its own (Request.AgentLogin), and no other's. A
+// Every agent's turns run with their harness's own limits off with no box, one
+// saved before 0.7.8 or with home person too: limitsFor asks nothing of the agent. A
 // folder that holds AgentBus's data keeps them, and so does Claude Code on a runner
 // that runs as root, which it refuses to start with them off.
 func TestNoLimits(t *testing.T) {
@@ -78,33 +78,30 @@ func TestNoLimits(t *testing.T) {
 	}
 	data := []string{filepath.Join(dir, "data", "policy.json")}
 	for _, c := range []struct {
-		name, h, login, folder string
-		walled, root           bool
-		off, edits             bool
+		name, h, folder string
+		walled, root    bool
+		off, edits      bool
 	}{
-		{"codex, new", "codex", "home", repo, false, false, true, true},
-		{"codex, new, as root", "codex", "home", repo, false, true, true, true},
-		{"codex, saved before", "codex", "", repo, false, false, false, true},
-		{"codex, new, the folder holds the data folder", "codex", "home", dir, false, false, false, false},
-		{"claude, new, on a key", "claude", "none", repo, false, false, true, true},
-		{"claude, new, as root", "claude", "machine", repo, false, true, false, true},
-		{"claude, new, the folder holds the data folder", "claude", "machine", dir, false, false, false, true},
-		{"agy, new", "agy", "home", repo, false, false, true, true},
-		{"agy, new, the folder holds the data folder", "agy", "home", dir, false, false, false, true},
-		{"opencode, new", "opencode", "none", repo, false, false, true, true},
-		{"opencode, new, below a repository's root", "opencode", "none", below, false, false, true, true},
-		{"opencode, saved before, below a repository's root", "opencode", "", below, false, false, false, false},
-		{"opencode, new, the folder holds the data folder", "opencode", "none", dir, false, false, false, false},
+		{"codex", "codex", repo, false, false, true, true},
+		{"codex, as root", "codex", repo, false, true, true, true},
+		{"codex, the folder holds the data folder", "codex", dir, false, false, false, false},
+		{"claude, on a key", "claude", repo, false, false, true, true},
+		{"claude, as root", "claude", repo, false, true, false, true},
+		{"claude, the folder holds the data folder", "claude", dir, false, false, false, true},
+		{"agy", "agy", repo, false, false, true, true},
+		{"agy, the folder holds the data folder", "agy", dir, false, false, false, true},
+		{"opencode", "opencode", repo, false, false, true, true},
+		{"opencode, below a repository's root", "opencode", below, false, false, true, true},
+		{"opencode, the folder holds the data folder", "opencode", dir, false, false, false, false},
 		// No rule names a path with them off, so none is too odd for one.
-		{"claude, new, a folder no rule can hold", "claude", "machine", odd, false, false, true, true},
-		{"claude, saved before, a folder no rule can hold", "claude", "", odd, false, false, false, false},
-		{"agy, new, a folder no rule can hold", "agy", "home", odd, false, false, true, true},
+		{"claude, a folder no rule can hold", "claude", odd, false, false, true, true},
+		{"agy, a folder no rule can hold", "agy", odd, false, false, true, true},
 		// In the wall the wall says it, and nothing here changes.
-		{"opencode, new, in the wall, below a repository's root", "opencode", "none", below, true, false, false, false},
-		{"codex, new, in the wall", "codex", "home", repo, true, false, false, true},
+		{"opencode, in the wall, below a repository's root", "opencode", below, true, false, false, false},
+		{"codex, in the wall", "codex", repo, true, false, false, true},
 	} {
 		h, _ := harness.Get(c.h)
-		w, off, why := limitsFor(h, c.folder, data, c.login, c.walled, c.root)
+		w, off, why := limitsFor(h, c.folder, data, c.walled, c.root)
 		turn := harness.Turn{Writes: w, NoLimits: off}
 		if off != c.off || (len(w.Edit) > 0) != c.edits || (why == "") != c.edits {
 			t.Errorf("%s: limits off %v, edits %q (%s); want %v, %v", c.name, off, w.Edit, why, c.off, c.edits)

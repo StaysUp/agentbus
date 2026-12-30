@@ -229,10 +229,7 @@ func TestWorkQueuedByTheReleasesBeforeStarts(t *testing.T) {
 		n[c.Release]++
 		t.Run(c.Release+" "+c.What, func(t *testing.T) {
 			q, _ := open(t)
-			var was struct {
-				Agent, Machine, Session string
-				AgentBox                string `json:"agent_box"`
-			}
+			var was struct{ Agent, Machine, Session string }
 			if err := json.Unmarshal(c.Spec, &was); err != nil {
 				t.Fatal(err)
 			}
@@ -250,9 +247,11 @@ func TestWorkQueuedByTheReleasesBeforeStarts(t *testing.T) {
 				res, _ := ReadResult(get(t, q, j.ID).Result)
 				t.Fatalf("its start: %v (%s)", err, res.Refused)
 			}
-			if want := was.AgentBox != "none"; (WallOf(KindTurn, got.Spec) != "") != want {
-				t.Errorf("in the box: %v, want %v", !want, want)
+			// In no box, one stored with the box too.
+			if !noBox(got) {
+				t.Errorf("it runs with box %q, wall %q", got.Spec.AgentBox, got.Spec.Wall)
 			}
+
 		})
 	}
 	if n["0.7.6"] < 10 || n["0.7.7"] < 10 {

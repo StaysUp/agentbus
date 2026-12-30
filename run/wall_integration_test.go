@@ -154,8 +154,9 @@ func turnStarted(t *testing.T, st *store.Store, turn string) event.Event {
 // whole command line to the wall and runs what the wall answers, in the copy,
 // with its own temp folder and the session's cache kept, every CLI's state in
 // the person's home, never the home itself, and the vendor's own sandbox
-// off. The turn records its wall. A Direct turn of the same harness builds no
-// wall and records level direct. A Copy turn has no permission rules: the
+// off. The turn records its wall. A turn with no box of the same harness
+// builds no wall, records level direct, and has the vendor's own sandbox off too,
+// but in a folder that holds AgentBus's data. A Copy turn has no permission rules: the
 // gateway does not guard it. The shell harness is one of them: a command a
 // Copy turn hands to AgentBus (run_command) is a shell turn in a copy, so it
 // runs in the wall too.
@@ -270,22 +271,31 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			if !ts.CommandsRun || ts.CommandLimit != "" {
 				t.Errorf("a Copy turn's command: run %v, limit %q, want no limit beside its recorded wall", ts.CommandsRun, ts.CommandLimit)
 			}
-			// Direct: no wall, and the vendor's own sandbox as before.
-			calls = 0
-			direct := realDir(t)
-			turn, err = e.Start(Request{Harness: name, Folder: direct, Prompt: "hi"})
-			if err != nil {
-				t.Fatalf("Start direct: %v", err)
-			}
-			<-turn.Done()
-			if calls != 0 {
-				t.Fatal("a Direct turn built a wall")
-			}
-			if ts := turnStarted(t, st, turn.ID); ts.Wall == nil || ts.Wall.Level != WallDirect || ts.Wall.Engine != "" || ts.Wall.Settings != "" {
-				t.Errorf("a Direct turn recorded wall %+v, want level direct alone", ts.Wall)
-			}
-			if b, _ := os.ReadFile(filepath.Join(direct, "args")); strings.Contains(string(b), `"sandbox":{"enabled":false}`) || strings.Contains(string(b), "danger-full-access") {
-				t.Errorf("a Direct turn turned the vendor sandbox off:\n%s", b)
+			// No box: no wall, and the vendor's own sandbox off, but in a folder
+			// that holds AgentBus's data.
+			for _, data := range []bool{false, true} {
+				calls = 0
+				direct := realDir(t)
+				e.cfg.Protect = nil
+				if data {
+					e.cfg.Protect = []string{filepath.Join(direct, "token")}
+				}
+				turn, err = e.Start(Request{Harness: name, Folder: direct, Prompt: "hi"})
+				if err != nil {
+					t.Fatalf("Start direct: %v", err)
+				}
+				<-turn.Done()
+				if calls != 0 {
+					t.Fatal("a Direct turn built a wall")
+				}
+				if ts := turnStarted(t, st, turn.ID); ts.Wall == nil || ts.Wall.Level != WallDirect || ts.Wall.Engine != "" || ts.Wall.Settings != "" {
+					t.Errorf("a Direct turn recorded wall %+v, want level direct alone", ts.Wall)
+				}
+				b, _ := os.ReadFile(filepath.Join(direct, "args"))
+				isOff := strings.Contains(string(b), `"sandbox":{"enabled":false}`) || strings.Contains(string(b), "danger-full-access")
+				if _, has := off[name]; isOff != (has && !data) {
+					t.Errorf("in a folder that holds AgentBus's data %v, the vendor sandbox is off %v:\n%s", data, isOff, b)
+				}
 			}
 		})
 	}

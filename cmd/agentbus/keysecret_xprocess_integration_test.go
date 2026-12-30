@@ -29,7 +29,7 @@ func TestXProcReplaceKeySecret(t *testing.T) {
 	x.addRunner("far", t.TempDir())
 	f := x.folders()[0]
 	session, _ := sessionIn(t, x, f)
-	agent := saveAgentOf(t, x, "Worker", "boxed")
+	agent := saveAgentOf(t, x, "Worker", "narrow")
 
 	// Parent key -> child key.
 	code, raw := x.post("/api/v0/keys", map[string]any{"name": "parent"})

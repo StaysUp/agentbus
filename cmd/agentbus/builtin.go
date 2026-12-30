@@ -40,6 +40,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
@@ -194,11 +195,10 @@ func (s *service) startBuiltin(c config, server, enroll string) error {
 	}
 	rc := c.builtinConfig(root, server, enroll, build)
 	if s.saved != nil && c.logf != nil {
-		if say := boxSay(s.saved.List()); say != "" {
+		if say := api.BoxKeysSay(s.saved.List(), s.queue.Chain); say != "" {
 			c.logf("%s", say)
 		}
 	}
-	s.startWallSay(c.logf)
 	if !c.spawn {
 		in, err := start(rc)
 		if err != nil {

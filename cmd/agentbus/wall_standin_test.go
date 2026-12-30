@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -15,9 +14,9 @@ import (
 	"github.com/staysup/agentbus/wall"
 )
 
-// The wall's stand-in. Every Copy turn runs in a wall, and srt cannot build
-// one inside another (a sandboxed test shell), so this package's tests run
-// Copy turns through a stand-in, as the fake agent stands in for a harness.
+// The wall's stand-in. No turn runs in a wall since 0.7.9. A runner
+// finds this stand-in, as it would find srt on a machine that still has it, so a
+// test sees that it builds no wall with it (ABTEST_FAKE_WALL_LOG).
 // The wall itself is tested with the real srt in package wall and
 // run/wall_integration_test.go.
 //
@@ -39,7 +38,7 @@ import (
 const fakeWallEnv = "ABTEST_FAKE_WALL"
 
 // init makes this binary the stand-in's node when asked, and swaps the wall's
-// probe and finder of this process for the stand-in's.
+// finder of this process for the stand-in's.
 func init() {
 	if os.Getenv(fakeWallEnv) == "node" {
 		fakeNode()
@@ -48,11 +47,7 @@ func init() {
 	if err != nil {
 		return
 	}
-	// In this process (the in-process runner of start), the probe passes and
-	// the wall's node is this binary, by a script of the stand-in's.
-	probeWall = func(context.Context, func(string) (string, error), []string) wall.Result {
-		return wall.Result{Version: wall.Version, Levels: wall.Levels}
-	}
+	// The wall's node is this binary, by a script of the stand-in's.
 	findWall = func(func(string) (string, error)) (wall.Wall, error) {
 		node, err := standInNode(self)
 		if err != nil {

@@ -489,7 +489,7 @@ func TestXProcAnAutomationWhoseIntegrationHasNoToken(t *testing.T) {
 			t.Fatalf("add %s: %d %s", pkg, code, raw)
 		}
 	}
-	lead := boxAgent(t, x, "Lead", "")
+	lead := claudeAgent(t, x, "Lead")
 	x.addRunner("far")
 	code, by := x.startTurnX(map[string]any{"agent": lead, "prompt": "add it"})
 	if code/100 != 2 {

@@ -26,8 +26,6 @@ const (
 	// scratchOrderUnread: an error of the system's can name a path, so the words are fixed.
 	scratchOrderUnread = "this runner could not read which turns used the session's scratch, so the scratch was not removed"
 	scratchNotOurs     = "something that is not a folder is where the session's scratch folder goes on this machine, so the turn did not start"
-	scratchAsFolder    = "the folder is a session's scratch on this machine, or inside one, and this turn runs with no box: what a boxed agent left there, such as a git hook, would run outside the box. " +
-		"Run it in the box, or work in a folder outside the runner's scratch folders"
 	// scratchGone names no path: the reason goes to control's record.
 	scratchGone = "the session's scratch folder and the files in it are gone from this machine, so the turn did not start. " +
 		"Put the folder back and send the turn again. " +
@@ -95,13 +93,6 @@ func markScratch(path string) error {
 	}
 	return os.WriteFile(path, nil, 0o600)
 }
-
-// inScratch says folder, by its real path, is in this runner's folder of
-// scratches. A job placed in a scratch by its session never asks (prepare): this
-// is a scratch named as a person's folder, by its path or through a link, where
-// control's mark of a boxed scratch (queue's scratchBoxed) is not seen. So a job
-// with no box is refused there (useFolder), read as each one starts.
-func (r *Runner) inScratch(folder string) bool { return within(r.cfg.Scratch, folder) }
 
 // within says folder, by its real path, is dir or in it: a folder of this
 // runner's own, "" for none.

@@ -7,10 +7,9 @@ package queue
 // work folder (runner/scratch.go), and with no machine named any runner that
 // can run its agent may take the first one.
 //
-// A scratch asked for with scratch own whose first agent runs in the box is
-// boxed (scratchBoxed): its row says so from its first start, and never
-// changes. Everything that runs in it runs in the box, and git works in it
-// as in any folder (#849), whatever builds the box.
+// A scratch whose row a release before 0.7.9 marked boxed is a scratch like any
+// other: its turns run in it with its files and no box, and nothing reads the
+// mark (copies.boxed).
 //
 // From then on the session belongs to that runner's machine. The fact is the
 // copies row of the scratch's id, as a copy's place is: the row that already
@@ -30,8 +29,7 @@ import (
 )
 
 // scratchTake: a turn in scratch goes only to a runner that says it makes one
-// (Capabilities.Scratch). With none, it waits, as a turn in the box waits for a
-// runner that builds one.
+// (Capabilities.Scratch). With none, it waits.
 // So does the removal of one. The runner names its machine: the session stays
 // on it (copyHeldBy).
 var scratchTake = `COALESCE(json_extract(j.spec, '$.scratch'), json_extract(j.spec, '$.remove.scratch'), '') = ''
@@ -46,10 +44,9 @@ var scratchMachine = `CASE WHEN jobs.kind = '` + KindRemove + `' AND json_extrac
 	(SELECT ` + copyMachine("sm") + ` FROM copies sm WHERE sm.id = ` + jobCopyKey("jobs") + ` AND sm.team = jobs.team),
 	(SELECT ` + machineColOf("sr") + ` FROM attempts sa JOIN runners sr ON sr.id = sa.runner WHERE sa.id = jobs.attempt), '') ELSE '' END`
 
-// scratchBoxed is, in SQL, whether job a (the alias of a jobs row) works in a
-// boxed scratch: the one rule of the mark, read for every job (jobCols, then
-// Spec.ScratchBoxed), routed by (boxInPlace) and written once
-// (pinScratch).
+// scratchBoxed is, in SQL, whether job a (the alias of a jobs row) worked in a
+// boxed scratch before 0.7.9: the one rule of the mark. Nothing reads or writes
+// it any more.
 //
 // The scratch's row decides once it is made. Before that, the job that makes
 // it decides: a turn in a scratch asked for with scratch own whose agent
@@ -65,15 +62,14 @@ func scratchBoxed(a string) string {
 }
 
 // pinScratch records, as turn job j starts on runnerID, that its scratch is on
-// that runner's machine, and whether it is boxed (scratchBoxed). The first
-// start says both; a later one changes nothing.
+// that runner's machine. The first start says it; a later one changes nothing.
 func pinScratch(tx *sql.Tx, j Job, runnerID string, now time.Time) error {
 	if j.Kind != KindTurn || j.Spec.Scratch == "" {
 		return nil
 	}
-	if _, err := tx.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created, boxed)
-		SELECT ?, ?, ?, ?, '', ?, `+scratchBoxed("jobs")+` FROM jobs WHERE jobs.id = ? ON CONFLICT DO NOTHING`,
-		string(CopyKey(j.Spec.Workspace, j.Session)), j.Team, runnerID, WorkspaceScratch, nanos(now), j.ID); err != nil {
+	if _, err := tx.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created)
+		VALUES(?, ?, ?, ?, '', ?) ON CONFLICT DO NOTHING`,
+		string(CopyKey(j.Spec.Workspace, j.Session)), j.Team, runnerID, WorkspaceScratch, nanos(now)); err != nil {
 		return fmt.Errorf("queue: write scratch: %w", err)
 	}
 	return nil

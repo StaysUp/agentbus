@@ -6,7 +6,7 @@
 //     chain (DESIGN_policy.md, sections 3 to 6).
 //
 // The package imports nothing of the module, so every package may use it:
-// the queue (which keeps the keys and decides a turn's box) and the API (which decides at its door).
+// the queue (which keeps the keys) and the API (which decides at its door).
 package policy
 
 import "strings"
@@ -30,18 +30,18 @@ func StoredMode(mode string) string {
 	return mode
 }
 
-// BoxNone is an agent's ask for no box (box: none), and the one object of type
-// Box: Box::none. Any other word, and none, is the box.
+// BoxNone is an agent's box: none, which every agent has since 0.7.9, and the one
+// object of type Box: Box::none.
 const BoxNone = "none"
 
-// BoxAsker is an agent that runs in the box of whoever asks it (box: asker):
-// in the box when the turn that asks is in it, with none when that turn or the
-// person has none. The queue reads it once, as the turn is made (queue/box.go),
-// so no job holds the word.
+// BoxAsker was an agent that ran in the box of whoever asked it (box: asker). A
+// request may still say it, until 1.0, and nothing uses it.
 const BoxAsker = "asker"
 
 // BoxAsk is the question of a turn that asks for no box: may it run without
-// one. Holding the line drops no box by itself; the agent must ask too.
+// one. No turn is asked it since 0.7.9, when every turn runs without the box. The
+// word stays in a key's lines, so a stored key loads and a narrower one is judged
+// as before.
 func BoxAsk() Ask { return Ask{Action: "box", On: Named(Box, BoxNone)} }
 
 // BoxCure is what to change in the line that refused BoxAsk (Decision.Line), in

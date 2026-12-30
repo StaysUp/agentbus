@@ -64,8 +64,8 @@ type Capabilities struct {
 	Scratch bool `json:"scratch,omitempty"`
 	// Wall is the runner's last probe of the wall it can put around a turn's
 	// processes (package wall, plans/DESIGN_one_wall.md). Nil until its
-	// first wall probe ends, and from a runner of a build before 0.6.9, which
-	// never takes a walled job (wallTake).
+	// first wall probe ends, from a runner of a build before 0.6.9, and from one
+	// of 0.7.9 on, which probes for none. It routes nothing.
 	Wall *WallReport `json:"wall,omitempty"`
 	// Role was RoleConnector for a connector of a build before 0.5. A
 	// runner stored with it is listed as such; none may report it now.
@@ -117,7 +117,7 @@ type WallReport struct {
 	// InPlace says the runner's build puts a wall around a turn in the folder
 	// as it is, too (protocol 20), whether or not it can build one now. A
 	// runner of an older build says nothing of it: it runs every such turn
-	// with no wall, so it is never handed one that has the box (wallTake).
+	// with no wall.
 	InPlace bool `json:"in_place,omitempty"`
 }
 
@@ -275,7 +275,9 @@ const FolderCapacity = 4
 // SpaceShape is an old copy's id on its runner: a job id.
 var SpaceShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
-// boxInPlace says a turn job runs in the box: it does not ask for no box (NoBox).
+// boxInPlace, wallOf and wallTake are how a take routed a boxed turn before
+// 0.7.9. No query uses them: a runner takes every turn, whatever its wall probe
+// says. boxInPlace says a turn job ran in the box: it does not ask for no box (NoBox).
 // A job that says nothing of the box is one.
 // A turn in a boxed scratch is one whatever it asks (NoBox).
 var boxInPlace = `(j.kind = 'turn' AND (COALESCE(json_extract(j.spec, '$.agent_box'), '') != '` + policy.BoxNone + `' OR ` + scratchBoxed("j") + `))`

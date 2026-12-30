@@ -747,36 +747,27 @@ func TestCommandWaitsForALostAttemptsAgent(t *testing.T) {
 	}
 }
 
-// A boxed turn's wall is built in the shape the runner's probe named when it
-// allowed the turn: the one reading goes with the turn to the wall's
-// builder, which reads no probe itself (found in review 2026-11-29,
-// t_f7f7177fbdaec80a: the builder read a flag every probe overwrote, so a
-// failed probe during a turn's preparation gave it the open shape).
-func TestABoxedTurnsWallIsInTheShapeItsProbeReadingNamed(t *testing.T) {
-	for _, noSockets := range []bool{true, false} {
-		shapes := make(chan bool, 8)
-		defer func(p func() wall.Result, w func(run.Wall)) { worldProbe, worldWalled = p, w }(worldProbe, worldWalled)
-		worldProbe = func() wall.Result {
-			return wall.Result{Version: wall.Version, Levels: wall.Levels, NoSockets: noSockets}
-		}
-		worldWalled = func(w run.Wall) { shapes <- w.NoSockets }
-		w := newWorld(t, 1)
-		src := t.TempDir()
-		write(t, filepath.Join(src, "a.txt"), "v1\n")
-		j := w.create(t, queue.Spec{Harness: "claude", AgentID: "claude", Folder: src, Prompt: "write b.txt two"}) // in the box
-		w.release()
+// No turn's processes run in a wall, and a runner whose probe found it can build none
+// takes and runs every turn: one of an agent saved with the box, and one more of its
+// session (#915).
+func TestARunnerWithNoWallRunsEveryTurn(t *testing.T) {
+	defer func(p func() wall.Result, w func(run.Wall)) { worldProbe, worldWalled = p, w }(worldProbe, worldWalled)
+	worldProbe = func() wall.Result { return wall.Result{Problem: wall.NotInstalled} }
+	var walls atomic.Int32
+	worldWalled = func(run.Wall) { walls.Add(1) }
+	w := newWorld(t, 1)
+	src := t.TempDir()
+	write(t, filepath.Join(src, "a.txt"), "v1\n")
+	w.release()
+	for range 2 {
+		j := w.create(t, queue.Spec{Harness: "claude", AgentID: "claude", Folder: src, Prompt: "write b.txt two"})
 		waitFor(t, "the turn finished", func() bool { return w.job(t, j.ID).Ended != nil })
 		if n := w.job(t, j.ID); n.State != queue.Finished {
 			t.Fatalf("the turn %s: %s", n.State, n.Result)
 		}
-		select {
-		case got := <-shapes:
-			if got != noSockets {
-				t.Errorf("the wall was built with sockets closed %v; the probe that allowed the turn said %v", got, noSockets)
-			}
-		default:
-			t.Error("no wall was built for the boxed turn")
-		}
+	}
+	if n := walls.Load(); n != 0 {
+		t.Errorf("%d walls were built, want none", n)
 	}
 }
 
