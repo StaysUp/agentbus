@@ -338,7 +338,7 @@ func senderOf(tx *sql.Tx, team string, links Links) (By, error) {
 // oldest first, that the job's turn may be given now: AgentBus's own, and
 // the messages for its own agent that no barrier stands before (givenSQL).
 // Any other job has none.
-func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
+func (q *Queue) pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 	if j.Kind != KindTurn || j.Session == "" {
 		return nil, nil
 	}
@@ -349,7 +349,7 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 	}
 	var out []Note
 	for _, n := range all {
-		ok, err := noteLive(tx, j, n.job)
+		ok, err := q.noteLive(tx, j, n.job)
 		if err != nil {
 			return nil, err
 		}
@@ -362,7 +362,8 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 
 // noteLive says whether a note whose message is job (empty for a note of
 // AgentBus's own) may be offered to turn job to, or claimed: the job's agent's
-// key is live (jobLive), the one rule every turn is held to at its use, and the
+// key is live (jobLive), the one rule every turn is held to at its use, this version
+// would run the job (turnRefusal), as Start asks of one that is taken, and the
 // two carry the same runs (carries.go), and to belongs to the message's keys (joins).
 // Offering a note and claiming it are its uses (private report, 2026-12-14:
 // a message a revoke could not withdraw, as a working turn held its note,
@@ -370,8 +371,9 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 // A note that fails it is refused and left as it is in the record, neither
 // delivered nor claimed; its job stays queued, behind the running turn in
 // its lane, and ends cancelled, reason revoked, when a runner would take it
-// (revokedJob), which withdraws the note for good (pendingNote).
-func noteLive(tx *sql.Tx, to Job, job string) (bool, error) {
+// (revokedJob), or failed, as this version does not run it (Start), which withdraws
+// the note for good (pendingNote).
+func (q *Queue) noteLive(tx *sql.Tx, to Job, job string) (bool, error) {
 	if job == "" {
 		return true, nil
 	}
@@ -379,6 +381,13 @@ func noteLive(tx *sql.Tx, to Job, job string) (bool, error) {
 	case errors.Is(err, ErrTreeRevoked):
 		return false, nil
 	case err != nil:
+		return false, err
+	}
+	m, err := scanJob(tx.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id = ? AND team = ?`, job, to.Team))
+	if err != nil {
+		return false, fmt.Errorf("queue: read job: %w", err)
+	}
+	if no, err := q.turnRefusal(tx, m.Team, m.Kind, m.Spec, ids.SessionID(m.Session)); err != nil || no != nil {
 		return false, err
 	}
 	var same bool
@@ -510,7 +519,7 @@ func (q *Queue) AttemptNotes(runnerID, attemptID string, number int) ([]Note, er
 		if err != nil {
 			return err
 		}
-		out, err = pendingNotes(tx, j, nanos(now))
+		out, err = q.pendingNotes(tx, j, nanos(now))
 		return err
 	})
 	return out, err
@@ -526,9 +535,9 @@ var ErrClaimed = errors.New("queue: the message's note is being given to the wor
 // note its turn may be given (pendingNotes), or one it claimed before. A
 // note of AgentBus's own needs no claim. The runner gives only the notes
 // claimed, and drops the rest: their message was cancelled, runs as a turn
-// of its own, waits behind a barrier of its workspace, or
-// traces back to a revoked key (noteLive). That last one is refused even to
-// the turn that claimed it before the revoke: its claim stays, to be settled
+// of its own, waits behind a barrier of its workspace,
+// traces back to a revoked key, or is one this version does not run (noteLive).
+// Those last two are refused even to the turn that claimed the note before: its claim stays, to be settled
 // at the turn's end as any claim is, but no call carries the note again.
 func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) ([]int64, error) {
 	var out []int64
@@ -553,7 +562,7 @@ func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) 
 			if !job.Valid {
 				continue
 			}
-			ok, err := noteLive(tx, j, job.String)
+			ok, err := q.noteLive(tx, j, job.String)
 			if err != nil {
 				return err
 			}

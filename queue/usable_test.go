@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -85,6 +86,55 @@ func TestStartRefusesWhatThisVersionDoesNotRun(t *testing.T) {
 				}
 				if InFolder(KindTurn, got.Spec) && c.set != "" {
 					t.Error("it reads as a turn in the person's folder")
+				}
+			})
+		}
+	}
+}
+
+// Nor do its words reach an agent another way: a message this version does not run is
+// no note of the turn that runs in its session, neither offered nor claimed, also when
+// that turn claimed it before control was updated. It ends refused, as a turn does.
+func TestAMessageThisVersionDoesNotRunIsNoNote(t *testing.T) {
+	for name, c := range notUsable {
+		for _, claimed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, claimed %v", name, claimed), func(t *testing.T) {
+				q, _ := open(t)
+				j, a, r := running(t, q)
+				m := message(t, q, j.Session, steerSpec(j.Session, "and this"), Links{})
+				notes, err := q.AttemptNotes(r.ID, a.ID, a.Number)
+				if err != nil || len(notes) != 1 {
+					t.Fatalf("notes before: %+v %v, want the message", notes, err)
+				}
+				id := []int64{notes[0].ID}
+				if claimed {
+					if got, err := q.ClaimNotes(r.ID, a.ID, a.Number, id); err != nil || len(got) != 1 {
+						t.Fatalf("claimed before: %v %v", got, err)
+					}
+				}
+				spoil(t, q, m, name)
+				if notes, err = q.AttemptNotes(r.ID, a.ID, a.Number); err != nil || len(notes) != 0 {
+					t.Errorf("offered %+v %v, want none", notes, err)
+				}
+				if got, err := q.ClaimNotes(r.ID, a.ID, a.Number, id); err != nil || len(got) != 0 {
+					t.Errorf("claimed %v %v, want none", got, err)
+				}
+				if _, err := q.End(r.ID, a.ID, a.Number, firstEnd(j, Finish{Status: Finished, Result: mustResult(Result{State: "finished"})})); err != nil {
+					t.Fatal(err)
+				}
+				if c.row != "" {
+					setRow(t, q, m, c.row) // the end above wrote the row anew
+				}
+				took, b := take(t, q, r)
+				if took.ID != m.ID {
+					t.Fatalf("took %s, want the message", took.ID)
+				}
+				if _, _, err := q.Start(r.ID, b.ID, b.Number, lease); !errors.Is(err, ErrStale) {
+					t.Fatalf("its start: %v, want it refused", err)
+				}
+				got := get(t, q, m.ID)
+				if res, _ := ReadResult(got.Result); got.State != Failed || res.Refused != c.why {
+					t.Errorf("it ended %s %q, want failed %q", got.State, res.Refused, c.why)
 				}
 			})
 		}
