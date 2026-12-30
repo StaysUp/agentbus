@@ -21,3 +21,6 @@
 /CLAUDE.local.md
 # the wall's tools bundles and their downloads, built at release time (tools/pack-tools.sh)
 /build/
+
+# lol macs
+.DS_Store
