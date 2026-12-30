@@ -87,12 +87,12 @@ func TestUnexpectedKeptOnCutReply(t *testing.T) {
 	}
 }
 
-// A cut inside the next stream line makes the adapter fail, and the shapes
-// seen before the cut are still reported.
-func TestUnexpectedKeptWhenCutLineFailsParse(t *testing.T) {
+// A stream line that is not JSON makes the adapter fail, and the shapes seen
+// before it are still reported.
+func TestUnexpectedKeptWhenLineFailsParse(t *testing.T) {
 	stream := "data: {\"type\":\"message_start\",\"message\":{\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n" +
 		"data: {\"type\":\"new_vendor_event\"}\n\n" +
-		"data: {\"type\":\"content_blo"
+		"data: {\"type\":}\n\n"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Content-Length", fmt.Sprint(len(stream)+100))
@@ -109,7 +109,7 @@ func TestUnexpectedKeptWhenCutLineFailsParse(t *testing.T) {
 	var got []event.Unexpected
 	failed := false
 	for _, e := range mem.Events() {
-		if e.Kind == event.ModelResponded && e.Error != "" {
+		if e.Kind == event.ModelResponded && strings.HasPrefix(e.Error, "anthropic stream event: ") {
 			failed = true
 		}
 		if e.Kind == event.SchemaUnexpected {
