@@ -784,7 +784,7 @@ type Event struct {
 	File    string   `json:"file,omitempty" doc:"On settings.changed of the one-time import: the file the setting came from, permissions.toml, instructions.md or agents.json. Before 0.5: the file written."`
 	// Package, only on the settings.changed of an agent made from a
 	// package: which package, by name and version.
-	Package *PackageRef `json:"package,omitempty" doc:"On settings.changed of an agent made from a package (POST /api/v0/agents with from), once, on its create: {package, version, needs}, the package's name, the version the agent was made from and what that version needs of a machine. The agent keeps the same as its from. Absent on every other change, a later edit of that agent too."`
+	Package *PackageRef `json:"package,omitempty" doc:"On settings.changed of an agent made from a package (POST /api/v0/agents with from or file), once, on its create: {package, version, source, needs}, the package's name, the version the agent was made from, file as source when its text came with the create, and what that version needs of a machine. The agent keeps the same as its from. Absent on every other change, a later edit of that agent too."`
 	// SettingsVersion, on settings.changed and a run's turn.started: the
 	// settings version.
 	SettingsVersion int64 `json:"settings_version,omitempty" doc:"On settings.changed: the settings version the change made. On a run's turn.started: the settings version the turn started under. It moves up by one with every change; absent before 0.5."`
@@ -1263,8 +1263,9 @@ type PreviewedFile struct {
 // PackageRef names one version of a package (GET /api/v0/packages): what a
 // thing made from one keeps as its from.
 type PackageRef struct {
-	Package string `json:"package" doc:"The package's name: an agent package, as GET /api/v0/packages?kind=agent lists it."`
+	Package string `json:"package" doc:"The package's name: an agent package, as GET /api/v0/packages?kind=agent lists it, or as its own file has it (source)."`
 	Version int    `json:"version" doc:"The package's version the thing was made from."`
+	Source  string `json:"source,omitempty" doc:"file: the package's text came with the create (file on POST /api/v0/agents), so GET /api/v0/packages does not list it, and one listed there under the same name is another package. Absent: a package this list has, or had."`
 	// Needs decide where the agent's turns run (queue/needs.go).
 	Needs []needs.RunnerNeed `json:"needs,omitempty" doc:"What that version needs of a machine (its needs.runner), kept as the agent was made: its turns run only on a machine that has all of it. A later version of the package changes nothing here. Absent: the version needed nothing, or the agent was made before AgentBus 0.7.8, and its turns run where they always did."`
 }

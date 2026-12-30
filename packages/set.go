@@ -8,6 +8,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+
+	"github.com/staysup/agentbus/event"
 )
 
 // The registry's packages, in the registry's own layout: dist/agents/*.yaml.
@@ -129,6 +131,21 @@ func (s *Set) Get(kind, name string) (Package, bool) {
 		}
 	}
 	return Package{}, false
+}
+
+// MadeFrom is the agent package ref names, as s has it now. One made from a file
+// is not in s, though s may have another of its name: ref keeps all that is known
+// of it, what it needs of a machine.
+func (s *Set) MadeFrom(ref *event.PackageRef) Package {
+	if ref.Source != SourceFile {
+		p, _ := s.Get(KindAgent, ref.Package)
+		return p
+	}
+	p := Package{Package: ref.Package, Kind: KindAgent, Version: ref.Version, Source: ref.Source}
+	if len(ref.Needs) > 0 {
+		p.Needs = &Needs{Runner: ref.Needs}
+	}
+	return p
 }
 
 // Kinds are the kinds a package may name, in the order lists show them.

@@ -335,16 +335,9 @@ func (a *API) automationAsked(c *caller, body NewAutomation) (packages.Package, 
 			return p, &packages.Refusal{Field: "from.package", Why: "names no automation package; GET /api/v0/packages?kind=automation lists them"}
 		}
 	} else {
-		var err error
-		if p, err = packages.Parse([]byte(body.File)); err != nil {
-			var bad *packages.Refusal
-			if !errors.As(err, &bad) {
-				bad = &packages.Refusal{Why: "the file cannot be read"}
-			}
+		var bad *packages.Refusal
+		if p, bad = packages.File(body.File, packages.KindAutomation); bad != nil {
 			return p, bad
-		}
-		if p.Kind != packages.KindAutomation {
-			return p, &packages.Refusal{Field: "kind", Why: "must be automation; a package of another kind is added at that kind's own route"}
 		}
 	}
 	return p, checkAutomation(a.routes, a.stepTools(c), p)

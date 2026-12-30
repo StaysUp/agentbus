@@ -1399,8 +1399,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err == nil {
 						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Memory: ag.Memory}
 						if ag.From != nil {
-							p, _ := s.cfg.Packages.Get(packages.KindAgent, ag.From.Package)
-							st.Agent.Install = p.HowOnRunner(j.Spec.Harness)
+							st.Agent.Install = s.cfg.Packages.MadeFrom(ag.From).HowOnRunner(j.Spec.Harness)
 						}
 					}
 				}

@@ -299,11 +299,15 @@ func sortedKeysOf(m map[string]PackageInput) []string {
 
 // Ref is what a thing made from p keeps as its from. An agent keeps what p
 // needs of a machine too, since a later version may need another thing and
-// only the current one is in the set.
+// only the current one is in the set. It says so when p came as a file: a name
+// alone would read as the package of that name in the set (Set.MadeFrom).
 func (p Package) Ref() *event.PackageRef {
 	ref := &event.PackageRef{Package: p.Package, Version: p.Version}
 	if p.Needs != nil {
 		ref.Needs = p.Needs.Runner
+	}
+	if p.Source == SourceFile {
+		ref.Source = p.Source
 	}
 	return ref
 }

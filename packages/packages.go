@@ -77,6 +77,10 @@ var NameShape = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 // the registry repository.
 const SourceBuiltin = "builtin"
 
+// SourceFile is the source of a package whose text came with the create that
+// used it (File). It is in no Set, whatever its name.
+const SourceFile = "file"
+
 // Package is one package. Source is set by control, never by its writer.
 type Package struct {
 	Package     string            `json:"package" doc:"The package's name: a lowercase letter, then up to 63 lowercase letters, digits and underscores. Unique within its kind. The file name in the registry repository, such as agents/founder.yaml."`
@@ -184,6 +188,23 @@ func Parse(data []byte) (Package, error) {
 	// so nothing in it may look like a secret, read as a value or not.
 	if line := secretLine(data); line > 0 {
 		return Package{}, refuse("", "line %d looks like it holds a secret (a key, a token or a password); a package holds none, in a comment neither", line)
+	}
+	return p, nil
+}
+
+// File reads the package of kind that a create sends as text, by the check of
+// every package (Parse). Every kind's create that takes file reads it here.
+func File(text, kind string) (Package, *Refusal) {
+	p, err := Parse([]byte(text))
+	if err != nil {
+		var bad *Refusal
+		if !errors.As(err, &bad) {
+			bad = refuse("", "the file cannot be read")
+		}
+		return p, bad
+	}
+	if p.Kind != kind {
+		return p, refuse("kind", "must be %s; a package of another kind is added at that kind's own route", kind)
 	}
 	return p, nil
 }

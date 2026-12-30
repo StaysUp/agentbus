@@ -110,7 +110,7 @@ func (a *API) needsOfAgent(ag agents.Agent) (list []needs.RunnerNeed, note strin
 	if len(ag.From.Needs) > 0 {
 		return queue.NeedsOf(ag.From.Needs, ag.Harness), ""
 	}
-	p, _ := a.cfg.Packages.Get(packages.KindAgent, ag.From.Package)
+	p := a.cfg.Packages.MadeFrom(ag.From)
 	if p.Needs == nil {
 		return nil, ""
 	}
