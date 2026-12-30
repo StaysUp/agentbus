@@ -76,7 +76,7 @@ func toMake(j queue.Job, ws ids.WorkspaceID) (store.Workspace, error) {
 	if err := json.Unmarshal(j.Spec.MakeWorkspace, &made); err != nil {
 		return store.Workspace{}, err
 	}
-	// One that says nothing is a copy, which takes no turn: never the folder.
+	// Only one that says it is the folder takes turns, never one that says nothing.
 	mode := store.ModeCopy
 	if made.Sandbox != nil && !*made.Sandbox {
 		mode = store.ModeDirect

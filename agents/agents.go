@@ -67,7 +67,7 @@ type Agent struct {
 	KeyEnv  string      `json:"key_env,omitempty" doc:"For openrouter: the name of the variable the agent's CLI reads its key from. It holds only a placeholder: control's relay adds the key, the secret model/openrouter. Control reads no key from its environment. Never the key."`
 	// Mode is where the agent's edits land, and its sessions take it: never
 	// whoever opens one. It decides no action.
-	Mode string `json:"mode" doc:"Where the agent's edits land: direct (in your folder as it is when pointed there), or copy, which only an agent saved before 0.7.7 has. Set when the agent is created, and fixed after. What the agent may do is its key's to say. In a session with no folder it changes nothing. A copy agent is refused on a folder with 410."`
+	Mode string `json:"mode" doc:"Where the agent's edits land: direct (in your folder as it is when pointed there), or copy, which only an agent saved before 0.7.7 has. Set when the agent is created, and fixed after. What the agent may do is its key's to say. In a session with no folder it changes nothing. A copy agent is refused on a folder with 409."`
 	// Box is policy.BoxNone for an agent that asks to run with no box,
 	// policy.BoxAsker for one that runs in the box of whoever asks it; empty,
 	// its turns run in the box. An ask, never a grant: its key decides it

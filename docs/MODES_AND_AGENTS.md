@@ -88,7 +88,7 @@ Copy is gone. AgentBus makes no copy of a folder, and runs nothing in an old one
   holds. After the upgrade AgentBus can do neither.
 - **A session that worked in a copy takes no more turns.** Start a new one. What
   was applied or discarded is in its events.
-- **An agent saved in Copy mode is refused on a folder,** with 410. It still
+- **An agent saved in Copy mode is refused on a folder,** with 409. It still
   works with no folder. Make a new agent from **Packages** for work on a folder.
 - **The old copies stay on disk,** in
   `~/.local/share/agentbus-runner/work/copies` on each machine (or `work/copies`

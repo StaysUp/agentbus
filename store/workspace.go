@@ -23,7 +23,7 @@ type Workspace struct {
 	Machine   string `json:"machine,omitempty" doc:"The machine that owns the folder (con_ and 16 hex digits). Absent only on a workspace recorded before machines were named."`
 	// Mode is ModeDirect or ModeCopy, from its workspace.created (modeOf). The
 	// place of a scratch has none.
-	Mode string `json:"mode" doc:"The mode. direct: turns run in the person's folder as it is. copy: a workspace from before 0.7.7, whose turns ran in a copy of the folder. Copy is retired, so it takes no more turns. One made as sandbox by a release before 0.7.4 reads as copy."`
+	Mode string `json:"mode" doc:"The mode. direct: turns run in the person's folder as it is. copy: a workspace from before 0.7.7, whose turns ran in a copy of the folder; it takes no more turns. One made as sandbox by a release before 0.7.4 reads as copy."`
 	// Folders are the workspace's folders, in order: one for a workspace made
 	// with one folder (also in Folder and FolderRef, as before), several for
 	// one made with several (Folder and FolderRef then empty, so nothing reads

@@ -421,7 +421,7 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest)
 		}
 	case body.Folder == "" && body.FolderRef == "":
 		scratch = ids.SessionID(made.g.Session) // some scratch: which one is nothing to the check
-	case !made.g.InFolder && ag.Mode != policy.Copy:
+	case !made.g.InFolder:
 		writeError(w, http.StatusForbidden, turnSendFolder)
 		return ag, false
 	}
