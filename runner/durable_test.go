@@ -111,3 +111,26 @@ func TestTheRunnersStateIsOnTheDiskWhenKept(t *testing.T) {
 		}
 	}
 }
+
+// The folder above may be one this user may not read, as /home on a shared server:
+// the runner's identity is saved all the same.
+func TestANameIsKeptBelowAFolderNobodyMayRead(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	above := filepath.Join(t.TempDir(), "home")
+	dir := filepath.Join(above, "me")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(above, 0o311); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(above, 0o700) })
+	if err := (durable{}).named(dir); err != nil {
+		t.Errorf("below it: %v", err)
+	}
+	if err := (durable{}).named(above); err == nil {
+		t.Error("the folder itself, unread, was taken as flushed")
+	}
+}

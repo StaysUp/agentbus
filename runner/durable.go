@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -45,16 +47,21 @@ func (d durable) write(p string, b []byte) error {
 // named flushes folder dir's entries (names made or renamed in it), and its
 // parent's, which holds dir's own name when dir was just made. Also when
 // nothing changed since the last call: the call that changed it may have
-// failed here.
+// failed here. A parent this user may not read is passed over: dir was made
+// there by another, before, as a home folder is.
 //
-// Measured on ext4 (2026-12-30, a VM's disk): a write and its named cost about
-// 1 ms more than an unflushed one, and a turn of one record batch about 10
-// flushes, 6 ms, most of it before its agent starts (markRan, openOutbox).
+// Measured 2026-12-30: a write and its named cost about 1 ms more than an
+// unflushed one on a Linux VM's ext4, and about 10 ms on a Mac, where Sync has
+// the drive empty its cache. A turn makes about three before its agent starts
+// (markRan, openOutbox), and one for each batch of its record.
 func (d durable) named(dir string) error {
 	if err := d.folder(dir); err != nil {
 		return err
 	}
-	return d.folder(filepath.Dir(dir))
+	if err := d.folder(filepath.Dir(dir)); err != nil && !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	return nil
 }
 
 func (d durable) folder(dir string) error {
