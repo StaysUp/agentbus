@@ -21,9 +21,9 @@ The basic direction. Not a dated plan. Each issue sits in a milestone, so you ca
   your own. An automation runs several in order: on a timer, after an event or when asked.
 - **0.7.7, agents work without copies:** an agent that needs a place of its own works in an empty scratch and opens a
   pull request. This took the place of Copy and Apply, which are gone.
-- **0.7.8, work runs anywhere:** agents in containers, each turn sent to a machine that has what it needs, and sessions
-  that move to another machine.
-- **0.7.9, folders by rule:** choose which folders each agent may read, write or not see at all.
+- **0.7.8, agents from packages:** every new agent starts from a package, has a home of its own, and runs only on a
+  machine that has what it needs.
+- **0.7.9, the box goes:** what limits an agent is the machine it runs on, and what its key may do.
 - **0.7.10, knowledge:** any agent can search a folder of markdown notes and add to it, by your rules.
 
 ## Then

@@ -328,7 +328,7 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
   to save a renewed one from inside the wall. The failed turn says what to do. On your own login, run
   `claude` once in a terminal on that machine, then send again. On a Mac, an agent with a Claude
   sign-in of its own needs this after about 8 hours, each time: run the line the turn shows. This
-  stays so until 0.7.8.
+  stays so until 0.7.9, when the box goes.
 - **After an upgrade, new turns wait for the running ones.** The runner on the old build finishes
   the turns it is running, takes no new ones, then hands over to the new build. Upgrade when no
   long turn is running.

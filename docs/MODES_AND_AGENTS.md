@@ -360,7 +360,7 @@ they run without, and each `NAME=value` is one they get, so the sign-in keeps th
 turns look: Antigravity stores its login another way when
 it sees an SSH session. The tool keeps the login there and renews it itself, but for one case: on a Mac, Claude Code
 cannot save a renewed login from inside the box. After about 8 hours its turns fail, and you sign the
-home in again by hand, with the line on the agent's page (until 0.7.8). AgentBus never reads, copies or renews it. The
+home in again by hand, with the line on the agent's page (until 0.7.9, when the box goes). AgentBus never reads, copies or renews it. The
 agent's turns on that machine then use it, and no key or token set in the runner's environment or
 in a settings file. A machine reports a new sign-in within about a minute: a turn sent before that
 may still end so, so send it again. The agent's home never holds anything of your login,
