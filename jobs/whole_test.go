@@ -50,7 +50,7 @@ func TestACallCutOffIsNoRefusal(t *testing.T) {
 	t.Parallel()
 	for how, wait := range map[string]time.Duration{"stalls": time.Millisecond, "ends early": 0} {
 		_, srv, token, attempt := bodyWaitServer(t, wait)
-		for _, path := range []string{attempt + "record", attempt + "finish"} {
+		for _, path := range []string{attempt + "record", attempt + "finish", attempt + "calls/" + localCallID} {
 			c, err := net.Dial("tcp", srv.Listener.Addr().String())
 			if err != nil {
 				t.Fatal(err)
@@ -77,6 +77,10 @@ func TestACallCutOffIsNoRefusal(t *testing.T) {
 	}
 }
 
+// localCallID is a local call's id: a large answer of one comes in a call of
+// its own (answerLocalCall, up to MaxLocalAnswer).
+const localCallID = "lc_0123456789abcdef"
+
 // deadlines notes the read deadlines a handler sets.
 type deadlines struct {
 	*httptest.ResponseRecorder
@@ -100,6 +104,7 @@ func TestOnlyARunnersLargeCallsGetBodyWait(t *testing.T) {
 	}{
 		{attempt + "record", "its runner", token, 1},
 		{attempt + "finish", "its runner", token, 1},
+		{attempt + "calls/" + localCallID, "its runner", token, 1},
 		{attempt + "heartbeat", "its runner", token, 0},
 		{attempt + "record", "no one", "", 0},
 		{attempt + "finish", "no runner", "abr_not-a-runner", 0},

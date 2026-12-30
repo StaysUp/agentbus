@@ -117,6 +117,9 @@ const (
 	// BodyWait bounds how long a runner's large call takes to arrive (whole).
 	// It is longer than a runner waits for its largest (runner, callLimit):
 	// its own limit on a call, 45 s, and 256 s for 2 MiB at its body rate.
+	// A local call's answer gets it too, though it can be larger (up to
+	// MaxLocalAnswer, 25 MiB): one that large needs about 72 KiB/s to arrive
+	// in it, and one cut off is answered 408 like the others.
 	BodyWait = 6 * time.Minute
 	// MaxBody bounds a request body. A prompt can be 256 KiB.
 	MaxBody = 2 << 20
@@ -450,7 +453,7 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/finish", s.runner(s.whole(s.finish)))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/notes/claim", s.runner(s.claimNotes))
 	s.mux.HandleFunc("GET /api/v0/runner/attempts/{id}/calls/{call}", s.runner(s.readLocalCall))
-	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/calls/{call}", s.runner(s.answerLocalCall))
+	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/calls/{call}", s.runner(s.whole(s.answerLocalCall)))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/record", s.runner(s.whole(s.record)))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/read", s.runner(s.read))
 	s.mux.HandleFunc("POST /api/v0/runner/record/held", s.runner(s.held))

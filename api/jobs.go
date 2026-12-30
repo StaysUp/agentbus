@@ -178,7 +178,7 @@ var runnerRoutes = []route{
 		doc: "Protocol 20: what came of a local call, which ends the turn's wait for it: the server's answer, or failed, one word control has the sentence for. The first answer stands. " +
 			"404: nobody waits for it any more. The body is at most 25 MiB; the text in it, 4 MiB.",
 		body:    jobs.LocalAnswered{},
-		replies: []reply{{status: 204, doc: "Taken.", empty: true}, badRequest, noAttempt, staleReply, storeFailed},
+		replies: []reply{{status: 204, doc: "Taken.", empty: true}, badRequest, cutOff, noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/attempts/{id}/events", op: "addAttemptEvents",
 		idDoc:   "The attempt id, from take. Another shape gets 404.",
