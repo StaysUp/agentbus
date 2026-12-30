@@ -72,6 +72,7 @@ read_api /api/v0/turns/T/tools            # its edits and commands, with what th
 read_api /api/v0/turns?session=S          # a session's turns, newest first
 read_api /api/v0/sessions/S/search?q=cache
 read_api /api/v0/costs?by=agent           # also by acting_key, starting_key, session, turn
+read_api /api/v0/costs?by=agent&from=2026-12-21T00:00:00Z   # turns: the turns each agent ran since then
 call_api POST /api/v0/turns/T/stop        # stops that turn only, not what it asked for
 ```
 

@@ -37,10 +37,11 @@ const (
 
 const costByRefused = "by must be acting_key (the key a turn acted with, its agent's own), starting_key (the key that started the work), agent, session or turn"
 
-// CostSum is what some model calls cost.
+// CostSum is what some model calls cost, and how many turns they are of.
 type CostSum struct {
 	CostUSD         *float64         `json:"cost_usd" doc:"The sum of the calls' known costs, at API prices, as a turn's cost_usd is. Null when it is unknown: some calls are not counted and nothing else cost anything. Never 0 for an unknown cost."`
 	CostComplete    bool             `json:"cost_complete" doc:"False when cost_usd is less than what the calls cost, or may be: calls are in not_counted, or the record lost events of a session in the sum (events.dropped)."`
+	Turns           int              `json:"turns" doc:"The turns that have a reply among calls, each once. A reply of no turn (a harness's own check as it starts) is a call and no turn."`
 	Calls           int              `json:"calls" doc:"The model calls that got a reply, side calls included, counted or not."`
 	NotCountedCalls int              `json:"not_counted_calls" doc:"How many of calls have no cost, or only part of one, in cost_usd. 0 when every call is counted."`
 	NotCounted      []CostNotCounted `json:"not_counted" doc:"Those calls by model and why, the most calls first. Empty when every call is counted."`
@@ -87,6 +88,9 @@ var costsRoute = route{method: "GET", path: "/api/v0/costs", op: "listCosts", le
 		"**Time.** A call belongs to the moment its reply was recorded (the time of its model.responded, by the clock of the machine that ran the turn), not to when its turn started. So a turn that runs over midnight is split between the two days. " +
 		"from is included and to is not, so ranges that follow each other count each call once. " +
 		"A turn still running counts with the replies it has so far. A call still waiting for its reply is not in calls yet.\n\n" +
+		"**Turns.** turns is how many turns the calls are of, each once: with by=agent, how many turns each agent ran in the range, without paging through GET /api/v0/turns. " +
+		"A turn is counted where it has a reply, by the turn id on the reply. So one with no reply in the range is not in it: a turn with no model (agent shell), one still submitted, one that failed before its first call got an answer. A call the vendor refused is a reply, so its turn is counted. " +
+		"A turn with replies on two days is in both, so the days' turns can add up to more than the week's. Replies under a turn id that has no turn.started are counted here, and GET /api/v0/turns does not list such a turn.\n\n" +
 		"**What was removed still cost.** An archived session, a removed agent and a revoked key keep their rows; removed marks the agent and the key.\n\n" +
 		"**What you see.** Only what you may read, in the rows and in total: each turn is asked on its session, and a row of an agent or a key also takes reading that agent (listAgents) or that key (getKey; the calling key always reads itself). " +
 		"What is left out is in no sum, and the reply does not say that something was. So total can differ between two values of by for a caller who may read the sessions and not every agent or key.\n\n" +
@@ -340,9 +344,10 @@ type costGroup struct {
 	sum  costAdder
 }
 
-// costAdder adds turns' costs up.
+// costAdder adds turns' costs up, and counts the turns.
 type costAdder struct {
 	usd     float64
+	turns   int
 	calls   int
 	dropped bool
 	missing map[CostNotCounted]int // by model and why, its Calls 0
@@ -350,6 +355,9 @@ type costAdder struct {
 
 func (s *costAdder) add(t store.TurnCost) {
 	s.usd += t.USD
+	if t.Turn != "" {
+		s.turns++
+	}
 	s.calls += t.Calls
 	s.dropped = s.dropped || t.Dropped
 	for _, n := range t.NotCounted {
@@ -361,7 +369,7 @@ func (s *costAdder) add(t store.TurnCost) {
 }
 
 func (s *costAdder) out() CostSum {
-	out := CostSum{Calls: s.calls, NotCounted: make([]CostNotCounted, 0, len(s.missing))}
+	out := CostSum{Turns: s.turns, Calls: s.calls, NotCounted: make([]CostNotCounted, 0, len(s.missing))}
 	for m, n := range s.missing {
 		m.Calls = n
 		out.NotCounted = append(out.NotCounted, m)

@@ -83,6 +83,23 @@ func wantCosts(t *testing.T, what string, l CostList, want string) {
 	}
 }
 
+// turnsLine is l's turn counts in short: each row's id and turns, then the
+// total's.
+func turnsLine(l CostList) string {
+	var out []string
+	for _, r := range l.Costs {
+		out = append(out, fmt.Sprintf("%s=%d", r.ID, r.Turns))
+	}
+	return strings.Join(append(out, fmt.Sprintf("total=%d", l.Total.Turns)), " ")
+}
+
+func wantTurns(t *testing.T, what string, l CostList, want string) {
+	t.Helper()
+	if got := turnsLine(l); got != want {
+		t.Errorf("%s, turns:\n got %s\nwant %s", what, got, want)
+	}
+}
+
 // The same calls by each thing they are summed by, the highest first: the key
 // a turn acted with and the key that started it are two sums, and no call of
 // no agent or key is lost.
@@ -118,6 +135,60 @@ func TestCostsBySummedThing(t *testing.T) {
 	var one OneTurn
 	if code := getJSON(t, e, "/api/v0/turns/t_a", &one); code != 200 || one.Turn.CostUSD == nil || *one.Turn.CostUSD != 1.5 {
 		t.Errorf("the turn itself: %d %+v", code, one.Turn.CostUSD)
+	}
+}
+
+// turns counts the turns that have a reply in the range, once each however
+// many replies: by agent it is how many turns each agent ran in a period. A
+// turn with no reply in the range is not in it, a turn with replies in two
+// ranges is in both, and a reply of no turn is a call and no turn. One turn id
+// in two sessions is two turns, and a turn of no saved agent or key is counted
+// in the row of none. Rows are in the order of their cost.
+func TestCostsCountTurns(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	a := costTurn{"t_a", "s1", "key_me", "key_writer", "a_writer"}.start(t, e)
+	b := costTurn{"t_b", "s2", "key_me", "key_writer", "a_writer"}.start(t, e)
+	c := costTurn{"t_c", "s2", "key_me", "key_reviewer", "a_reviewer"}.start(t, e)
+	costTurn{"t_d", "s3", "key_me", "key_writer", "a_writer"}.start(t, e) // no reply yet
+	same := costTurn{"t_a", "s5", "key_me", "key_reviewer", "a_reviewer"}.start(t, e)
+	bare := costTurn{id: "t_e", session: "s1"}.start(t, e)
+	a.reply(t, e, time.Hour, "m", 1)
+	a.reply(t, e, 2*time.Hour, "m", 1)
+	b.reply(t, e, 23*time.Hour, "m", 1)
+	b.reply(t, e, 25*time.Hour, "m", 1) // the next day
+	c.reply(t, e, 25*time.Hour, "m", 1)
+	same.reply(t, e, time.Hour, "m", 1)
+	bare.reply(t, e, 3*time.Hour, "m", 1)
+	usd, whole := 1.0, true
+	appendAll(t, e.store, event.Event{ID: "check", Kind: event.ModelResponded, Time: costDay, Session: "s4", Probe: true,
+		Model: "m", Usage: &event.Usage{InputTokens: 1}, CostUSD: &usd, CostComplete: &whole})
+	const day1, day2 = "to=2026-12-22T00:00:00Z", "from=2026-12-22T00:00:00Z&to=2026-12-23T00:00:00Z"
+	for _, q := range []struct{ query, want string }{
+		{"by=agent", "a_writer=2 =1 a_reviewer=2 total=5"},
+		{"by=agent&" + day1, "a_writer=2 =1 a_reviewer=1 total=4"},
+		{"by=agent&" + day2, "a_reviewer=1 a_writer=1 total=2"},
+		{"by=agent&from=2026-12-23T00:00:00Z", "total=0"},
+		{"by=acting_key", "key_writer=2 =1 key_reviewer=2 total=5"},
+		{"by=starting_key", "key_me=4 =1 total=5"},
+		{"by=session", "s1=2 s2=2 s4=0 s5=1 total=5"},
+		{"by=turn", "t_a=1 t_b=1 =0 t_a=1 t_c=1 t_e=1 total=5"},
+	} {
+		wantTurns(t, q.query, costsAs(t, e, token, q.query), q.want)
+	}
+	// Each page's total is of every page, its turns too, under the name turns.
+	_, raw := with(t, e, token, "GET", "/api/v0/costs?by=agent&limit=1", "")
+	var page struct {
+		Total struct {
+			Turns *int `json:"turns"`
+		} `json:"total"`
+		Costs []struct {
+			Turns *int `json:"turns"`
+		} `json:"costs"`
+	}
+	if err := json.Unmarshal([]byte(raw), &page); err != nil || page.Total.Turns == nil || *page.Total.Turns != 5 ||
+		len(page.Costs) != 1 || page.Costs[0].Turns == nil || *page.Costs[0].Turns != 2 {
+		t.Errorf("one row a page: %v %s, want turns 2 in its one row and 5 in total", err, raw)
 	}
 }
 
@@ -251,6 +322,18 @@ func TestCostsAreOfWhatTheCallerMayRead(t *testing.T) {
 	} {
 		l := costsAs(t, e, c.key, "by="+c.by)
 		wantCosts(t, c.who+" by "+c.by, l, c.want)
+	}
+	// The count of turns is of the same turns: one in a session or of an agent
+	// the caller may not read is in no row's and not in the total's.
+	for _, c := range []struct{ who, key, by, want string }{
+		{"root", token, "agent", w + "=2 " + p + "=1 total=3"},
+		{"no s1", noS1.Key, "agent", w + "=1 " + p + "=1 total=2"},
+		{"no s1", noS1.Key, "session", "s2=2 total=2"},
+		{"no poster", noPoster.Key, "agent", w + "=2 total=2"},
+		{"reader", reader.Key, "starting_key", reader.ID + "=1 total=1"},
+		{"reader", reader.Key, "acting_key", "total=0"},
+	} {
+		wantTurns(t, c.who+" by "+c.by, costsAs(t, e, c.key, "by="+c.by), c.want)
 	}
 	if _, raw := with(t, e, noPoster.Key, "GET", "/api/v0/costs?by=agent", ""); strings.Contains(raw, "secret-model") || strings.Contains(raw, p) {
 		t.Errorf("the reply tells of what was left out: %s", raw)
