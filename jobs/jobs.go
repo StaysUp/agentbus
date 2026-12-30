@@ -117,10 +117,13 @@ const (
 	// BodyWait bounds how long a runner's large call takes to arrive (whole).
 	// It is longer than a runner waits for its largest (runner, callLimit):
 	// its own limit on a call, 45 s, and 256 s for 2 MiB at its body rate.
-	// A local call's answer gets it too, though it can be larger (up to
-	// MaxLocalAnswer, 25 MiB): one that large needs about 72 KiB/s to arrive
-	// in it, and one cut off is answered 408 like the others.
+	// A call larger than MaxBody, a local call's answer, gets more by its
+	// size (arrives).
 	BodyWait = 6 * time.Minute
+	// BodyRate is the slowest rate a large call may arrive at, in bytes a
+	// second, and the rate the runner gives its own calls time by: about what
+	// each of eight turns at once has of a 0.5 Mbit/s uplink.
+	BodyRate = 8 << 10
 	// MaxBody bounds a request body. A prompt can be 256 KiB.
 	MaxBody = 2 << 20
 	// MaxCapacity bounds the capacity an older runner sends, which control
@@ -553,14 +556,23 @@ func (s *Server) runner(h func(http.ResponseWriter, *http.Request, queue.Runner)
 	}
 }
 
+// arrives is how long a call of size bytes (-1 when it does not say) has to
+// arrive: wait, and past MaxBody the time the rest needs at BodyRate.
+func arrives(wait time.Duration, size int64) time.Duration {
+	if more := min(size, MaxLocalAnswer) - MaxBody; more > 0 {
+		wait += time.Duration(more) * time.Second / BodyRate
+	}
+	return wait
+}
+
 // whole hands h a call that may be large once all of it is here. A slow link
 // needs minutes for the largest, past the few seconds the door gives every
-// body (package api), so a runner, past its token check, gets BodyWait. A call
+// body (package api), so a runner, past its token check, gets BodyWait or more (arrives). A call
 // cut off before its end is answered 408: it was never read whole, so nothing
 // is decided, and the runner sends it again (runner, callLimit).
 func (s *Server) whole(h func(http.ResponseWriter, *http.Request, queue.Runner)) func(http.ResponseWriter, *http.Request, queue.Runner) {
 	return func(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
-		_ = http.NewResponseController(w).SetReadDeadline(clock.Now().Add(s.cfg.BodyWait))
+		_ = http.NewResponseController(w).SetReadDeadline(clock.Now().Add(arrives(s.cfg.BodyWait, r.ContentLength)))
 		b, err := io.ReadAll(r.Body)
 		if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) {
 			fail(w, http.StatusRequestTimeout, "the call did not arrive whole: send it again")

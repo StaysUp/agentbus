@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // durable writes the runner's own state files (a turn's place, a kept end, an
@@ -64,11 +65,17 @@ func (d durable) named(dir string) error {
 	return nil
 }
 
+// folder flushes the names in dir. A file system that cannot flush a folder says
+// so with EINVAL or ENOTSUP, as some network ones do: there is no more to do there,
+// and it is no reason to start no turn.
 func (d durable) folder(dir string) error {
 	f, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return d.flush(f)
+	if err := d.flush(f); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOTSUP) {
+		return err
+	}
+	return nil
 }

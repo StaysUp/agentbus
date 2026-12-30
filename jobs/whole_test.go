@@ -92,6 +92,28 @@ func (d *deadlines) SetReadDeadline(t time.Time) error {
 	return nil
 }
 
+// A call has the time its size needs at the rate the runner gives it by, up to the
+// largest: a local call's answer of 4 MiB had 6 minutes, and needs over 8.
+func TestALargeCallHasTheTimeItsSizeNeeds(t *testing.T) {
+	t.Parallel()
+	s, _, token, attempt := bodyWaitServer(t, 0)
+	for _, size := range []int64{-1, 2, MaxBody, 4 << 20, MaxLocalAnswer} {
+		r := httptest.NewRequest("POST", attempt+"calls/"+localCallID, strings.NewReader("{}"))
+		r.ContentLength = size
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := &deadlines{ResponseRecorder: httptest.NewRecorder()}
+		from := time.Now()
+		s.ServeHTTP(w, r)
+		// The runner's own limit: 45 s, and the body at its rate.
+		if need := max(BodyWait, 45*time.Second+time.Duration(size)*time.Second/BodyRate); len(w.read) != 1 || w.read[0].Before(from.Add(need)) {
+			t.Errorf("%d bytes may arrive until %v, want %v or more after %v", size, w.read, need, from)
+		}
+	}
+	if got := arrives(BodyWait, 1<<40); got != arrives(BodyWait, MaxLocalAnswer) {
+		t.Errorf("a size control never takes is given %v", got)
+	}
+}
+
 // Only a runner's large calls get BodyWait, and only past the token check: a
 // caller with no token holds a connection no longer than the door lets it
 // (package api).

@@ -541,6 +541,7 @@ func saveIdentity(d durable, path string, rn queue.Runner, token string, heartbe
 		return errors.New("runner: the state file could not be written")
 	}
 	if err := d.named(filepath.Dir(path)); err != nil {
+		os.Remove(path) // this call's own link: a try after this one is not told one is there
 		return errors.New("runner: the state file could not be written")
 	}
 	return nil
@@ -2071,9 +2072,9 @@ func callErr(ctx context.Context, c *http.Client, u, token string, body, out, er
 	return callLimit(ctx, c, u, token, body, out, errOut, 8<<20)
 }
 
-// bodyRate is the rate a call's body is given time by, in bytes a second:
-// about what each of eight turns at once has of a 0.5 Mbit/s uplink.
-const bodyRate = 8 << 10
+// bodyRate is the rate a call's body is given time by, in bytes a second, as
+// control gives it.
+const bodyRate = jobs.BodyRate
 
 // callLimit is callErr reading at most limit bytes of the reply. A body adds
 // the time it needs at bodyRate to c's limit: cut at a small call's, a large

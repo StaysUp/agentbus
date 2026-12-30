@@ -119,11 +119,12 @@ func TestWhoDidItIsToldAsTheyAreRead(t *testing.T) {
 	unread := []*event.By{
 		{Kind: event.ByPerson, KeyID: hidden.ID, KeyName: hidden.Name},
 		{Kind: event.ByAgent, Session: x.s2, Turn: x.t2},
+		{Kind: event.ByAgent, Session: x.s1, Turn: x.t1, Agent: "a_00000000000000dd"},
 	}
 	read := &event.By{Kind: event.ByPerson, KeyID: shown.ID, KeyName: shown.Name}
 	root := policy.Root()
 	reader := &caller{Grant: run.KeyGrant("own_x", "key_00000000000000aa", "k", []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &policy.Spec{Forbid: []policy.Rule{
-		{Action: "getKey", On: "Key::" + hidden.Name}, {Action: "read", On: "Session::" + x.s2}}}}}), limits: noLimits{}}
+		{Action: "getKey", On: "Key::" + hidden.Name}, {Action: "read", On: "Session::" + x.s2}, {Action: "read", On: "Agent::**"}}}}}), limits: noLimits{}}
 	paths := byPaths(t)
 	if len(paths) < 2 {
 		t.Fatalf("found the by of %v only", paths)
