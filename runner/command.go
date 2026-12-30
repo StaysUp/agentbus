@@ -17,9 +17,9 @@ import (
 // as a stopped turn has.
 const CommandGrace = 5 * time.Second
 
-// execWork runs the job's command in its workspace's folder as it is. One of a
-// copy is refused, as a turn is (refuseCopy). ok is false when the attempt is no
-// longer current, and nothing is to be finished.
+// execWork runs the job's command in its workspace's folder as it is. Whether it may
+// run there is control's to say, as for a turn (prepare). ok is false when the
+// attempt is no longer current, and nothing is to be finished.
 func (r *Runner) execWork(ctx context.Context, at *attempt) (f queue.Finish, ok bool) {
 	refuse := func(why string) (queue.Finish, bool) {
 		return queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
@@ -29,9 +29,6 @@ func (r *Runner) execWork(ctx context.Context, at *attempt) (f queue.Finish, ok 
 	if sp.Command == "" {
 		return refuse("the command is empty")
 	}
-	if res := refuseCopy(at.job); res != nil {
-		return queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(res)}, true
-	}
 	w := at.job.Workspace
 	if w == nil {
 		return refuse("the workspace has no folder on this runner yet")
@@ -40,8 +37,6 @@ func (r *Runner) execWork(ctx context.Context, at *attempt) (f queue.Finish, ok 
 	switch {
 	case dir == "":
 		return refuse("the workspace's folder is not known on this runner")
-	case within(r.cfg.Workdir, dir):
-		return refuse(copyAsFolder)
 	case r.inScratch(dir): // it runs with no box
 		return refuse(scratchAsFolder)
 	}

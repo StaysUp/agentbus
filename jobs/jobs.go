@@ -269,7 +269,7 @@ const (
 // of a person's folder (Copy is retired, runner's isolate). One of 24 still makes
 // one, such as for the turn after a close, which control hands over as any turn of
 // a workspace, so control takes no runner before 25. 26: a runner starts nothing
-// in a copy, and changes and removes none (runner's refuseCopy). One of 25 runs a
+// in a copy, and changes and removes none. One of 25 runs a
 // turn an older control queued for a copy, and at its start, on a tight disk and
 // at a session's archive removes of a copy what it takes for finished, so control
 // takes no runner before 26 (MinProtocol). Control has no blob store since: a

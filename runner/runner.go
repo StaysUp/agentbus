@@ -58,8 +58,9 @@ type Config struct {
 	Engine *run.Engine
 	Store  *store.Store
 
-	// Workdir holds the copies releases before 0.7.7 made, one per session,
-	// each named after its session. The runner names it and opens nothing there.
+	// Workdir holds what releases before 0.7.7 left there, which is the person's to
+	// remove. The runner makes and removes nothing in it: the storage report counts
+	// it in the whole.
 	Workdir string
 	// Scratch holds the scratch folder of each session with no working folder,
 	// named after the session (scratch.go), beside Workdir in the runner's
@@ -892,7 +893,8 @@ func (at *attempt) path(op string) string {
 }
 
 // ReasonChangesNotKept: a turn ran in a copy as its runner was updated to one that
-// reads none (keptOfCopy), so what it changed there was not kept.
+// reads none (keptOfCopy), so what it changed there was not kept. It goes in 0.7.9,
+// with keptOfCopy.
 const ReasonChangesNotKept = "changes_not_kept"
 
 // failNotKept makes a finish that would say finished say failed, as changes
@@ -1501,8 +1503,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// A turn control stamped for a wall this runner cannot build is refused
 	// before its place is made. This only refuses: whether the turn runs in a
 	// wall, and in which shape, is read once its workspace is known (below).
-	// A turn of a copy is refused for that (prepare), whatever the wall.
-	if w := wallOf(job); w != "" && refuseCopy(job) == nil {
+	if w := wallOf(job); w != "" {
 		if msg, _ := r.wallReading(w); msg != "" {
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
 				Result: mustJSON(queue.Result{Refused: msg, Status: http.StatusServiceUnavailable})})
@@ -1783,15 +1784,10 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 }
 
 // prepare finds where the job's turn works: its session's scratch, or a folder
-// as it is, its own or its workspace's. A turn of a copy is refused first, by the
-// one rule for it (refuseCopy): Copy is retired, and such a turn never
-// falls through to the person's folder. Control refuses it as it is asked for, so
-// one that gets here was queued by an older control. It answers why the job
-// cannot run, or nil.
+// as it is, its own or its workspace's. Whether the turn may run there at all is
+// control's to say, as the attempt starts (queue's turnRefusal): one it refuses
+// never gets here (ProtocolVersion, 27). It answers why the job cannot run, or nil.
 func (r *Runner) prepare(at *attempt) *queue.Result {
-	if res := refuseCopy(at.job); res != nil {
-		return res
-	}
 	sp := at.job.Spec
 	// A session with no folder has no workspace, and nothing below is about it.
 	if sp.Scratch != "" {
@@ -1846,14 +1842,6 @@ func (r *Runner) prepare(at *attempt) *queue.Result {
 	return r.useFolder(at)
 }
 
-// refuseCopy refuses a turn or a command whose workspace's row is a copy's, or nil.
-func refuseCopy(job queue.Job) *queue.Result {
-	if w := job.Workspace; job.Spec.Scratch != "" || w == nil || w.Kind != queue.WorkspaceCopy && w.Kind != queue.WorkspaceWorktree {
-		return nil
-	}
-	return &queue.Result{Refused: queue.PlaceNotUsable, Status: http.StatusConflict}
-}
-
 // workspaceDir is where a session's workspace is on this runner: a folder used
 // as it is, or the path a session made before ids recorded.
 func (r *Runner) workspaceDir(w queue.Workspace) string {
@@ -1867,20 +1855,11 @@ func (r *Runner) workspaceDir(w queue.Workspace) string {
 	return w.Folder
 }
 
-// copyAsFolder refuses a job whose folder is in a copy this runner made, named
-// by its path: AgentBus touches no copy.
-const copyAsFolder = "this folder is in a copy AgentBus made, and Copy is retired, so nothing runs in it and nothing there was changed. " +
-	"Copy what you want to keep to a folder of your own, and start a session there"
-
 // useFolder readies a folder the job uses as it is (Direct): the turn changes
-// it in place, and AgentBus keeps no record of those changes. A folder in a
-// copy this runner made is no folder to work in.
+// it in place, and AgentBus keeps no record of those changes.
 func (r *Runner) useFolder(at *attempt) *queue.Result {
 	if at.folder == "" {
 		return nil // no folder: the engine still runs the turn, or refuses it
-	}
-	if within(r.cfg.Workdir, at.folder) {
-		return &queue.Result{Refused: copyAsFolder, Status: http.StatusGone}
 	}
 	if !r.boxed(at) && r.inScratch(at.folder) {
 		return &queue.Result{Refused: scratchAsFolder, Status: http.StatusForbidden}
