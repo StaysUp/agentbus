@@ -30,6 +30,29 @@ const callReply = "data: {\"response\": {\"candidates\": [{\"content\": {\"role\
 const textReply = "data: {\"response\": {\"candidates\": [{\"content\": {\"role\": \"model\",\"parts\": [{\"text\": \"po\"}]}}],\"modelVersion\": \"gemini-3.8-flash-n\"}}\r\n\r\n" +
 	"data: {\"response\": {\"candidates\": [{\"content\": {\"role\": \"model\",\"parts\": [{\"text\": \"thinking\",\"thought\": true},{\"text\": \"ng\"}]},\"finishReason\": \"STOP\"}],\"usageMetadata\": {\"promptTokenCount\": 100,\"candidatesTokenCount\": 1,\"thoughtsTokenCount\": 19,\"cachedContentTokenCount\": 60},\"modelVersion\": \"gemini-3.8-flash-n\"}}\r\n\r\n"
 
+// A stream that ends before the finish chunk has only an earlier chunk's
+// usage count, so the output count is marked incomplete. Input and cache
+// counts are real.
+func TestCutStreamMarksOutputCountIncomplete(t *testing.T) {
+	cut := callReply[:strings.Index(callReply, "\r\n\r\ndata:")]
+	evs, err := Adapter{}.ResponseEvents(200, "text/event-stream", []byte(cut))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := evs[0].Usage
+	if !u.OutputIncomplete || u.OutputTokens != 38+43 || u.InputTokens != 10471 {
+		t.Errorf("usage = %+v", u)
+	}
+
+	evs, err = Adapter{}.ResponseEvents(200, "text/event-stream", []byte(callReply))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := evs[0].Usage; u.OutputIncomplete || u.OutputTokens != 38+43 {
+		t.Errorf("a stream with a finish reason has its final output count: %+v", u)
+	}
+}
+
 func kinds(evs []event.Event) []event.Kind {
 	var out []event.Kind
 	for _, e := range evs {
