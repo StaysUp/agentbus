@@ -192,3 +192,39 @@ func TestTurnKindsPage(t *testing.T) {
 		t.Errorf("the plan:\n%s", plan)
 	}
 }
+
+// Finding open holds reads run events only: a session's own through
+// events_session_kind, and the whole store's through events_kind (#128). The
+// store runs no ANALYZE, so these plans do not depend on what the store holds.
+func TestOpenHoldsUseTheirIndexes(t *testing.T) {
+	s := newStore(t)
+	wholeFold := strings.Replace(holdsFoldSQL, inRange, wholeRange, 1)
+	for _, c := range []struct {
+		name string
+		q    string
+		args []any
+		want string
+	}{
+		{"one session", openHoldsWhere(`session = ? AND seq <= ?`), []any{"s", int64(9)},
+			"SEARCH events USING INDEX events_session_kind (session=? AND kind=? AND rowid<?)"},
+		{"all sessions", openHoldsWhere(`seq <= ?`), []any{int64(9)},
+			"SEARCH events USING INDEX events_kind (kind=? AND seq<?)"},
+		{"snapshot from the start", wholeFold, []any{int64(0), int64(9)},
+			"SEARCH events USING INDEX events_kind (kind=? AND seq<?)"},
+		{"snapshot of a range", holdsFoldSQL, []any{int64(5), int64(9)},
+			"SEARCH events USING INDEX events_kind (kind=? AND seq>? AND seq<?)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			plan := planOf(t, s, c.q, c.args...)
+			all := strings.Join(plan, " | ")
+			if !strings.Contains(all, c.want) {
+				t.Fatalf("plan %q, want %q", all, c.want)
+			}
+			for _, step := range plan {
+				if tableScan.MatchString(step) {
+					t.Fatalf("plan reads the table end to end (%q):\n%s", step, all)
+				}
+			}
+		})
+	}
+}
