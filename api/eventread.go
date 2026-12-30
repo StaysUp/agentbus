@@ -217,7 +217,10 @@ var eventGuards = map[event.Kind]eventGuard{
 		return r.may("getIntegration", "") && r.may("listSecrets", "")
 	},
 
-	event.RunnerEnrolled:     asks("listRunners", ""),
+	// It names the key the machine was born with, left out as any key is.
+	event.RunnerEnrolled: func(r *eventReader, e *event.Event) bool {
+		return r.may("listRunners", "") && r.shows(e, "getTurn")
+	},
 	event.RunnerGone:         asks("listRunners", ""),
 	event.RunnerBack:         asks("listRunners", ""),
 	event.RunnerAsked:        asks("listRunners", ""),

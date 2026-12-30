@@ -156,7 +156,8 @@ func (q *Queue) JoinLogin(team, name string, labels []string, tokenHash string, 
 	l := newLogin(team, name, labels, &caps, now)
 	var rn Runner
 	err := q.tx(func(tx *sql.Tx) error {
-		if err := q.mayApproveTx(tx, team, by); err != nil {
+		key, err := q.mayApproveTx(tx, team, by)
+		if err != nil {
 			return err
 		}
 		if only != "" && only != caps.Machine {
@@ -174,8 +175,7 @@ func (q *Queue) JoinLogin(team, name string, labels []string, tokenHash string, 
 		if err := keepLoginTx(tx, l, tokenHash, "", actor); err != nil {
 			return err
 		}
-		var err error
-		rn, err = letInTx(tx, team, l.ID, l, tokenHash, now)
+		rn, err = letInTx(tx, team, l.ID, l, tokenHash, key, now)
 		return err
 	})
 	if err != nil {
@@ -186,22 +186,22 @@ func (q *Queue) JoinLogin(team, name string, labels []string, tokenHash string, 
 	return l, rn, nil
 }
 
-// mayApproveTx says by may approve a machine as its key is now: ErrMakerRevoked
+// mayApproveTx is the key by acts with, which may approve a machine as it is now: ErrMakerRevoked
 // when the key, or one above it, has ended, and ErrMayNotApprove when a line of
 // one refuses it.
-func (q *Queue) mayApproveTx(tx *sql.Tx, team string, by *By) error {
+func (q *Queue) mayApproveTx(tx *sql.Tx, team string, by *By) (string, error) {
 	key, err := q.makerOf(tx, team, by)
 	if err != nil {
-		return err
+		return "", err
 	}
 	chain, err := chainOf(tx, team, key)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !policy.Decide(chain, policy.Ask{Action: "approveMachine"}).Allow {
-		return ErrMayNotApprove
+		return "", ErrMayNotApprove
 	}
-	return nil
+	return key, nil
 }
 
 // MachineKnown says control has a runner's row of machine, a removed one
@@ -341,7 +341,11 @@ func (q *Queue) ApproveLoginBy(team, id, code string, by *By) (Runner, error) {
 		if subtle.ConstantTimeCompare([]byte(want), []byte(code)) != 1 {
 			return ErrWrongCode
 		}
-		rn, err = letInTx(tx, team, id, l, hash, q.now().UTC())
+		key, err := actingKey(tx, team, by.ref())
+		if err != nil {
+			return err
+		}
+		rn, err = letInTx(tx, team, id, l, hash, key, q.now().UTC())
 		return err
 	})
 	if err == nil {
@@ -351,8 +355,8 @@ func (q *Queue) ApproveLoginBy(team, id, code string, by *By) (Runner, error) {
 }
 
 // letInTx makes the runner of sign-in id, l, whose token's hash is hash, and
-// marks the sign-in approved.
-func letInTx(tx *sql.Tx, team, id string, l Login, hash string, now time.Time) (Runner, error) {
+// marks the sign-in approved. key is the one it is born with (Runner.Key).
+func letInTx(tx *sql.Tx, team, id string, l Login, hash, key string, now time.Time) (Runner, error) {
 	// Its turns at once is its machine's default until someone sets it.
 	rn := Runner{ID: NewID("run_"), Team: team, Name: l.Name, Labels: l.Labels, Capacity: turnsAtOnce(sql.NullInt64{}, l.Caps), Created: now, Seen: now, Caps: l.Caps}
 	lb, _ := json.Marshal(l.Labels)
@@ -361,8 +365,8 @@ func letInTx(tx *sql.Tx, team, id string, l Login, hash string, now time.Time) (
 		b, _ := json.Marshal(l.Caps)
 		cb = string(b)
 	}
-	if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps) VALUES(?,?,?,?,0,?,?,?,?)`,
-		rn.ID, team, l.Name, string(lb), hash, nanos(now), nanos(now), cb); err != nil {
+	if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps, key) VALUES(?,?,?,?,0,?,?,?,?,?)`,
+		rn.ID, team, l.Name, string(lb), hash, nanos(now), nanos(now), cb, key); err != nil {
 		return Runner{}, fmt.Errorf("queue: register runner: %w", err)
 	}
 	if _, err := tx.Exec(`UPDATE logins SET state = ?, runner = ?, decided = ? WHERE id = ?`, LoginApproved, rn.ID, nanos(now), id); err != nil {

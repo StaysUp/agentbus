@@ -35,7 +35,9 @@ type RunnerHomeLogin struct {
 type RunnerInfo struct {
 	ID   string `json:"id" doc:"The machine's id (con_ and 16 hex digits): the id the machine makes once and keeps in its data folder, so it stays the same when the machine signs in again. Every route names the machine by it (GET /api/v0/runners/{id}, remove, turns-at-once), as do a session's machine, GET /api/v0/harnesses, GET /api/v0/folders and the runner.* events. The same as machine."`
 	Name string `json:"name" doc:"The name it enrolled with, such as its machine's."`
-	Role string `json:"role" doc:"runner: the one program of its machine, which holds its folders and runs its sessions. connector: a connector of a build before 0.5, which takes no work from this build."`
+	// KeyID is queue.Runner.Key.
+	KeyID string `json:"key_id,omitempty" doc:"The key the machine joined with, set once as it joined: the one that made its join code, the one that approved it by hand, or the root key for the runner of agentbus up. It says whose machine it is, and nothing acts on it yet. Absent for a machine that joined before this was recorded, and when your key may not read that key (getKey)."`
+	Role  string `json:"role" doc:"runner: the one program of its machine, which holds its folders and runs its sessions. connector: a connector of a build before 0.5, which takes no work from this build."`
 	// Machine is the machine's id, the same as ID: a new session names it.
 	Machine     string          `json:"machine" doc:"The machine's id, the same as id: a new session on this machine names it as machine, with a folder typed for that machine."`
 	Online      bool            `json:"online" doc:"It asked control for work in the last minute."`
@@ -239,6 +241,7 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 		return nil, Delegated{}, err
 	}
 	c := callerOf(r)
+	see := a.seenBy(c)
 	reach, err := c.limits.machines(a)
 	if err != nil {
 		return nil, Delegated{}, err
@@ -254,6 +257,9 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 			}
 		}
 		v.Folders = kept
+		if rn.Key != "" && see.names("key", rn.Key, "") {
+			v.KeyID = rn.Key
+		}
 		// A home names its agent: one the caller does not see has no row.
 		v.Logins = slices.DeleteFunc(v.Logins, func(l RunnerHomeLogin) bool { return !a.seesAgentID(c, l.Agent) })
 		if len(v.Logins) == 0 {

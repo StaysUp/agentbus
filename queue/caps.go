@@ -494,6 +494,8 @@ func addColumns(db *sql.DB) error {
 		// mark (runner.enrolled).
 		{"runners", "named", "INTEGER"},
 		{"runners", "named_due", "INTEGER"},
+		// The key the runner was born with (Runner.Key). "" for one from before.
+		{"runners", "key", "TEXT NOT NULL DEFAULT ''"},
 		// 0.7.7 and 0.7.8 marked a scratch boxed here. Nothing reads or writes
 		// it since (scratch.go).
 		{"copies", "boxed", "INTEGER NOT NULL DEFAULT 0"},

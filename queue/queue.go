@@ -812,6 +812,11 @@ type Runner struct {
 	// SetLabels are the labels set on its machine through the API
 	// (labels.go), sorted: a beat never changes them. Control's own.
 	SetLabels []string `json:"-"`
+	// Key is the key it was born with, once and for good: the one that made the code it
+	// joined with, the one that approved it by hand, or, for a runner enrolled with
+	// control's own token as agentbus up's is, the root. Nothing acts on it yet. "" for
+	// one that joined before it was recorded, and with the root revoked.
+	Key string `json:"-"`
 	// Capacity is the machine's turns at once (atonce.go): its row's value,
 	// or its default from the CPUs it reported.
 	Capacity int       `json:"capacity"`
@@ -1477,8 +1482,12 @@ func (q *Queue) RegisterRunner(team, name string, labels []string, tokenHash str
 	// capacity is the column of the runners before 0.6.11, read by nothing
 	// now: 0 for a row made since.
 	err := q.tx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps) VALUES(?,?,?,?,0,?,?,?,?)`,
-			r.ID, team, name, string(lb), tokenHash, nanos(now), nanos(now), cb); err != nil {
+		var err error
+		if r.Key, err = rootOf(tx, team); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps, key) VALUES(?,?,?,?,0,?,?,?,?,?)`,
+			r.ID, team, name, string(lb), tokenHash, nanos(now), nanos(now), cb, r.Key); err != nil {
 			return fmt.Errorf("queue: register runner: %w", err)
 		}
 		// The enrollment token is control's own: an enroll that names a
@@ -1534,7 +1543,7 @@ func (q *Queue) runner(where string, arg string) (Runner, error) {
 	return r, nil
 }
 
-var runnerCols = `id, team, name, labels, at_once, created, seen, caps, generation, reported, probe_ms, since, protocol, protocol_at, folder_since, homes_reported, ` + setLabelsCol
+var runnerCols = `id, team, name, labels, at_once, created, seen, caps, generation, reported, probe_ms, since, protocol, protocol_at, folder_since, homes_reported, key, ` + setLabelsCol
 
 func scanRunner(s scanner) (Runner, error) {
 	var r Runner
@@ -1543,7 +1552,7 @@ func scanRunner(s scanner) (Runner, error) {
 	var created, seen, probeMS int64
 	var reported, protocolAt, atOnce, homesReported sql.NullInt64
 	if err := s.Scan(&r.ID, &r.Team, &r.Name, &labels, &atOnce, &created, &seen, &caps,
-		&r.Generation, &reported, &probeMS, &since, &r.Protocol, &protocolAt, &folderSince, &homesReported, &setLabels); err != nil {
+		&r.Generation, &reported, &probeMS, &since, &r.Protocol, &protocolAt, &folderSince, &homesReported, &r.Key, &setLabels); err != nil {
 		return r, err
 	}
 	if reported.Valid {

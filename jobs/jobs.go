@@ -1129,7 +1129,7 @@ func (s *Server) enrolled(rn queue.Runner, record bool) {
 		}
 	}
 	if record && s.cfg.Record != nil && rn.MachineID() != "" {
-		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerEnrolled, Time: rn.Created, Runner: rn.MachineID()}); err != nil && s.Logf != nil {
+		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerEnrolled, Time: rn.Created, Runner: rn.MachineID(), KeyID: rn.Key}); err != nil && s.Logf != nil {
 			s.Logf("store.error what=%s", event.RunnerEnrolled)
 		}
 	}
