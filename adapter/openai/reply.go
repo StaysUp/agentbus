@@ -13,7 +13,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"mime"
 	"sort"
 	"strings"
 
@@ -37,7 +36,7 @@ func (Adapter) Build(status int, contentType string, data []byte) (json.RawMessa
 	if status != 200 {
 		return nil, "", errors.New("openai reply: not a 200")
 	}
-	if mt, _, _ := mime.ParseMediaType(contentType); mt == "text/event-stream" || isStream(contentType, data) {
+	if isStream(contentType, data) {
 		return buildStream(data)
 	}
 	var r terminal
