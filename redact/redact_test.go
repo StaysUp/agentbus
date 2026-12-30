@@ -553,7 +553,7 @@ func TestEveryShapeIsTested(t *testing.T) {
 			t.Errorf("shape %q has no sample", sh.Name)
 			continue
 		}
-		if !sh.re.MatchString(s) || String("x "+s+" y") != "x "+Marker+" y" {
+		if !sh.re.MatchString(s) || !sh.mayMatch(s) || String("x "+s+" y") != "x "+Marker+" y" {
 			t.Errorf("shape %q: %q gives %q", sh.Name, s, String("x "+s+" y"))
 		}
 		// An error can glue a word to the key with an underscore, as in
@@ -566,6 +566,30 @@ func TestEveryShapeIsTested(t *testing.T) {
 	for n := range samples {
 		if !names[n] {
 			t.Errorf("sample %q names no shape", n)
+		}
+	}
+}
+
+// A row the expression cannot skip to by a literal prefix has hints, so a
+// text without them is not read byte by byte; and each row's sample holds
+// one of its hints, or the row would never look at it.
+func TestEveryShapeHasALiteralToSkipTo(t *testing.T) {
+	for _, sh := range Shapes {
+		if prefix, _ := sh.re.LiteralPrefix(); prefix == "" && sh.hints == nil {
+			t.Errorf("shape %q has no literal prefix and no hints", sh.Name)
+		}
+	}
+	for _, s := range []string{
+		"sk-ant-api03-FAKEfake0123", "gho_FAKEfake0123456789FAKEfake0123456789",
+		"github_pat_FAKEfake0123456789FAKEfake", "ASIAFAKEFAKEFAKE0123",
+		"ewogICJhbGciOiAibm9uZSIKfQ.ewogICJzdWIiOiAiMSIKfQ.", "abp_0123456789abcdef0123456789abcdef",
+		"glptt-FAKEfake0123456789Abcd", "xapp-1-A0123456789-1234567890123-FAKEfake",
+		"rk_test_FAKEfake0123456789FAKE",
+	} {
+		for _, sh := range Shapes {
+			if sh.re.MatchString(s) && !sh.mayMatch(s) {
+				t.Errorf("shape %q matches %q but holds none of its hints", sh.Name, s)
+			}
 		}
 	}
 }

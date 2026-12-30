@@ -50,6 +50,26 @@ type Shape struct {
 	// below); it costs the shape's matching one scan per start position
 	// instead of one scan total, so it stays off the common case.
 	glued bool
+	// hints are literals of which every match holds one: a text that holds
+	// none is not looked through. A row that starts with (?:\b|_) has no
+	// literal prefix for the expression to skip to, so it reads every byte
+	// of every text, and fourteen such rows doubled the time an error text
+	// took (#570's rule); a look for its literals costs a fraction of that.
+	// nil looks through every text.
+	hints []string
+}
+
+// mayMatch says sh may match in s: it has no hints, or s holds one of them.
+func (sh Shape) mayMatch(s string) bool {
+	if sh.hints == nil {
+		return true
+	}
+	for _, h := range sh.hints {
+		if strings.Contains(s, h) {
+			return true
+		}
+	}
+	return false
 }
 
 // ownShape is AgentBus's own credentials by their prefix (the Shapes row
@@ -109,44 +129,44 @@ func awsKeyStart(text string, i int) bool {
 // longer word (myxoxb-...). The _ is kept out of the hidden part (keyStart)
 // (#570).
 var Shapes = []Shape{
-	{"an Anthropic key", regexp.MustCompile(`(?:\b|_)sk-ant-[A-Za-z0-9_-]{8,}`), false},
-	{"an OpenRouter key", regexp.MustCompile(`(?:\b|_)sk-or-[A-Za-z0-9_-]{8,}`), false},
+	{"an Anthropic key", regexp.MustCompile(`(?:\b|_)sk-ant-[A-Za-z0-9_-]{8,}`), false, []string{"sk-ant-"}},
+	{"an OpenRouter key", regexp.MustCompile(`(?:\b|_)sk-or-[A-Za-z0-9_-]{8,}`), false, []string{"sk-or-"}},
 	// sk-proj-, sk-svcacct-, sk-admin- and the older sk- with no kind.
-	{"an OpenAI key", regexp.MustCompile(`(?:\b|_)sk-[A-Za-z0-9_-]{16,}`), false},
-	{"a Google API key", regexp.MustCompile(`(?:\b|_)AIza[0-9A-Za-z_-]{20,}`), false},
-	{"an xAI key", regexp.MustCompile(`(?:\b|_)xai-[A-Za-z0-9_-]{20,}`), false},
+	{"an OpenAI key", regexp.MustCompile(`(?:\b|_)sk-[A-Za-z0-9_-]{16,}`), false, []string{"sk-"}},
+	{"a Google API key", regexp.MustCompile(`(?:\b|_)AIza[0-9A-Za-z_-]{20,}`), false, []string{"AIza"}},
+	{"an xAI key", regexp.MustCompile(`(?:\b|_)xai-[A-Za-z0-9_-]{20,}`), false, []string{"xai-"}},
 	// Personal (ghp_), OAuth (gho_), app (ghs_, ghu_) and refresh (ghr_)
 	// tokens, and fine-grained personal tokens.
-	{"a GitHub token", regexp.MustCompile(`(?:\b|_)(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`), false},
+	{"a GitHub token", regexp.MustCompile(`(?:\b|_)(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`), false, []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}},
 	// A long-term (AKIA) or temporary (ASIA) access key id. No \b at either
 	// end (found 2026-12-22, #644): _ is a word character, so a key glued to
 	// words by underscores (denied_AKIA..._rejected) had no boundary. The
 	// fixed count bounds the match at its end; its start must follow no
 	// letter or digit (awsKeyStart), so XAKIA... stays unmatched.
-	{"an AWS access key id", awsKeyID, true},
+	{"an AWS access key id", awsKeyID, true, []string{"AKIA", "ASIA"}},
 	// Header and claims are base64url JSON objects. "{" then a quote or a
 	// space encodes as ey, "{" then a line break or a tab as ew (RFC 7519
 	// allows the white space). The signature may be empty (alg none).
-	{"a JWT", jwt, false},
+	{"a JWT", jwt, false, []string{".ey", ".ew"}},
 	// AgentBus's own: turns (abq_), enrollment (abe_), a runner's turn
 	// (abr_), a turn's own (abt_), a turn's stand-in credential (abs_), a
 	// listing of models (abm_), and the person's API keys (abp_, every key
 	// made since 0.6.15). A key that was an older install's main token has
 	// no prefix: 64 hex digits look like a SHA-256, so only its value finds
 	// it (known.go), on a start that reads it from the token file.
-	{"an AgentBus token", ownShape, false},
+	{"an AgentBus token", ownShape, false, []string{"abe_", "abo_", "abq_", "abr_", "abs_", "abt_", "abm_", "abp_"}},
 	// Personal (glpat-), deploy (gldt-), runner (glrt-) and pipeline
 	// trigger (glptt-) tokens.
-	{"a GitLab token", regexp.MustCompile(`(?:\b|_)gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}`), false},
+	{"a GitLab token", regexp.MustCompile(`(?:\b|_)gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}`), false, []string{"glpat-", "gldt-", "glrt-", "glptt-"}},
 	// hf_hub_download and npm_config_cache have an _ inside the run.
-	{"a Hugging Face token", regexp.MustCompile(`(?:\b|_)hf_[A-Za-z0-9]{30,}`), false},
-	{"an npm token", regexp.MustCompile(`(?:\b|_)npm_[A-Za-z0-9]{30,}`), false},
+	{"a Hugging Face token", regexp.MustCompile(`(?:\b|_)hf_[A-Za-z0-9]{30,}`), false, []string{"hf_"}},
+	{"an npm token", regexp.MustCompile(`(?:\b|_)npm_[A-Za-z0-9]{30,}`), false, []string{"npm_"}},
 	// Bot, user and other xox?- tokens, and app-level tokens in the form
 	// Slack issues them, with a version digit (xapp-1-...): xapp- alone is
 	// also Linux Mint's XApp (xapp-sn-watcher, xapp-gtk3-module).
-	{"a Slack token", regexp.MustCompile(`(?:\b|_)(?:xox[abeoprs]-|xapp-[0-9]-)[A-Za-z0-9-]{10,}`), false},
+	{"a Slack token", regexp.MustCompile(`(?:\b|_)(?:xox[abeoprs]-|xapp-[0-9]-)[A-Za-z0-9-]{10,}`), false, []string{"xox", "xapp-"}},
 	// Secret (sk_) and restricted (rk_) keys, live and test.
-	{"a Stripe key", regexp.MustCompile(`(?:\b|_)(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`), false},
+	{"a Stripe key", regexp.MustCompile(`(?:\b|_)(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`), false, []string{"k_live_", "k_test_"}},
 	// These four rows have no \b at either end (found in review, 2026-12-14):
 	// each one's own literal prefix (pypi-, dckr_pat_, do[opr]_v1_, SG.) is
 	// distinctive enough on its own, and \b failed between two word
@@ -163,20 +183,20 @@ var Shapes = []Shape{
 	// rather than stopping short of it; the overlap scan buys nothing
 	// here and costs quadratic work on long input (found in review,
 	// 2026-12-14, round 4).
-	{"a PyPI API token", regexp.MustCompile(`pypi-[A-Za-z0-9_-]*[A-Z][A-Za-z0-9_-]{19,}`), false},
+	{"a PyPI API token", regexp.MustCompile(`pypi-[A-Za-z0-9_-]*[A-Z][A-Za-z0-9_-]{19,}`), false, nil},
 	// From docker login / docker push stderr. Not glued, same reasoning.
-	{"a Docker Hub personal access token", regexp.MustCompile(`dckr_pat_[A-Za-z0-9_-]{16,}`), false},
+	{"a Docker Hub personal access token", regexp.MustCompile(`dckr_pat_[A-Za-z0-9_-]{16,}`), false, nil},
 	// A personal (dop_v1_), OAuth access (doo_v1_) or OAuth refresh
 	// (dor_v1_) token, each a 64-digit hex value. The fixed count already
 	// bounds the match at both ends, so dropping \b does not swallow more.
-	{"a DigitalOcean token", regexp.MustCompile(`do[opr]_v1_[0-9a-f]{64}`), true},
+	{"a DigitalOcean token", regexp.MustCompile(`do[opr]_v1_[0-9a-f]{64}`), true, nil},
 	// SG.<22 chars>.<43 chars>, the same reasoning as DigitalOcean above.
-	{"a SendGrid API key", regexp.MustCompile(`SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`), true},
+	{"a SendGrid API key", regexp.MustCompile(`SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`), true, nil},
 	// A PEM private key, from its BEGIN line through its END line, whatever
 	// lies between. One cut before its END is hidden to the end of the text;
 	// one whose BEGIN was cut, by pemEnds. A CERTIFICATE or PUBLIC KEY block
 	// is left whole.
-	{"a PEM private key", regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\z)`), false},
+	{"a PEM private key", regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\z)`), false, nil},
 }
 
 // secretFlag is a command-line flag whose name says its value is a secret,
@@ -452,6 +472,9 @@ func find(s string, rest func(text string, i int) (int, int), errorText bool, kn
 			sp.add(loc[0]+m[4], loc[0]+m[5])
 		}
 		for _, sh := range Shapes {
+			if !sh.mayMatch(text) {
+				continue
+			}
 			if sh.re == jwt {
 				jwtSpans(text, sp.add)
 				continue
