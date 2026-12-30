@@ -40,7 +40,7 @@ func TestOwnChecksOffOnlyInTheWall(t *testing.T) {
 }
 
 // A turn with no box of a new agent (Turn.NoLimits) has its harness's own limits
-// off as one in the wall has, and nothing else of the wall: Claude Code still
+// off as one in the wall has, with no rule of its folder, and nothing else of the wall: Claude Code still
 // saves its session, which the next turn resumes. With no edit folder it keeps
 // them all: codex stays read-only.
 func TestOwnLimitsOffWithNoWall(t *testing.T) {
@@ -48,6 +48,10 @@ func TestOwnLimitsOffWithNoWall(t *testing.T) {
 	for _, h := range All() {
 		wall := h.Args(Turn{InWall: true, Writes: edit, Prompt: "p"})
 		wall = slices.DeleteFunc(slices.Clone(wall), func(a string) bool { return a == "--no-session-persistence" })
+		// And no rule names the folder: with no wall the folder is no limit.
+		for i, a := range wall {
+			wall[i] = strings.NewReplacer("Edit(//f/**),", "", "_file(/f)", "_file(*)").Replace(a)
+		}
 		if got := h.Args(Turn{NoLimits: true, Writes: edit, Prompt: "p"}); !slices.Equal(got, wall) {
 			t.Errorf("%s: %q\nin the wall, but for its session: %q", h.Info().Name, got, wall)
 		}

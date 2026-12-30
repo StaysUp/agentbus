@@ -55,7 +55,15 @@ func (c *caller) decideTurn(a *API, w http.ResponseWriter, session string, ag ag
 // withAgent fills spec's agent fields from ag, as the job is made: its
 // harness, access, mode, box, home and login.
 func (a *API) withAgent(spec *queue.Spec, ag agents.Agent) {
-	spec.AgentName = ag.Name
-	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode, spec.AgentBox, spec.AgentHome = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode, ag.Box, ag.Home
-	spec.AgentLogin = ag.Login
+	model := spec.AgentModel // the caller's to say: a turn may name its own
+	spec.RunsOn(AgentSpec(ag))
+	spec.AgentModel = model
+}
+
+// AgentSpec is what a turn's spec holds of ag, the saved agent it runs on: the one
+// place that says it, for a turn a caller asks for and for one AgentBus queues
+// itself (queue.AgentOf).
+func AgentSpec(ag agents.Agent) queue.Spec {
+	return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, AgentName: ag.Name, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model,
+		AgentMode: ag.Mode, AgentBox: ag.Box, AgentHome: ag.Home, AgentLogin: ag.Login}
 }

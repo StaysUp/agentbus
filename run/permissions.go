@@ -58,6 +58,9 @@ func writesFor(h harness.Harness, folder string, protect []string) (w Writes, wh
 // other: one saved before keeps what it had. They stay on in a folder that holds a
 // protected file, which nothing else keeps a tool from editing there, and where the
 // harness refuses to start as root without them (harness.Info.LimitsOnAsRoot).
+//
+// With them off nothing is protected and no rule names a path, so a path a rule
+// could not hold (harness.Harness.Edit) is no reason to leave the folder out.
 func limitsFor(h harness.Harness, folder string, protect []string, login string, walled, root bool) (w Writes, off bool, why string) {
 	w, why = writesFor(h, folder, protect)
 	if walled || login == "" || root && h.Info().LimitsOnAsRoot {
@@ -67,10 +70,7 @@ func limitsFor(h harness.Harness, folder string, protect []string, login string,
 	if harness.Holds(folders, w.Protect) {
 		return w, false, why
 	}
-	if why == harness.RepositoryAbove {
-		w.Edit, why = folders, ""
-	}
-	return w, len(w.Edit) > 0, why
+	return Writes{Edit: folders}, true, ""
 }
 
 // appendReal appends p, absolute and clean, and its real path when that

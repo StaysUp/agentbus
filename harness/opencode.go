@@ -299,14 +299,10 @@ func (opencode) Edit(folders, protect []string) ([]string, string) {
 		return nil, "data_folder_inside"
 	}
 	if slices.ContainsFunc(folders, gitAbove) {
-		return nil, RepositoryAbove
+		return nil, "opencode_repository_above"
 	}
 	return folders, ""
 }
-
-// RepositoryAbove is why OpenCode's Edit leaves out a folder below a repository's
-// root: a reason of its limits only, so none with them off (run's limitsFor).
-const RepositoryAbove = "opencode_repository_above"
 
 // gitAbove says a folder above dir, and not dir itself, holds a .git: dir is
 // inside a git repository whose root is higher up.

@@ -17,5 +17,7 @@
   machine control runs on, it can change AgentBus's own data as well.
 - **Agents you saved before keep their tool's limits until 0.7.9,** also those
   with `box` `none`. A new agent made with `home: person` keeps them too, and so
-  does any agent in a folder that holds AgentBus's own data folder. A Codex
+  does any agent in a folder that holds AgentBus's own data folder. Claude Code keeps
+  them on a machine whose runner runs as root, where it refuses to start without
+  them. A Codex
   agent with those limits and no box cannot use `run_command`.

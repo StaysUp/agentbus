@@ -541,6 +541,14 @@ type Spec struct {
 	RecordSeq int64 `json:"record_seq,omitempty"`
 }
 
+// RunsOn gives spec the saved agent from names: its id and every field control
+// fills in from it, and nothing else of from. A turn AgentBus queues itself, a
+// delivered result or a retry's go-on turn, copies them here only, so none is missed.
+func (spec *Spec) RunsOn(from Spec) {
+	spec.Harness, spec.AgentID, spec.AgentName, spec.Access, spec.KeyEnv, spec.AgentModel = from.Harness, from.AgentID, from.AgentName, from.Access, from.KeyEnv, from.AgentModel
+	spec.AgentMode, spec.AgentBox, spec.AgentHome, spec.AgentLogin = from.AgentMode, from.AgentBox, from.AgentHome, from.AgentLogin
+}
+
 // asked is spec as the request named it, for the idempotency hash: the
 // saved agent by its id, without what the control plane filled in from it.
 // A retry after the agent was edited then still matches, and gets the job

@@ -362,8 +362,12 @@ func agySettings(t Turn) string {
 	// whose calls control decides. Read-only turns retired in
 	// 0.6 (B12): a review runs like any turn, so it gets the mcp rule too.
 	allow = append(allow, "mcp(*)")
-	for _, f := range t.Writes.Edit {
-		allow = append(allow, "write_file("+f+")", "edit_file("+f+")")
+	if t.LimitsOff() && !t.InWall {
+		allow = append(allow, "write_file(*)", "edit_file(*)")
+	} else {
+		for _, f := range t.Writes.Edit {
+			allow = append(allow, "write_file("+f+")", "edit_file("+f+")")
+		}
 	}
 	allow = append(allow, "command(*)")
 	for _, p := range t.Writes.Protect {

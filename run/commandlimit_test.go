@@ -70,7 +70,8 @@ func TestNoLimits(t *testing.T) {
 	dir := t.TempDir()
 	repo := filepath.Join(dir, "repo")
 	below := filepath.Join(repo, "sub")
-	for _, d := range []string{filepath.Join(repo, ".git"), below} {
+	odd := filepath.Join(dir, "repo (copy)")
+	for _, d := range []string{filepath.Join(repo, ".git"), below, odd} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -94,6 +95,10 @@ func TestNoLimits(t *testing.T) {
 		{"opencode, new, below a repository's root", "opencode", "none", below, false, false, true, true},
 		{"opencode, saved before, below a repository's root", "opencode", "", below, false, false, false, false},
 		{"opencode, new, the folder holds the data folder", "opencode", "none", dir, false, false, false, false},
+		// No rule names a path with them off, so none is too odd for one.
+		{"claude, new, a folder no rule can hold", "claude", "machine", odd, false, false, true, true},
+		{"claude, saved before, a folder no rule can hold", "claude", "", odd, false, false, false, false},
+		{"agy, new, a folder no rule can hold", "agy", "home", odd, false, false, true, true},
 		// In the wall the wall says it, and nothing here changes.
 		{"opencode, new, in the wall, below a repository's root", "opencode", "none", below, true, false, false, false},
 		{"codex, new, in the wall", "codex", "home", repo, true, false, false, true},
@@ -103,6 +108,10 @@ func TestNoLimits(t *testing.T) {
 		turn := harness.Turn{Writes: w, NoLimits: off}
 		if off != c.off || (len(w.Edit) > 0) != c.edits || (why == "") != c.edits {
 			t.Errorf("%s: limits off %v, edits %q (%s); want %v, %v", c.name, off, w.Edit, why, c.off, c.edits)
+		}
+		// Off is off: no file is kept from its edit tools, and no rule names one.
+		if args := strings.Join(h.Args(turn), " "); c.off && (len(w.Protect) > 0 || strings.Contains(args, data[0]) || strings.Contains(args, "("+c.folder) || strings.Contains(args, "(/"+c.folder)) {
+			t.Errorf("%s: protects %q, started with %s", c.name, w.Protect, args)
 		}
 		// What a command of it may do follows how it is started.
 		if c.off && commandLimit(h, turn) != "" {

@@ -148,8 +148,8 @@ func (claude) Info() Info {
 		ToolServer:      true,
 		NoSessionInWall: true,
 		// "--dangerously-skip-permissions cannot be used with root/sudo
-		// privileges for security reasons" (the words in the binary of 2.1.358,
-		// 2026-12-30; not seen live).
+		// privileges for security reasons": how -p --permission-mode
+		// bypassPermissions ends as root (2.1.353 on Linux, live, 2026-12-30).
 		LimitsOnAsRoot: true,
 		// With the tool server, Claude Code's own agents are hidden, so
 		// AgentBus agents are the only agents the turn sees (his call,
@@ -433,7 +433,10 @@ func (claude) Args(t Turn) []string {
 	// without asking; one Edit rule covers every built-in tool that
 	// edits files. Without it a -p turn cannot edit at all: nobody
 	// is there to approve.
-	allowed = append(allowed, editRules(t.Writes.Edit)...)
+	// With its limits off and no wall it needs none.
+	if t.InWall || !t.LimitsOff() {
+		allowed = append(allowed, editRules(t.Writes.Edit)...)
+	}
 	// The whole Bash tool: nobody is there to approve a command, and no rule
 	// of AgentBus's reads one. Without it Claude Code's own check refuses one
 	// (his finding, turn t_f088dacca881acf7, 2026-11-16). The person's config

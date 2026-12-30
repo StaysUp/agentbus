@@ -1455,6 +1455,11 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	if why != "" {
 		e.cfg.Logf("run.edit session=%s turn=%s left_out=%s", t.session, t.id, why)
 	}
+	if t.agentLogin != "" && !t.walled && !noLimits {
+		// A new agent that keeps its harness's limits: the folder holds AgentBus's
+		// data, or the harness will not start as root without them.
+		e.cfg.Logf("run.limits session=%s turn=%s on=true root=%v", t.session, t.id, os.Geteuid() == 0)
+	}
 	// A harness with no model runs its prompt as a command line: its own
 	// prompt alone, never the earlier conversation (t.context) ahead of it.
 	prompt := t.context + t.prompt

@@ -2,11 +2,13 @@ package main
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/agents/agentstest"
+	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
@@ -210,6 +212,47 @@ func TestAResultInAScratchRunsAsItsAgentIs(t *testing.T) {
 		sp, why, err := s.deliveredAgent(ids.SessionID(tc.session), queue.Spec{Harness: "claude", AgentID: tc.agent, Scratch: ids.SessionID(tc.scratch)})
 		if err != nil || why != "" || sp.AgentID != tc.agent || sp.AgentBox != tc.box {
 			t.Errorf("%+v: %+v %q %v", tc, sp, why, err)
+		}
+	}
+}
+
+// A turn AgentBus queues itself runs on its agent as one a caller asks for does: a
+// new agent's login goes with it, which says that its home is built for it, and that
+// its tool's own limits are off with no box.
+func TestADeliveredTurnIsTheNewAgents(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	q, err := queuetest.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	saved, err := agents.Open(q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &service{store: st, saved: saved}
+	for _, f := range []agents.Fields{
+		{Name: "New Claude", Harness: "claude", Access: agents.Subscription},
+		{Name: "New Codex", Harness: "codex", Access: agents.Subscription},
+		{Name: "New Agy", Harness: "agy", Access: agents.Subscription},
+		{Name: "New OpenCode", Harness: "opencode", Access: "openrouter", Model: "z-ai/glm-5.2"},
+	} {
+		f.Mode = settings.ModeDirect
+		ag, err := saved.Create(f)
+		if err != nil || ag.Login == "" || ag.Home != "agent" {
+			t.Fatalf("%s: %+v %v", f.Name, ag, err)
+		}
+		// Into a session of nobody's yet, and then again into the one it now is.
+		for range 2 {
+			sp, why, err := s.deliveredAgent(ids.SessionID("s_"+f.Name), queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Folder: "/x"})
+			if want := api.AgentSpec(ag); err != nil || why != "" || !reflect.DeepEqual(sp, want) || sp.AgentLogin != ag.Login {
+				t.Errorf("%s: %+v %q %v, want %+v", f.Name, sp, why, err, want)
+			}
 		}
 	}
 }
