@@ -384,12 +384,14 @@ func TestSchemeProseCaseForms(t *testing.T) {
 // capitalized scheme, and ordinary English after a lowercase basic/bearer.
 func TestSchemeKeepsProse(t *testing.T) {
 	for _, s := range []string{
-		"Basic authentication failed for this user",
+		"Basic authentication failed",
+		"Bearer token is required.",
+		"Bearer supported, Basic enabled",
+		`{"error":"Bearer token is required","code":401}`,
 		"Basic authorization failed",
 		"Bearer authorization header is missing",
 		"Basic credentials are invalid",
 		"Bearer tokens are disabled",
-		"Bearer tokens and Basic authentication are both refused",
 		"Basic auth required",
 		"Bearer token expired",
 		"Bearer",
@@ -402,17 +404,18 @@ func TestSchemeKeepsProse(t *testing.T) {
 			t.Errorf("changed %q to %q", s, got)
 		}
 	}
-	// Every other word after the scheme, or after a word of the list, is
-	// hidden, whatever it looks like: a second scheme word's credential, a
+	// The first other word on the line is hidden, whatever it looks like: a second scheme word's credential, a
 	// path, a status code, and the English after a lowercase "basic" too.
 	for in, want := range map[string]string{
-		"Basic setup failed":          "Basic " + Marker + " failed",
-		"Bearer Bearer abc":           "Bearer Bearer " + Marker,
-		"Basic Bearer x":              "Basic Bearer " + Marker,
-		"Basic auth /v1/users failed": "Basic auth " + Marker + " failed",
-		"Basic authentication 401":    "Basic authentication " + Marker,
-		"a basic requirement":         "a basic " + Marker,
-		"basic validation failed":     "basic " + Marker + " failed",
+		"Basic setup failed":                        "Basic " + Marker + " failed",
+		"Bearer Bearer abc":                         "Bearer Bearer " + Marker,
+		"Basic Bearer x":                            "Basic Bearer " + Marker,
+		"Basic auth /v1/users failed":               "Basic auth " + Marker + " failed",
+		"Basic authentication 401":                  "Basic authentication " + Marker,
+		"a basic requirement":                       "a basic " + Marker,
+		"basic validation failed":                   "basic " + Marker + " failed",
+		"Basic authentication failed for this user": "Basic authentication failed for " + Marker + " user",
+		"Bearer tokens and Basic auth are both off": "Bearer tokens and Basic auth are " + Marker + " off",
 	} {
 		if got := ErrorText(in); got != want {
 			t.Errorf("%q: got %q, want %q", in, got, want)
@@ -839,7 +842,7 @@ func TestSchemeWordsByCaller(t *testing.T) {
 	}
 	for _, c := range []struct{ in, errorText, other string }{
 		{"Bearer protocol", "Bearer " + Marker, "Bearer protocol"},
-		{"Bearer supported, Basic enabled", "Bearer " + Marker + " Basic enabled", "Bearer supported, Basic enabled"},
+		{"Bearer supported, Basic enabled", "Bearer supported, Basic enabled", "Bearer supported, Basic enabled"},
 		{"Bearer s3cr3t", "Bearer " + Marker, "Bearer s3cr3t"},
 		{"Bearer abcdefghijklmno", "Bearer " + Marker, "Bearer abcdefghijklmno"},
 		{"Bearer FAKEtoken0123456789", "Bearer " + Marker, "Bearer " + Marker},

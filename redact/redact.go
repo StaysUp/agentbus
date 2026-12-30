@@ -372,16 +372,14 @@ func readings(s string) (texts [2]string, n int) {
 }
 
 // schemeWords are the words a diagnostic puts after Bearer or Basic, read in
-// ErrorText only. There the text says a credential comes next, so the next
-// word is hidden unless it is one of these, whole and exactly as written,
-// whatever its length or letters: the scheme's own nouns ("Basic
-// authentication failed", "Bearer tokens are disabled"), the words that say
-// what went wrong with it ("Bearer unsupported", "Bearer rejected"), and the
-// short words a sentence goes on with ("Bearer or Basic", "Bearer is
-// required"). Each is listed in small letters and with a capital first
-// (init). After one of them the word after it is read the same way, once:
-// "Bearer token FAKE..." and "Bearer Bearer FAKE..." hide the credential. A
-// longer list would leave a credential that spells one of its words.
+// ErrorText only. There the text says a credential comes next, so the first
+// word on the line that is not one of these is hidden, whatever its length or
+// letters (schemeValue). They are the scheme's own nouns ("Basic
+// authentication failed"), the words that say what went wrong with it
+// ("Bearer unsupported"), and the short words a sentence goes on with
+// ("Bearer token is required"). Each is listed in small letters and with a
+// capital first (init). A longer list would leave a credential that spells
+// one of its words.
 var schemeWords = map[string]bool{}
 
 func init() {
@@ -496,6 +494,7 @@ func find(s string, h how, known ...string) spans {
 		if errorText {
 			sch = re(schemeWord)
 		}
+		seen := map[int]bool{} // the words schemeValue read
 		for _, loc := range allStarts(sch, text) {
 			m := sch.FindStringSubmatchIndex(text[loc[0]:loc[1]])
 			if m == nil {
@@ -515,7 +514,7 @@ func find(s string, h how, known ...string) spans {
 				sp.add(a, b)
 				continue
 			}
-			schemeValue(text, a, b, sp.add)
+			schemeValue(text, a, h.marked, seen, sp.add)
 		}
 		for _, sh := range Shapes {
 			if !sh.mayMatch(hints) {
@@ -764,79 +763,79 @@ var challengeParams = map[string]bool{
 // maxSchemeWord is the longest word schemeKeeps keeps.
 const maxSchemeWord = len("resource_metadata=")
 
-// schemeKeeps says w, a word after a scheme, is kept: one of schemeWords, or
-// one of challengeParams and "=". Prose says it was a word of schemeWords.
-func schemeKeeps(w string) (keep, prose bool) {
-	if schemeWords[w] {
+// schemeKeeps says w, a word after a scheme, is kept, and whether what comes
+// after it on the line is read too (on): one of schemeWords, with at most one
+// of , . ; : ) after it, or a word with no letter or digit, such as "-". One of
+// challengeParams and "=" is kept, and its quoted value with it.
+func schemeKeeps(w string) (keep, on bool) {
+	if w == "" {
+		return false, false
+	}
+	if schemeWords[w] || strings.IndexByte(",.;:)", w[len(w)-1]) >= 0 && schemeWords[w[:len(w)-1]] {
+		return true, true
+	}
+	if strings.IndexFunc(w, func(r rune) bool { return r >= 0x80 || wordByte(byte(r)) }) < 0 {
 		return true, true
 	}
 	name, ok := strings.CutSuffix(w, "=")
 	return ok && challengeParams[name], false
 }
 
-// schemeValue calls add with what ErrorText hides of the words after a scheme
-// word: the first is text[a:b], and when it is one of schemeWords the one
-// after it on the line is read the same way (nextWord). A word is hidden
-// unless schemeKeeps keeps it. A seam inside a word is read as nothing, or
-// as a space that ends it there: each place it may end is read, and what any
-// of them hides is hidden. The word so far is kept as it goes, so that costs
-// one pass.
-func schemeValue(text string, a, b int, add func(i, j int)) {
-	eachEnd(text, a, b, func(k int, w string) {
-		keep, prose := schemeKeeps(w)
-		if !keep {
-			add(a, k)
-		} else if prose {
-			nextWord(text, k, add)
-		}
-	})
-}
+// schemeGap is what stands between a kept word and the next on its line:
+// blanks, then maybe a quote, as between the scheme and its first word.
+var schemeGap = regexp.MustCompile("^[ \\t\\x{a0}]+\\\\?[\"'`]?")
 
-// eachEnd calls f with each place k the word text[a:b] may end at, b and
-// each seam inside it, and the word to there with no mark, "" when it is
-// longer than maxSchemeWord: no such word is kept.
-func eachEnd(text string, a, b int, f func(k int, w string)) {
-	var head []byte
-	n := 0
-	for k := a; k <= b; k++ {
-		if (k == b || text[k] == mark) && n > 0 {
-			w := ""
-			if n <= maxSchemeWord {
-				w = string(head)
-			}
-			f(k, w)
-		}
-		if k == b || text[k] == mark {
+// schemeValue calls add with what ErrorText hides after a scheme word: the
+// first word schemeKeeps does not keep, from the word at a on, to the end of
+// the line. A seam inside a word is read as nothing, or as a space that ends
+// it there: each place it may end is read, and what any of them hides is
+// hidden. seen holds the places a word was read from in this text, by any
+// scheme word, so each is read once and the cost stays that of the text.
+func schemeValue(text string, a int, isMarked bool, seen map[int]bool, add func(i, j int)) {
+	type start struct{ a, b int } // a word, and the end of the run it stands in
+	todo := []start{{a, a}}
+	for len(todo) > 0 {
+		at := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if seen[at.a] {
 			continue
 		}
-		if n <= maxSchemeWord {
-			head = append(head, text[k])
+		seen[at.a] = true
+		if at.b <= at.a {
+			for at.b = at.a; at.b < len(text) && !wordStop(text, at.b); {
+				at.b++
+			}
 		}
-		n++
+		eachEnd(text, at.a, at.b, func(k int, w string) {
+			keep, on := schemeKeeps(w)
+			if !keep {
+				add(at.a, k)
+			}
+			if !on {
+				return
+			}
+			if gap := seamOf(schemeGap, isMarked).FindStringIndex(text[k:]); gap != nil {
+				todo = append(todo, start{k + gap[1], at.b})
+			}
+		})
 	}
 }
 
-// nextWord calls add with the word after a word of schemeWords that ends at
-// i, on the same line, unless schemeKeeps keeps it: "Basic authentication
-// dXNlcjpwYXNzd29yZA==" hides the credential, "Basic authentication failed"
-// stays whole. A seam is a space between the two.
-func nextWord(s string, i int, add func(a, b int)) {
-	j := i
-	for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == mark) {
-		j++
-	}
-	if j == i {
-		return // no separator on this line
-	}
-	k := j
-	for k < len(s) && !wordStop(s, k) {
-		k++
-	}
-	eachEnd(s, j, k, func(e int, w string) {
-		if keep, _ := schemeKeeps(w); !keep {
-			add(j, e)
+// eachEnd calls f with each place k the word text[a:b] may end at, each seam
+// inside it and b, and the word to there with no mark. Past maxSchemeWord no
+// word is kept, so it calls f once more, with b and "", and stops.
+func eachEnd(text string, a, b int, f func(k int, w string)) {
+	var head []byte
+	for k := a; k <= b; k++ {
+		if k < b && text[k] != mark {
+			if head = append(head, text[k]); len(head) > maxSchemeWord {
+				f(b, "")
+				return
+			}
+		} else if len(head) > 0 {
+			f(k, string(head))
 		}
-	})
+	}
 }
 
 // wordStop says the word after a scheme ends at s[k]: white space, a no-break

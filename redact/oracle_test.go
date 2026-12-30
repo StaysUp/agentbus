@@ -122,6 +122,8 @@ var oracleRules = []struct{ rule, text string }{
 	{"Bearer, a short credential", "Bearer FAKEtok"},
 	{"Basic", "Basic dXNlcjpwYXNz"},
 	{"a prose word, then a credential", "Bearer token FAKE0123"},
+	{"a prose word and a quote, then a credential", `Basic auth: "FAKE0123"`},
+	{"a dash, then a credential", "Bearer token - FAKE0123"},
 	{"a challenge's parameter", `Bearer realm="api"`},
 	{"a URL's password", "https://user:FAKEpass@example.com/"},
 	{"a shared access signature", "https://acct.blob.example.net/c?sv=1&sig=FAKEsig0123"},

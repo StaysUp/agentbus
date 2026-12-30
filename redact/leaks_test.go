@@ -71,3 +71,19 @@ func TestLeakedACredentialEndingInPadding(t *testing.T) {
 		}
 	}
 }
+
+// Round 3: a credential after more than one word of the list, after a word
+// with a mark right after it, or in quotes, stayed.
+func TestLeakedACredentialFurtherOnInTheLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"Bearer token is FAKEvalue":              "Bearer token is " + Marker,
+		"Basic authentication: FAKEvalue":        "Basic authentication: " + Marker,
+		"Bearer token - FAKEvalue":               "Bearer token - " + Marker,
+		`Bearer token "FAKEvalue" is invalid`:    `Bearer token "` + Marker + `" is invalid`,
+		`{"error":"Bearer token \"FAKEvalue\""}`: `{"error":"Bearer token \"` + Marker + `"}`,
+	} {
+		if got := ErrorText(in); strings.Contains(got, "FAKE") || !strings.HasPrefix(got, strings.TrimSuffix(want, `"}`)) {
+			t.Errorf("ErrorText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -662,23 +662,25 @@ Error text alone hides more, as it decides nothing else. Where the text says
 a secret comes next, what comes next is hidden, and nothing about its look
 saves it:
 
-- After `Bearer` or `Basic`, the next word, up to white space or a quote, is
-  hidden unless it is, whole and as written, a word of a fixed list, in small
-  letters or with a capital first: `required` `missing` `invalid` `expected`
-  `expired` `unsupported` `supported` `rejected` `refused` `disabled`
-  `enabled` `denied` `failed` `malformed` `empty` `allowed` `accepted`
-  `needed` `present` `absent` `realm` `challenge` `scheme` `schemes` `header`
-  `headers` `prefix` `type` `format` `value` `auth` `authentication`
-  `authorization` `authorisation` `access` `bearer` `basic` `credential`
-  `credentials` `token` `tokens` `login` `is` `was` `are` `were` `be` `been`
-  `not` `no` `and` `or` `with` `without` `for` `of` `in` `on` `to` `from` `by`
-  `the` `a` `an` `as` `only` `must` `should` `may` `has` `have` `had`; or a
-  challenge's parameter and `=`: `realm=` `charset=` `domain=` `nonce=`
-  `opaque=` `stale=` `algorithm=` `qop=` `userhash=` `scope=` `error=`
-  `error_description=` `error_uri=` `resource_metadata=`. After a word of the
-  list, the word after it is read the same way, once. So `Basic
-  authentication failed` stays, and `a basic requirement` becomes `a basic
-  [hidden]`.
+- After `Bearer` or `Basic`, the first word on the line that is not on a fixed
+  list is hidden, whatever it is. A word runs to white space or a quote. So
+  `Basic authentication failed` stays, `Bearer token is abc` becomes `Bearer
+  token is [hidden]`, and an ordinary word can go too: `Basic authentication
+  failed for this user` loses `this`. The list, in small letters or with a
+  capital first, and with one of `,` `.` `;` `:` `)` after it or none:
+  `required` `missing` `invalid` `expected` `expired` `unsupported`
+  `supported` `rejected` `refused` `disabled` `enabled` `denied` `failed`
+  `malformed` `empty` `allowed` `accepted` `needed` `present` `absent` `realm`
+  `challenge` `scheme` `schemes` `header` `headers` `prefix` `type` `format`
+  `value` `auth` `authentication` `authorization` `authorisation` `access`
+  `bearer` `basic` `credential` `credentials` `token` `tokens` `login` `is`
+  `was` `are` `were` `be` `been` `not` `no` `and` `or` `with` `without` `for`
+  `of` `in` `on` `to` `from` `by` `the` `a` `an` `as` `only` `must` `should`
+  `may` `has` `have` `had`. A word with no letter or digit is passed over. A
+  challenge's parameter ends the look, and stays with its quoted value:
+  `realm=` `charset=` `domain=` `nonce=` `opaque=` `stale=` `algorithm=`
+  `qop=` `userhash=` `scope=` `error=` `error_description=` `error_uri=`
+  `resource_metadata=`.
 - After a secret flag in a printed list of quoted arguments, such as
   `["--token", "..."]` or `[b'--token', b'...']`, in any of the quotes
   printers write, a quoted argument and the rest of the text are hidden,
