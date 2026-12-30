@@ -70,7 +70,7 @@ type RunnerInfo struct {
 type RunnerWall struct {
 	Engine    string   `json:"engine" doc:"What builds the wall: srt (sandbox-runtime)."`
 	Version   string   `json:"version,omitempty" doc:"The engine's version found there. Absent when it is not installed or did not say."`
-	Levels    []string `json:"levels" doc:"The walls it can put around a turn now. A turn that must run in a level goes to a runner that lists it, and any other runner refuses it with problem, or with why its build cannot. copy, the one there is: every turn but one that runs with no box runs in it, and goes only to a runner that lists it."`
+	Levels    []string `json:"levels" doc:"The walls it can put around a turn now. A turn that must run in a level goes to a runner that lists it, and any other runner refuses it with problem, or with why its build cannot. copy, the one there is: every turn in the box runs in it, and goes only to a runner that lists it. A turn with no box needs none of this. The box goes in 0.7.9."`
 	Problem   string   `json:"problem,omitempty" doc:"Why it can build no wall, such as srt not installed, or a write outside the probe's wall not refused. Absent when the probe passed."`
 	NoSockets bool     `json:"no_sockets,omitempty" doc:"True when its walls close Unix sockets, so Docker and ssh-agent do not work in a turn in the box on this machine. A Linux runner does that where its bubblewrap cannot stop a command in the wall from making a user namespace (it needs bubblewrap 0.8 or later, not setuid). Absent when they are open."`
 }

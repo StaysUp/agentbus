@@ -435,8 +435,8 @@ func TestAnAgentIsMadeWithItsLines(t *testing.T) {
 	}
 	code, raw := post(maker.Key, `{"allow":[{"action":"read","on":"Agent::Nobody"}]}`)
 	var a SavedAgent
-	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &a) != nil || len(a.Warnings) != 1 || !strings.HasPrefix(a.Warnings[0], "allow[0].on: ") {
-		t.Fatalf("a line on an agent that is not there: %d %s, want 201 and a warning", code, raw)
+	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &a) != nil || len(a.Warnings) != 2 || !strings.HasPrefix(a.Warnings[0], "allow[0].on: ") || !strings.HasPrefix(a.Warnings[1], "box: ") {
+		t.Fatalf("a line on an agent that is not there: %d %s, want 201, a warning of it and one of the box", code, raw)
 	}
 	_, raw = with(t, e, token, "GET", "/api/v0/keys/"+a.KeyID, "")
 	var k KeyView

@@ -121,7 +121,7 @@ func TestNothingNewBelowAnEndedKey(t *testing.T) {
 	if _, err := q.CreateKey(DefaultTeam, "late", policy.Spec{}, byRef(parent.Turn), "h-late", now); !errors.Is(err, ErrMakerRevoked) {
 		t.Errorf("a key its turn makes: %v", err)
 	}
-	if _, err := q.AddAgent("a_late", json.RawMessage(`{"id":"a_late"}`), policy.Spec{}, agentrow.Change{Asker: byRef(parent.Turn), Keys: []string{"a_late"}}); !errors.Is(err, ErrTreeRevoked) {
+	if _, err := q.AddAgent("a_late", json.RawMessage(`{"id":"a_late"}`), policy.Spec{}, agentrow.Change{Asker: byRef(parent.Turn), Keys: []string{"a_late"}}, nil); !errors.Is(err, ErrTreeRevoked) {
 		t.Errorf("an agent its turn makes: %v", err)
 	}
 	// With the agent's key ended alone, each of those is refused.
@@ -184,7 +184,7 @@ func TestAChainBelongsToEveryKeyInIt(t *testing.T) {
 		q := keysQueue(t)
 		key := map[string]string{"asks": madeKey(t, q, "asks", "", policy.Spec{}).ID}
 		for _, a := range []string{"a_a", "a_b", "a_c", "a_named"} {
-			own, err := q.AddAgent(a, json.RawMessage(`{"id":"`+a+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{a}})
+			own, err := q.AddAgent(a, json.RawMessage(`{"id":"`+a+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{a}}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -255,7 +255,7 @@ func TestAnAgentIsRuledFromAbove(t *testing.T) {
 	q := keysQueue(t)
 	add := func(id, by string) string {
 		t.Helper()
-		key, err := q.AddAgent(id, json.RawMessage(`{}`), policy.Spec{}, agentrow.Change{Asker: byRef(by)})
+		key, err := q.AddAgent(id, json.RawMessage(`{}`), policy.Spec{}, agentrow.Change{Asker: byRef(by)}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -420,7 +420,7 @@ func TestAKeysEndIsTimedUnderTheLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	own, err := q.AddAgent("a_1", json.RawMessage(`{"id":"a_1"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_1"}})
+	own, err := q.AddAgent("a_1", json.RawMessage(`{"id":"a_1"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_1"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

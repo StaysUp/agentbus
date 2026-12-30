@@ -70,7 +70,7 @@ brew install staysup/tap/agentbus
 ```
 
 **From source** (Go 1.27.5 or later). A source build has no cockpit, and not what the box needs
-to run. `agentbus up` then prints the one command that installs the full release.
+to run, for agents that still have it. `agentbus up` then prints the one command that installs the full release.
 
 ```sh
 go install github.com/staysup/agentbus/cmd/agentbus@latest
@@ -85,8 +85,8 @@ keys and the policy. A **runner** runs the agents. AgentBus is designed for
 control on a machine of its own, with runners on other machines:
 `agentbus server` runs control alone, and `agentbus join` adds a machine.
 `agentbus up` runs both on one machine, the easy way to start. If you keep them
-together, that is your responsibility: an agent outside the box can read
-control's keys there and act as you.
+together, that is your responsibility: an agent there can read control's keys and
+act as you. Only an agent that still has the box cannot.
 
 ## Quickstart
 
@@ -124,12 +124,12 @@ folder, shares its own scratch, or pushes a branch.
 land there at once. An agent that needs a place of its own works in a scratch.
 It hands its work over by pushing a branch.
 
-**The box.** AgentBus runs the whole agent inside a wall. It can write where it
-works, its own temp folder, its agent's cache, and its harness's own state files. The box
-is a guard against mistakes. It does not hide your secrets: the agent reads what
-your terminal reads.
-An agent saved with **Runs in a box** off runs with no wall, like your terminal.
-Its key must allow that. Use it only for an agent you trust fully.
+**What limits an agent** is the machine it runs on, and what its key may do on
+control. It runs as you there, like your terminal, and reads what your terminal
+reads. Work you do not trust belongs on a machine that holds none of your keys.
+
+**The box goes in 0.7.9.** It is a wall round an agent that limits where it can
+write. New agents have none. An agent you saved before keeps it until then.
 
 [Where agents work, in detail](docs/MODES_AND_AGENTS.md) has the full table.
 
@@ -295,13 +295,13 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
 
 - **Windows** is not supported yet.
 - **Ubuntu 24.04 and later:** Without AgentBus's AppArmor profile, the wall may not
-  start, so turns in the box do not run. This install puts the profile in place:
+  start, so agents that still have the box do not run. Other agents do not need
+  it. This install puts the profile in place:
   `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`
 - **Nothing hides your secrets from an agent.** It reads what your terminal reads: `~/.aws`,
   `~/.ssh`, git credentials, a `.env`.
-- **A key's lines cover what an agent does through AgentBus, not what its own shell does.** The box
-  limits what it writes, not the network: an agent's shell can still reach the internet, and use a
-  login it finds on the machine. A wall for that is planned.
+- **A key's lines cover what an agent does through AgentBus, not what its own shell does.**
+  An agent's shell can reach the internet, and use a login it finds on the machine.
 - **Saved vendor keys and tokens are not encrypted on disk.** They are files in the data folder that
   only your user can read.
 - **On an address other than this machine's, AgentBus speaks plain HTTP.** Put TLS or a tunnel in
@@ -314,8 +314,12 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
   plugins and tools from your own terminal.
 - **Docker is a way past the box.** An agent can ask it to write any folder you
   can reach, also when the agent works in a scratch.
-- **No command waits for you, and AgentBus refuses none by what it says.** The box limits what an
-  agent can write. Lines on its key limit what it does through AgentBus.
+- **No command waits for you, and AgentBus refuses none by what it says.**
+  Lines on an agent's key limit what it does through AgentBus.
+- **A new agent can edit any file your user account can.** It has no box, and
+  its tool's own sandbox and permission checks are off. Agents you saved before
+  0.7.8, and new ones made with `home: person`, keep their tool's own limits when
+  they have no box. A Codex agent of those cannot use `run_command`.
 - **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
   AgentBus yet.
 - **In the box, a Claude turn can stop because Claude's sign-in ran out.** Claude may not be able

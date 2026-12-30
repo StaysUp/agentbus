@@ -14,7 +14,7 @@ import (
 
 // agentbus up on a machine with no srt, across real processes: up is the
 // built binary and its built-in runner the process up starts. up says, where
-// it was started, that turns in the box cannot start on the runner's
+// it was started, that agents in the box cannot run on the runner's
 // machine and why, in the words of the runner's wall report, before any
 // turn; control lists the same report (GET /api/v0/runners, wall.problem);
 // and a turn in the box ends failed
@@ -49,7 +49,7 @@ func TestXProcUpSaysTheWallProblem(t *testing.T) {
 	if w["problem"] != wall.NotInstalled {
 		t.Fatalf("control lists the runner's wall as %v", w)
 	}
-	said := "Turns in the box cannot start on " + name + ": " + wall.NotInstalled + ". Turns with no box still run"
+	said := "Agents that still have the box cannot run on " + name + ": " + wall.NotInstalled + ". Other agents do not need it"
 	waitFor(t, "up to say the wall problem", func() bool { return up.says(said) })
 	boxed := boxedAgent(t, x, map[string]any{"name": "Boxed", "harness": "claude", "access": "subscription"})
 	code, st := x.startTurnX(map[string]any{"agent": boxed, "folder": folder, "prompt": "hi"})
@@ -67,6 +67,13 @@ func TestXProcUpSaysTheWallProblem(t *testing.T) {
 	}
 
 	up.stop(t)
+	// Started again, up says which agents still have the box, the tests' stand-ins
+	// too, and when it goes.
+	again := startUp(t, bin, "up again", "", env)
+	waitFor(t, "up to name the agents in the box", func() bool {
+		return again.says("These agents still run in the box: claude, codex, agy, Boxed. The box goes in 0.7.9")
+	})
+	again.stop(t)
 	n := 0
 	for _, l := range up.said { // up has stopped: every line is in
 		if strings.Contains(l, said) {

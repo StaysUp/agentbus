@@ -83,7 +83,7 @@ func TestEndingASignInLeavesItsKeyAndAllItMade(t *testing.T) {
 	if err != nil || made.MadeBy != held.ID {
 		t.Fatalf("a key made through the sign-in: %+v %v, want made by %s", made, err, held.ID)
 	}
-	agentKey, err := q.AddAgent("a_browser", json.RawMessage(`{"id":"a_browser"}`), policy.Spec{}, agentrow.Change{Asker: through(s), Keys: []string{"a_browser"}})
+	agentKey, err := q.AddAgent("a_browser", json.RawMessage(`{"id":"a_browser"}`), policy.Spec{}, agentrow.Change{Asker: through(s), Keys: []string{"a_browser"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestWhoMayEndASignIn(t *testing.T) {
 	below := madeKey(t, q, "below", person.ID, policy.Spec{})
 	turnOf := func(agent, maker string) string {
 		t.Helper()
-		if _, err := q.AddAgent(agent, json.RawMessage(`{"id":"`+agent+`"}`), policy.Spec{}, agentrow.Change{Asker: byRef(maker), Keys: []string{agent}}); err != nil {
+		if _, err := q.AddAgent(agent, json.RawMessage(`{"id":"`+agent+`"}`), policy.Spec{}, agentrow.Change{Asker: byRef(maker), Keys: []string{agent}}, nil); err != nil {
 			t.Fatal(err)
 		}
 		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: ids.AgentID(agent), AgentBox: "asker", Folder: "/x", Prompt: "hi"}, Links{})

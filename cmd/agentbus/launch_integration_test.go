@@ -251,6 +251,23 @@ func TestLaunchGolden(t *testing.T) {
 			turns: []engine.Request{with(first("codex"), both(apiKey, agentHome("none", map[string]string{"AGENTS.md": "Package rules.\n"})))}},
 		launchCase{name: "claude agent saved before 0.7.8, its own home on a key", agentHomes: true,
 			turns: []engine.Request{with(first("claude"), both(apiKey, agentHome("", nil)))}},
+		// With no box, a new agent runs with its harness's own limits off, but in a
+		// folder that holds the data folder. The claude and codex cases above on a
+		// key are two of them.
+		launchCase{name: "codex agent made from 0.7.8, no box, on a key, then resume", agentHomes: true,
+			turns: []engine.Request{with(first("codex"), both(apiKey, agentHome("none", nil))), with(next("t_2"), both(apiKey, agentHome("none", nil)))}},
+		launchCase{name: "agy agent made from 0.7.8, no box, on a key", agentHomes: true,
+			turns: []engine.Request{with(first("agy"), both(apiKey, agentHome("none", nil)))}},
+		launchCase{name: "opencode agent made from 0.7.8, no box, on a key", agentHomes: true,
+			turns: []engine.Request{with(first("opencode"), both(relayed, ocOR, agentHome("none", nil)))}},
+		launchCase{name: "claude agent made from 0.7.8, no box, folder holds the data folder", agentHomes: true, dataInside: true,
+			turns: []engine.Request{with(first("claude"), both(apiKey, agentHome("none", nil)))}},
+		launchCase{name: "codex agent made from 0.7.8, no box, folder holds the data folder", agentHomes: true, dataInside: true,
+			turns: []engine.Request{with(first("codex"), both(apiKey, agentHome("none", nil)))}},
+		launchCase{name: "opencode agent made from 0.7.8, no box, folder holds the data folder", agentHomes: true, dataInside: true,
+			turns: []engine.Request{with(first("opencode"), both(relayed, ocOR, agentHome("none", nil)))}},
+		launchCase{name: "agy agent made from 0.7.8, no box, folder holds the data folder", agentHomes: true, dataInside: true,
+			turns: []engine.Request{with(first("agy"), both(apiKey, agentHome("none", nil)))}},
 	)
 
 	var out strings.Builder

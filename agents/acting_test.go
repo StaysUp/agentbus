@@ -46,3 +46,48 @@ func TestEditorNamesItsCaller(t *testing.T) {
 		}
 	}
 }
+
+// A new agent's box is said by its key as it is saved: a line put on the key above it
+// while the agent is on its way holds for it, and it is kept as it was answered.
+func TestANewAgentsBoxIsItsKeysAsItIsSaved(t *testing.T) {
+	dir := t.TempDir()
+	s, db := openAt(t, dir)
+	k, err := db.CreateKey(queue.DefaultTeam, "deploy", policy.Spec{}, nil, "h-deploy", fixed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed := s.As(queue.PersonBy(queue.Cause{}, k.ID, "", ""), json.RawMessage(`{"kind":"person"}`))
+	box := func(chain []policy.Link) string {
+		if policy.Decide(chain, policy.BoxAsk()).Allow {
+			return policy.BoxNone
+		}
+		return ""
+	}
+	make := func(name string, lines policy.Spec) Agent {
+		t.Helper()
+		a, err := ed.CreateFrom(Fields{Name: name, Harness: Claude, Access: Subscription, Mode: "direct"}, nil, lines, box)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	forbid := policy.Spec{Forbid: []policy.Rule{{Action: "box"}}}
+	free, own := make("free", policy.Spec{}), make("own", forbid)
+	db.before = func() {
+		db.before = nil
+		if _, err := db.UpdateKey(queue.DefaultTeam, k.ID, nil, 1, forbid, nil, fixed()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	late := make("late", policy.Spec{})
+	again, _ := openAt(t, dir)
+	for _, c := range []struct {
+		a    Agent
+		want string
+	}{{free, policy.BoxNone}, {own, ""}, {late, ""}} {
+		kept, err := again.Get(c.a.ID)
+		if err != nil || c.a.Box != c.want || kept.Box != c.want {
+			t.Errorf("%s: answered box %q, kept %q, %v; want %q", c.a.Name, c.a.Box, kept.Box, err, c.want)
+		}
+	}
+}

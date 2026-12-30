@@ -65,7 +65,7 @@ func TestTheOverlayProbeLeavesNoTrace(t *testing.T) {
 }
 
 // Issue #146: when AppArmor is why there is no namespace, up says in one
-// plain line that turns in the box cannot run, why, and the command that lifts
+// plain line that agents in the box cannot run, why, and the command that lifts
 // it. Any other reason keeps the full line.
 func TestOutsideLine(t *testing.T) {
 	t.Parallel()
@@ -73,7 +73,7 @@ func TestOutsideLine(t *testing.T) {
 		"; add it, once: curl -fsSL https://example/install.sh | sudo sh -s apparmor /usr/local/bin/agentbus"
 	why := "the namespace was made but cannot mount (make-rslave: permission denied)" + advice
 	got := outsideLine(why, advice)
-	if want := "Turns in the box cannot run on this machine; turns with no box still run" + advice; got != want {
+	if want := "Agents that still have the box cannot run on this machine; other agents do not need it" + advice; got != want {
 		t.Fatalf("AppArmor: %q, want %q", got, want)
 	}
 	if strings.Contains(got, "\n") || strings.Contains(got, "make-rslave") {

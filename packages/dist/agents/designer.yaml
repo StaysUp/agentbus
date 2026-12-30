@@ -1,6 +1,6 @@
 package: designer
 kind: agent
-version: 6
+version: 7
 title: Designer
 description: |
   Writes one short design note before any code is written.
@@ -24,6 +24,7 @@ needs:
       - action: write
         on: "Integration::*"
       - action: permissions
+        except: [box]
 spec:
   name: Designer
   description: |

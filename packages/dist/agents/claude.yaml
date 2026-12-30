@@ -1,6 +1,6 @@
 package: claude
 kind: agent
-version: 2
+version: 3
 title: Claude
 description: |
   A general agent on Claude Code, with no special role.
@@ -8,6 +8,7 @@ needs:
   policy:
     forbid:
       - action: permissions
+        except: [box]
   runner:
     - name: claude
       short: Install Claude Code

@@ -191,7 +191,7 @@ func usernsStart(logf func(string, ...any)) (int, bool) {
 // box cannot run (issue #271), why, and the one command that lifts it.
 func outsideLine(why, advice string) string {
 	if advice != "" && strings.HasSuffix(why, advice) {
-		return "Turns in the box cannot run on this machine; turns with no box still run" + advice
+		return "Agents that still have the box cannot run on this machine; other agents do not need it" + advice
 	}
 	return "running outside a user namespace, so a session's copy is not an overlay mount: " + why
 }

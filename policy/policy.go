@@ -9,6 +9,8 @@
 // the queue (which keeps the keys and decides a turn's box) and the API (which decides at its door).
 package policy
 
+import "strings"
+
 // The modes, the same words as settings.ModeDirect and ModeCopy.
 const (
 	// Direct works in the person's folder as it is.
@@ -41,3 +43,21 @@ const BoxAsker = "asker"
 // BoxAsk is the question of a turn that asks for no box: may it run without
 // one. Holding the line drops no box by itself; the agent must ask too.
 func BoxAsk() Ask { return Ask{Action: "box", On: Named(Box, BoxNone)} }
+
+// BoxCure is what to change in the line that refused BoxAsk (Decision.Line), in
+// words for the person: a level skips box by its except, a line on box itself goes,
+// and an allow list names it.
+func BoxCure(line string) string {
+	action, rest, _ := strings.Cut(line, " ")
+	if action == "forbid" {
+		action, rest, _ = strings.Cut(rest, " ")
+		switch _, level := LevelOf(action); {
+		case level && strings.Contains(" "+rest, " except "):
+			return `Add "box" to the except of that line`
+		case level:
+			return `Add "except": ["box"] to that line`
+		}
+		return "Take that line off the key"
+	}
+	return `Add {"action": "box", "on": "Box::none"} to its allow list`
+}

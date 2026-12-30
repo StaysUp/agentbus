@@ -333,7 +333,7 @@ profiled=
 if [ "$os" = linux ] && needs_apparmor; then
   say ""
   say "This system's AppArmor allows user namespaces only to a program with a profile. Without one,"
-  say "agentbus cannot build the box, so turns in the box do not run. Turns with no box still run."
+  say "agentbus cannot build the box, so agents that still have it do not run. Other agents do not need it."
   # The path checked, printed and given the profile is one: the binary's
   # own, links resolved, so a command printed here is the one that passed.
   bin=$(readlink -f "$dir/agentbus" 2>/dev/null) || bin=
@@ -359,7 +359,7 @@ fi
 if [ "$os" = linux ] && ! glibc; then
   say ""
   say "This system's C library is not supported: AgentBus's tools need glibc (musl, as on Alpine, is not supported)."
-  say "agentbus runs, but turns in the box do not run here."
+  say "agentbus runs, but agents that still have the box do not run here. Other agents do not need it."
 elif [ "${AGENTBUS_WALL:-yes}" != no ] && [ -z "${tools_installed:-}" ]; then
   [ "$os" != linux ] || { say ""; linux_wall_tools; }
 fi

@@ -1,6 +1,6 @@
 package: codex
 kind: agent
-version: 2
+version: 3
 title: Codex
 description: |
   A general agent on the Codex CLI, with no special role.
@@ -8,6 +8,7 @@ needs:
   policy:
     forbid:
       - action: permissions
+        except: [box]
   runner:
     - name: codex
       short: Install the Codex CLI

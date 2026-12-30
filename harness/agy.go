@@ -316,12 +316,12 @@ const AgySubagentsUnkept = "Antigravity cannot turn its own subagents off, so th
 
 func (agy) Args(t Turn) []string {
 	a := []string{"--output-format", "json", "--settings", agySettings(t)}
-	// In AgentBus's wall its checks are off:
+	// With its limits off (Turn.LimitsOff) its checks are off:
 	// every tool call is approved, outside the copy too (--dangerously-
 	// skip-permissions, listed in agy --help, 1.5.18, 2026-11-28: re-check
-	// live). agy has no sandbox of its
-	// own to turn off in the wall: AgentBus never passes --sandbox.
-	if t.InWall {
+	// live; agy --help, 1.6.4, 2026-12-30). agy has no sandbox of its
+	// own to turn off: AgentBus never passes --sandbox.
+	if t.LimitsOff() {
 		a = append(a, "--dangerously-skip-permissions")
 	}
 	if t.ResumeID != "" {
@@ -377,9 +377,9 @@ func agySettings(t Turn) string {
 	if len(deny) > 0 {
 		perm["deny"] = deny
 	}
-	// With its checks off (in the wall) agy reads and writes outside its
-	// folder too, as the wall allows.
-	v := map[string]any{"allowNonWorkspaceAccess": t.InWall, "permissions": perm}
+	// With its checks off agy reads and writes outside its folder too, as the
+	// wall, or with none the machine, allows.
+	v := map[string]any{"allowNonWorkspaceAccess": t.LimitsOff(), "permissions": perm}
 	if t.Access == API {
 		// The Gemini API, with the key in GEMINI_API_KEY (WireAPI):
 		// "Set modelProvider: \"gemini\" in settings.json, export

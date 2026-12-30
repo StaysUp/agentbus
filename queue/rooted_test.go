@@ -35,7 +35,7 @@ func openRooted(path string, now func() time.Time, owner ids.OwnerID) (*Queue, e
 // due to the record.
 func testAgents(q *Queue) error {
 	for _, id := range []string{"a_1", "a_builder", "a_coord", "a_copy", "claude", "codex", "agy", "opencode"} {
-		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
+		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}, nil); err != nil {
 			return err
 		}
 	}
@@ -47,7 +47,7 @@ func testAgents(q *Queue) error {
 func saveAgents(t testing.TB, q *Queue, ids ...string) {
 	t.Helper()
 	for _, id := range ids {
-		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
+		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

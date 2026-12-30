@@ -20,7 +20,8 @@ func startAgentEnv(t *testing.T) (e *env, dir string, lead, worker SavedAgent) {
 	t.Helper()
 	e, dir = askEnv(t)
 	withAgents(t, e)
-	lead = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	// In the person's setup, as askModeEnv's lead is.
+	lead = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none","home":"person"}`)
 	worker = saveWorker(t, e, `{"name":"Worker","harness":"claude","access":"subscription","mode":"direct"}`)
 	return e, dir, lead, worker
 }

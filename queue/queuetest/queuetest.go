@@ -44,7 +44,7 @@ func General(q *queue.Queue, owner ids.OwnerID) error {
 	for _, h := range []string{"claude", "codex", "agy"} {
 		data := `{"id":"` + h + `","name":"` + h + `","owner":{"kind":"person","id":"` + string(owner) + `"},"harness":"` + h +
 			`","access":"subscription","mode":"direct","box":"asker","home":"person"}`
-		if _, err := q.AddAgent(h, json.RawMessage(data), policy.Spec{}, agentrow.Change{Keys: []string{h}}); err != nil {
+		if _, err := q.AddAgent(h, json.RawMessage(data), policy.Spec{}, agentrow.Change{Keys: []string{h}}, nil); err != nil {
 			return err
 		}
 	}
@@ -54,7 +54,7 @@ func General(q *queue.Queue, owner ids.OwnerID) error {
 // Agents saves a bare agent row for each id, made by the root.
 func Agents(q *queue.Queue, ids ...string) error {
 	for _, id := range ids {
-		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
+		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}, nil); err != nil {
 			return err
 		}
 	}

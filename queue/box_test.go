@@ -36,15 +36,17 @@ func TestTheKeyDecidesATurnWithNoBox(t *testing.T) {
 		name string
 		spec policy.Spec
 		line string // "" runs
+		cure string // what the refusal says to change
 	}{
-		{"not narrowed", policy.Spec{}, ""},
-		{"forbid delete", policy.Spec{Forbid: lines("delete")}, ""},
-		{"forbid box", policy.Spec{Forbid: lines("box")}, "forbid box"},
-		{"forbid box on none", policy.Spec{Forbid: []policy.Rule{{Action: "box", On: "Box::none"}}}, "forbid box on Box::none"},
-		{"forbid permissions", policy.Spec{Forbid: lines("permissions")}, "forbid permissions"},
-		{"forbid permissions but box", policy.Spec{Forbid: []policy.Rule{{Action: "permissions", Except: []string{"box"}}}}, ""},
-		{"allow read", policy.Spec{Allow: lines("read")}, "no allow matches"},
-		{"allow read and box", policy.Spec{Allow: append(lines("read"), policy.Rule{Action: "box", On: "Box::none"})}, ""},
+		{"not narrowed", policy.Spec{}, "", ""},
+		{"forbid delete", policy.Spec{Forbid: lines("delete")}, "", ""},
+		{"forbid box", policy.Spec{Forbid: lines("box")}, "forbid box", "Take that line off the key"},
+		{"forbid box on none", policy.Spec{Forbid: []policy.Rule{{Action: "box", On: "Box::none"}}}, "forbid box on Box::none", "Take that line off the key"},
+		{"forbid permissions", policy.Spec{Forbid: lines("permissions")}, "forbid permissions", `Add "except": ["box"] to that line`},
+		{"forbid permissions but box", policy.Spec{Forbid: []policy.Rule{{Action: "permissions", Except: []string{"box"}}}}, "", ""},
+		{"forbid permissions but another", policy.Spec{Forbid: []policy.Rule{{Action: "permissions", Except: []string{"createKey"}}}}, "forbid permissions except createKey", `Add "box" to the except of that line`},
+		{"allow read", policy.Spec{Allow: lines("read")}, "no allow matches", `Add {"action": "box", "on": "Box::none"} to its allow list`},
+		{"allow read and box", policy.Spec{Allow: append(lines("read"), policy.Rule{Action: "box", On: "Box::none"})}, "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			q, _ := open(t)
@@ -76,7 +78,7 @@ func TestTheKeyDecidesATurnWithNoBox(t *testing.T) {
 			if strings.Contains(res.Refused, "key_") {
 				t.Errorf("what is kept names the key: %s", res.Refused)
 			}
-			if got.State != Failed || got.Reason != ReasonNoBox || got.Ended == nil || !strings.Contains(res.Refused, "does not allow it: "+c.line+".") {
+			if got.State != Failed || got.Reason != ReasonNoBox || got.Ended == nil || !strings.HasSuffix(res.Refused, "does not allow it: "+c.line+". "+c.cure) {
 				t.Errorf("ended %s %q %q, want failed, with the line %s", got.State, got.Reason, res.Refused, c.line)
 			}
 			if len(got.Attempts) != 1 || got.Attempts[0].State != Failed || got.Attempts[0].Started != nil {

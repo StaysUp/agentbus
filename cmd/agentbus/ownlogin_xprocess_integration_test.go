@@ -254,7 +254,7 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 	if code, _ := putSecret(t, server, tok, "model/anthropic", "sk-ant-api03-FAKE-control-key-0123456789"); code != http.StatusOK {
 		t.Fatalf("set the key: %d", code)
 	}
-	code, ag := sendAPI(t, server, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "name": "Keyed", "harness": "claude", "access": "api"})
+	code, ag := sendAPI(t, server, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "", "name": "Keyed", "harness": "claude", "access": "api"})
 	if code != http.StatusCreated {
 		t.Fatalf("create the key agent: %d %v", code, ag)
 	}

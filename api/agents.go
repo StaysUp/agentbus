@@ -41,7 +41,7 @@ type SavedAgent struct {
 	Policy      *policy.Spec      `json:"policy,omitempty" doc:"On the reply to a create: the lines its key holds, sent or its package's. GET /api/v0/keys/{key_id} reads them later."`
 	From        *event.PackageRef `json:"from,omitempty" doc:"The package the agent was made from: its name, its version and what that version needs of a machine, kept as made and read-only. Absent for an agent made without one. The agent's own fields say how its turns run, and from.needs where they may."`
 	Mode        string            `json:"mode" doc:"Where the agent's edits land: direct (where it is pointed, the folder as it is too), or copy, which only an agent saved before 0.7.7 has. Set when the agent is created, and fixed after. In a session with no folder it changes nothing. What it may do is its key's lines' to say (key_id). A copy agent is refused on a folder with 409. Whoever opens a session never picks it."`
-	Box         string            `json:"box,omitempty" doc:"none: the agent asks to run with no box where it works in the folder as it is, or in a session with no folder. Its key must allow the action box on Box::none, or each such turn ends failed and names the line. A turn in the box that starts it starts it with no box too: the asking key's startTurn on it decides whether it may. asker: each turn runs in the box when the turn that asks for it does, and as none does when that turn, or the person who asks, has none. Absent: its turns run in the box."`
+	Box         string            `json:"box,omitempty" doc:"none: the agent asks to run with no box where it works in the folder as it is, or in a session with no folder. Its key must allow the action box on Box::none, or each such turn ends failed and names the line. A turn in the box that starts it starts it with no box too: the asking key's startTurn on it decides whether it may. asker: each turn runs in the box when the turn that asks for it does, and as none does when that turn, or the person who asks, has none. Absent: its turns run in the box. A new agent gets none, but for the two cases POST /api/v0/agents names. The box goes in 0.7.9: from then on every agent runs without it."`
 	Home        string            `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions). An agent with home agent made from 0.7.8 on has login, which says the login its turns use, and a home that holds nothing of yours: only its own memory files and no home_files. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. The folder's own CLAUDE.md, AGENTS.md and .claude files still load. One saved before 0.7.8 has no login: on access subscription its turns run on a login of the home's own or end failed with the line that logs it in, and never use your own. Set when the agent is created, and fixed after."`
 	Login       string            `json:"login,omitempty" doc:"For an agent whose home is its own, made from 0.7.8 on: which login its turns use, read-only. machine: the tool's own login on the machine that runs the turn, the one its user logged in there, with the tool's settings in the agent's home (Claude Code). If the tool is not logged in there, the turn ends failed, naming the tool and the machine. home: a login kept in the agent's home on each machine, which you log in there (Codex and agy; GET /api/v0/runners lists each home's line under logins). none: a key, with no login of the tool's; the turn never uses one of the machine's. Set from harness and access when the agent is made, and again when an edit changes either. Absent: an agent saved before 0.7.8, whose turns run as they always did; it never gets one."`
 	Memory      map[string]string `json:"memory,omitempty" doc:"The agent's memory files, path to text, written into its home on each machine under the tool's config folder at its next turn there. Each file is given once to each home, and again only under another tool's config folder when the agent's harness changes, or in a home made anew: from then on it is the agent's, and AgentBus never overwrites it, writes it again or removes it. Only an agent with login has them. Absent: none."`
@@ -50,7 +50,7 @@ type SavedAgent struct {
 	NeedsNote   string            `json:"needs_note,omitempty" doc:"For an agent made from an older version of its package, when the package now needs a system or a version of something and the agent is not held to it: what it needs now, and how to be held to it. One sentence or two of at most 300 bytes for a person. Absent otherwise."`
 	Created     time.Time         `json:"created"`
 	Updated     time.Time         `json:"updated"`
-	Warnings    []string          `json:"warnings,omitempty" doc:"On the reply to a create: what in its key's policy matches nothing now. On the reply to a rename: the policy lines that name the agent by its old name, and so match nothing now. On either, for an agent with box none: the line of its key that refuses it."`
+	Warnings    []string          `json:"warnings,omitempty" doc:"On the reply to a create: what in its key's policy matches nothing now. On the reply to a rename: the policy lines that name the agent by its old name, and so match nothing now. On either, for an agent with box none: the line of its key that refuses it. For an agent that has the box, or its asker's, from this request: why, and that the box goes in 0.7.9."`
 }
 
 // AgentRequest is the body of PUT /api/v0/agents/{id}. Leaving mode out, or
@@ -215,7 +215,25 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 	if !callerOf(r).decide(a, w, "createAgent", policy.Named(policy.Agent, strings.TrimSpace(f.Name))) {
 		return
 	}
-	ag, err := a.agentsAs(r).CreateFrom(f, from, lines)
+	why := boxSaid(f.Box)
+	var decide func([]policy.Link) string
+	if f.Box == nil {
+		in, err := a.madeInBox(callerOf(r))
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		if in {
+			why = []string{"box: this agent has the box, as the turn that made it runs in the box. " + boxGoes}
+		} else {
+			// Decided as it is saved, by the key it gets.
+			decide = func(chain []policy.Link) (box string) {
+				box, why = newBox(chain)
+				return box
+			}
+		}
+	}
+	ag, err := a.agentsAs(r).CreateFrom(f, from, lines, decide)
 	var gap *policy.Gap
 	if errors.As(err, &gap) {
 		a.refuse(w, callerOf(r), policy.Ask{Action: "createAgent", On: policy.Named(policy.Agent, strings.TrimSpace(f.Name))}, policy.Decision{Rule: gap.Error()})
@@ -226,8 +244,42 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 	}
 	out := a.saved(callerOf(r), ag, a.onRunners())
 	out.Policy = &lines
-	out.Warnings = append(lines.Warnings(a.existsFor(callerOf(r))), a.boxWarnings(ag)...)
+	out.Warnings = append(append(lines.Warnings(a.existsFor(callerOf(r))), why...), a.boxWarnings(ag)...)
 	writeJSON(w, http.StatusCreated, out)
+}
+
+// boxGoes is what every reply that leaves an agent with the box says of it.
+const boxGoes = "The box goes in 0.7.9: from then on the agent runs without it"
+
+// boxSaid warns of a box a request named that is not none, nil for one it left out.
+func boxSaid(box *string) []string {
+	if box == nil || *box == policy.BoxNone {
+		return nil
+	}
+	return []string{"box: " + boxGoes}
+}
+
+// madeInBox says a turn in the box asks. An agent it makes has the box too, or the
+// turn would leave its box by making one.
+func (a *API) madeInBox(c *caller) (bool, error) {
+	if c.Turn == "" || a.cfg.Queue == nil {
+		return false, nil
+	}
+	j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, c.Turn)
+	if errors.Is(err, queue.ErrNotFound) {
+		return true, nil
+	}
+	return err == nil && !queue.NoBox(j.Kind, j.Spec), err
+}
+
+// newBox is the box of a new agent whose body says nothing of one, by its new key's
+// chain, with why for the reply when it has the box: under a key that does not allow
+// running without it, each turn would only end failed (queue/box.go).
+func newBox(chain []policy.Link) (box string, why []string) {
+	if d := policy.Decide(chain, policy.BoxAsk()); !d.Allow {
+		return "", []string{"box: this agent has the box, as its key does not allow running without it: " + d.Line() + ". " + boxGoes}
+	}
+	return policy.BoxNone, nil
 }
 
 // boxWarnings says, for the reply to a write of ag, why its box: none does not
@@ -245,9 +297,52 @@ func (a *API) boxWarnings(ag agents.Agent) []string {
 		return nil // its key ended: every turn is refused, and says so
 	}
 	if d := policy.Decide(chain, policy.BoxAsk()); !d.Allow {
-		return []string{"box: its key does not allow Box::none, so a turn of it that asks for no box, in the folder as it is or with no folder, will end failed: " + d.Rule}
+		return []string{"box: its key does not allow Box::none, so its turns with no box will end failed: " + d.Rule + ". " + policy.BoxCure(d.Line())}
 	}
 	return nil
+}
+
+// turnsStopped says, for the reply to a change of key id's policy, which agents run
+// without the box, or do when their asker does, and may not under the policy it has now: their next turns end
+// failed (queue/box.go). It names those c may read, and counts the rest.
+func (a *API) turnsStopped(c *caller, id string) []string {
+	if a.cfg.Agents == nil {
+		return nil
+	}
+	var names []string
+	unread, line := 0, ""
+	for _, ag := range a.cfg.Agents.List() {
+		if ag.Box == "" {
+			continue
+		}
+		chain, err := a.cfg.Keys.Chain(queue.DefaultTeam, ag.KeyID)
+		if err != nil {
+			continue // its key ended: it takes no turn
+		}
+		d := policy.Decide(chain, policy.BoxAsk())
+		if d.Allow || d.Key != id {
+			continue
+		}
+		line = d.Line()
+		if c.keeps("listAgents", agentNamed(ag)) {
+			names = append(names, ag.Name)
+		} else {
+			unread++
+		}
+	}
+	const most = 5
+	who := strings.Join(names[:min(len(names), most)], ", ")
+	switch more := len(names) - min(len(names), most) + unread; {
+	case line == "":
+		return nil
+	case who == "" && more == 1:
+		who = "1 agent"
+	case who == "":
+		who = strconv.Itoa(more) + " agents"
+	case more > 0:
+		who += " and " + strconv.Itoa(more) + " more"
+	}
+	return []string{"box: the turns of " + who + " with no box will end failed under this key: " + line + ". " + policy.BoxCure(line)}
 }
 
 // newAgentKeys are the JSON names of NewAgent's fields.
@@ -328,7 +423,7 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 	if renamed {
 		out.Warnings = a.linesNaming(callerOf(r), old.Name)
 	}
-	out.Warnings = append(out.Warnings, a.boxWarnings(ag)...)
+	out.Warnings = append(append(out.Warnings, boxSaid(f.Box)...), a.boxWarnings(ag)...)
 	writeJSON(w, http.StatusOK, out)
 }
 

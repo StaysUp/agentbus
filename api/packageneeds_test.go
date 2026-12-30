@@ -62,7 +62,7 @@ func TestAgentFromPackageGetsItsLines(t *testing.T) {
 	if got := linesOf(t, e, role); got != `{"allow":[{"action":"read"},{"action":"startTurn","on":"Agent::Nobody"}]} v1` {
 		t.Errorf("the package's lines: %s", got)
 	}
-	if len(role.Warnings) != 1 || !strings.Contains(role.Warnings[0], `no agent is named "Nobody" yet`) {
+	if len(role.Warnings) != 2 || !strings.Contains(role.Warnings[0], `no agent is named "Nobody" yet`) || !strings.HasPrefix(role.Warnings[1], "box: ") {
 		t.Errorf("warnings %q", role.Warnings)
 	}
 	turn := startTurnOf(t, e, e.newSession(t, t.TempDir(), false), role.ID)

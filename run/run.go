@@ -1451,7 +1451,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		text := ToolServerInstructions
 		added = append(added, event.Added{Kind: event.AddedMCPInstructions, Bytes: len(text), Text: text})
 	}
-	w, why := writesFor(h, t.folder, e.cfg.Protect)
+	w, noLimits, why := limitsFor(h, t.folder, e.cfg.Protect, t.agentLogin, t.walled, os.Geteuid() == 0)
 	if why != "" {
 		e.cfg.Logf("run.edit session=%s turn=%s left_out=%s", t.session, t.id, why)
 	}
@@ -1462,7 +1462,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		prompt = t.prompt
 	}
 	spec := turnSpec(hint, t.resumeID, t.model, w, prompt)
-	spec.Access = t.access
+	spec.Access, spec.NoLimits = t.access, noLimits
 	// The box: every process of the turn runs in one wall AgentBus builds
 	// (package wall), so the harness's own sandbox is off (Turn.InWall): one
 	// Seatbelt profile cannot hold a second (macOS), and a nested bwrap
@@ -2320,7 +2320,8 @@ const noWall = "this turn runs in a wall, and this runner cannot build one now"
 //     (harness.Harness.Edit) never writes through a command;
 //   - a harness with its own sandbox (Info.OwnSandbox, codex in a Direct
 //     folder) runs the turn's commands in it, and a command would run outside
-//     it. In AgentBus's wall that sandbox is off (Turn.InWall).
+//     it. In AgentBus's wall, and for a new agent with no box, that sandbox is
+//     off (Turn.LimitsOff).
 //
 // A Copy turn's wall is no reason here: the turn.started records it
 // (event.Wall), and control runs that turn's command only as a turn that is
@@ -2330,7 +2331,7 @@ func commandLimit(h harness.Harness, t harness.Turn) string {
 	switch {
 	case len(t.Writes.Edit) == 0:
 		return "your turn runs read-only in its folder, and a command could write"
-	case h.Info().OwnSandbox && !t.InWall:
+	case h.Info().OwnSandbox && !t.LimitsOff():
 		return h.Info().Label + " runs your commands in its own sandbox (read-only or workspace-write)"
 	}
 	return ""

@@ -41,7 +41,7 @@ func BenchmarkTake200(b *testing.B) {
 			role := strings.Repeat("role ", 3000)
 			for i := range 20 {
 				id := fmt.Sprintf("a_%016d", i)
-				if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`","description":"`+role+`","from":`+c.from+`}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
+				if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`","description":"`+role+`","from":`+c.from+`}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}, nil); err != nil {
 					b.Fatal(err)
 				}
 			}

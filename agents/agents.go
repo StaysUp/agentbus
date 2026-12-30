@@ -127,8 +127,10 @@ type Fields struct {
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
 	Mode        string  `json:"mode,omitempty" doc:"direct: where the agent's edits land on a folder, the folder itself. In a session with no folder it changes nothing. Required on a create: absent, or another word, is refused with 400 and nothing is saved. An agent's mode is never changed: an update that sends another than the agent's is refused with 400, and absent keeps it."`
-	// Box is a pointer so an update that leaves it out keeps it.
-	Box *string `json:"box,omitempty" doc:"none asks to run the agent's turns with no box, the wall AgentBus builds around a turn's processes. It holds where the agent works in the folder as it is or in a session with no folder. Asking grants nothing: the agent's key must allow the action box on Box::none, as the root key does and every key not narrowed. When it does not, each such turn ends failed and names the line. Whoever asks makes no difference: a turn in the box that starts an agent of box none starts it with no box. What decides whether it may start it is startTurn on that agent, by the asking turn's own key. asker runs each turn in the box of whoever asks: in the box when the turn that asks is in it, and as none does when that turn, or the person, has none. Absent on a create, or an empty string: the box. On an update, absent keeps what the agent has."`
+	// Box is a pointer so an update that leaves it out keeps it, and so a create
+	// that does can be told from one that says "": the API then says which box it
+	// is (api, newBox). nil in Create is the box.
+	Box *string `json:"box,omitempty" doc:"none asks to run the agent's turns with no box, the wall AgentBus builds around a turn's processes. It holds where the agent works in the folder as it is or in a session with no folder. Asking grants nothing: the agent's key must allow the action box on Box::none, as the root key does and every key not narrowed. When it does not, each such turn ends failed and names the line. Whoever asks makes no difference: a turn in the box that starts an agent of box none starts it with no box. What decides whether it may start it is startTurn on that agent, by the asking turn's own key. asker runs each turn in the box of whoever asks: in the box when the turn that asks is in it, and as none does when that turn, or the person, has none. An empty string: the box. Absent on a create: none, but the box when the agent's key does not allow running without it, or when a turn in the box makes the agent; warnings in the reply says which. On an update, absent keeps what the agent has. The box goes in 0.7.9: from then on every agent runs without it."`
 	// Memory: nil keeps the agent's on an update; an empty map clears it.
 	Memory map[string]string `json:"memory,omitempty" doc:"The agent's memory files, for an agent whose home is its own (home agent): each a path below the tool's config folder in that home, ending in .md, such as CLAUDE.md, AGENTS.md or memory/notes.md, to its text. At most 20 files and 64 KiB of text in all. The runner writes them into the agent's home on each machine at the agent's next turn there. Each file is given once to each home, and again only under another tool's config folder when the agent's harness changes, or in a home made anew: from then on it is the agent's, and AgentBus never overwrites it, writes it again or removes it. So an update that changes a file's text reaches only machines that do not have the file yet. What the agent must always be told goes in description, which every turn gets. Optional. On an update, absent keeps them and {} clears them, which removes no file from a home."`
 	Home   string            `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person is the person's own config folder (rules, MCP servers, plugins, skills). agent, the default since 0.7.8, is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which holds nothing of yours: its memory files, and what the agent writes there itself. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. On access subscription Claude Code uses the login already on the machine that runs the turn (login machine); Codex and agy use a login kept in the agent's home there, which you log in with the line GET /api/v0/runners lists under logins, and until then their turns there end failed, naming the machine and the line (login home). On a key no login is used (login none). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
@@ -150,7 +152,7 @@ func PackageNoMode(pkg string) string {
 }
 
 // BadBox is why a box is refused: a word that names none.
-const BadBox = "box must be none or asker, or left out for the box"
+const BadBox = "box must be none or asker, or \"\" for the box, which goes in 0.7.9"
 
 // validMode says m names a mode.
 func validMode(m string) bool {
@@ -250,8 +252,8 @@ func NameWhy(name string) string {
 type Backend interface {
 	Agents() ([]agentrow.Row, error)
 	// AddAgent makes the agent and its key, with its own lines, and answers the
-	// key's id.
-	AddAgent(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change) (key string, err error)
+	// key's id. fit, when not nil, gives the data in place of data, in that write.
+	AddAgent(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change, fit agentrow.Fit[policy.Link]) (key string, err error)
 	// SetAgent replaces the agent's data. Its key stays as it is.
 	SetAgent(id string, data json.RawMessage, c agentrow.Change) error
 	// RemoveAgent removes the agent and ends its key.
@@ -412,14 +414,15 @@ func (s *Store) Named(name string) (Agent, bool) {
 func (s *Store) Create(f Fields) (Agent, error) { return Editor{s: s}.Create(f) }
 
 // Create is Store.Create, its change made by e's caller.
-func (e Editor) Create(f Fields) (Agent, error) { return e.CreateFrom(f, nil, policy.Spec{}) }
+func (e Editor) Create(f Fields) (Agent, error) { return e.CreateFrom(f, nil, policy.Spec{}, nil) }
 
 // CreateFrom is Create of an agent made from the package from: the agent
 // keeps from, and the change's settings.changed event names it. f is the
 // whole agent, filled from the package by the caller; nil from is one made
 // without. lines are its key's own policy, held to the caller's key's
-// (*policy.Gap); an empty one narrows nothing.
-func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) (Agent, error) {
+// (*policy.Gap); an empty one narrows nothing. box, when not nil, says the agent's box
+// by its new key's chain, in the write that makes both.
+func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec, box func(chain []policy.Link) string) (Agent, error) {
 	s := e.s
 	if f.Mode != settings.ModeDirect {
 		return Agent{}, &Invalid{BadMode}
@@ -467,7 +470,14 @@ func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) 
 			return Agent{}, err
 		}
 	}
-	if a.KeyID, err = s.b.AddAgent(string(a.ID), data, lines, c); err != nil {
+	var fit agentrow.Fit[policy.Link]
+	if box != nil {
+		fit = func(chain []policy.Link) (json.RawMessage, error) {
+			a.Box = box(chain)
+			return json.Marshal(a)
+		}
+	}
+	if a.KeyID, err = s.b.AddAgent(string(a.ID), data, lines, c, fit); err != nil {
 		return Agent{}, fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
 	s.list = append(append([]Agent(nil), s.list...), a)
