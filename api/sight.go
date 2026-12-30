@@ -11,6 +11,7 @@ package api
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -224,7 +225,7 @@ func (c *caller) knowRows(rows []store.Session) error {
 	made := make(map[string]store.SessionMade, len(rows))
 	for _, s := range rows {
 		if c.sight.sessions[s.ID] == nil {
-			made[s.ID] = store.SessionMade{Opener: s.OpenerKey, Owners: s.OwnerKeys}
+			made[s.ID] = store.SessionMade{Opener: s.OpenerKey, Owners: s.OwnerKeys, Origin: s.Opening}
 		}
 	}
 	return c.sight.keep(made)
@@ -314,8 +315,9 @@ const unrecorded = "?"
 
 // keep keeps who made each session: the keys on its session.created; for one from
 // before they were recorded, the key that asked for its first turn; for one from
-// before there were keys, the first key. The same order as withMine. One that has no
-// recorded opener is shared by nobody's line, unless it is one key's alone.
+// before there were keys, the first key. The same order as withMine. One that 0.7.6 to
+// 0.8.0 recorded names its keys and not which opened it: openers says, and when the record
+// cannot, each of its keys sees it and nobody's line shares it.
 func (s *sight) keep(made map[string]store.SessionMade) error {
 	var older []string
 	for id, m := range made {
@@ -324,6 +326,10 @@ func (s *sight) keep(made map[string]store.SessionMade) error {
 		}
 	}
 	firsts, err := s.a.cfg.Queue.FirstTurnKeys(queue.DefaultTeam, older)
+	if err != nil {
+		return err
+	}
+	opened, err := s.openers(made)
 	if err != nil {
 		return err
 	}
@@ -344,11 +350,72 @@ func (s *sight) keep(made map[string]store.SessionMade) error {
 		if by == "" && len(owners) == 1 {
 			by = owners[0]
 		}
+		if by == "" && slices.Contains(owners, opened[id]) {
+			by = opened[id]
+		}
 		if s.sessions[id], err = s.of(by, owners...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// openers is the key that opened each session of made that has several and does not say:
+// by its origin, the agent's of the turn that asked for it, the run's whose step did, or
+// the timer's. Each kind is one read. One whose origin the record holds no more has none.
+func (s *sight) openers(made map[string]store.SessionMade) (map[string]string, error) {
+	turns, runs, timers := map[string][]string{}, map[string][]string{}, map[string][]string{}
+	for id, m := range made {
+		if m.Opener != "" || len(m.Owners) < 2 || m.Origin == nil {
+			continue
+		}
+		switch o := m.Origin; o.Kind {
+		case event.OriginAutomation:
+			runs[o.Run] = append(runs[o.Run], id)
+		case event.OriginOn:
+			timers[o.On] = append(timers[o.On], id)
+		default:
+			turns[o.Turn] = append(turns[o.Turn], id)
+		}
+	}
+	out := map[string]string{}
+	for _, by := range []struct {
+		of   map[string][]string
+		read func(string, []string) (map[string]string, error)
+	}{{turns, s.a.cfg.Queue.KeysOfTurns}, {timers, s.a.cfg.Queue.KeysOfTimers}, {runs, func(_ string, runs []string) (map[string]string, error) { return s.keysOfRuns(runs) }}} {
+		if len(by.of) == 0 {
+			continue
+		}
+		keys, err := by.read(queue.DefaultTeam, slices.Collect(maps.Keys(by.of)))
+		if err != nil {
+			return nil, err
+		}
+		for name, key := range keys {
+			for _, id := range by.of[name] {
+				out[id] = key
+			}
+		}
+	}
+	return out, nil
+}
+
+// keysOfRuns are the keys the steps of runs were asked with, by run.
+func (s *sight) keysOfRuns(runs []string) (map[string]string, error) {
+	out := map[string]string{}
+	for some := range slices.Chunk(runs, 500) {
+		ids := make([]string, len(some))
+		for i, run := range some {
+			ids[i] = runStartedID(run)
+		}
+		evs, err := s.a.cfg.Store.EventsByID(ids...)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range evs {
+			out[e.Automation.Run] = e.Automation.KeyID
+		}
+	}
+	return out, nil
 }
 
 // agent is who made the agent of this id, else of this name, else the one whose id

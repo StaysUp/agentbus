@@ -57,6 +57,9 @@ type Session struct {
 	// OpenerKey is the key that opened it, by the same event's key_id: "" before that
 	// was recorded. Never sent.
 	OpenerKey string `json:"-"`
+	// Opening is that event's origin, what opened it: nil for a key by its own hand.
+	// Never sent (Origin).
+	Opening *event.Origin `json:"-"`
 	// Usage sums the model.responded events that carried usage. It is nil when
 	// none did: absent usage is unknown, never zero.
 	Usage *event.Usage `json:"usage" doc:"Sums the replies that carried usage. Null when none did: unknown, never zero."`

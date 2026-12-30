@@ -298,11 +298,13 @@ type SessionMade struct {
 	Opener string
 	// Owners are the keys it belongs to (event.Owners), none before 0.7.6.
 	Owners []string
+	// Origin is what opened it, nil for a key by its own hand.
+	Origin *event.Origin
 }
 
 // sessionsMadeSQL searches events_session_kind once for each session named: it never
 // scans the events.
-const sessionsMadeSQL = `SELECT s.value, COALESCE(json_extract(e.data, '$.key_id'), ''), COALESCE(json_extract(e.data, '$.owners'), '[]')
+const sessionsMadeSQL = `SELECT s.value, COALESCE(json_extract(e.data, '$.key_id'), ''), COALESCE(json_extract(e.data, '$.owners'), '[]'), COALESCE(json_extract(e.data, '$.origin'), 'null')
 	FROM json_each(?1) s LEFT JOIN events e ON e.seq = (SELECT MIN(seq) FROM events WHERE session = s.value AND kind = 'session.created')
 	WHERE e.seq IS NOT NULL OR EXISTS (SELECT 1 FROM events WHERE session = s.value)`
 
@@ -323,10 +325,10 @@ func (s *Store) SessionsMade(sessions []string) (map[string]SessionMade, error) 
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, owners string
+		var id, owners, origin string
 		var m SessionMade
-		if err = rows.Scan(&id, &m.Opener, &owners); err == nil {
-			err = json.Unmarshal([]byte(owners), &m.Owners)
+		if err = rows.Scan(&id, &m.Opener, &owners, &origin); err == nil {
+			err = errors.Join(json.Unmarshal([]byte(owners), &m.Owners), json.Unmarshal([]byte(origin), &m.Origin))
 		}
 		if err != nil {
 			return nil, fmt.Errorf("store: read who made sessions: %w", err)

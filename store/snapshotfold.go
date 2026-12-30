@@ -366,7 +366,7 @@ func (f *fold) snapshot(store string) Snapshot {
 		if y.createdOrigin.v != nil {
 			x.OpenedBy = y.createdOrigin.v.Session
 		}
-		x.OwnerKeys, x.OpenerKey = y.owners.v, y.opener.v
+		x.OwnerKeys, x.OpenerKey, x.Opening = y.owners.v, y.opener.v, y.createdOrigin.v
 		if x.Origin == nil && y.createdOrigin.v != nil {
 			o := *y.createdOrigin.v
 			x.Origin = &o
