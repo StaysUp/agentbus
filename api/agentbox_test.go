@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/packages/packagestest"
 )
 
 // theBox is what an agent's box is told as: "none", or "the box" for the word
@@ -50,7 +51,7 @@ func TestANewAgentHasNoBox(t *testing.T) {
 		if c.needs != "" {
 			servePackage(t, e, "1", c.needs)
 		}
-		code, raw := with(t, e, c.who, "POST", "/api/v0/agents", fmt.Sprintf(`{"name":"A%d",%s}`, i, c.body))
+		code, raw := with(t, e, c.who, "POST", "/api/v0/agents", packagestest.Agent(fmt.Sprintf(`{"name":"A%d",%s}`, i, c.body)))
 		var ag SavedAgent
 		if code != http.StatusCreated || json.Unmarshal([]byte(raw), &ag) != nil {
 			t.Errorf("%s: %d %s", c.name, code, raw)
@@ -73,7 +74,7 @@ func TestABoxNobodyKnowsIsToldTheWords(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	make := func(box string) (int, string) {
-		return with(t, e, token, "POST", "/api/v0/agents", `{"name":"B`+box+`","harness":"claude","access":"subscription","mode":"direct","box":"`+box+`"}`)
+		return with(t, e, token, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"B`+box+`","harness":"claude","access":"subscription","mode":"direct","box":"`+box+`"}`))
 	}
 	code, raw := make("wall")
 	var no struct{ Error string }
@@ -118,11 +119,11 @@ func TestAnAgentMadeInTheBoxHasIt(t *testing.T) {
 		{"", "the box", "the turn that made it runs in the box. The box goes in 0.7.9"},
 		{"none", "none", ""},
 	} {
-		maker := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Maker `+c.maker+`",`+kind+`,"box":"`+c.maker+`"}`)
+		maker := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Maker `+c.maker+`",`+kind+`,"box":"`+c.maker+`"}`))
 		turn := startTurnOf(t, e, e.newSession(t, t.TempDir(), false), maker.ID)
 		make := func(name, more string) SavedAgent {
 			t.Helper()
-			code, raw := with(t, e, "tok_"+turn, "POST", "/api/v0/agents", `{"name":"`+name+c.maker+`",`+kind+more+`}`)
+			code, raw := with(t, e, "tok_"+turn, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"`+name+c.maker+`",`+kind+more+`}`))
 			var ag SavedAgent
 			if code != http.StatusCreated || json.Unmarshal([]byte(raw), &ag) != nil {
 				t.Fatalf("made by a turn of box %q: %d %s", c.maker, code, raw)
@@ -148,7 +149,11 @@ func TestAnAgentsBox(t *testing.T) {
 	const start = `{"name":"Lead","harness":"claude","access":"subscription"`
 	send := func(method, path, rest string, code int, box, warns string) SavedAgent {
 		t.Helper()
-		resp, raw := do(t, e.req(t, method, path, strings.NewReader(start+rest+`}`)))
+		body := start + rest + `}`
+		if method == "POST" {
+			body = packagestest.Agent(body)
+		}
+		resp, raw := do(t, e.req(t, method, path, strings.NewReader(body)))
 		var got SavedAgent
 		if resp.StatusCode != code || json.Unmarshal([]byte(raw), &got) != nil {
 			t.Fatalf("%s %s: %d %s", method, rest, resp.StatusCode, raw)
@@ -185,7 +190,7 @@ func TestAKeysChangeSaysWhoseTurnsItStops(t *testing.T) {
 	above := makeKeyAs(t, e, token, "above")
 	made := func(name, more string) SavedAgent {
 		t.Helper()
-		code, raw := with(t, e, above.Key, "POST", "/api/v0/agents", `{"name":"`+name+`","harness":"claude","access":"subscription","mode":"direct"`+more+`}`)
+		code, raw := with(t, e, above.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"`+name+`","harness":"claude","access":"subscription","mode":"direct"`+more+`}`))
 		var ag SavedAgent
 		if code != http.StatusCreated || json.Unmarshal([]byte(raw), &ag) != nil {
 			t.Fatalf("%s: %d %s", name, code, raw)
@@ -239,9 +244,9 @@ func TestAKeysChangeNamesNoAgentUnread(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Hidden","harness":"claude","access":"subscription","mode":"direct"}`)
+	lead := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Hidden","harness":"claude","access":"subscription","mode":"direct"}`))
 	blind := keyWith(t, e, token, "blind", `"policy":{"forbid":[{"action":"read","on":"Agent::**"}]}`)
-	code, raw := with(t, e, blind.Key, "POST", "/api/v0/agents", `{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`)
+	code, raw := with(t, e, blind.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`))
 	if code != http.StatusCreated {
 		t.Fatalf("%d %s", code, raw)
 	}

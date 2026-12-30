@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 )
@@ -19,7 +21,7 @@ func TestSessionTurnsAreHeldToTheAgentsMode(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	worker := saveCopyAgent(t, e, `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)
-	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	lead := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
 	if worker.Mode != settings.ModeCopy || lead.Mode != settings.ModeDirect {
 		t.Fatalf("modes %q %q, want copy, direct", worker.Mode, lead.Mode)
 	}
@@ -50,7 +52,6 @@ func TestCreateAgentNeedsAMode(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	before := len(e.api.cfg.Agents.List())
-	want := `{"error":"mode must be direct"}`
 	for _, body := range []string{
 		`{"name":"Plain","harness":"claude","access":"subscription"}`,
 		`{"name":"Plain","harness":"claude","access":"subscription","mode":""}`,
@@ -58,7 +59,11 @@ func TestCreateAgentNeedsAMode(t *testing.T) {
 		`{"name":"Plain","harness":"claude","access":"subscription","mode":"sandbox"}`,
 		`{"name":"Plain","harness":"claude","access":"subscription","mode":"copy"}`,
 	} {
-		resp, raw := do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(body)))
+		want := `{"error":"mode must be direct"}`
+		if !strings.Contains(body, `"mode"`) { // nor does the package name one
+			want = `{"error":"` + agents.PackageNoMode("test_agent") + `"}`
+		}
+		resp, raw := do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(packagestest.Agent(body))))
 		if resp.StatusCode != http.StatusBadRequest || strings.TrimSpace(raw) != want {
 			t.Fatalf("POST %s: %d %s, want 400 %s", body, resp.StatusCode, raw, want)
 		}
@@ -66,7 +71,7 @@ func TestCreateAgentNeedsAMode(t *testing.T) {
 	if after := e.api.cfg.Agents.List(); len(after) != before {
 		t.Fatalf("a refused agent was saved: %+v", after)
 	}
-	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	lead := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
 	kept := saveAgent(t, e, "PUT", "/api/v0/agents/"+string(lead.ID), `{"name":"Lead two","harness":"claude","access":"subscription"}`)
 	if kept.Mode != settings.ModeDirect || kept.Name != "Lead two" {
 		t.Fatalf("PUT with no mode: %+v, want direct kept", kept)

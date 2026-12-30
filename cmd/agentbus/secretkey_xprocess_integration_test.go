@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/staysup/agentbus/packages/packagestest"
 )
 
 // Step 2 of the secret store (0.7.1), across processes, control and a
@@ -44,8 +46,8 @@ func TestXProcModelKeyFromTheSecretStore(t *testing.T) {
 	var replies [][]byte
 	keep := func(_ int, b []byte) { replies = append(replies, b) }
 
-	code, raw := x.post("/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
-		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
+		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}))
 	keep(code, raw)
 	var ag struct{ ID string }
 	if code != http.StatusCreated || json.Unmarshal(raw, &ag) != nil || ag.ID == "" {

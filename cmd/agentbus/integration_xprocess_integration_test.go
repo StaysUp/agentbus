@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -373,7 +374,7 @@ func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 func (f *edgeFixture) agent(t *testing.T, name, mode string, spec map[string]any) string {
 	t.Helper()
 	agentBody := map[string]any{"home": "person", "name": name, "mode": mode, "harness": "claude", "access": "subscription", "policy": spec}
-	code, raw := f.x.post("/api/v0/agents", agentBody)
+	code, raw := f.x.post("/api/v0/agents", packagestest.Fields(agentBody))
 	var a struct{ ID string }
 	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
 		t.Fatalf("save agent %s: %d %s", name, code, raw)

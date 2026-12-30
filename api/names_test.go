@@ -18,6 +18,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
@@ -234,7 +235,7 @@ func ofKind(evs []event.Event, kind event.Kind) (out []event.Event) {
 // lines may not.
 func (x *autoEnv) adder(t *testing.T) Started {
 	t.Helper()
-	saveAgent(t, x.env, "POST", "/api/v0/agents", `{"name":"Adder","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, x.env, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Adder","harness":"claude","access":"subscription","mode":"direct"}`))
 	return x.session(t, "Adder")
 }
 
@@ -1151,7 +1152,7 @@ func TestAnEndedStartSaysSo(t *testing.T) {
 	want("keyless", "schedule key_ended", "event key_ended")
 
 	// One a step's turn added goes with a stop of that run.
-	saveAgent(t, x.env, "POST", "/api/v0/agents", `{"name":"Adder","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, x.env, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Adder","harness":"claude","access":"subscription","mode":"direct"}`))
 	x.add(t, strings.NewReplacer("gap_scan", "above", "Scout", "Adder").Replace(gapScan))
 	run := x.run(t, token, "above", `{}`)
 	x.added(t, "tok_"+x.theTurn(t, run, "scan").Turn, named("below", hourly), nil)

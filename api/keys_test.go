@@ -25,6 +25,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/integration"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -741,7 +742,7 @@ func TestARunningTurnOutlivesItsKeys(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Worker","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
 	k := makeKeyAs(t, e, token, "asks")
 	sid := e.newSession(t, t.TempDir(), false)
 	j, err := e.q.JobByTurn(queue.DefaultTeam, startTurnAs(t, e, k.Key, sid, ag.ID))
@@ -795,7 +796,7 @@ func TestARunningTurnOutlivesItsKeys(t *testing.T) {
 	ask("after its agent was removed", "To go on, start a new session")
 	for path, body := range map[string]string{
 		"/api/v0/keys":   `{"name":"too late"}`,
-		"/api/v0/agents": `{"name":"Too late","harness":"claude","access":"subscription","mode":"direct"}`,
+		"/api/v0/agents": packagestest.Agent(`{"name":"Too late","harness":"claude","access":"subscription","mode":"direct"}`),
 	} {
 		if code, raw := with(t, e, "tok_turn", "POST", path, body); code != http.StatusForbidden {
 			t.Errorf("POST %s after its agent was removed: %d %s, want 403", path, code, raw)
@@ -816,12 +817,12 @@ func TestAnAgentHasAKeyOfItsOwn(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	maker := makeKeyAs(t, e, token, "maker")
-	code, raw := with(t, e, maker.Key, "POST", "/api/v0/agents", `{"name":"Made","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	code, raw := with(t, e, maker.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Made","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
 	var made SavedAgent
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &made) != nil || made.KeyID == "" {
 		t.Fatalf("make an agent: %d %s, want 201 with key_id", code, raw)
 	}
-	own := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Own","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	own := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Own","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
 	l, raw := listKeysAs(t, e, token)
 	found := false
 	for _, k := range l.Keys {
@@ -834,7 +835,7 @@ func TestAnAgentHasAKeyOfItsOwn(t *testing.T) {
 	}
 	for path, body := range map[string]string{
 		"/api/v0/keys":   `{"name":"x","agent":"` + string(made.ID) + `"}`,
-		"/api/v0/agents": `{"name":"y","harness":"claude","access":"subscription","mode":"direct","key_id":"` + own.KeyID + `"}`,
+		"/api/v0/agents": packagestest.Agent(`{"name":"y","harness":"claude","access":"subscription","mode":"direct","key_id":"` + own.KeyID + `"}`),
 	} {
 		if code, raw := with(t, e, token, "POST", path, body); code/100 == 2 && strings.Contains(raw, own.KeyID) {
 			t.Errorf("POST %s took a key for an agent: %d %s", path, code, raw)
@@ -1796,7 +1797,7 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 		"POST /api/v0/sessions":                           {path: "/api/v0/sessions", body: `{"workspace":"` + wsBase + `","agent":"` + string(agRun.ID) + `"}`},
 		"DELETE /api/v0/sessions/{id}/messages/{message}": {path: "/api/v0/sessions/" + sMsg + "/messages/" + string(msgPending.Links.Message)},
 		"PATCH /api/v0/sessions/{id}":                     {path: "/api/v0/sessions/" + sMain, body: `{"title":"renamed"}`},
-		"POST /api/v0/agents":                             {path: "/api/v0/agents", body: `{"name":"Created Agent","harness":"claude","access":"subscription","mode":"direct"}`},
+		"POST /api/v0/agents":                             {path: "/api/v0/agents", body: packagestest.Agent(`{"name":"Created Agent","harness":"claude","access":"subscription","mode":"direct"}`)},
 		"PUT /api/v0/agents/{id}":                         {path: "/api/v0/agents/" + string(agEdit.ID), body: `{"name":"Edited Agent","harness":"claude","access":"subscription","mode":"direct"}`},
 		"DELETE /api/v0/agents/{id}":                      {path: "/api/v0/agents/" + string(agDel.ID)},
 		"POST /api/v0/tools":                              {path: "/api/v0/tools", body: `{"name":"all_routes_tool","description":"list turns","inputs":{"type":"object","properties":{}},"where":"control","run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`},
@@ -2094,7 +2095,7 @@ func TestAnEndedTurnAddsNoIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.api.cfg.Integrations = ints
-	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Worker","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
 	k := makeKeyAs(t, e, token, "asks")
 	sid := e.newSession(t, t.TempDir(), false)
 	j := turnJob(t, e, startTurnAs(t, e, k.Key, sid, ag.ID))

@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/packages/packagestest"
 )
 
 // homeLoginRig is control, one runner holding one folder, and what a test
@@ -142,7 +143,7 @@ func assertOnlyPins(t *testing.T, harnessName, home string, rep fakeReport) {
 func (g *homeLoginRig) agent(t *testing.T, name, harnessName, home string) string {
 	t.Helper()
 	agentBody := map[string]any{"name": name, "harness": harnessName, "access": "subscription", "mode": "direct", "home": home}
-	code, raw := g.x.post("/api/v0/agents", agentBody)
+	code, raw := g.x.post("/api/v0/agents", packagestest.Fields(agentBody))
 	var ag struct {
 		ID string `json:"id"`
 	}

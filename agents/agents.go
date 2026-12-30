@@ -122,11 +122,11 @@ type Fields struct {
 	Name string `json:"name" doc:"1 to 100 bytes, unique among the agents, ignoring case."`
 	// Description is a pointer so an update that leaves it out keeps it.
 	Description *string `json:"description,omitempty" doc:"The agent's role, at most 16384 bytes (16 KiB) of text: a first line that says what it is for, a blank line, then the role text. A claude or codex turn is told it whole; lists show the first line. Optional. On an update, absent keeps the agent's description and an empty string clears it."`
-	Harness     string  `json:"harness" doc:"The program that runs the agent's loop. A harness that is only planned is refused as not available yet."`
+	Harness     string  `json:"harness" doc:"The program that runs the agent's loop. A harness that is only planned is refused as not available yet. On a create the package gives it, and another than the package's is refused with 400."`
 	Access      string  `json:"access" doc:"subscription, openrouter or api. api uses the vendor's API key, the secret model/<name> (claude: anthropic, codex: openai, agy: gemini). opencode runs on openrouter, or on a provider: xai (the secret model/xai)."`
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
-	Mode        string  `json:"mode,omitempty" doc:"direct: where the agent's edits land on a folder, the folder itself. In a session with no folder it changes nothing. Required on a create: absent, or another word, is refused with 400 and nothing is saved. An agent's mode is never changed: an update that sends another than the agent's is refused with 400, and absent keeps it."`
+	Mode        string  `json:"mode,omitempty" doc:"direct: where the agent's edits land on a folder, the folder itself. In a session with no folder it changes nothing. On a create it goes over the package's: absent in both, or another word, is refused with 400 and nothing is saved. An agent's mode is never changed: an update that sends another than the agent's is refused with 400, and absent keeps it."`
 	// Box is a pointer so an update that leaves it out keeps it, and so a create
 	// that does can be told from one that says "": the API then says which box it
 	// is (api, newBox). nil in Create is the box.

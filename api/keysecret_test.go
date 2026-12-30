@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -34,7 +35,7 @@ func TestReplaceKeySecret(t *testing.T) {
 		}
 	}
 	// Agent's own key has no secret.
-	code, raw := with(t, e, token, "POST", "/api/v0/agents", `{"name":"Owned","harness":"claude","access":"subscription","mode":"direct"}`)
+	code, raw := with(t, e, token, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Owned","harness":"claude","access":"subscription","mode":"direct"}`))
 	var ag struct {
 		KeyID string `json:"key_id"`
 	}
@@ -147,7 +148,7 @@ func TestATurnReplacesASecretAsItsAgentsKey(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Worker","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
 	asks := makeKeyAs(t, e, token, "asks")
 	sid := e.newSession(t, t.TempDir(), false)
 	j := turnJob(t, e, startTurnAs(t, e, asks.Key, sid, ag.ID))

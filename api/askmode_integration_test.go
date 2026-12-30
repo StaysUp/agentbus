@@ -13,6 +13,7 @@ import (
 	"github.com/staysup/agentbus/event"
 
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
@@ -27,7 +28,7 @@ func askModeEnv(t *testing.T) (e *env, dir string, lead, worker SavedAgent) {
 	withAgents(t, e)
 	// Both in the person's setup: the shell that stands in for their tool takes no
 	// --settings before its script, which a turn in a home of its own gets.
-	lead = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none","home":"person"}`)
+	lead = saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none","home":"person"}`))
 	worker = saveCopyAgent(t, e, `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy","home":"person"}`)
 	return e, dir, lead, worker
 }

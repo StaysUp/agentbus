@@ -336,7 +336,7 @@ func TestAnOlderAgentIsToldWhatItsPackageNeedsNow(t *testing.T) {
 	withAgents(t, e)
 	servePackage(t, e, "1", "")
 	old := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_role"}}`)
-	hand := saveWorker(t, e, `{"name":"Own","harness":"claude","access":"subscription","mode":"direct"}`)
+	hand := savedByHand(t, e, "Own")
 	read := func(ready bool, why, note string) {
 		t.Helper()
 		code, raw := with(t, e, token, "GET", "/api/v0/agents/"+string(old.ID), "")

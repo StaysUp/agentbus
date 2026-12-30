@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -415,7 +416,7 @@ func TestAnAgentIsMadeWithItsLines(t *testing.T) {
 	maker := keyWith(t, e, token, "maker", `"policy":{"allow":[{"action":"createAgent"},{"action":"read"}]}`)
 	post := func(who, policy string) (int, string) {
 		t.Helper()
-		return with(t, e, who, "POST", "/api/v0/agents", `{"name":"New","harness":"claude","access":"subscription","mode":"direct","policy":`+policy+`}`)
+		return with(t, e, who, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"New","harness":"claude","access":"subscription","mode":"direct","policy":`+policy+`}`))
 	}
 	before := len(e.api.cfg.Agents.List())
 	if code, raw := post(maker.Key, `{"allow":[{"action":"write"}]}`); code != http.StatusForbidden || !strings.Contains(raw, "allow[0]: "+maker.ID+" does not cover write") || !strings.Contains(raw, `"action":"createAgent"`) {
@@ -492,7 +493,7 @@ func TestARunningTurnKeepsItsLines(t *testing.T) {
 	said := map[string]bool{}
 	for path, body := range map[string]string{
 		"/api/v0/keys":   `{"name":"late"}`,
-		"/api/v0/agents": `{"name":"Late","harness":"claude","access":"subscription","mode":"direct"}`,
+		"/api/v0/agents": packagestest.Agent(`{"name":"Late","harness":"claude","access":"subscription","mode":"direct"}`),
 		"/api/v0/turns":  `{"session":"` + sess + `","prompt":"more"}`,
 	} {
 		who := "tok_" + turn
@@ -610,7 +611,7 @@ func agentKeyID(t *testing.T, e *env, agent ids.AgentID) string {
 // saveAgentBody saves body as an agent with the root key and answers its id.
 func saveAgentBody(t *testing.T, e *env, body string) ids.AgentID {
 	t.Helper()
-	code, raw := with(t, e, token, "POST", "/api/v0/agents", body)
+	code, raw := with(t, e, token, "POST", "/api/v0/agents", packagestest.Agent(body))
 	var a SavedAgent
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &a) != nil {
 		t.Fatalf("save agent: %d %s", code, raw)
@@ -680,7 +681,7 @@ func TestOrganiserCreatesAnAgentAndMakesNoKey(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	org := keyWith(t, e, token, "organiser", `"policy":{"forbid":[{"action":"permissions","except":["createAgent","updateAgent","removeAgent"]}]}`)
-	if code, raw := with(t, e, org.Key, "POST", "/api/v0/agents", `{"name":"Drafter","harness":"claude","access":"subscription","mode":"direct"}`); code != http.StatusCreated {
+	if code, raw := with(t, e, org.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Drafter","harness":"claude","access":"subscription","mode":"direct"}`)); code != http.StatusCreated {
 		t.Fatalf("the organiser creates an agent: %d %s", code, raw)
 	}
 	code, raw := with(t, e, org.Key, "POST", "/api/v0/keys", `{"name":"more"}`)
@@ -716,7 +717,7 @@ func TestPatternsStayPatterns(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	if code, raw := with(t, e, token, "POST", "/api/v0/agents", `{"name":"Rev*","harness":"claude","access":"subscription","mode":"direct"}`); code != http.StatusBadRequest || !strings.Contains(raw, "*") {
+	if code, raw := with(t, e, token, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Rev*","harness":"claude","access":"subscription","mode":"direct"}`)); code != http.StatusBadRequest || !strings.Contains(raw, "*") {
 		t.Errorf("an agent named with *: %d %s", code, raw)
 	}
 	if code, raw := with(t, e, token, "POST", "/api/v0/keys", `{"name":"wide","policy":{"allow":[{"action":"read","on":""}]}}`); code != http.StatusBadRequest || !strings.Contains(raw, "allow[0].on") {
@@ -736,7 +737,7 @@ func TestARenameIsDecidedOnTheNewName(t *testing.T) {
 	withAgents(t, e)
 	asks := keyWith(t, e, token, "asks", `"policy":{"allow":[{"action":"startTurn","on":"Agent::Helper"}]}`)
 	k := keyWith(t, e, token, "renames", `"policy":{"allow":[{"action":"createAgent"},{"action":"updateAgent","on":"Agent::Helper*"}]}`)
-	code, raw := with(t, e, k.Key, "POST", "/api/v0/agents", `{"name":"Helper","harness":"claude","access":"subscription","mode":"direct"}`)
+	code, raw := with(t, e, k.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Helper","harness":"claude","access":"subscription","mode":"direct"}`))
 	var made struct{ ID string }
 	if err := json.Unmarshal([]byte(raw), &made); err != nil || code != http.StatusCreated {
 		t.Fatalf("make the agent: %d %s", code, raw)
@@ -787,7 +788,7 @@ func TestWhatAKeyMadeInTwoGroups(t *testing.T) {
 	pinTurn(t, e, r, t2)
 	other, waits := startTurnOf(t, e, s3, lead), startTurnAs(t, e, k.Key, s3, lead)
 	// An agent the key made ends with it.
-	code, raw := with(t, e, k.Key, "POST", "/api/v0/agents", `{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`)
+	code, raw := with(t, e, k.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`))
 	var below SavedAgent
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &below) != nil {
 		t.Fatalf("an agent of the key's: %d %s", code, raw)

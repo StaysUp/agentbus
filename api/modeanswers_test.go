@@ -12,6 +12,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
@@ -44,14 +45,14 @@ func TestACreateWritesNoLineOfItsOwn(t *testing.T) {
 		`{"name":"F","harness":"claude","access":"subscription","mode":"copy","policy":{"forbid":[{"action":"send"}]}}`,
 	} {
 		before := len(e.api.cfg.Agents.List())
-		if code, raw := with(t, e, token, "POST", "/api/v0/agents", body); code != http.StatusBadRequest || !strings.Contains(raw, agents.BadMode) {
+		if code, raw := with(t, e, token, "POST", "/api/v0/agents", packagestest.Agent(body)); code != http.StatusBadRequest || !strings.Contains(raw, agents.BadMode) {
 			t.Errorf("%s: %d %s, want 400 with agents.BadMode", body, code, raw)
 		}
 		if n := len(e.api.cfg.Agents.List()); n != before {
 			t.Errorf("%s: a refused agent was saved", body)
 		}
 	}
-	code, raw := with(t, e, token, "POST", "/api/v0/agents", `{"name":"D","harness":"claude","access":"subscription","mode":"direct"}`)
+	code, raw := with(t, e, token, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"D","harness":"claude","access":"subscription","mode":"direct"}`))
 	var a SavedAgent
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &a) != nil || a.Policy == nil {
 		t.Fatalf("direct: %d %s, want 201 with the key's policy", code, raw)

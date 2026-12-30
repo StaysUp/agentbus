@@ -346,9 +346,9 @@ const IntegrationTimeout = 30 * time.Minute
 // program's own event and the runner protocol.
 func bodyLimit(r *http.Request) int64 {
 	switch p := r.URL.Path; {
-	case p == "/api/v0/turns" || p == "/api/v0/mcp" || p == "/api/v0/ons" || strings.HasPrefix(p, "/api/v0/automations"):
+	case p == "/api/v0/turns" || p == "/api/v0/mcp" || p == "/api/v0/ons" || p == "/api/v0/agents" || strings.HasPrefix(p, "/api/v0/automations"):
 		// A tool call can carry a turn's prompt, and so can a timer and an
-		// automation's file, inside JSON, and its inputs.
+		// automation's file, or an agent's, inside JSON, and its inputs.
 		return MaxRunBody
 	case p == "/api/v0/events":
 		return MaxEventBody

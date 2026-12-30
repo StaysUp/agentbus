@@ -11,6 +11,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -28,7 +29,7 @@ func newTimerEnv(t *testing.T) *timerEnv {
 	withAgents(t, x.env)
 	jobTurnTokens(x.env)
 	saveWorker(t, x.env, `{"name":"Writer","harness":"claude","access":"subscription","mode":"direct"}`)
-	saveAgent(t, x.env, "POST", "/api/v0/agents", `{"name":"Open","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	saveAgent(t, x.env, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Open","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
 	return x
 }
 

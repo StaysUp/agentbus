@@ -8,6 +8,7 @@ import (
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -21,7 +22,7 @@ func TestBuiltHomeThroughTheAPI(t *testing.T) {
 	e := newJobsEnv(t)
 	create := func(body string) (int, SavedAgent) {
 		t.Helper()
-		resp, raw := do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(body)))
+		resp, raw := do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(packagestest.Agent(body))))
 		var a SavedAgent
 		_ = json.Unmarshal([]byte(raw), &a)
 		return resp.StatusCode, a

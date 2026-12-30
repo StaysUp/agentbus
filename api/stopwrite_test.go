@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -258,7 +259,7 @@ func TestAStepsRefusalNamesNoKey(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
 	parent := makeKeyAs(t, x.env, token, "parent")
-	if code, raw := with(t, x.env, parent.Key, "POST", "/api/v0/agents", `{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`); code != http.StatusCreated {
+	if code, raw := with(t, x.env, parent.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`)); code != http.StatusCreated {
 		t.Fatalf("save an agent: %d %s", code, raw)
 	}
 	x.add(t, strings.Replace(step1("asks", "/api/v0/turns", `{agent: Below, prompt: "hi"}`), "[Scout]", "[Scout, Below]", 1))

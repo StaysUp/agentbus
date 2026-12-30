@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -55,8 +56,8 @@ func TestXProcRevokedTurnDrawsNoRelayedKey(t *testing.T) {
 	x.startRunner(x.base, "r", folder)
 	fs := x.folders()
 
-	code, b := x.post("/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "OR", "harness": "claude",
-		"access": "openrouter", "model": "anthropic/claude-haiku-5-5", "key_env": "AB_TEST_OR_KEY"})
+	code, b := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "OR", "harness": "claude",
+		"access": "openrouter", "model": "anthropic/claude-haiku-5-5", "key_env": "AB_TEST_OR_KEY"}))
 	var ag struct {
 		ID string `json:"id"`
 	}

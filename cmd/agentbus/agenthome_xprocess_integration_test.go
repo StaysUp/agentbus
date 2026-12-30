@@ -12,6 +12,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/packages/packagestest"
 )
 
 // The agent's own home (DESIGN_packages 16.7 H1, 16.12 tests 6 and 9), with
@@ -25,7 +26,7 @@ func newAgent(t *testing.T, x *xproc, name, mode, home string) string {
 	if home != "" {
 		body["home"] = home
 	}
-	code, raw := x.post("/api/v0/agents", body)
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(body))
 	var ag struct {
 		ID   string `json:"id"`
 		Home string `json:"home"`

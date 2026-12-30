@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -23,7 +24,7 @@ func TestWorkspaceRetryIsAnsweredByItsKey(t *testing.T) {
 	e := newJobsEnvAt(t, func() time.Time { return at })
 	ref, machine := e.folderRef(t, t.TempDir())
 	withAgents(t, e)
-	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	lead := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
 	worker := saveWorker(t, e, `{"name":"Worker","harness":"claude","access":"subscription","mode":"direct"}`)
 	post := func(body string) (int, string) {
 		t.Helper()

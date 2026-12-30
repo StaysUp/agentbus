@@ -17,6 +17,7 @@ import (
 
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -117,8 +118,8 @@ func TestOpenRouterAgentTurnGoesThroughTheGateway(t *testing.T) {
 	svc := openRouterService(t, home, up.URL+"/api")
 	tok := readToken(t, home)
 
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
-		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
+		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"}))
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
 	}
@@ -231,8 +232,8 @@ func TestOpenRouterOpencodeTurnIsRecorded(t *testing.T) {
 	svc := openRouterService(t, home, up.URL+"/api")
 	tok := readToken(t, home)
 
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
-		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
+		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}))
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
 	}
@@ -316,8 +317,8 @@ func TestOpenRouterCodexArgs(t *testing.T) {
 	home := t.TempDir()
 	svc := openRouterService(t, home, "http://127.0.0.1:1")
 	tok := readToken(t, home)
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "gpt-oss", "harness": "codex",
-		"access": "openrouter", "model": "openai/gpt-oss-120b", "key_env": "AB_TEST_OR_KEY"})
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "gpt-oss", "harness": "codex",
+		"access": "openrouter", "model": "openai/gpt-oss-120b", "key_env": "AB_TEST_OR_KEY"}))
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
 	}
@@ -354,8 +355,8 @@ func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 		t.Fatalf("remove the key: %v %v", resp, err)
 	}
 	waitFirstReport(t, svc)
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
-		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
+		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"}))
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
 	}
@@ -523,8 +524,8 @@ func TestSavedAgentsKeptAndDefaultsSeeded(t *testing.T) {
 		ags[2].(map[string]any)["id"] != "agy" {
 		t.Fatalf("seeded: %d %v", code, list)
 	}
-	code, made := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "Claude Code · haiku", "harness": "claude",
-		"access": "subscription", "model": "haiku"})
+	code, made := sendAPI(t, svc, tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "Claude Code · haiku", "harness": "claude",
+		"access": "subscription", "model": "haiku"}))
 	if code != 201 {
 		t.Fatalf("create: %d %v", code, made)
 	}
@@ -614,8 +615,8 @@ func TestRetryAfterAgentEditGetsTheSameTurn(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "fast", "harness": "claude",
-		"access": "subscription", "model": "haiku"})
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "fast", "harness": "claude",
+		"access": "subscription", "model": "haiku"}))
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
 	}

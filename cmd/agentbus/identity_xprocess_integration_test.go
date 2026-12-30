@@ -12,6 +12,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -25,7 +26,7 @@ func TestXProcTurnEventIdentity(t *testing.T) {
 	x.addRunner("far", t.TempDir())
 	save := func(name, harness string) string {
 		t.Helper()
-		code, raw := x.post("/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "none", "name": name, "harness": harness, "access": "subscription"})
+		code, raw := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": name, "harness": harness, "access": "subscription"}))
 		var a struct{ ID string }
 		if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
 			t.Fatalf("save agent: %d %s", code, raw)

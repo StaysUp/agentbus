@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -78,7 +79,7 @@ func TestTurnByNamesRunsAsByIDsAndItsKeyIsTheRequestAsSent(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier Bot","harness":"claude","access":"subscription","mode":"direct"}`)
+	copier := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier Bot","harness":"claude","access":"subscription","mode":"direct"}`))
 	ref, machine := e.folderRef(t, namedDir(t, "solo"))
 
 	code, byName, raw := postTurnBody(t, e, `{"agent":"copier bot","folder":"solo","prompt":"hi","idempotency_key":"names-1"}`)
@@ -117,7 +118,7 @@ func TestTurnFolderNameOnTwoMachines(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
+	copier := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`))
 	here, m1 := e.folderRef(t, namedDir(t, "proj"))
 	const m2, there = "con_00000000000000b2", "fld_00000000000000b2"
 	otherMachine(t, e, "build-vm", m2, queue.FolderInfo{Ref: there, Name: "proj"})
@@ -158,7 +159,7 @@ func TestTurnUnknownNames(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
+	copier := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`))
 	ref, _ := e.folderRef(t, namedDir(t, "solo"))
 	sessions := countKindAPI(t, e, event.SessionCreated)
 	long := strings.Repeat("x", 300)

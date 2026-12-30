@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 )
@@ -21,7 +22,7 @@ import (
 func TestAnAskWithNoPlaceHasAScratchOfItsOwn(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
-	saveAgent(t, x.env, "POST", "/api/v0/agents", `{"name":"Plain","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, x.env, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Plain","harness":"claude","access":"subscription","mode":"direct"}`))
 	ref, m := x.folderRef(t, namedDir(t, "home"))
 	x.copyAgent(t, agentIDOf(t, x.env, "Writer")) // saved before Copy was retired
 	// The asking turns, each at work on the folder's machine, as a turn that
@@ -98,7 +99,7 @@ func TestAnAskWithNoPlaceHasAScratchOfItsOwn(t *testing.T) {
 func TestAnAskSentAgainFindsItsSessionFromTheDefaultBefore(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
-	plain := saveAgent(t, x.env, "POST", "/api/v0/agents", `{"name":"Plain","harness":"claude","access":"subscription","mode":"direct"}`)
+	plain := saveAgent(t, x.env, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Plain","harness":"claude","access":"subscription","mode":"direct"}`))
 	ref, m := x.folderRef(t, namedDir(t, "home"))
 	home := x.makeWorkspace(t, ref, m, false)
 	code, asker, raw := postTurnBody(t, x.env, fmt.Sprintf(`{"session":%q,"agent":"Plain","prompt":"hi"}`, x.makeSession(t, home)))

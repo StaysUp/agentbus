@@ -15,6 +15,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -1089,7 +1090,7 @@ func TestAStoredRefusalNamesNoKey(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
 	parent := makeKeyAs(t, x.env, token, "parent")
-	if code, raw := with(t, x.env, parent.Key, "POST", "/api/v0/agents", `{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`); code != http.StatusCreated {
+	if code, raw := with(t, x.env, parent.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`)); code != http.StatusCreated {
 		t.Fatalf("save an agent: %d %s", code, raw)
 	}
 	x.finish(t, turnJob(t, x.env, x.session(t, "Writer").Turn), "ready", "") // the runner is there
@@ -1127,7 +1128,7 @@ func TestAnEndedKeyIsNamedToWhoMayReadIt(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
 	parent := makeKeyAs(t, x.env, token, "parent")
-	if code, raw := with(t, x.env, parent.Key, "POST", "/api/v0/agents", `{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`); code != http.StatusCreated {
+	if code, raw := with(t, x.env, parent.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`)); code != http.StatusCreated {
 		t.Fatalf("save an agent: %d %s", code, raw)
 	}
 	blind, reader := madeWith(t, x, `{"forbid":[{"action":"getKey"}]}`), madeWith(t, x, `{"forbid":[{"action":"removeOn"}]}`)
@@ -1253,7 +1254,7 @@ func TestANamedSessionOpensNone(t *testing.T) {
 	const scout, open, on = `{"action":"startTurn","on":"Agent::Scout"}`, `{"action":"createSession"}`, `{"action":"registerOn"}`
 	only := scanIn[:strings.Index(scanIn, "  - id: file")]
 	only = strings.Replace(strings.Replace(only, "[Scout, Steward]", "[Scout]", 1), "gap_scan", "scans", 1)
-	saveAgent(t, x.env, "POST", "/api/v0/agents", `{"name":"Adder","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, x.env, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Adder","harness":"claude","access":"subscription","mode":"direct"}`))
 	bearer := "tok_" + x.session(t, "Adder").Turn
 	own, other := x.opened(t, bearer, "Scout"), x.opened(t, token, "Scout")
 	for name, c := range map[string]struct {

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 )
@@ -19,7 +20,7 @@ func TestTurnAgentNameMatchesTheSpec(t *testing.T) {
 	doc := loadSpec(t)
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Claude Code · sonnet","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Claude Code · sonnet","harness":"claude","access":"subscription","mode":"direct"}`))
 	e.folderRef(t, namedDir(t, "solo"))
 	check(t, doc, e, "POST", "/api/v0/turns", `{"agent":"Claude Code · sonnet","folder":"solo","on":"`+e.fr.Machine()+`","prompt":"hi"}`, true, http.StatusAccepted)
 }
@@ -30,7 +31,7 @@ func TestTurnByFolderRetryAfterAgentRemoved(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
+	copier := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`))
 	e.folderRef(t, namedDir(t, "solo"))
 	body := fmt.Sprintf(`{"agent":%q,"folder":"solo","prompt":"hi","idempotency_key":"gone-1"}`, copier.ID)
 	code, first, raw := postTurnBody(t, e, body)
@@ -53,7 +54,7 @@ func TestTurnFolderRefNeedsOn(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`))
 	const shared = "fld_00000000000000c1"
 	otherMachine(t, e, "left", "con_00000000000000c1", queue.FolderInfo{Ref: shared, Name: "both"})
 	otherMachine(t, e, "right", "con_00000000000000c2", queue.FolderInfo{Ref: shared, Name: "both"})
@@ -79,7 +80,7 @@ func TestTurnOnMachineIDBeatsAName(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`))
 	here, m1 := e.folderRef(t, namedDir(t, "proj"))
 	// Another machine whose name is this machine's id.
 	otherMachine(t, e, m1, "con_00000000000000d2", queue.FolderInfo{Ref: "fld_00000000000000d2", Name: "proj"})
@@ -99,7 +100,7 @@ func TestTurnFolderRefOnTwinMachines(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`))
 	const both, one = "fld_00000000000000e1", "fld_00000000000000e2"
 	otherMachine(t, e, "twin", "con_00000000000000e1", queue.FolderInfo{Ref: both, Name: "a"}, queue.FolderInfo{Ref: one, Name: "b"})
 	otherMachine(t, e, "twin", "con_00000000000000e2", queue.FolderInfo{Ref: both, Name: "a"})
@@ -121,7 +122,7 @@ func TestTurnFolderNameTwiceOnOneMachine(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`))
 	first, m := e.folderRef(t, namedDir(t, "proj"))
 	second, _ := e.folderRef(t, namedDir(t, "proj"))
 	for _, on := range []string{"", m} {
@@ -144,7 +145,7 @@ func TestTurnMissingFolder(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`))
 	otherMachine(t, e, "attic", "con_00000000000000f1",
 		queue.FolderInfo{Ref: "fld_00000000000000f1", Name: "gone", Missing: true},
 		queue.FolderInfo{Ref: "fld_00000000000000f2", Name: "kept", Missing: true})
@@ -174,11 +175,11 @@ func TestTurnAgentIDBeatsAName(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	first := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"First","harness":"claude","access":"subscription","mode":"direct"}`)
-	gone := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Gone","harness":"claude","access":"subscription","mode":"direct"}`)
+	first := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"First","harness":"claude","access":"subscription","mode":"direct"}`))
+	gone := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Gone","harness":"claude","access":"subscription","mode":"direct"}`))
 	// Agents named after the other two's ids.
-	saveAgent(t, e, "POST", "/api/v0/agents", fmt.Sprintf(`{"name":%q,"harness":"claude","access":"subscription","mode":"direct"}`, first.ID))
-	saveAgent(t, e, "POST", "/api/v0/agents", fmt.Sprintf(`{"name":%q,"harness":"claude","access":"subscription","mode":"direct"}`, gone.ID))
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(fmt.Sprintf(`{"name":%q,"harness":"claude","access":"subscription","mode":"direct"}`, first.ID)))
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(fmt.Sprintf(`{"name":%q,"harness":"claude","access":"subscription","mode":"direct"}`, gone.ID)))
 	if resp, raw := do(t, e.req(t, "DELETE", "/api/v0/agents/"+string(gone.ID), nil)); resp.StatusCode >= 300 {
 		t.Fatalf("remove: %d %s", resp.StatusCode, raw)
 	}
@@ -213,7 +214,7 @@ func TestTurnFolderNameHeldToTurnReach(t *testing.T) {
 	withAgents(t, e)
 	grants := map[string]run.Grant{}
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, grants)
-	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`))
 	held, m := e.folderRef(t, namedDir(t, "held"))
 	other, _ := e.folderRef(t, namedDir(t, "other"))
 	copySess := e.makeSession(t, e.copyWorkspace(t, held, m))

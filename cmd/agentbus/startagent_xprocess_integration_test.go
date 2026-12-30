@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -26,7 +27,7 @@ func startAgentEnv(t *testing.T, workerMode string) (x *xproc, st turnStart, wor
 		if agentBody["mode"] == "copy" {
 			return x.saveCopyAgent(agentBody) // saved before Copy was retired
 		}
-		code, raw := x.post("/api/v0/agents", agentBody)
+		code, raw := x.post("/api/v0/agents", packagestest.Fields(agentBody))
 		var a struct {
 			ID string `json:"id"`
 		}

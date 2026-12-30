@@ -12,6 +12,7 @@ import (
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -109,8 +110,8 @@ func TestAShellIsNoAgent(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	for what, c := range map[string]struct{ path, body, want string }{
-		"an agent on it":       {"/api/v0/agents", `{"name":"Runs","harness":"shell","access":"none","mode":"direct"}`, "runs commands, and no agent is saved on it"},
-		"an agent of its name": {"/api/v0/agents", `{"name":"Shell","harness":"claude","access":"subscription","mode":"direct"}`, "is a command's"},
+		"an agent on it":       {"/api/v0/agents", packagestest.Agent(`{"name":"Runs","harness":"shell","access":"none","mode":"direct"}`), "runs commands, and no agent is saved on it"},
+		"an agent of its name": {"/api/v0/agents", packagestest.Agent(`{"name":"Shell","harness":"claude","access":"subscription","mode":"direct"}`), "is a command's"},
 	} {
 		if code, raw := with(t, e, token, "POST", c.path, c.body); code != http.StatusBadRequest || !strings.Contains(raw, c.want) {
 			t.Errorf("%s: %d %s, want 400 with %q", what, code, raw, c.want)

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -55,7 +56,7 @@ func TestSwitchAgentPerMessage(t *testing.T) {
 	tok := readToken(t, home)
 	routed := map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"}
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", routed)
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", packagestest.Fields(routed))
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
 	}

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -44,7 +45,7 @@ func recordingUpstream(t *testing.T, reply string) (*httptest.Server, func() []s
 // saveAgentModel saves an agent through the API and answers its id.
 func saveAgentModel(t *testing.T, svc *service, tok string, fields map[string]any) string {
 	t.Helper()
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", fields)
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", packagestest.Fields(fields))
 	id, _ := ag["id"].(string)
 	if code != http.StatusCreated || id == "" {
 		t.Fatalf("save agent: %d %v", code, ag)

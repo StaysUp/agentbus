@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 )
@@ -56,8 +57,8 @@ func TestOneCallFirstTurnEachFieldChangedIsAConflict(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
-	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Other","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`))
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Other","harness":"claude","access":"subscription","mode":"direct"}`))
 	soloRef, m := e.folderRef(t, namedDir(t, "solo"))
 	otherRef, _ := e.folderRef(t, namedDir(t, "other"))
 	on := machineName(t, e, m)
@@ -115,7 +116,7 @@ func TestOneCallFirstTurnSiblingKeyIsAnotherKey(t *testing.T) {
 	withAgents(t, e)
 	grants := map[string]run.Grant{}
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, grants)
-	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`))
 	held, m := e.folderRef(t, namedDir(t, "held"))
 	a := e.makeSession(t, e.makeWorkspace(t, held, m, false))
 	b := e.makeSession(t, e.makeWorkspace(t, held, m, false))
@@ -153,7 +154,7 @@ func tokenTree(t *testing.T) (e *env, grants map[string]run.Grant, childSess str
 	withAgents(t, e)
 	grants = map[string]run.Grant{}
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, grants)
-	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`))
 	held, m := e.folderRef(t, namedDir(t, "held"))
 	p := e.makeSession(t, e.makeWorkspace(t, held, m, false))
 	grants["tok_p"] = asTurn(t, e, run.Grant{Session: p, Root: p, InFolder: true}, "Copier")

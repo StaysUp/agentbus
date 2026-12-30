@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -39,7 +40,7 @@ type SavedAgent struct {
 	KeyEnv      string            `json:"key_env,omitempty" doc:"For openrouter: the name of the variable the agent's CLI reads its key from. It holds only a placeholder: control's relay adds the key, the secret model/openrouter. Control reads no key from its environment. Never the key."`
 	KeyID       string            `json:"key_id" doc:"The id of the agent's own key, made with it: its turns act with it. It has no value, and GET /api/v0/keys lists it. Revoking it, or a key above it, ends the agent's work: it takes no new turn. Removing the agent ends it, and every key and agent made below it."`
 	Policy      *policy.Spec      `json:"policy,omitempty" doc:"On the reply to a create: the lines its key holds, sent or its package's. GET /api/v0/keys/{key_id} reads them later."`
-	From        *event.PackageRef `json:"from,omitempty" doc:"The package the agent was made from: its name, its version and what that version needs of a machine, kept as made and read-only. Absent for an agent made without one. The agent's own fields say how its turns run, and from.needs where they may."`
+	From        *event.PackageRef `json:"from,omitempty" doc:"The package the agent was made from: its name, its version and what that version needs of a machine, kept as made and read-only, with source file when the package's text came with the create. Absent for an agent made without one, as releases before 0.7.8 made some. The agent's own fields say how its turns run, and from.needs where they may."`
 	Mode        string            `json:"mode" doc:"Where the agent's edits land: direct (where it is pointed, the folder as it is too), or copy, which only an agent saved before 0.7.7 has. Set when the agent is created, and fixed after. In a session with no folder it changes nothing. What it may do is its key's lines' to say (key_id). A copy agent is refused on a folder with 409. Whoever opens a session never picks it."`
 	Box         string            `json:"box,omitempty" doc:"none: the agent asks to run with no box where it works in the folder as it is, or in a session with no folder. Its key must allow the action box on Box::none, or each such turn ends failed and names the line. A turn in the box that starts it starts it with no box too: the asking key's startTurn on it decides whether it may. asker: each turn runs in the box when the turn that asks for it does, and as none does when that turn, or the person who asks, has none. Absent: its turns run in the box. A new agent gets none, but for the two cases POST /api/v0/agents names. The box goes in 0.7.9: from then on every agent runs without it."`
 	Home        string            `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions). An agent with home agent made from 0.7.8 on has login, which says the login its turns use, and a home that holds nothing of yours: only its own memory files and no home_files. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. The folder's own CLAUDE.md, AGENTS.md and .claude files still load. One saved before 0.7.8 has no login: on access subscription its turns run on a login of the home's own or end failed with the line that logs it in, and never use your own. Set when the agent is created, and fixed after."`
@@ -57,14 +58,15 @@ type SavedAgent struct {
 // sending "" or null, keeps the agent's mode.
 type AgentRequest agents.Fields
 
-// NewAgent is the body of POST /api/v0/agents: the same fields, with mode
-// required, or from and with to start from a package, with the body's own
-// fields over the package's.
+// NewAgent is the body of POST /api/v0/agents: the package the agent is made
+// from, by name (from) or as text (file), its inputs, and the fields that go
+// over the package's own.
 type NewAgent struct {
 	agents.Fields
-	From   *PackageFrom               `json:"from,omitempty" doc:"Start from this agent package (GET /api/v0/packages?kind=agent): control fills the agent's fields from the package's spec and with, then lays this body's own fields over them, and saves it as any create. name, harness, access and mode may then be left out where the package gives them. The reply keeps from."`
-	Policy *policy.Spec               `json:"policy,omitempty" doc:"What the agent's own key narrows of the key that makes the agent: allow and forbid, as POST /api/v0/keys takes them, and held to the same rule: a key above that does not cover an allow line refuses it. Its turns act with that key. Absent: the lines the package lists under needs.policy, when made from one that lists any; else nothing, so the agent may do what its maker may. Sent, it takes the place of all of these, whole: {} keeps every line of the maker. PATCH /api/v0/keys/{key_id} changes it."`
-	With   map[string]json.RawMessage `json:"with,omitempty" doc:"With from: the package's inputs by name, each a string. An input the package does not have, one not a string or not in its enum, and a required one missing are refused with 400 naming with.<name>."`
+	From   *PackageFrom               `json:"from,omitempty" doc:"The agent package to make it from, by name (GET /api/v0/packages?kind=agent): control fills the agent's fields from the package's spec and with, then lays this body's own fields over them. harness is the one field it does not take from the body: another than the package's is refused. The reply keeps from. This or file."`
+	File   string                     `json:"file,omitempty" doc:"A package of your own to make it from, as text: a package of kind agent, in YAML or JSON, at most 64 KiB, with the check of POST /api/v0/packages/check. It is used as a package named by from is, and gives nothing more. It is not kept as a package: the agent keeps its name, its version and what it needs of a machine in from, with source file. This or from."`
+	Policy *policy.Spec               `json:"policy,omitempty" doc:"What the agent's own key narrows of the key that makes the agent: allow and forbid, as POST /api/v0/keys takes them, and held to the same rule: a key above that does not cover an allow line refuses it. Its turns act with that key. Absent: the lines the package lists under needs.policy, when it lists any; else nothing, so the agent may do what its maker may. Sent, it takes the place of all of these, whole: {} keeps every line of the maker. PATCH /api/v0/keys/{key_id} changes it."`
+	With   map[string]json.RawMessage `json:"with,omitempty" doc:"The package's inputs by name, each a string. An input the package does not have, one not a string or not in its enum, and a required one missing are refused with 400 naming with.<name>."`
 }
 
 // newAgentBody is NewAgent as it is read: its policy as a tree (policyOf), never
@@ -72,6 +74,7 @@ type NewAgent struct {
 type newAgentBody struct {
 	agents.Fields
 	From   *PackageFrom               `json:"from"`
+	File   string                     `json:"file"`
 	With   map[string]json.RawMessage `json:"with"`
 	Policy json.RawMessage            `json:"policy"`
 }
@@ -79,7 +82,9 @@ type newAgentBody struct {
 const (
 	noAgents    = "this service keeps no saved agents"
 	noAgent     = "no such agent"
-	badNewAgent = "the body must be one JSON object with name, harness, access and mode, and optionally model, key_env, description, box, home and policy; or with from, optionally with, and any of those fields"
+	badNewAgent = "the body must be one JSON object with from, a package's name, or file, a package's text, and optionally with, the package's inputs, and name, description, access, model, key_env, mode, box, home, memory and policy"
+	noPackageIn = `name the package to make the agent from, such as {"from": {"package": "claude"}}; GET /api/v0/packages?kind=agent lists them. For a package of your own, send its text in file`
+	twoPackages = "send from, a package's name, or file, a package's text, not both"
 	badAgent    = "the body must be one JSON object with name, harness and access, and optionally model, key_env, description, mode and box"
 	tooManyAgs  = "too many agents; remove some first"
 )
@@ -140,6 +145,19 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, badNewAgent)
 		return
 	}
+	// Only the fields' own names: Go's decoder also takes "Name" for name,
+	// which the override below would not see.
+	for k := range sent {
+		if !newAgentKeys[k] {
+			writeError(w, http.StatusBadRequest, k+": is not a field of a new agent; the names are lowercase, such as name and key_env")
+			return
+		}
+	}
+	p, bad := a.agentPackage(f)
+	if bad != nil {
+		writeError(w, http.StatusBadRequest, bad.Error())
+		return
+	}
 	var lines policy.Spec
 	said := f.Policy != nil // the lines are the maker's own word, or its package's
 	if said {
@@ -149,35 +167,16 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if f.From != nil {
-		// Only the fields' own names: Go's decoder also takes "Name" for
-		// name, which the override below would not see.
-		for k := range sent {
-			if !newAgentKeys[k] {
-				writeError(w, http.StatusBadRequest, k+": is not a field of a new agent; the names are lowercase, such as name and key_env")
-				return
-			}
-		}
-	}
-	if f.From == nil {
-		if f.With != nil {
-			writeError(w, http.StatusBadRequest, "with: is read only with from")
-			return
-		}
-		a.createAgent(w, r, f.Fields, nil, lines)
-		return
-	}
-	p, ok := a.cfg.Packages.Get(packages.KindAgent, f.From.Package)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "from.package: no agent package named "+strconv.Quote(f.From.Package)+"; GET /api/v0/packages?kind=agent lists them")
-		return
-	}
 	filled, bad := packages.FillAgent(p, f.With)
 	if bad != nil {
 		writeError(w, http.StatusBadRequest, bad.Error())
 		return
 	}
 	fields := over(filled.Fields, f.Fields, sent)
+	if fields.Harness != filled.Fields.Harness {
+		writeError(w, http.StatusBadRequest, a.otherHarness(p, filled, fields.Harness))
+		return
+	}
 	// A policy the body sent wins over the package's, whole, as any field does.
 	if !said && p.Needs != nil && p.Needs.Policy != nil {
 		lines = p.Lines()
@@ -207,8 +206,48 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 	a.createAgent(w, r, fields, p.Ref(), lines)
 }
 
-// createAgent saves f as a new agent, made from the package from when it is
-// not nil, and writes the reply. The door decided createAgent on every
+// agentPackage is the package f makes its agent from. An agent has one always:
+// what its turns need of a machine is the package's to say.
+func (a *API) agentPackage(f newAgentBody) (packages.Package, *packages.Refusal) {
+	switch {
+	case f.From != nil && f.File != "":
+		return packages.Package{}, &packages.Refusal{Why: twoPackages}
+	case f.From != nil:
+		p, ok := a.cfg.Packages.Get(packages.KindAgent, f.From.Package)
+		if !ok {
+			return p, &packages.Refusal{Field: "from.package", Why: "no agent package named " + strconv.Quote(f.From.Package) + "; GET /api/v0/packages?kind=agent lists them"}
+		}
+		return p, nil
+	case f.File != "":
+		p, bad := packages.File(f.File, packages.KindAgent)
+		if bad != nil {
+			return p, &packages.Refusal{Field: "file", Why: bad.Error()}
+		}
+		p.Source = packages.SourceFile
+		return p, nil
+	}
+	return packages.Package{}, &packages.Refusal{Why: noPackageIn}
+}
+
+// otherHarness is why a body's harness, other than the one p gives, is refused,
+// with the way to an agent on it. A package's needs belong to its tool.
+func (a *API) otherHarness(p packages.Package, filled packages.Filled, asked string) string {
+	why := "harness: package " + p.Package + " runs on " + filled.Fields.Harness + ", and the body cannot change it. "
+	if in, ok := filled.Inputs["harness"]; ok {
+		if of := p.Inputs.Properties[in]; of.Enum == nil || slices.Contains(of.Enum, asked) {
+			return why + "Send its input with." + in + " in place of harness"
+		}
+	}
+	for _, other := range a.cfg.Packages.List(packages.KindAgent) {
+		if asked != "" && other.Spec["harness"] == asked {
+			return why + "Use a package of that tool, such as " + other.Package
+		}
+	}
+	return why + "Use that tool's own package; GET /api/v0/packages?kind=agent lists them"
+}
+
+// createAgent saves f as a new agent, made from the package from, and writes
+// the reply. The door decided createAgent on every
 // agent; the caller's policy decides it here on the agent's name. lines are its
 // key's own; with none, the key keeps every line of its maker.
 func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Fields, from *event.PackageRef, lines policy.Spec) {
@@ -347,7 +386,7 @@ func (a *API) turnsStopped(c *caller, id string) []string {
 
 // newAgentKeys are the JSON names of NewAgent's fields.
 var newAgentKeys = map[string]bool{"name": true, "description": true, "harness": true, "access": true, "model": true,
-	"key_env": true, "mode": true, "box": true, "home": true, "memory": true, "from": true, "with": true, "policy": true}
+	"key_env": true, "mode": true, "box": true, "home": true, "memory": true, "from": true, "with": true, "policy": true, "file": true}
 
 // over is base with every field the body sent laid over it, by its JSON
 // name in sent: a body's field wins over the package's, an empty string

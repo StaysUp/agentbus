@@ -17,6 +17,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -24,7 +25,7 @@ import (
 func boxAgent(t *testing.T, x *xproc, name, box string) string {
 	t.Helper()
 	body := map[string]any{"home": "person", "mode": "direct", "name": name, "harness": "claude", "access": "subscription", "box": box}
-	code, raw := x.post("/api/v0/agents", body)
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(body))
 	var a struct{ ID, Box string }
 	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" || a.Box != box {
 		t.Fatalf("save agent %s: %d %s", name, code, raw)
@@ -105,14 +106,14 @@ func TestXProcTheBoxInTheFolder(t *testing.T) {
 	}
 }
 
-// A new agent across processes, its box never named: made by hand and from a
+// A new agent across processes, its box never named: made from a file and from a listed
 // package it runs with no wall, and the record of its turn says so. One made by a
 // turn in the box runs in the box, as does an agent saved before and edited since.
 func TestXProcANewAgentRunsWithoutTheBox(t *testing.T) {
 	t.Parallel()
 	out := filepath.Join(t.TempDir(), "made")
 	steps, _ := json.Marshal(map[string]any{"make one": []map[string]any{
-		{"post": `/api/v0/agents {"name":"Made in the box","harness":"claude","access":"subscription","mode":"direct","home":"person"}`, "out": out}}})
+		{"post": "/api/v0/agents " + packagestest.Agent(`{"name":"Made in the box","harness":"claude","access":"subscription","mode":"direct","home":"person"}`), "out": out}}})
 	x := startServerEnv(t, nil, "claude")
 	x.setAgentEnv("ABTEST_FAKE_STEPS=" + string(steps))
 	x.addRunner("far", realTemp(t))
@@ -144,7 +145,7 @@ func TestXProcANewAgentRunsWithoutTheBox(t *testing.T) {
 		return wallLevelOf(t, x, session, turn)
 	}
 	const agents = "/api/v0/agents"
-	hand := save("POST", agents, map[string]any{"name": "By hand", "harness": "claude", "access": "subscription", "mode": "direct", "home": "person"})
+	hand := save("POST", agents, packagestest.Fields(map[string]any{"name": "By hand", "harness": "claude", "access": "subscription", "mode": "direct", "home": "person"}))
 	packed := save("POST", agents, map[string]any{"name": "Packed", "from": map[string]any{"package": "claude"}, "home": "person"})
 	// As 0.7.7 stored it: its row has no word of the box.
 	old := boxAgent(t, x, "Old", "")
@@ -157,7 +158,7 @@ func TestXProcANewAgentRunsWithoutTheBox(t *testing.T) {
 		t.Fatalf("made by a turn in the box: %s %s", status, raw)
 	}
 	for _, c := range []struct{ name, agent, wall string }{
-		{"by hand", hand, "direct"}, {"from a package", packed, "direct"}, {"by a turn in the box", idOf(raw), "copy"},
+		{"from a file", hand, "direct"}, {"from a package", packed, "direct"}, {"by a turn in the box", idOf(raw), "copy"},
 	} {
 		if l := runs(c.agent, "hi"); l != c.wall {
 			t.Errorf("a new agent made %s: wall %q, want %s", c.name, l, c.wall)
@@ -184,7 +185,7 @@ func TestXProcANewCodexAgentHandsACommandOver(t *testing.T) {
 		{"person", "workspace-write", "own sandbox"},
 	} {
 		_, _ = os.Remove(out), os.Remove(report)
-		code, raw := x.post("/api/v0/agents", map[string]any{"name": "Codex " + c.home, "harness": "codex", "access": "api", "mode": "direct", "home": c.home})
+		code, raw := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"name": "Codex " + c.home, "harness": "codex", "access": "api", "mode": "direct", "home": c.home}))
 		var a struct{ ID, Box string }
 		if code != 201 || json.Unmarshal(raw, &a) != nil || a.Box != "none" {
 			t.Fatalf("home %s: %d %s", c.home, code, raw)

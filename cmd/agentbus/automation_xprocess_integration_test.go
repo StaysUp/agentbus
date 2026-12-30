@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -443,7 +444,7 @@ func TestXProcWhoRefusedAStepsModelCall(t *testing.T) {
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_CALL_AFTER="+freshClaudeBody("scan"),
 		"ABTEST_FAKE_STDERR=Error: the agent's own line", "ABTEST_FAKE_EXIT=1")
 	x.setModelKey("openrouter", testORKey)
-	if code, raw := x.post("/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "name": "Scout", "harness": "claude", "access": "openrouter", "model": "anthropic/claude-haiku-5-5"}); code != 201 {
+	if code, raw := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": "Scout", "harness": "claude", "access": "openrouter", "model": "anthropic/claude-haiku-5-5"})); code != 201 {
 		t.Fatalf("save the agent: %d %s", code, raw)
 	}
 	x.addRunner("far")

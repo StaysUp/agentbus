@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/packages/packagestest"
 )
 
 // The life of a session's files (jobs/lifecycle.go), with control and each
@@ -59,7 +60,7 @@ func addLifeRunner(t *testing.T, x *xproc, name string) *lifeRunner {
 func agyOnKey(t *testing.T, x *xproc) string {
 	t.Helper()
 	agentBody := map[string]any{"home": "person", "mode": "direct", "name": "agy on its key", "harness": "agy", "access": "api"}
-	code, raw := x.post("/api/v0/agents", agentBody)
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(agentBody))
 	var ag struct{ ID string }
 	if code != http.StatusCreated || json.Unmarshal(raw, &ag) != nil || ag.ID == "" {
 		t.Fatalf("the agy agent: %d %s", code, raw)

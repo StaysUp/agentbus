@@ -17,6 +17,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -453,7 +454,7 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	}
 	boxed := map[string]string{}
 	for _, h := range []string{"claude", "codex"} {
-		code, ag := sendAPI(t, e.server, e.tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "", "name": "Boxed " + h, "harness": h, "access": "subscription"})
+		code, ag := sendAPI(t, e.server, e.tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "", "name": "Boxed " + h, "harness": h, "access": "subscription"}))
 		if code != 201 {
 			t.Fatalf("save the boxed %s: %d %v", h, code, ag)
 		}

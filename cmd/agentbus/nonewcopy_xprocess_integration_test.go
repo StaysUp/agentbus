@@ -15,6 +15,7 @@ import (
 	"github.com/staysup/agentbus/agents/agentstest"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/workspace/oldcopytest"
@@ -31,6 +32,10 @@ type leftByEarlier struct {
 	// beforeLogin are saved agents to save as before 0.7.8, with no login
 	// (agentstest.SavedBefore).
 	beforeLogin []ids.AgentID
+	// byHand are agents to save with no package, as releases before 0.7.8 did
+	// for a create that named none. byHandIDs is filled in.
+	byHand    []agents.Fields
+	byHandIDs []ids.AgentID
 }
 
 type leftCopy struct {
@@ -75,7 +80,7 @@ func (x *xproc) leaveAsEarlier(left *leftByEarlier) {
 				oldcopytest.Make(t, newCopies(c.runnerRoot), c.ws, oldcopytest.Folder{Path: c.folder, Ref: c.ref})
 			}
 		}
-		if len(left.copyAgents) == 0 && len(left.beforeLogin) == 0 {
+		if len(left.copyAgents) == 0 && len(left.beforeLogin) == 0 && len(left.byHand) == 0 {
 			return
 		}
 		q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, ids.OwnerID(st.Owner()))
@@ -92,6 +97,14 @@ func (x *xproc) leaveAsEarlier(left *leftByEarlier) {
 		}
 		for _, id := range left.beforeLogin {
 			_, saved = agentstest.SavedBefore(t, q, saved, id)
+		}
+		for _, f := range left.byHand {
+			a, err := saved.Create(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, saved = agentstest.SavedBefore(t, q, saved, a.ID)
+			left.byHandIDs = append(left.byHandIDs, a.ID)
 		}
 	})
 }
@@ -111,7 +124,7 @@ func TestXProcNoNewCopyAnExistingOneTakesNoTurns(t *testing.T) {
 	}
 	x.addRunner("laptop", folder)
 	f := x.folders()[0]
-	code, raw := x.post("/api/v0/agents", map[string]any{"home": "person", "name": "Copier", "harness": "claude", "access": "subscription", "mode": "direct"})
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "name": "Copier", "harness": "claude", "access": "subscription", "mode": "direct"}))
 	var copier struct{ ID ids.AgentID }
 	if code != http.StatusCreated || json.Unmarshal(raw, &copier) != nil {
 		t.Fatalf("the agent: %d %s", code, raw)
@@ -221,7 +234,7 @@ func (x *xproc) saveCopyAgent(body map[string]any) string {
 		// Made with no lines of its own, a copy agent's key forbade these.
 		direct["policy"] = map[string]any{"forbid": []map[string]string{{"action": "permissions"}, {"action": "applyWorkspace"}}}
 	}
-	code, raw := x.post("/api/v0/agents", direct)
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(direct))
 	var ag struct{ ID ids.AgentID }
 	if code != http.StatusCreated || json.Unmarshal(raw, &ag) != nil || ag.ID == "" {
 		t.Fatalf("saveCopyAgent %v: %d %s", body, code, raw)

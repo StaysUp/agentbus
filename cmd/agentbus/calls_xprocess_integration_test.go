@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/packages/packagestest"
 )
 
 // #764 across processes: control (agentbus server) and a runner (agentbus
@@ -62,7 +64,7 @@ func oneReadSaysWhy(t *testing.T, access string) {
 	}
 	x.addRunner("far", t.TempDir())
 	fs := x.folders()
-	code, raw := x.post("/api/v0/agents", agent)
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(agent))
 	var ag struct{ ID string }
 	if code/100 != 2 || json.Unmarshal(raw, &ag) != nil {
 		t.Fatalf("the agent: %d %s", code, raw)

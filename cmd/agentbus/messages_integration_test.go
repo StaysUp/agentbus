@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/packages/packagestest"
 	engine "github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
@@ -339,7 +340,7 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 	tok := readToken(t, home)
 	boxed := map[string]string{}
 	for _, h := range []string{"claude", "codex"} {
-		code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "", "name": "Boxed " + h, "harness": h, "access": "subscription"})
+		code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "", "name": "Boxed " + h, "harness": h, "access": "subscription"}))
 		if code != http.StatusCreated {
 			t.Fatalf("save the boxed %s: %d %v", h, code, ag)
 		}

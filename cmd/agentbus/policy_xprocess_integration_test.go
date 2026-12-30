@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -35,7 +36,7 @@ func saveAgentOf(t *testing.T, x *xproc, name, how string) string {
 	} else {
 		body["box"] = "none"
 	}
-	code, raw := x.post("/api/v0/agents", body)
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(body))
 	var a struct{ ID string }
 	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
 		t.Fatalf("save agent %s: %d %s", name, code, raw)
@@ -50,7 +51,7 @@ func boxedAgent(t *testing.T, x *xproc, body map[string]any) string {
 	if _, ok := body["home"]; !ok {
 		body["home"] = "person"
 	}
-	code, raw := x.post("/api/v0/agents", body)
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(body))
 	var a struct{ ID string }
 	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
 		t.Fatalf("save agent %v: %d %s", body, code, raw)
@@ -181,7 +182,7 @@ func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
 	steps := map[string]any{}
 	for _, m := range []string{"direct", "boxed"} {
 		steps[m] = []map[string]any{
-			{"post": `/api/v0/agents {"name":"made by ` + m + `","harness":"claude","access":"subscription","mode":"direct"}`, "out": out(m + ".agent")},
+			{"post": "/api/v0/agents " + packagestest.Agent(`{"name":"made by `+m+`","harness":"claude","access":"subscription","mode":"direct"}`), "out": out(m + ".agent")},
 			{"post": `/api/v0/keys {"name":"made by ` + m + `"}`, "out": out(m + ".key")},
 		}
 	}
@@ -284,13 +285,13 @@ func TestXProcRevokedKeysTurnsFinish(t *testing.T) {
 		"root": []map[string]any{
 			{"post": `/api/v0/keys {"name":"below"}`, "out": out("below")},
 			{"wait": gate},
-			{"post": `/api/v0/agents {"name":"made late","harness":"claude","access":"subscription","mode":"direct"}`, "out": out("own")},
+			{"post": "/api/v0/agents " + packagestest.Agent(`{"name":"made late","harness":"claude","access":"subscription","mode":"direct"}`), "out": out("own")},
 			{"post": "/api/v0/mcp " + string(ask), "out": out("ask")},
 		},
 		"waits for root": []map[string]any{{"post": `/api/v0/keys {"name":"ran"}`, "out": out("ran")}},
 		"by below": []map[string]any{
 			{"wait": gate2},
-			{"post": `/api/v0/agents {"name":"too late","harness":"claude","access":"subscription","mode":"direct"}`, "out": out("late")},
+			{"post": "/api/v0/agents " + packagestest.Agent(`{"name":"too late","harness":"claude","access":"subscription","mode":"direct"}`), "out": out("late")},
 		},
 		"waits for below": []map[string]any{{"post": `/api/v0/keys {"name":"never too"}`, "out": out("never2")}},
 	}

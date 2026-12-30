@@ -220,19 +220,14 @@ var constraints = map[string]func(*openapi3.Schema){
 		s.Type = &openapi3.Types{"string", "null"}
 		s.Enum = []any{"", settings.ModeDirect, settings.ModeCopy, nil}
 	},
-	// A new agent needs name, harness, access and mode, or from: a package
-	// may give any of them, and the body's own fields lie over it.
+	// A new agent is made from one package: from, or file. The package gives
+	// what the body leaves out.
 	"NewAgent": func(s *openapi3.Schema) {
 		closed(s)
-		whole := slices.Clone(s.Required)
-		if !slices.Contains(whole, "mode") {
-			whole = append(whole, "mode")
-		}
 		s.Required = nil
-		// with is read only with from.
-		noWith := &openapi3.SchemaRef{Value: &openapi3.Schema{Required: []string{"with"}}}
-		s.AnyOf = openapi3.SchemaRefs{{Value: &openapi3.Schema{Required: whole, Not: noWith}}, {Value: &openapi3.Schema{Required: []string{"from"}}}}
+		s.OneOf = openapi3.SchemaRefs{{Value: &openapi3.Schema{Required: []string{"from"}}}, {Value: &openapi3.Schema{Required: []string{"file"}}}}
 	},
+	"NewAgent.file": minLength(1),
 	// A tool of one's own, whole, or from alone.
 	"NewTool": func(s *openapi3.Schema) {
 		closed(s)

@@ -20,6 +20,7 @@ import (
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
@@ -1175,7 +1176,7 @@ func saveCopyAgent(t *testing.T, e *env, body string) SavedAgent {
 	if !strings.Contains(body, `"policy"`) && !strings.Contains(body, `"from"`) {
 		direct = strings.Replace(direct, `"mode":"direct"`, `"mode":"direct","policy":{"forbid":[{"action":"permissions"},{"action":"applyWorkspace"}]}`, 1)
 	}
-	code, raw := with(t, e, token, "POST", "/api/v0/agents", direct)
+	code, raw := with(t, e, token, "POST", "/api/v0/agents", packagestest.Agent(direct))
 	var a SavedAgent
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &a) != nil || a.ID == "" {
 		t.Fatalf("save agent: %d %s", code, raw)
@@ -1192,7 +1193,7 @@ func saveWorker(t *testing.T, e *env, body string) SavedAgent {
 	if !strings.Contains(body, `"policy"`) {
 		body = strings.Replace(body, `"mode":"direct"`, `"mode":"direct","policy":{"forbid":[{"action":"permissions"},{"action":"applyWorkspace"}]}`, 1)
 	}
-	return saveAgent(t, e, "POST", "/api/v0/agents", body)
+	return saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(body))
 }
 
 // copyAgent makes the saved agent id one saved in Copy mode, as a release
