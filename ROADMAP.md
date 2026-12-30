@@ -31,12 +31,13 @@ One release, when it is solid. There is no 0.7.9: what was planned for it ships 
   It is attached while its runner runs: stop the runner and nothing is left running there.
 - **The guide covers machines:** how to join one, approve it and label it, so your assistant can do it.
 
-Smaller releases, 0.8.1 and on, bring fixes when they are needed.
+Smaller releases follow, 0.8.1 and on, when they are needed. The first thing they bring: each key sees
+only its own work and that of the keys below it, unless a policy line shares more.
 
 ## Then
 
-- **0.9, almost ready for production:** a team on one control. Each person's machines and tool logins
-  stay their own, with cost per person and a spend limit on a key. Then polish.
+- **0.9, almost ready for production:** a team on one control. A person or a team is a key. Work runs
+  on the machines of whoever started it first, with cost and a spend limit per key. Then polish.
 - **1.0, production:** one build, three ways to run it: on one PC, hosted by us for a team, or in your
   own cloud. With a promise on upgrades.
 

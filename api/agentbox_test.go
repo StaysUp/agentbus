@@ -12,7 +12,7 @@ import (
 )
 
 // box is no field of an agent any more (0.8): a request that names it is refused as
-// any unknown field is, whatever its word, and changes nothing. No reply has it.
+// any unknown field is, by name, whatever its word, and changes nothing. No reply has it.
 func TestARequestThatNamesTheBoxIsRefused(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
@@ -25,8 +25,8 @@ func TestARequestThatNamesTheBoxIsRefused(t *testing.T) {
 	}
 	for _, box := range []string{`"none"`, `"asker"`, `""`, `null`} {
 		for _, c := range []struct{ method, path, body, says string }{
-			{"POST", "/api/v0/agents", packagestest.Agent(`{"name":"New","harness":"claude","access":"subscription","mode":"direct","box":` + box + `}`), badNewAgent},
-			{"PUT", path, `{"name":"Newer","harness":"claude","access":"subscription","box":` + box + `}`, badAgent},
+			{"POST", "/api/v0/agents", packagestest.Agent(`{"name":"New","harness":"claude","access":"subscription","mode":"direct","box":` + box + `}`), "box: is not a field of a new agent; the names are lowercase, such as name and key_env"},
+			{"PUT", path, `{"name":"Newer","harness":"claude","access":"subscription","box":` + box + `}`, "box: is not a field of an agent"},
 		} {
 			code, raw := with(t, e, token, c.method, c.path, c.body)
 			var no struct{ Error string }

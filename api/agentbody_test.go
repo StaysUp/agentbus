@@ -107,7 +107,7 @@ func TestOpenAPIAgentBodiesMatchTheService(t *testing.T) {
 		t.Errorf("malformed POST: %d %s, want 400 naming the package as required", resp.StatusCode, raw)
 	}
 	resp, raw = do(t, e.req(t, "PUT", agent+"/"+string(saved.ID), strings.NewReader(`not json`)))
-	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, "description and mode") {
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, "and optionally model, key_env, description, mode") {
 		t.Errorf("malformed PUT: %d %s, want 400 keeping mode optional", resp.StatusCode, raw)
 	}
 }

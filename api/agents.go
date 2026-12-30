@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -84,7 +85,7 @@ const (
 	badNewAgent = "the body must be one JSON object with from, a package's name, or file, a package's text, and optionally with, the package's inputs, and name, description, access, model, key_env, mode, home, memory and policy"
 	noPackageIn = `name the package to make the agent from, such as {"from": {"package": "claude"}}; GET /api/v0/packages?kind=agent lists them. For a package of your own, send its text in file`
 	twoPackages = "send from, a package's name, or file, a package's text, not both"
-	badAgent    = "the body must be one JSON object with name, harness and access, and optionally model, key_env, description and mode"
+	badAgent    = "the body must be one JSON object with name, harness and access, and optionally model, key_env, description, mode, home and memory"
 	tooManyAgs  = "too many agents; remove some first"
 )
 
@@ -140,17 +141,22 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 	data, err := io.ReadAll(r.Body)
 	var f newAgentBody
 	var sent map[string]json.RawMessage
-	if err != nil || !decodeObjectBytes(data, &f) || json.Unmarshal(data, &sent) != nil {
+	if err != nil || json.Unmarshal(data, &sent) != nil {
 		writeError(w, http.StatusBadRequest, badNewAgent)
 		return
 	}
 	// Only the fields' own names: Go's decoder also takes "Name" for name,
-	// which the override below would not see.
+	// which the override below would not see. Before the decode, so a field it
+	// does not know is named.
 	for k := range sent {
 		if !newAgentKeys[k] {
 			writeError(w, http.StatusBadRequest, k+": is not a field of a new agent; the names are lowercase, such as name and key_env")
 			return
 		}
+	}
+	if !decodeObjectBytes(data, &f) {
+		writeError(w, http.StatusBadRequest, badNewAgent)
+		return
 	}
 	p, bad := a.agentPackage(f, sent)
 	if bad != nil {
@@ -315,6 +321,22 @@ func over(base, body agents.Fields, sent map[string]json.RawMessage) agents.Fiel
 	return out
 }
 
+// badAgentBody is why an update's body is refused: the first field, by name, an
+// agent does not have, or what the body must be.
+func badAgentBody(data []byte) string {
+	var sent map[string]json.RawMessage
+	if json.Unmarshal(data, &sent) != nil {
+		return badAgent
+	}
+	for _, k := range slices.Sorted(maps.Keys(sent)) {
+		var f AgentRequest
+		if one, err := json.Marshal(map[string]any{k: nil}); err == nil && !decodeObjectBytes(one, &f) {
+			return k + ": is not a field of an agent"
+		}
+	}
+	return badAgent
+}
+
 func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 	if a.cfg.Agents == nil {
 		writeError(w, http.StatusNotFound, noAgents)
@@ -323,7 +345,7 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 	data, err := io.ReadAll(r.Body)
 	var f AgentRequest
 	if err != nil || !decodeObjectBytes(data, &f) {
-		writeError(w, http.StatusBadRequest, badAgent)
+		writeError(w, http.StatusBadRequest, badAgentBody(data))
 		return
 	}
 	// The door decided updateAgent on the name it has. A new name is decided
