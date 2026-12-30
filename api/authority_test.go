@@ -276,13 +276,10 @@ var agentRefusals = map[string]string{
 	`API.sendRefusal: turnSendNoSession`:           limWhere,
 	`API.sendRefusal: turnSendNoOwner`:             limWhere,
 	`API.sendRefusal: turnSendNotKeys`:             limWhere,
-	`API.sendRefusal: turnSendCopy`:                limWhere,
 	`API.sendRefusal: turnSendFolder`:              limWhere,
 	`API.firstTurn: turnSendFolder`:                limWhere, // the same, on the session it opens
 	`API.checkTimerTurn: turnSendFolder`:           limWhere, // the same, on a timer a turn makes
 	`API.timerCaller: "the timer's key has ended"`: limBrake,
-	// A copy's promise: no turn it asks for in scratch goes without the box.
-	`API.mayAskUnboxed: turnUnboxedRefused`: limWhere,
 	// A copy's scratch own goes on no machine but its own.
 	`API.scratchMachine: scratchOtherMachine`: limWhere,
 	// A push through an integration that the edge refuses: a ref other than

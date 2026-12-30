@@ -282,9 +282,6 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	if !a.turnMayRun(w, spec, ids.SessionID(body.Session)) {
 		return
 	}
-	if !a.mayAskUnboxed(w, who, scratch, ag) {
-		return
-	}
 	a.withAgent(&spec, ag)
 	spec.TimeLimit = timeLimit
 	if spec.Model == "" {

@@ -316,8 +316,7 @@ type timerLimits struct {
 func (timerLimits) home(*API, http.ResponseWriter) (ids.WorkspaceID, bool) { return "", true }
 
 // origin is what the session.created of a session a due turn opens says of it:
-// the timer, and the session whose turn made it, which store.UnderCopy follows,
-// so nothing below a timer made in a copy runs with no box.
+// the timer, and the session whose turn made it.
 func (l timerLimits) origin() *event.Origin {
 	return &event.Origin{Kind: event.OriginOn, On: l.fired.On, Due: &l.fired.Due, MadeIn: l.g.Session}
 }
@@ -390,11 +389,10 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest)
 		a.refuse(w, c, ask, d)
 		return ag, false
 	}
-	var scratch ids.SessionID
 	if body.Session != "" {
 		ws, found, err := a.workspaceOf(body.Session)
 		if err == nil && found {
-			_, scratch, _, _, found, err = a.place(ws)
+			_, _, _, _, found, err = a.place(ws)
 		}
 		if err != nil {
 			a.internal(w)
@@ -419,13 +417,11 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest)
 			writeError(w, http.StatusForbidden, why)
 			return ag, false
 		}
-	case body.Folder == "" && body.FolderRef == "":
-		scratch = ids.SessionID(made.g.Session) // some scratch: which one is nothing to the check
-	case !made.g.InFolder:
+	case !made.g.InFolder && (body.Folder != "" || body.FolderRef != ""):
 		writeError(w, http.StatusForbidden, turnSendFolder)
 		return ag, false
 	}
-	return ag, a.mayAskUnboxed(w, &caller{Grant: made.g, limits: made.agentLimits}, scratch, ag)
+	return ag, true
 }
 
 func withCaller(ctx context.Context, c *caller) *http.Request {

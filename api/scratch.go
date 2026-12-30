@@ -10,16 +10,9 @@ import (
 
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/ids"
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
-
-// turnUnboxedRefused: a turn in a copy asked an agent that runs with no box to
-// work in a session with no folder. A copy's promise is that the person's folder
-// changes only by an apply, and a turn with no box can write it (queue/box.go).
-const turnUnboxedRefused = "a turn that works in a copy cannot ask an agent that runs with no box (box: none) to work in a session with no folder: " +
-	"with no box it could write past the copy. Ask an agent that runs in the box, or ask the person"
 
 // The scratch a new session asks for (SessionRequest.Scratch, TurnRequest.Scratch).
 const (
@@ -175,26 +168,4 @@ func notUsable(mode string) string {
 		return ""
 	}
 	return queue.PlaceNotUsable
-}
-
-// mayAskUnboxed holds a turn token's turn into scratch to the promise of the
-// copy it was asked from, however far up (turnUnboxedRefused), and has answered
-// 403 when it says no. A scratch asked for from a copy is held too, or its boxed
-// agent could ask the one with no box in its place. A turn AgentBus queues itself
-// is held where its agent is read (sessionAgentOf in cmd/agentbus).
-func (a *API) mayAskUnboxed(w http.ResponseWriter, c *caller, scratch ids.SessionID, ag agents.Agent) bool {
-	l, ok := c.limits.(agentLimits)
-	if !ok || scratch == "" || ag.Box != policy.BoxNone {
-		return true
-	}
-	from, err := a.cfg.Store.UnderCopy(l.g.Session)
-	switch {
-	case err != nil:
-		a.internal(w)
-		return false
-	case from:
-		writeError(w, http.StatusForbidden, turnUnboxedRefused)
-		return false
-	}
-	return true
 }

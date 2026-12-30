@@ -514,7 +514,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(201, CreateSessionResponse{}, "The session."), badRequest,
 			fail(409, "idempotency_key already made this with other fields; send a new key. Or a scratch of its own (scratch own, or a turn's session that names no place) from a turn no runner has taken, whose machine is not known, or scratch asker from a turn that works in a folder."),
 			storeFailed, ok(202, MachineAction{}, "A session made from a typed folder: its check (kind folder.check) is queued, and its machine's runner has not registered the folder yet. Send the same request again."), fail(404, "No such workspace (none made, and no folder check of this service makes it), or this service keeps no queue."),
-			fail(403, "A turn token with no workspace to create a session in, or, for a turn that works in no folder, a workspace its session did not make, a folder, or a scratch own on a machine not its own. Or, from under a copy, a session in scratch for an agent with no box. Or the asking turn's agent's key, or one above it, has ended: error names that key to a caller that may read it (getKey)."), tooMany,
+			fail(403, "A turn token with no workspace to create a session in, or, for a turn that works in no folder, a workspace its session did not make, a folder, or a scratch own on a machine not its own. Or the asking turn's agent's key, or one above it, has ended: error names that key to a caller that may read it (getKey)."), tooMany,
 			fail(503, "A typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")},
 		// The handler checks the named workspace exists (404).
 		serve: plain((*API).createSession)},

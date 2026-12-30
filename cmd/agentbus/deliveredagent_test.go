@@ -153,10 +153,10 @@ func TestDeliveredResultRefusedByModeLeavesTheSessionFree(t *testing.T) {
 	}
 }
 
-// A turn AgentBus queues itself, a result or the go-on turn of a retry, does not
-// run an agent with no box in scratch below a copy, though the agent was in the
-// box when the copy's turn asked for it. Below the person, or in the box, it does.
-func TestNoUnboxedResultInScratchBelowACopy(t *testing.T) {
+// A turn AgentBus queues itself, a result or the go-on turn of a retry, runs on the
+// session's agent as it is now, with its box, in every scratch: one below an old
+// copy too, whose agent's key decides as any other's.
+func TestAResultInAScratchRunsAsItsAgentIs(t *testing.T) {
 	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
@@ -188,6 +188,7 @@ func TestNoUnboxedResultInScratchBelowACopy(t *testing.T) {
 		{ID: "sc1", Kind: event.SessionCreated, Session: "s_copy", Workspace: "ws_copy"},
 		{ID: "sc2", Kind: event.SessionCreated, Session: "s_mid", Workspace: "s_mid", Origin: &event.Origin{Kind: "asked", Session: "s_copy"}},
 		{ID: "sc3", Kind: event.SessionCreated, Session: "s_low", Workspace: "s_mid", Origin: &event.Origin{Kind: "asked", Session: "s_mid"}},
+		{ID: "sc5", Kind: event.SessionCreated, Session: "s_boxed", Workspace: "s_mid", Origin: &event.Origin{Kind: "asked", Session: "s_mid"}},
 		{ID: "sc4", Kind: event.SessionCreated, Session: "s_person", Workspace: "s_person"},
 	} {
 		e.Time = time.Now()
@@ -199,16 +200,16 @@ func TestNoUnboxedResultInScratchBelowACopy(t *testing.T) {
 	for _, tc := range []struct {
 		session, scratch string
 		agent            ids.AgentID
-		refused          bool
+		box              string
 	}{
-		{"s_mid", "s_mid", unboxed.ID, true},
-		{"s_low", "s_mid", unboxed.ID, true},
-		{"s_mid", "s_mid", boxed.ID, false},
-		{"s_person", "s_person", unboxed.ID, false},
+		{"s_mid", "s_mid", unboxed.ID, policy.BoxNone},
+		{"s_low", "s_mid", unboxed.ID, policy.BoxNone},
+		{"s_boxed", "s_mid", boxed.ID, ""},
+		{"s_person", "s_person", unboxed.ID, policy.BoxNone},
 	} {
-		_, why, err := s.deliveredAgent(ids.SessionID(tc.session), queue.Spec{Harness: "claude", AgentID: tc.agent, Scratch: ids.SessionID(tc.scratch)})
-		if err != nil || (why == unboxedUnderCopy) != tc.refused || !tc.refused && why != "" {
-			t.Errorf("%+v: %q %v", tc, why, err)
+		sp, why, err := s.deliveredAgent(ids.SessionID(tc.session), queue.Spec{Harness: "claude", AgentID: tc.agent, Scratch: ids.SessionID(tc.scratch)})
+		if err != nil || why != "" || sp.AgentID != tc.agent || sp.AgentBox != tc.box {
+			t.Errorf("%+v: %+v %q %v", tc, sp, why, err)
 		}
 	}
 }

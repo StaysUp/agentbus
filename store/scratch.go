@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -56,30 +55,4 @@ func (s *Store) ScratchMade(owner ids.SessionID) (machine string, own bool, err 
 		return "", false, fmt.Errorf("store: read scratch: %w", err)
 	}
 	return m.String, o.Bool, nil
-}
-
-// UnderCopy says session, or one whose turn opened it, heard from again or not, or
-// made the timer that did, and so on up, works in a copy. A
-// copy's promise is that the person's folder changes only by an apply, so no
-// turn below it in scratch runs with no box (queue/box.go), whoever queues it.
-func (s *Store) UnderCopy(session string) (bool, error) {
-	seen := map[string]bool{}
-	for at := session; at != "" && !seen[at]; {
-		seen[at] = true
-		ws, found, err := s.WorkspaceOf(ids.SessionID(at))
-		if err != nil {
-			return false, err
-		}
-		if found {
-			if w, ok, err := s.Workspace(ws); err != nil || ok && w.Mode == ModeCopy {
-				return err == nil, err
-			}
-		}
-		by, _, err := s.SessionOpening(at)
-		if err != nil {
-			return false, err
-		}
-		at = cmp.Or(by.Session, by.MadeIn)
-	}
-	return false, nil
 }

@@ -1414,7 +1414,7 @@ type Origin struct {
 	ReplyTo ids.MessageID `json:"reply_to,omitempty" doc:"result: the id of the message the delivered work answers: the latest message its session was given before the work ended, not counting results delivered into it. For an ask_agent session it is the ask (ask_agent's message). Absent for a command's result and for work asked for before 0.6.14."`
 	// MadeIn, on a session.created, in place of Session: the session whose turn
 	// opened this one and hears no result of it, or made the timer that did. Not
-	// Session: an archive of that one leaves this one alone (store.UnderCopy reads both).
+	// Session: an archive of that one leaves this one alone.
 	MadeIn string `json:"made_in,omitempty" doc:"On a session.created, in place of session: the session of the turn that opened this one with report none, of the turn whose run's step opened it, or, for on, of the turn that registered the timer. This session is then below none, and an archive of that one leaves it alone. Absent when a key did."`
 	// On and Due, for on: the timer, and the due time it fired for.
 	On  string     `json:"on,omitempty" doc:"on: the id of the timer that started the turn (on_...)."`

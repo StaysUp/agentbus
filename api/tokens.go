@@ -55,9 +55,6 @@ const (
 	// turnSendNoOwner: the session belongs to no key, as one opened before
 	// session.created recorded its owners (0.7.6).
 	turnSendNoOwner = "this session was opened before AgentBus recorded who owns a session, so it has no owner and no agent may send it work. Open a new session instead: ask_agent with no session opens one"
-	// turnSendCopy: work from under a copy, to a session under none
-	// (keepsCopy).
-	turnSendCopy = "work that began in a copy goes only to sessions opened from a copy, and this session was not. To ask another agent, open a new session with ask_agent"
 	// turnSendFolder: a turn that works in no folder, to a session that works
 	// in one (withinMode).
 	turnSendFolder = "a turn that works in no folder sends no work to a session that works in a folder. To ask another agent, open a new session with ask_agent"
@@ -99,7 +96,7 @@ func (a *API) queueJob(id string) (queue.Job, error) {
 }
 
 // worksInSession says g may put work in session: its own, or one whose
-// workspace g works in (worksIn), under the copy g is under (keepsCopy).
+// workspace g works in (worksIn).
 func (a *API) worksInSession(g run.Grant, session string) (bool, error) {
 	if session == "" {
 		return false, nil
@@ -107,8 +104,8 @@ func (a *API) worksInSession(g run.Grant, session string) (bool, error) {
 	if session == g.Session {
 		return true, nil
 	}
-	if keeps, err := a.keepsCopy(g, session); err != nil || !keeps || g.InFolder {
-		return keeps, err
+	if g.InFolder {
+		return true, nil
 	}
 	ws, found, err := a.workspaceOf(session)
 	if err != nil || !found {
@@ -193,8 +190,7 @@ func (a *API) toldRefusal(reader, g run.Grant, session string) (string, error) {
 // that agent opened, in whichever session, and what work it asked for opened. The keys
 // above its agent's give it nothing, so two agents of one person never reach each
 // other's. And a turn that works in no folder sends no work to a
-// session that works in one (withinMode), and one under a copy none to a session that is not (keepsCopy). It decides no
-// read. It answers "" when g may send to session, else why not: the one rule
+// session that works in one (withinMode). It decides no read. It answers "" when g may send to session, else why not: the one rule
 // that refused it, in fixed words. A session that belongs to no key, as one
 // opened before 0.7.6, takes work from no agent.
 func (a *API) sendRefusal(g run.Grant, session string) (string, error) {
@@ -218,9 +214,6 @@ func (a *API) sendRefusal(g run.Grant, session string) (string, error) {
 		case g.Acts == "" || !slices.Contains(owners, g.Acts):
 			return turnSendNotKeys, nil
 		}
-		if keeps, err := a.keepsCopy(g, session); err != nil || !keeps {
-			return turnSendCopy, err
-		}
 	}
 	w, _, _, _, found, err := a.place(ws)
 	if err != nil {
@@ -233,18 +226,6 @@ func (a *API) sendRefusal(g run.Grant, session string) (string, error) {
 		return turnSendFolder, nil
 	}
 	return "", nil
-}
-
-// keepsCopy says work g starts in session stays under the copy g is under, if any
-// (store.UnderCopy). What a session is under is read from where it was opened, not
-// from who sent to it later, so work from under a copy goes to no session that is
-// under none: in a scratch there it could ask an agent with no box.
-func (a *API) keepsCopy(g run.Grant, session string) (bool, error) {
-	from, err := a.cfg.Store.UnderCopy(g.Session)
-	if err != nil || !from {
-		return err == nil, err
-	}
-	return a.cfg.Store.UnderCopy(session)
 }
 
 // withinMode says work g sends may run in place w: a turn that works in no folder

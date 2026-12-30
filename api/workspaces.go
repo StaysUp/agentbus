@@ -472,12 +472,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	if !a.openSession(w, r, body, plan) {
 		return
 	}
-	// A first turn is held to this by firstTurn too. A turn's scratch own is
-	// held here as the asker's scratch is: its session is under the asker's copy.
 	c := callerOf(r)
-	if plan.created != nil && !a.mayAskUnboxed(w, c, plan.scratch, plan.own) {
-		return
-	}
 	var err error
 	if a.cfg.Queue == nil {
 		err = a.recordPlan(plan)
@@ -666,8 +661,7 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 	asker := c.origin()
 	from := asker
 	if l, ok := c.limits.(timerLimits); ok {
-		// A timer made in a turn says so on the session it opens, or that
-		// session would leave the copy the turn was held to (store.UnderCopy).
+		// A timer made in a turn says so on the session it opens.
 		from = l.origin()
 	} else if asker != nil && body.Report == ReportNone {
 		// Nothing comes back, so it is no ask: the session is below none, and an

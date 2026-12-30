@@ -229,9 +229,6 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 			return
 		}
 	}
-	if !a.mayAskUnboxed(w, who, plan.scratch, ag) {
-		return
-	}
 	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session)}
 	placeOn(&spec, wsp, plan.scratch)
 	// The agent's mode is checked by the job write (queue.ModeRefusal), after

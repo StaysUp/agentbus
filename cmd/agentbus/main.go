@@ -70,7 +70,6 @@ import (
 	"github.com/staysup/agentbus/logfile"
 	"github.com/staysup/agentbus/models"
 	"github.com/staysup/agentbus/packages"
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/replay"
@@ -1821,9 +1820,6 @@ func (s *service) deliveredAgent(session ids.SessionID, asking queue.Spec) (queu
 	return sessionAgentOf(s.store, s.saved)(session, asking)
 }
 
-// unboxedUnderCopy is why a turn AgentBus would queue itself does not run.
-const unboxedUnderCopy = "the session's agent runs with no box (box: none), and a turn that works in a copy asked for this session, so the result was not delivered"
-
 // sessionAgentOf reads the agent a turn control makes in a session runs on
 // (a delivered result, a turn that continues one whose vendor could not be
 // reached): the session's agent, as it is now, as every turn of a session
@@ -1862,15 +1858,6 @@ func sessionAgentOf(st *store.Store, saved *agents.Store) queue.AgentOf {
 		where.AgentID, where.AgentName, where.AgentMode = ag.ID, ag.Name, ag.Mode
 		if no := queue.ModeRefusal(queue.KindTurn, where); !found && no != nil {
 			return queue.Spec{}, no.Why, nil
-		}
-		// Nor does a turn below a copy run with no box in scratch, as when it is
-		// asked for (api, mayAskUnboxed): the agent may have changed since.
-		if asking.Scratch != "" && ag.Box == policy.BoxNone {
-			if under, err := st.UnderCopy(string(session)); err != nil {
-				return queue.Spec{}, "", err
-			} else if under {
-				return queue.Spec{}, unboxedUnderCopy, nil
-			}
 		}
 		// A command line is no agent's and gives the session none; deliver
 		// refuses it (noAgentToHear).

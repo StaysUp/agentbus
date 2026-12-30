@@ -8,14 +8,15 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 )
 
-// A session in a scratch that a turn in an old copy opened still takes turns
-// after Copy was retired. It is held to that copy's promise as before: it asks no
-// agent with no box, nor does what is below it.
-func TestWorkBelowAnOldCopyAsksNoUnboxedAgent(t *testing.T) {
+// A session in a scratch that a turn in an old copy opened still takes turns, and is
+// as any other in a scratch: what it asks for, and what is asked below that, runs in
+// the box or not as each agent's own key and box say.
+func TestWorkBelowAnOldCopyIsAsAnyInAScratch(t *testing.T) {
 	t.Parallel()
 	e, grants := scratchEnv(t)
 	ref, m := e.folderRef(t, namedDir(t, "copied"))
@@ -28,15 +29,17 @@ func TestWorkBelowAnOldCopyAsksNoUnboxedAgent(t *testing.T) {
 	tok := "tok_below"
 	grants[tok] = asTurn(t, e, run.Grant{Session: id, Root: above, Depth: 1}, "Writer")
 	for range 2 {
-		before := leftNow(t, e)
-		if code, raw := callAs(t, e, tok, "POST", "/api/v0/turns", `{"agent":"Open","prompt":"hi","scratch":"asker"}`); code != http.StatusForbidden || !strings.Contains(raw, turnUnboxedRefused) {
-			t.Errorf("%s asks an agent with no box: %d %s", tok, code, raw)
+		var st Started
+		for agent, box := range map[string]string{"Open": policy.BoxNone, "Writer": ""} {
+			code, raw := callAs(t, e, tok, "POST", "/api/v0/turns", `{"agent":"`+agent+`","prompt":"hi","scratch":"asker"}`)
+			started := startedOf(t, code, raw)
+			if sp := turnJob(t, e, started.Turn).Spec; sp.AgentBox != box || string(sp.Scratch) != id {
+				t.Errorf("%s asks %s: box %q in scratch %q, want %q in %s", tok, agent, sp.AgentBox, sp.Scratch, box, id)
+			}
+			if agent == "Writer" {
+				st = started
+			}
 		}
-		if now := leftNow(t, e); now != before {
-			t.Errorf("the refused ask left %+v, was %+v", now, before)
-		}
-		code, raw := callAs(t, e, tok, "POST", "/api/v0/turns", `{"agent":"Writer","prompt":"hi","scratch":"asker"}`)
-		st := startedOf(t, code, raw)
 		tok += "+"
 		grants[tok] = run.Grant{Session: st.Session, Turn: st.Turn, Root: above, Depth: 2}
 	}

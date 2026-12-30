@@ -8,3 +8,6 @@
 - **A queued turn with something this version does not know is not run.** This
   can happen after you go back to an older release. It ends failed and says to
   send it again. Before, AgentBus ran it without what it did not know.
+- **A session opened long ago from a copy is now as any other.** One that works
+  in no folder may ask an agent that runs with no box (`box: none`). The keys
+  decide, as they do everywhere else. Before, that ask was refused.
