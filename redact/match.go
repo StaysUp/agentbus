@@ -7,7 +7,6 @@ import (
 	"math/bits"
 	"slices"
 	"strings"
-	"unicode"
 )
 
 // A matcher finds exact values in a text in one pass, whatever their number
@@ -43,13 +42,11 @@ func isHex(c byte) bool {
 }
 
 // findHashed calls add with the place of each run of exactly 64 hex digits
-// in p, bounded by no other hex digit, whose SHA-256 sum is pinned. A seam
-// bounds a run too, as a space would; inside one it is read as nothing.
-func (m *matcher) findHashed(p seamText, add func(i, j int)) {
+// in s, bounded by no other hex digit, whose SHA-256 sum is pinned.
+func (m *matcher) findHashed(s string, add func(i, j int)) {
 	if len(m.hashes) == 0 {
 		return
 	}
-	s := p.s
 	for i := 0; i < len(s); {
 		if !isHex(s[i]) {
 			i++
@@ -59,18 +56,8 @@ func (m *matcher) findHashed(p seamText, add func(i, j int)) {
 		for j < len(s) && isHex(s[j]) {
 			j++
 		}
-		// The run is s[i:j]; with seams, each seam in it may start or end one.
-		for a := i; a+2*sha256.Size <= j; a++ {
-			if a > i && !p.seamAt(a) {
-				continue
-			}
-			b := a + 2*sha256.Size
-			if (b == j || p.seamAt(b)) && m.hashes[sha256.Sum256([]byte(s[a:b]))] {
-				add(a, b)
-			}
-			if p.seam == nil {
-				break
-			}
+		if j-i == 2*sha256.Size && m.hashes[sha256.Sum256([]byte(s[i:j]))] {
+			add(i, j)
 		}
 		i = j
 	}
@@ -159,24 +146,23 @@ func wordByte(c byte) bool {
 	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
 }
 
-// findShort calls add with the place of each short value in p that stands as
+// findShort calls add with the place of each short value in s that stands as
 // a whole word: at each end, the value's own byte or the text's next byte is
-// no letter or digit, or a seam stands there (wordBreak). So the cookie
-// "48213977" is found in "sid=48213977;" and not in "748213977", and a short
-// value costs a text only the places it fully spells. Only places a word can
-// start at are tried, each with the few lengths the set holds.
-func (m *matcher) findShort(p seamText, add func(i, j int)) {
+// no letter or digit. So the cookie "48213977" is found in "sid=48213977;"
+// and not in "748213977", and a short value costs a text only the places it
+// fully spells. Only places a word can start at are tried, each with the few
+// lengths the set holds.
+func (m *matcher) findShort(s string, add func(i, j int)) {
 	if len(m.short) == 0 {
 		return
 	}
-	s := p.s
 	for i := 0; i < len(s); i++ {
-		if !p.wordBreak(i) {
+		if i > 0 && wordByte(s[i-1]) && wordByte(s[i]) {
 			continue
 		}
 		for _, n := range m.shortLens {
 			j := i + n
-			if j > len(s) || !p.wordBreak(j) {
+			if j > len(s) || (j < len(s) && wordByte(s[j]) && wordByte(s[j-1])) {
 				continue
 			}
 			if m.short[s[i:j]] {
@@ -197,20 +183,17 @@ type pairVal struct {
 // that follows one is a longer name, not this one.
 func nameByte(c byte) bool { return wordByte(c) || c == '-' || c == '_' }
 
-// findPairs calls add with the place of each pair's value in p that stands
+// findPairs calls add with the place of each pair's value in s that stands
 // right after its name, in the shape it was sent in (RememberPair): the name,
 // in any case, not inside a longer name; an optional quote; blanks; the
 // pair's separator; blanks; an optional quote; for ':' an optional scheme
 // word and white space (schemeSkip, the rule the value was learned by);
-// then the value as a whole word. Only the value is hidden. A seam is read
-// as nothing, or as the white space a scheme word ends at or the border a
-// name and a value need.
+// then the value as a whole word. Only the value is hidden.
 // The cost is a search for each name the set holds.
-func (m *matcher) findPairs(p seamText, add func(i, j int)) {
+func (m *matcher) findPairs(s string, add func(i, j int)) {
 	if len(m.pairs) == 0 {
 		return
 	}
-	s := p.s
 	low := asciiLower(s)
 	for name, pvs := range m.pairs {
 		for off := 0; off < len(low); {
@@ -220,64 +203,49 @@ func (m *matcher) findPairs(p seamText, add func(i, j int)) {
 			}
 			i := off + k
 			off = i + 1
-			if i > 0 && nameByte(s[i-1]) && !p.seamAt(i) {
+			if i > 0 && nameByte(s[i-1]) {
 				continue
 			}
 			for _, pv := range pvs {
-				pairValueAt(p, i+len(name), pv, add)
+				if a, b, ok := pairValueAt(s, i+len(name), pv); ok {
+					add(a, b)
+				}
 			}
 		}
 	}
 }
 
-// pairValueAt calls add with the place of pv's value in p after its name,
-// which ends at k, in the shape findPairs reads.
-func pairValueAt(p seamText, k int, pv pairVal, add func(i, j int)) {
-	s := p.s
+// pairValueAt is the place of pv's value in s after its name, which ends at
+// k, in the shape findPairs reads.
+func pairValueAt(s string, k int, pv pairVal) (int, int, bool) {
 	k = skipBlank(s, skipQuote(s, k))
 	if k >= len(s) || s[k] != pv.sep {
-		return
+		return 0, 0, false
 	}
 	k = skipQuote(s, skipBlank(s, k+1))
-	if j, ok := wordAt(p, k, pv.v); ok {
-		add(k, j)
-		return
+	if j, ok := wordAt(s, k, pv.v); ok {
+		return k, j, true
 	}
 	if pv.sep != ':' {
-		return
+		return 0, 0, false
 	}
-	// The scheme word, by the rule the value was learned by (schemeSkip): it
-	// ends at white space, or at a seam read as a space.
-	e := k + strings.IndexFunc(s[k:], unicode.IsSpace)
-	if e < k {
-		e = len(s)
+	// The scheme word, by the rule the value was learned by (schemeSkip).
+	j := k + schemeSkip(s[k:])
+	if j == k {
+		return 0, 0, false
 	}
-	if c := strings.IndexAny(s[k:e], "=:"); c >= 0 {
-		e = k + c // a scheme word holds neither; one that ends at a seam before it may
-	} else if e < len(s) {
-		if j := e + schemeSkip(s[e-1:]) - 1; j >= e {
-			if end, ok := wordAt(p, j, pv.v); ok {
-				add(j, end)
-			}
-		}
+	k = j
+	if e, ok := wordAt(s, k, pv.v); ok {
+		return k, e, true
 	}
-	for b := k + 1; b <= e && p.seam != nil; b++ {
-		if !p.seamAt(b) {
-			continue
-		}
-		j := b + len(s[b:]) - len(strings.TrimLeftFunc(s[b:], unicode.IsSpace))
-		if end, ok := wordAt(p, j, pv.v); ok {
-			add(j, end)
-		}
-	}
+	return 0, 0, false
 }
 
-// wordAt says p holds v at i as a whole word at its end (findShort's rule),
+// wordAt says s holds v at i as a whole word at its end (findShort's rule),
 // and where it ends.
-func wordAt(p seamText, i int, v string) (int, bool) {
-	s := p.s
+func wordAt(s string, i int, v string) (int, bool) {
 	j := i + len(v)
-	if j > len(s) || s[i:j] != v || !p.wordBreak(j) {
+	if j > len(s) || s[i:j] != v || (j < len(s) && wordByte(s[j]) && wordByte(s[j-1])) {
 		return 0, false
 	}
 	return j, true
@@ -300,68 +268,51 @@ func skipQuote(s string, k int) int {
 // Replace is s with every value replaced by Marker.
 func (m *matcher) Replace(s string) string {
 	var sp spans
-	m.find(s, false, sp.add)
+	m.find(s, sp.add)
 	return sp.apply(s, nil)
 }
 
 // find calls add with the place of each value in s, however JSON spells it
 // (nested). No value the matcher holds has white space in it, but a pair's is
-// known by the name some way before it. isMarked says s marks its seams
-// (seams.go).
-func (m *matcher) find(s string, isMarked bool, add func(i, j int)) {
-	nested(s, false, func(text string, add func(i, j int)) { m.look(text, isMarked, add) }, add)
+// known by the name some way before it.
+func (m *matcher) find(s string, add func(i, j int)) {
+	nested(s, false, m.look, add)
 	if len(m.pairs) > 0 {
-		nested(s, true, func(text string, add func(i, j int)) { m.lookPairs(text, isMarked, add) }, add)
+		nested(s, true, m.lookPairs, add)
 	}
 }
 
 // lookPairs is findPairs on every reading of s (look).
-func (m *matcher) lookPairs(s string, isMarked bool, add func(i, j int)) {
+func (m *matcher) lookPairs(s string, add func(i, j int)) {
 	texts, n := readings(s)
 	for _, text := range texts[:n] {
-		p := seamTextOf(text, isMarked)
-		m.findPairs(p, p.adder(add))
+		m.findPairs(text, add)
 	}
-}
-
-// seamTextOf is text as plain text: with its marks left out when isMarked, else
-// as it is.
-func seamTextOf(text string, isMarked bool) seamText {
-	if !isMarked {
-		return seamText{s: text}
-	}
-	return unmark(text)
 }
 
 // look calls add with the place of each value but the pairs' that starts at each place of s,
 // left to right, and not only the longest: one that JSON's own quote cuts is
 // left out later (placed), and a shorter one in it still counts. Every place is tried, so a value that starts
-// inside another is found too; the caller merges overlapping places. A seam
-// inside a value is read as nothing.
-func (m *matcher) look(s string, isMarked bool, add func(i, j int)) {
+// inside another is found too; the caller merges overlapping places.
+func (m *matcher) look(s string, add func(i, j int)) {
 	// Every reading of s (readings): an AgentBus key right after a line
 	// break a tool's output wrote as an escape is found here too, so in a
 	// kept body and an event, not only in error text (String). A pinned
 	// sum's key is too: the hex digits of \u000a or %20 right before it
 	// make its run longer than 64.
 	texts, n := readings(s)
-	own := seamOf(ownShape, isMarked)
 	for _, text := range texts[:n] {
-		p := seamTextOf(text, isMarked)
-		if mayHoldOwn(p.s) {
-			for _, loc := range own.FindAllStringIndex(text, -1) {
+		if mayHoldOwn(text) {
+			for _, loc := range ownShape.FindAllStringIndex(text, -1) {
 				add(keyStart(text, loc[0]), loc[1])
 			}
 		}
-		padd := p.adder(add)
-		m.findHashed(p, padd)
+		m.findHashed(text, add)
 		// A short value (and a pair: lookPairs) right after an escaped line
 		// break or tab is found too: the escape's letter would read as a word
 		// byte. A reading is as long as s, so a place in it is the same in s.
-		m.findShort(p, padd)
+		m.findShort(text, add)
 	}
-	p := seamTextOf(s, isMarked)
-	s, add = p.s, p.adder(add)
 	if len(s) < MinKnown || len(m.byHead) == 0 {
 		return
 	}

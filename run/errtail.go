@@ -185,10 +185,8 @@ func stringEnd(s string, bel bool) int {
 // cleanText is s with no terminal control sequence (controlCodes) and no
 // control character but newlines and tabs, as a terminal shows it, with what
 // redact finds hidden. Each place something was taken out is a seam
-// (redact.ErrorTextAtSeams): a key a sequence split is whole in the text, and
-// a key a sequence stood against, a word glued on its other side, still
-// counts there. One reading of the text, and with no sequence in it, it is
-// redact.ErrorText's.
+// (redact.ErrorTextAtSeams), so a key a sequence split or stood against is
+// found all the same. With no sequence in it, it is redact.ErrorText's.
 func cleanText(s string, hide ...string) string {
 	codes := controlCodes(s)
 	var text strings.Builder

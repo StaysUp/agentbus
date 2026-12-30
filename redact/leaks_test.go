@@ -87,3 +87,66 @@ func TestLeakedACredentialFurtherOnInTheLine(t *testing.T) {
 		}
 	}
 }
+
+// Round 4: what stayed, or was lost, with a terminal's code taken out at seams.
+func TestLeakedAtSeams(t *testing.T) {
+	const aws = "AKIAFAKEFAKEFAKE1234"
+	token := shapeSamples["an AgentBus token"]
+	for _, c := range []struct {
+		name, text string
+		seams      []int
+		known      []string
+		secret     string
+	}{
+		{"a key inside what looked like one", "AKIAAAAA" + aws, []int{8}, nil, aws},
+		{"an escape a code split", "Bearer%20FAKEvalue", []int{8}, nil, "FAKEvalue"},
+		{"a token's escape a code split", `\u0061` + token[1:], []int{3}, nil, token[4:]},
+		{"a known value with a space", "FAKEvalue", []int{4}, []string{"FAKE value"}, "FAKE"},
+		{"a scheme, its value split", "Bearer FAKEvalue", []int{6, 11}, nil, "value"},
+		{"a flag glued to a word, split twice", "x--password=FAKEvalue", []int{1, 5}, nil, "FAKE"},
+		{"a name between two codes, its value apart", "badpassword: FAKEvalue", []int{3, 7}, nil, "FAKE"},
+		{"a word with many codes", "abcdefghij", []int{1, 2, 3, 4, 5, 6, 7}, nil, "abcdefghij"},
+	} {
+		if got := ErrorTextAtSeams(c.text, c.seams, c.known...); strings.Contains(got, c.secret) {
+			t.Errorf("%s: %q at %v gives %q", c.name, c.text, c.seams, got)
+		}
+	}
+	for _, c := range []struct {
+		text  string
+		seams []int
+	}{
+		{`{"token":"","message":"ok"}`, []int{4}},
+		{"src/a.go:12:3: undefined: x", []int{0, 8, 9, 11, 12, 13}},
+		{"region ASIAPACIFICREGIONSERVERS is down", []int{7, 31}},
+	} {
+		if got := ErrorTextAtSeams(c.text, c.seams); got != c.text {
+			t.Errorf("%q at %v lost something: %q", c.text, c.seams, got)
+		}
+	}
+}
+
+// Round 4: the words after a scheme, past a quoted one, a run of punctuation
+// or a dash that is no ASCII.
+func TestLeakedPastAKeptWord(t *testing.T) {
+	for _, s := range []string{
+		`Bearer "token" FAKEvalue`,
+		`{"error":"Bearer \"token\" FAKEvalue"}`,
+		"Bearer token\fFAKEvalue",
+		"Bearer " + strings.Repeat("-", 19) + " FAKEvalue",
+		"Bearer \u2014 FAKEvalue",
+		`Bearer token "" FAKEvalue`,
+	} {
+		if got := ErrorText(s); strings.Contains(got, "FAKE") {
+			t.Errorf("ErrorText(%q) = %q", s, got)
+		}
+	}
+}
+
+// Round 4: a value remembered beside its name was hidden in a package or an
+// answer after a stray quote, which refuses it.
+func TestLostAPairsValueAfterAStrayQuote(t *testing.T) {
+	s := `X-Fake-Sid: " ` + oraclePairV
+	if got := String(s); got != s {
+		t.Errorf("String(%q) = %q", s, got)
+	}
+}

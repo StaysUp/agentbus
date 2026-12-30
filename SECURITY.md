@@ -687,8 +687,12 @@ saves it:
   whatever that argument is, another flag too: `one of '--token',
   '--password' is required` loses what follows `'--token', `.
 - In a run's error output, a terminal's colour and control codes are taken out
-  before it is read. Each place one stood is read both as nothing and as a
-  space, and what either reading hides is hidden, for every rule above.
+  before it is read. The text is then read twice, with nothing and with a space
+  where each code stood, and what either reading hides is hidden. A word with a
+  code inside it is hidden whole when any part of it is. One with two to six
+  codes inside is also read by itself in every mix of the two, and one with
+  more is always hidden. A secret that shows only when codes in two different
+  words are read in different ways can stay.
 
 Ordinary ids, hashes and blockchain addresses are left as they are.
 

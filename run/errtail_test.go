@@ -329,18 +329,19 @@ func TestTailWithKeepsTheLineWithinItsBounds(t *testing.T) {
 }
 
 // A colour code around a secret or its name leaves no letters behind that
-// keep the secret's shape from being seen. A coloured logger writes
+// keep the secret's shape from being seen. A word with a code inside is hidden
+// whole. A coloured logger writes
 // "token\x1b[0m=" and a coloured line can start right at a key. Made up.
 func TestErrorTailHidesSecretsInColour(t *testing.T) {
 	for in, want := range map[string]string{
-		"\x1b[31mERRO\x1b[0m auth failed \x1b[36mtoken\x1b[0m=FAKEfake0123456789abc":               "ERRO auth failed token=[hidden]",
+		"\x1b[31mERRO\x1b[0m auth failed \x1b[36mtoken\x1b[0m=FAKEfake0123456789abc":               "ERRO auth failed [hidden]",
 		"error: bad credentials \x1b[1mghp_FAKEfake0123456789FAKEfake0123\x1b[0m":                  "error: bad credentials [hidden]",
 		"\x1b[1;31mrefused\x1b[m key \x1b[38;5;208msk-ant-api03-FAKEfake0123456789FAKEfake\x1b[0m": "refused key [hidden]",
 		// What the rest of a code ended or split was found before, and is
 		// still: a word boundary its "~" or "[" made, a URL's user.
-		"bad\x1b[1~ghp_FAKEfake0123456789FAKEfake0123":            "bad[hidden]",
-		"refused AKIAFAKEFAKEFAKE1234\x1b[0mfailed":               "refused [hidden]failed",
-		"get https://us\x1b[1~er:FAKEpass0123@example.com failed": "get https://user:[hidden]@example.com failed",
+		"bad\x1b[1~ghp_FAKEfake0123456789FAKEfake0123":            "[hidden]",
+		"refused AKIAFAKEFAKEFAKE1234\x1b[0mfailed":               "refused [hidden]",
+		"get https://us\x1b[1~er:FAKEpass0123@example.com failed": "get [hidden] failed",
 		// A key a code splits is found whole.
 		"error: ghp_FAKE\x1b[1~fake0123456789FAKEfake0123": "error: [hidden]",
 	} {
@@ -363,25 +364,25 @@ func TestErrorTailHidesSecretsNextToAnyControl(t *testing.T) {
 		"\x1b]0;title\x07ghp_FAKEfake0123456789FAKEfake0123": "[hidden]",
 		"\x1b(Bghp_FAKEfake0123456789FAKEfake0123":           "[hidden]",
 		// tput sgr0 on xterm is "\x1b(B\x1b[m" (mikebillnova-create on #346).
-		"auth failed \x1b[36mtoken\x1b(B\x1b[m=FAKEfake0123456789abc": "auth failed token=[hidden]",
+		"auth failed \x1b[36mtoken\x1b(B\x1b[m=FAKEfake0123456789abc": "auth failed [hidden]",
 		// A link (OSC 8) ended by ST; a title with ST.
 		"see \x1b]8;;https://example.com\x1b\\ghp_FAKEfake0123456789FAKEfake0123\x1b]8;;\x1b\\ now": "see [hidden] now",
 		"\x1b]2;my title\x1b\\sk-ant-api03-FAKEfake0123456789FAKEfake":                              "[hidden]",
 		// Cursor save and restore, a reverse index, an 8-bit CSI and OSC, a DCS.
 		"progress \x1b7\x1b8ghp_FAKEfake0123456789FAKEfake0123":      "progress [hidden]",
 		"x \x1bMghp_FAKEfake0123456789FAKEfake0123":                  "x [hidden]",
-		"token\u009b0m=FAKEfake0123456789abc":                        "token=[hidden]",
+		"token\u009b0m=FAKEfake0123456789abc":                        "[hidden]",
 		"Error: \u009d0;agent\x07ghp_FAKEfake0123456789FAKEfake0123": "Error: [hidden]",
 		"x \x1bP1$r0m\x1b\\ghp_FAKEfake0123456789FAKEfake0123":       "x [hidden]",
 		"Error:\x1b]0;agent\u009c disk full":                         "Error: disk full",
 		// A word straight against a key once the sequence is gone.
-		"bad\x1b(Bghp_FAKEfake0123456789FAKEfake0123":                 "bad[hidden]",
-		"error: \x1b[31mbad\x1b[0mghp_FAKEfake0123456789FAKEfake0123": "error: bad[hidden]",
+		"bad\x1b(Bghp_FAKEfake0123456789FAKEfake0123":                 "[hidden]",
+		"error: \x1b[31mbad\x1b[0mghp_FAKEfake0123456789FAKEfake0123": "error: [hidden]",
 		// What only the rest of a sequence ended is still found: a key
 		// that would run into the word after it (SerhiiKorniichuk1 on #346).
 		"AKIA\x1b[1;31m7YKNCJM2QC55UW6C\x1b]8;;\x07\x1bM": "[hidden]",
-		"\x1b[0mAKIAJRB25HMN5ELJAPT7\x1b]8;;\x1b\\done-":  "[hidden]done-",
-		"/AKIAU5FHK\x1b[mT5Y3U3FPJDV\x1b(B\x1b[mbadbad":   "/[hidden]badbad",
+		"\x1b[0mAKIAJRB25HMN5ELJAPT7\x1b]8;;\x1b\\done-":  "[hidden]",
+		"/AKIAU5FHK\x1b[mT5Y3U3FPJDV\x1b(B\x1b[mbadbad":   "[hidden]",
 		// A string left open takes only its introducer, not the line.
 		"Error: \x1b]0;title disk full": "Error: 0;title disk full",
 		"Error: \x1bPq#1 disk full":     "Error: q#1 disk full",
@@ -431,7 +432,7 @@ func TestAnOpenControlStringEndsAtTheNextC1(t *testing.T) {
 // "token\uFFFD0m=", whose value no rule found. Made up.
 func TestErrorTailReadsARawEightBitControl(t *testing.T) {
 	for in, want := range map[string]string{
-		"token\x9b0m=FAKEvalue0123":                                "token=[hidden]",
+		"token\x9b0m=FAKEvalue0123":                                "[hidden]",
 		"Error: \x9d0;title\x07ghp_FAKEfake0123456789FAKEfake0123": "Error: [hidden]",
 		// A byte that is no control stays the replacement character.
 		"bad \xff byte": "bad \uFFFD byte",
@@ -443,13 +444,13 @@ func TestErrorTailReadsARawEightBitControl(t *testing.T) {
 }
 
 // Two codes around and inside a key, neither of which leaves a border once
-// it is removed: every reading of the text missed it (review of #345's fix).
-// One reading with its seams finds it. Made up.
+// it is removed (review of #345's fix). The word is read by itself in every mix.
+// Made up.
 func TestErrorTailHidesAKeyBetweenTwoCodes(t *testing.T) {
 	for in, want := range map[string]string{
-		"AKIA\x1b[31mFAKEFAKEFAKE1234\x1b[0msuffix":                 "[hidden]suffix",
-		"x\x1b[1mghp_FAKEfake\x1b[0m0123456789FAKEfake0123\x1b[0mz": "x[hidden]",
-		"bad\x1b[36msk-ant-api03-FAKEfake0123\x07":                  "bad[hidden]",
+		"AKIA\x1b[31mFAKEFAKEFAKE1234\x1b[0msuffix":                 "[hidden]",
+		"x\x1b[1mghp_FAKEfake\x1b[0m0123456789FAKEfake0123\x1b[0mz": "[hidden]",
+		"bad\x1b[36msk-ant-api03-FAKEfake0123\x07":                  "[hidden]",
 	} {
 		if got := errorTail([]byte(in+"\n"), false); got != want {
 			t.Errorf("errorTail(%q) = %q, want %q", in, got, want)
