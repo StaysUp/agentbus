@@ -31,9 +31,8 @@ func TestOldKindsEndAtTheStart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	old := []string{"apply", "preview", "discard", "update", "close", "put_away"}
-	unknown := []string{"snapshot", "command", "review", "levitate"}
-	for _, k := range append(append([]string{}, old...), unknown...) {
+	old := []string{"apply", "preview", "discard", "update", "close", "put_away", "snapshot", "command", "review", "levitate"}
+	for _, k := range old {
 		put("queued_"+k, k, Queued, nanos(c.now().Add(time.Hour)))
 		put("taken_"+k, k, Taken, nil)
 	}
@@ -55,10 +54,6 @@ func TestOldKindsEndAtTheStart(t *testing.T) {
 		}
 	}
 	for _, k := range old {
-		check("queued_"+k, "Copy is retired")
-		check("taken_"+k, "Copy is retired")
-	}
-	for _, k := range unknown {
 		check("queued_"+k, `kind \"`+k+`\"`)
 		check("taken_"+k, `kind \"`+k+`\"`)
 	}

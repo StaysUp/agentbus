@@ -7,17 +7,14 @@ import (
 )
 
 // modeOf is the mode the record says turn job j ran under: direct in a folder of
-// the person's, none for a session with no folder, and copy for a turn of a copy
-// an older release queued. What its token may do is its key's chain's, and its box
+// the person's, none for a session with no folder, and none for a turn this version
+// does not run. What its token may do is its key's chain's, and its box
 // is not read from it (queue.WallOf).
 func modeOf(j queue.Job) string {
-	switch {
-	case j.Kind != queue.KindTurn || j.Spec.Scratch != "":
-		return ""
-	case queue.InFolder(j.Kind, j.Spec):
+	if queue.InFolder(j.Kind, j.Spec) {
 		return policy.Direct
 	}
-	return policy.Copy
+	return ""
 }
 
 // TurnGrant is the authority a turn's job gives its token, the one function

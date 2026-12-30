@@ -7,7 +7,6 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/store"
 )
 
 // sessionNoPlace is why a session the record places in no workspace takes no turn.
@@ -51,9 +50,11 @@ func (a *API) sessionWhys(c *caller, rows []*Session) error {
 	turns, refused := map[ids.SessionID]queue.Spec{}, map[ids.SessionID]string{}
 	for _, s := range rows {
 		id := ids.SessionID(s.ID)
-		spec := queue.Spec{Workspace: ids.WorkspaceID(s.Workspace), Isolate: s.Mode == store.ModeCopy, Scratch: s.Scratch}
+		spec := queue.Spec{Workspace: ids.WorkspaceID(s.Workspace)}
 		if s.Scratch != "" {
-			spec.Workspace = ids.WorkspaceID(s.Scratch)
+			spec.Workspace, spec.Scratch = ids.WorkspaceID(s.Scratch), s.Scratch
+		} else {
+			spec.NotUsable = notUsable(s.Mode)
 		}
 		if !s.Placed {
 			at := unplaced[ids.WorkspaceID(s.Workspace)]
@@ -151,9 +152,11 @@ func (a *API) unplaced(rows []*Session) (map[ids.WorkspaceID]unplacedAt, error) 
 	out := make(map[ids.WorkspaceID]unplacedAt, len(list))
 	for _, ws := range list {
 		if p, ok := places[ws]; ok {
-			at := unplacedAt{found: true, spec: queue.Spec{Workspace: ws, Isolate: p.Mode == store.ModeCopy}}
+			at := unplacedAt{found: true, spec: queue.Spec{Workspace: ws}}
 			if p.Scratch {
 				at.spec.Scratch = ids.SessionID(ws)
+			} else {
+				at.spec.NotUsable = notUsable(p.Mode)
 			}
 			out[ws] = at
 			continue

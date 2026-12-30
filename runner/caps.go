@@ -533,14 +533,10 @@ func (r *Runner) useFolders(job queue.Job) {
 	default:
 		return
 	}
-	var refs []string
-	for _, p := range job.Spec.Places() {
-		refs = append(refs, p.Ref)
-	}
-	if len(refs) == 0 {
+	if job.Spec.FolderRef == "" {
 		return
 	}
-	if err := f.Use(refs...); err != nil {
+	if err := f.Use(job.Spec.FolderRef); err != nil {
 		r.cfg.Logf("folders.use job=%s: %v", job.ID, err)
 	}
 }

@@ -299,7 +299,7 @@ func (w *world) runs() []fakeRun {
 
 func (w *world) create(t *testing.T, spec queue.Spec) queue.Job {
 	t.Helper()
-	if spec.Folder == "" && spec.Repo == "" && spec.Session == "" {
+	if spec.Folder == "" && spec.Session == "" {
 		spec.Folder = w.folder
 	}
 	j, _, err := w.q.Create(queue.DefaultTeam, queue.KindTurn, "", spec, queue.Links{})
@@ -313,7 +313,7 @@ func (w *world) create(t *testing.T, spec queue.Spec) queue.Job {
 // session of the tree person is the root of (queue/lanes.go).
 func (w *world) createAsked(t *testing.T, spec queue.Spec) queue.Job {
 	t.Helper()
-	if spec.Folder == "" && spec.Repo == "" && spec.Session == "" {
+	if spec.Folder == "" && spec.Session == "" {
 		spec.Folder = w.folder
 	}
 	j, _, err := w.q.CreateTurnLinked(queue.DefaultTeam, "", spec,

@@ -10,7 +10,7 @@ package queue
 // check has ended:
 //
 //   - the check made the workspace: each waiting turn gets the workspace's
-//     folders, as the record holds them, and waits no more;
+//     folder, as the record holds it, and waits no more;
 //   - it did not (refused, stopped, or lost): each waiting turn ends failed,
 //     with the check's own reason.
 //
@@ -52,22 +52,9 @@ func settleAwaitsTx(tx *sql.Tx, team, check string, now int64) error {
 		return nil
 	}
 	res, _ := ReadResult(json.RawMessage(raw.String))
-	if state == Finished && res.Workspace != "" && (res.FolderRef != "" || len(res.Places) > 0) {
-		// One folder is named by its reference, several by their places,
-		// as the API fills a turn of a made workspace (api/runs.go).
-		var fill string
-		var arg any
-		if len(res.Places) > 0 {
-			b, err := json.Marshal(res.Places)
-			if err != nil {
-				return fmt.Errorf("queue: folder check places: %w", err)
-			}
-			fill, arg = `json_set(json_remove(spec, '$.awaits'), '$.awaited', ?3, '$.folders', json(?1))`, string(b)
-		} else {
-			fill, arg = `json_set(json_remove(spec, '$.awaits'), '$.awaited', ?3, '$.folder_ref', ?1)`, res.FolderRef
-		}
-		if _, err := tx.Exec(`UPDATE jobs SET spec = `+fill+`, updated = ?2
-			WHERE team = ?4 AND state = 'queued' AND json_extract(spec, '$.awaits') = ?3`, arg, now, check, team); err != nil {
+	if state == Finished && res.Workspace != "" && res.FolderRef != "" {
+		if _, err := tx.Exec(`UPDATE jobs SET spec = json_set(json_remove(spec, '$.awaits'), '$.awaited', ?3, '$.folder_ref', ?1), updated = ?2
+			WHERE team = ?4 AND state = 'queued' AND json_extract(spec, '$.awaits') = ?3`, res.FolderRef, now, check, team); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
 		}
 		return nil

@@ -32,7 +32,7 @@ import (
 // its copies on disk.
 
 // retiredWords are what every refusal of such a session says.
-const retiredWords = queue.CopySessionRetired
+const retiredWords = queue.PlaceNotUsable
 
 // treeOf is every name below dir with its mode, its change time and its bytes:
 // two readings that are equal say nothing there was touched.

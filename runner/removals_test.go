@@ -31,7 +31,7 @@ func removeJob(seq int64, d queue.Removal) queue.Job {
 }
 
 func archiveJob(seq int64) queue.Job {
-	return removeJob(seq, queue.Removal{Session: rmSession, Workspace: rmWS, Copy: true})
+	return removeJob(seq, queue.Removal{Session: rmSession, Workspace: rmWS})
 }
 
 // turnAt is a turn of the session made at the record's place seq.
@@ -226,7 +226,7 @@ func TestRemovalNeedsADecision(t *testing.T) {
 			t.Errorf("%s: %+v", name, f)
 		}
 	}
-	r.reclaimDisk(context.Background(), candidate{kind: kindRecorded, recorded: &recorded{key: keyOf(t, rmWS), removal: queue.Removal{Session: rmSession, Workspace: rmWS, Copy: true}, done: &removalDone{}}})
+	r.reclaimDisk(context.Background(), candidate{kind: kindRecorded, recorded: &recorded{key: keyOf(t, rmWS), removal: queue.Removal{Session: rmSession, Workspace: rmWS}, done: &removalDone{}}})
 	if !isThere(home) {
 		t.Error("something was removed without a decision")
 	}

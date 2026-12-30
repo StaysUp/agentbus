@@ -275,25 +275,18 @@ const FolderCapacity = 4
 // SpaceShape is an old copy's id on its runner: a job id.
 var SpaceShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
-// inCopy says a turn job is one of a copy (or a worktree) an older build queued:
-// it asks for the wall, and is refused before it runs (WorksInCopy).
-const inCopy = `(COALESCE(json_extract(j.spec, '$.isolate'), 0) != 0
-	OR COALESCE(json_extract(j.spec, '$.repo'), '') != '' OR COALESCE(json_extract(j.spec, '$.repo_ref'), '') != '')`
-
-// boxInPlace says a turn job runs in the box in the folder as it is: not in a
-// copy, and it does not ask for no box (NoBox). A job that says nothing of the
-// box is one.
+// boxInPlace says a turn job runs in the box: it does not ask for no box (NoBox).
+// A job that says nothing of the box is one.
 // A turn in a boxed scratch is one whatever it asks (NoBox).
-var boxInPlace = `(j.kind = 'turn' AND NOT ` + inCopy + ` AND (COALESCE(json_extract(j.spec, '$.agent_box'), '') != '` + policy.BoxNone + `' OR ` + scratchBoxed("j") + `))`
+var boxInPlace = `(j.kind = 'turn' AND (COALESCE(json_extract(j.spec, '$.agent_box'), '') != '` + policy.BoxNone + `' OR ` + scratchBoxed("j") + `))`
 
-// wallOf is the wall a job's turn runs in, from the job itself: the Copy wall
-// for every turn in a copy, and for a turn in the box in the folder as it is:
-// the rule create stamps as spec.wall (WallOf). It is read
+// wallOf is the wall a job's turn runs in, from the job itself: the one wall for
+// every turn in the box: the rule create stamps as spec.wall (WallOf). It is read
 // from the job's own fields, never the stamp, so a job queued before the stamp
 // existed (by a build before 0.6.9, then taken again after a lapsed attempt,
 // or found again by an idempotent retry) needs the wall all the same (found
 // in review 2026-11-28).
-var wallOf = `(CASE WHEN ` + boxInPlace + ` OR j.kind = 'turn' AND ` + inCopy + ` THEN '` + WallCopy + `' ELSE '' END)`
+var wallOf = `(CASE WHEN ` + boxInPlace + ` THEN '` + WallCopy + `' ELSE '' END)`
 
 // wallTake: a job whose turn runs in a wall (wallOf) goes to a runner whose
 // last wall probe lists that level. When no runner that could take the job

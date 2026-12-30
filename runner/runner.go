@@ -1502,7 +1502,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// before its place is made. This only refuses: whether the turn runs in a
 	// wall, and in which shape, is read once its workspace is known (below).
 	// A turn of a copy is refused for that (prepare), whatever the wall.
-	if w := wallOf(job); w != "" && !queue.WorksInCopy(job.Spec, job.Workspace) {
+	if w := wallOf(job); w != "" && refuseCopy(job) == nil {
 		if msg, _ := r.wallReading(w); msg != "" {
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
 				Result: mustJSON(queue.Result{Refused: msg, Status: http.StatusServiceUnavailable})})
@@ -1784,7 +1784,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 
 // prepare finds where the job's turn works: its session's scratch, or a folder
 // as it is, its own or its workspace's. A turn of a copy is refused first, by the
-// one rule for it (queue.WorksInCopy): Copy is retired, and such a turn never
+// one rule for it (refuseCopy): Copy is retired, and such a turn never
 // falls through to the person's folder. Control refuses it as it is asked for, so
 // one that gets here was queued by an older control. It answers why the job
 // cannot run, or nil.
@@ -1827,7 +1827,7 @@ func (r *Runner) prepare(at *attempt) *queue.Result {
 		if sp.Workspace != "" && !r.controlServesHistory() {
 			if w, ok, err := r.cfg.Store.Workspace(sp.Workspace); err == nil && ok {
 				if w.Mode != store.ModeDirect {
-					return &queue.Result{Refused: queue.CopySessionRetired, Status: http.StatusGone}
+					return &queue.Result{Refused: queue.PlaceNotUsable, Status: http.StatusConflict}
 				}
 				at.folder = w.Folder
 			}
@@ -1846,12 +1846,12 @@ func (r *Runner) prepare(at *attempt) *queue.Result {
 	return r.useFolder(at)
 }
 
-// refuseCopy refuses a turn or a command of a copy (queue.WorksInCopy), or nil.
+// refuseCopy refuses a turn or a command whose workspace's row is a copy's, or nil.
 func refuseCopy(job queue.Job) *queue.Result {
-	if !queue.WorksInCopy(job.Spec, job.Workspace) {
+	if w := job.Workspace; job.Spec.Scratch != "" || w == nil || w.Kind != queue.WorkspaceCopy && w.Kind != queue.WorkspaceWorktree {
 		return nil
 	}
-	return &queue.Result{Refused: queue.CopySessionRetired, Status: http.StatusGone}
+	return &queue.Result{Refused: queue.PlaceNotUsable, Status: http.StatusConflict}
 }
 
 // workspaceDir is where a session's workspace is on this runner: a folder used

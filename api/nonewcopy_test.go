@@ -29,7 +29,7 @@ func TestASavedCopyAgentGoesOnWithoutANewCopy(t *testing.T) {
 			t.Fatalf("%d %s", code, raw)
 		}
 		j := turnJob(t, x.env, st.Turn)
-		if j.Spec.Scratch == "" || j.Spec.Isolate || j.Spec.AgentMode != store.ModeCopy {
+		if j.Spec.Scratch == "" || j.Spec.NotUsable != "" || j.Spec.AgentMode != store.ModeCopy {
 			t.Fatalf("its job: %+v, want a scratch, on the Copy agent", j.Spec)
 		}
 		if workspaces() != before {
@@ -40,8 +40,8 @@ func TestASavedCopyAgentGoesOnWithoutANewCopy(t *testing.T) {
 	t.Run("on a folder, refused, and nothing made", func(t *testing.T) {
 		before, left := workspaces(), leftNow(t, x.env)
 		code, _, raw := postTurnBody(t, x.env, fmt.Sprintf(`{"agent":"Writer","folder_ref":%q,"on":%q,"prompt":"hi","idempotency_key":"k-w"}`, ref, m))
-		if code != http.StatusGone || !strings.Contains(raw, quoted(queue.CopyAgentRetired("Writer"))) {
-			t.Fatalf("%d %s, want 410 with the Copy agent's words", code, raw)
+		if code != http.StatusConflict || !strings.Contains(raw, quoted(queue.AgentNotForFolders("Writer"))) {
+			t.Fatalf("%d %s, want 409 with the Copy agent's words", code, raw)
 		}
 		if workspaces() != before || leftNow(t, x.env) != left {
 			t.Fatal("the refusal made something")
@@ -61,12 +61,12 @@ func TestASavedCopyAgentGoesOnWithoutANewCopy(t *testing.T) {
 		// would need a copy of its folders.
 		before := workspaces()
 		code, raw = with(t, x.env, "tok_"+st.Turn, "POST", "/api/v0/sessions", fmt.Sprintf(`{"agent":"Writer","workspace":%q}`, turnJob(t, x.env, st.Turn).Spec.Workspace))
-		if code != http.StatusGone || !strings.Contains(raw, quoted(queue.CopyAgentRetired("Writer"))) {
-			t.Fatalf("a session named in the direct workspace: %d %s, want 410", code, raw)
+		if code != http.StatusConflict || !strings.Contains(raw, quoted(queue.AgentNotForFolders("Writer"))) {
+			t.Fatalf("a session named in the direct workspace: %d %s, want 409", code, raw)
 		}
 		code, raw = with(t, x.env, "tok_"+st.Turn, "POST", "/api/v0/turns", fmt.Sprintf(`{"agent":"Writer","folder_ref":%q,"prompt":"below"}`, ref))
-		if code != http.StatusGone || !strings.Contains(raw, quoted(queue.CopyAgentRetired("Writer"))) {
-			t.Fatalf("an ask on its folder: %d %s, want 410", code, raw)
+		if code != http.StatusConflict || !strings.Contains(raw, quoted(queue.AgentNotForFolders("Writer"))) {
+			t.Fatalf("an ask on its folder: %d %s, want 409", code, raw)
 		}
 		if workspaces() != before {
 			t.Fatal("a refusal made a workspace")
@@ -97,7 +97,7 @@ func TestAStepOfACopyAgentMakesNoCopy(t *testing.T) {
 		before := workspaces()
 		run := x.run(t, "tok_"+st.Turn, "gap_scan", `{}`)
 		v := x.want(t, run, "failed", "failed", "waiting")
-		if !strings.Contains(v.Error, queue.CopyAgentRetired("Scout")) {
+		if !strings.Contains(v.Error, queue.AgentNotForFolders("Scout")) {
 			t.Fatalf("the run's error: %q, want the Copy agent's words", v.Error)
 		}
 		if len(x.stepJobs(t, run, "scan")) != 0 || workspaces() != before {
@@ -108,7 +108,7 @@ func TestAStepOfACopyAgentMakesNoCopy(t *testing.T) {
 	t.Run("from an API key", func(t *testing.T) {
 		before := workspaces()
 		run := x.run(t, token, "gap_scan", `{}`)
-		if j := x.theTurn(t, run, "scan"); j.Spec.Scratch == "" || j.Spec.Isolate {
+		if j := x.theTurn(t, run, "scan"); j.Spec.Scratch == "" || j.Spec.NotUsable != "" {
 			t.Fatalf("the step's turn: %+v, want a scratch of its own", j.Spec)
 		}
 		if workspaces() != before {
@@ -149,7 +149,7 @@ func TestACommandOnAFolderSaysTheWayThatWorks(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the command in a direct session: %d %s", code, raw)
 	}
-	if j := turnJob(t, x.env, st.Turn); j.Spec.Isolate {
+	if j := turnJob(t, x.env, st.Turn); j.Spec.NotUsable != "" {
 		t.Fatalf("its job: %+v, want the folder as it is", j.Spec)
 	}
 }

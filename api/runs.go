@@ -363,9 +363,7 @@ func jobPlace(j queue.Job) ids.WorkspaceID {
 	return j.Spec.Workspace
 }
 
-// writeTurnRefused answers a turn its workspace may not run (queue.TurnRefusal):
-// 410 for a copy's, which never comes back, and 409 for one that gives its agent
-// more room than its mode.
+// writeTurnRefused answers a turn that may not run where it would (queue.TurnRefusal).
 func writeTurnRefused(w http.ResponseWriter, no *queue.ModeRefused) {
 	why, code := queue.Refused(no)
 	writeError(w, code, why)

@@ -10,12 +10,11 @@ import (
 
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/workspace"
 )
 
 // Copy is retired (0.7.7): a turn or a command an older control queued for a copy
-// starts nothing. Its job may say so (isolate), or only its workspace's row does:
-// a copy's, or the git worktree's an older release made. Each is refused before a
+// starts nothing. Its workspace's row says so: a copy's, or the git worktree's an
+// older release made. (What only the job says, control refuses.) Each is refused before a
 // place is chosen, so none falls through to the person's folder, which the job
 // names too. The words name the copy's place only where a copy is there.
 func TestNothingRunsForACopy(t *testing.T) {
@@ -31,12 +30,6 @@ func TestNothingRunsForACopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "hi", Workspace: ws, Session: "s_1", FolderRef: ref, Machine: reg.Machine()}
-	with := func(f func(*queue.Spec)) queue.Spec {
-		s := spec
-		f(&s)
-		return s
-	}
-	isolate := with(func(s *queue.Spec) { s.Isolate = true })
 	closed := time.Now()
 	row := func(kind string) *queue.Workspace { return &queue.Workspace{Kind: kind, Space: ws} }
 	for _, c := range []struct {
@@ -45,15 +38,10 @@ func TestNothingRunsForACopy(t *testing.T) {
 		w      *queue.Workspace
 		onDisk bool
 	}{
-		{name: "isolate, by reference", spec: isolate},
-		{name: "isolate, by path", spec: with(func(s *queue.Spec) { s.Isolate, s.FolderRef, s.Folder = true, "", folder })},
-		{name: "isolate, several folders", spec: with(func(s *queue.Spec) { s.Isolate, s.Folders = true, []workspace.Place{{Name: "a", Ref: ref}} })},
-		{name: "isolate, a fork", spec: with(func(s *queue.Spec) { s.Isolate, s.Fork = true, &queue.Fork{Workspace: "ws_fedcba9876543210"} })},
-		{name: "isolate, the copy there with no row", spec: isolate, onDisk: true},
 		{name: "a copy's row alone", spec: spec, w: row(queue.WorkspaceCopy), onDisk: true},
 		{name: "a worktree's row alone", spec: spec, w: row(queue.WorkspaceWorktree), onDisk: true},
-		{name: "both, the copy gone from the disk", spec: isolate, w: row(queue.WorkspaceCopy)},
-		{name: "both, the copy closed", spec: isolate, w: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: ws, Closed: &closed}, onDisk: true},
+		{name: "the copy gone from the disk", spec: spec, w: row(queue.WorkspaceCopy)},
+		{name: "the copy closed", spec: spec, w: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: ws, Closed: &closed}, onDisk: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			workdir := filepath.Join(t.TempDir(), "copies")
@@ -65,9 +53,9 @@ func TestNothingRunsForACopy(t *testing.T) {
 			}
 			was := treeOf(t, workdir) + treeOf(t, folder)
 			r := &Runner{name: "laptop", cfg: Config{Workdir: workdir, Folders: reg, Logf: t.Logf}}
-			const want = queue.CopySessionRetired
+			const want = queue.PlaceNotUsable
 			at := &attempt{r: r, job: queue.Job{ID: "j1", Kind: queue.KindTurn, Session: "s_1", Spec: c.spec, Workspace: c.w}}
-			if res := r.prepare(at); res == nil || res.Refused != want || res.Status != http.StatusGone {
+			if res := r.prepare(at); res == nil || res.Refused != want || res.Status != http.StatusConflict {
 				t.Fatalf("a turn: %+v, want %q", res, want)
 			}
 			if at.folder != "" || at.ws != nil {

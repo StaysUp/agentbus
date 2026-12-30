@@ -206,22 +206,16 @@ func (q *Queue) SessionChain(team, session string) (root string, depth int, err 
 	return r.String, int(d.Int64), nil
 }
 
-// SessionFolder is the folder the session's first turn named, or its repo
-// for a worktree (repo true): its reference and its machine, or "" when
-// it named none, or a path, as a job stored before references did.
-func (q *Queue) SessionFolder(team, session string) (ref, machine string, repo bool, err error) {
+// SessionFolder is the folder the session's first turn named: its reference and
+// its machine, or "" when it named none, or a path, as a job stored before
+// references did.
+func (q *Queue) SessionFolder(team, session string) (ref, machine string, err error) {
 	ws, err := q.workspaceID(team, ids.SessionID(session))
 	if err != nil {
-		return "", "", false, err
+		return "", "", err
 	}
 	sp, err := q.firstSpec(team, ws)
-	if err != nil {
-		return "", "", false, err
-	}
-	if sp.FolderRef == "" && sp.RepoRef != "" {
-		return sp.RepoRef, sp.Machine, true, nil
-	}
-	return sp.FolderRef, sp.Machine, false, nil
+	return sp.FolderRef, sp.Machine, err
 }
 
 // B15: IsReview and ReviewLinked retired with the review kind. A review is a
@@ -293,7 +287,7 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		if ferr != nil {
 			return "", "", ferr
 		}
-		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Machine: first.Machine, Isolate: WorksInCopy(first, nil), NotUsable: first.NotUsable, Scratch: first.Scratch, ScratchOwn: first.ScratchOwn}
+		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Machine: first.Machine, NotUsable: first.NotUsable, Scratch: first.Scratch, ScratchOwn: first.ScratchOwn}
 		if dt.Workspace == "" {
 			// The delivery session's first turn named no workspace, so the session
 			// is its own workspace: take that from the resolver (workspaceID), never
@@ -302,10 +296,10 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		}
 	}
 	spec := Spec{Session: ids.SessionID(toSession), Workspace: ids.WorkspaceID(dt.Workspace), FolderRef: dt.FolderRef, Machine: dt.Machine,
-		Isolate: dt.Isolate, NotUsable: dt.NotUsable, Scratch: dt.Scratch, ScratchOwn: dt.ScratchOwn, Prompt: d.prompt}
-	// A session that worked in a copy hears nothing more: said before its agent
+		NotUsable: dt.NotUsable, Scratch: dt.Scratch, ScratchOwn: dt.ScratchOwn, Prompt: d.prompt}
+	// A session whose place runs no turns hears nothing more: said before its agent
 	// is read, so none is made the session's for it.
-	if no, err := q.turnRefusal(q.db, team, KindTurn, Spec{Workspace: spec.Workspace, Isolate: spec.Isolate, NotUsable: spec.NotUsable, Scratch: spec.Scratch}, ids.SessionID(toSession)); err != nil {
+	if no, err := q.turnRefusal(q.db, team, KindTurn, Spec{Workspace: spec.Workspace, NotUsable: spec.NotUsable, Scratch: spec.Scratch}, ids.SessionID(toSession)); err != nil {
 		return "", "", err
 	} else if no != nil {
 		return "", no.Why, nil
@@ -350,9 +344,9 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		// session's workspace), so it can refuse an agent that workspace gives
 		// more room than its mode before it becomes the session's.
 		where := from
-		where.Workspace, where.FolderRef, where.Folders, where.Machine, where.Isolate, where.Fork, where.Scratch, where.ScratchOwn =
-			spec.Workspace, spec.FolderRef, nil, spec.Machine, spec.Isolate, nil, spec.Scratch, spec.ScratchOwn
-		where.Folder, where.Repo, where.RepoRef = "", "", ""
+		where.Workspace, where.FolderRef, where.Machine, where.NotUsable, where.Scratch, where.ScratchOwn =
+			spec.Workspace, spec.FolderRef, spec.Machine, spec.NotUsable, spec.Scratch, spec.ScratchOwn
+		where.Folder = ""
 		as, why, err := agent(ids.SessionID(toSession), where)
 		if err != nil {
 			return "", "", err

@@ -18,7 +18,7 @@ import (
 
 // A session a release before 0.7.7 opened in a copy takes no more turns: a
 // message, a command, a turn on its own agent or another, and a new session in
-// that copy are answered 410 with where to go on, whoever asks. Nothing is made
+// that copy are answered 409 with where to go on, whoever asks. Nothing is made
 // for any of them: no job, no session, no on, and no agent becomes the session's.
 // An archived one stays archived.
 func TestAnOldCopySessionTakesNoMoreTurns(t *testing.T) {
@@ -37,16 +37,16 @@ func TestAnOldCopySessionTakesNoMoreTurns(t *testing.T) {
 	}
 	before, archives := leftNow(t, x.env), countKindAPI(t, x.env, event.SessionArchived)
 	for _, c := range []struct{ name, bearer, path, body, want string }{
-		{"a message", token, "/api/v0/turns", `{"session":"` + session + `","agent":"Open","prompt":"go on"}`, queue.CopySessionRetired},
-		{"a command", token, "/api/v0/turns", `{"session":"` + session + `","command":"ls"}`, queue.CopySessionRetired},
-		{"a shell turn", token, "/api/v0/turns", `{"session":"` + session + `","agent":"shell","prompt":"ls"}`, queue.CopySessionRetired},
-		{"a new session in the copy", token, "/api/v0/sessions", `{"workspace":"` + ws + `"}`, queue.CopySessionRetired},
-		{"one with an agent", token, "/api/v0/sessions", `{"workspace":"` + ws + `","agent":"` + string(agentIDOf(t, x.env, "Open")) + `"}`, queue.CopySessionRetired},
-		{"one a turn asks for", "tok_" + st.Turn, "/api/v0/sessions", `{"workspace":"` + ws + `"}`, queue.CopySessionRetired},
+		{"a message", token, "/api/v0/turns", `{"session":"` + session + `","agent":"Open","prompt":"go on"}`, queue.PlaceNotUsable},
+		{"a command", token, "/api/v0/turns", `{"session":"` + session + `","command":"ls"}`, queue.PlaceNotUsable},
+		{"a shell turn", token, "/api/v0/turns", `{"session":"` + session + `","agent":"shell","prompt":"ls"}`, queue.PlaceNotUsable},
+		{"a new session in the copy", token, "/api/v0/sessions", `{"workspace":"` + ws + `"}`, queue.PlaceNotUsable},
+		{"one with an agent", token, "/api/v0/sessions", `{"workspace":"` + ws + `","agent":"` + string(agentIDOf(t, x.env, "Open")) + `"}`, queue.PlaceNotUsable},
+		{"one a turn asks for", "tok_" + st.Turn, "/api/v0/sessions", `{"workspace":"` + ws + `"}`, queue.PlaceNotUsable},
 	} {
 		code, raw := with(t, x.env, c.bearer, "POST", c.path, c.body)
-		if code != http.StatusGone || !strings.Contains(raw, quoted(c.want)) {
-			t.Errorf("%s: %d %s, want 410 %q", c.name, code, raw, c.want)
+		if code != http.StatusConflict || !strings.Contains(raw, quoted(c.want)) {
+			t.Errorf("%s: %d %s, want 409 %q", c.name, code, raw, c.want)
 		}
 	}
 	if now := leftNow(t, x.env); now != before {

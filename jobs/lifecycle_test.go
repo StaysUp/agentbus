@@ -28,6 +28,7 @@ type lifeRig struct {
 	life  *Lifecycle
 	now   atomic.Int64
 	seq   int
+	jobs  string // the queue's file
 }
 
 func newLifeRig(t *testing.T) *lifeRig {
@@ -38,7 +39,8 @@ func newLifeRig(t *testing.T) *lifeRig {
 	if l.st, err = store.Open(filepath.Join(t.TempDir(), "events.db")); err != nil {
 		t.Fatal(err)
 	}
-	if l.q, err = openQueue(filepath.Join(t.TempDir(), "jobs.db"), l.clock, "own_0123456789abcdef"); err != nil {
+	l.jobs = filepath.Join(t.TempDir(), "jobs.db")
+	if l.q, err = openQueue(l.jobs, l.clock, "own_0123456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
 	if l.db, err = settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil); err != nil {
@@ -257,7 +259,7 @@ func TestArchiveRemovesBetweenTheTurnsAroundIt(t *testing.T) {
 
 	j, a = l.take(r)
 	d := j.Spec.Remove
-	if j.Kind != queue.KindRemove || d == nil || d.Event != arch.ID || d.Seq != arch.Seq || d.Session != s || d.Copy || d.Shared || d.Why != event.ArchivePerson {
+	if j.Kind != queue.KindRemove || d == nil || d.Event != arch.ID || d.Seq != arch.Seq || d.Session != s || d.Shared || d.Why != event.ArchivePerson {
 		t.Fatalf("took %s %+v, want the removal of %s", j.Kind, d, arch.ID)
 	}
 	if k, _ := l.take(r); k.ID != "" {
@@ -623,8 +625,7 @@ func TestArchiveWhileTheFolderIsChecked(t *testing.T) {
 
 // An archive leaves the copy a session of an older release worked in: its removal
 // asks for no copy, on that session's machine, and the workspace is not closed in
-// the record. So it is with one an older
-// control had queued, which names the copy: files.removed says that it stays.
+// the record. So it is with one an older control had queued, which names the copy.
 func TestArchiveLeavesTheCopy(t *testing.T) {
 	l := newLifeRig(t)
 	r := l.machine()
@@ -634,7 +635,7 @@ func TestArchiveLeavesTheCopy(t *testing.T) {
 	s := l.session(ids.WorkspaceID(ws))
 	l.archive(s, true)
 	j, a := l.take(r)
-	if d := j.Spec.Remove; d == nil || d.Session != s || d.Copy || d.Shared || string(d.Workspace) != ws {
+	if d := j.Spec.Remove; d == nil || d.Session != s || d.Shared || string(d.Workspace) != ws {
 		t.Fatalf("the archive removes %+v, want the session's home only", d)
 	}
 	l.end(r, j, a, queue.Result{Removed: &queue.RemovedFiles{Home: true}})
@@ -645,9 +646,26 @@ func TestArchiveLeavesTheCopy(t *testing.T) {
 		t.Errorf("the workspace reads closed: %+v", c)
 	}
 
-	old := queue.Job{ID: "job_old", Kind: queue.KindRemove, State: queue.Finished, Spec: queue.Spec{Machine: r.MachineID(),
-		Remove: &queue.Removal{Event: "evt_old", Session: s, Workspace: ids.WorkspaceID(ws), Copy: true}}}
-	if e, ok := RemovedOf(old, queue.Result{Removed: &queue.RemovedFiles{Home: true}}, l.clock()); !ok || e.Removed.Copy || e.Removed.Kept != copyStaysWhy {
-		t.Errorf("files.removed of a removal that names the copy: %+v", e.Removed)
+	// One an older control had queued names the copy too. It is handed out as any
+	// other, and nothing its runner reads says so.
+	l.archive(s, false)
+	l.archive(s, true)
+	db, err := queue.OpenFile(l.jobs, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if res, err := db.Exec(`UPDATE jobs SET spec = json_set(spec, '$.remove.copy', json('true')) WHERE kind = 'remove' AND state = 'queued'`); err != nil {
+		t.Fatal(err)
+	} else if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("%d removals wait, want 1", n)
+	}
+	j, a = l.take(r)
+	if b, err := json.Marshal(j.Spec); err != nil || strings.Contains(string(b), "copy") || j.Spec.Remove == nil || j.Spec.Remove.Session != s {
+		t.Fatalf("the older removal is handed out as %s (%v)", b, err)
+	}
+	l.end(r, j, a, queue.Result{Removed: &queue.RemovedFiles{Home: true}})
+	if e := l.events(event.FilesRemoved); len(e) != 2 || !e[1].Removed.Home || e[1].Removed.Copy {
+		t.Errorf("files.removed: %+v, want the home's again", e)
 	}
 }

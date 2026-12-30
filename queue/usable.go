@@ -16,7 +16,9 @@ package queue
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 )
 
@@ -45,6 +47,23 @@ func readSpec(raw string) (spec Spec) {
 	return spec
 }
 
+// CommandNoMode is why a command (shell) is refused on a folder with no
+// workspace: a command has no mode to pick one by, and it is never put in the
+// person's folder without their asking.
+const CommandNoMode = "A command on a folder needs a workspace, and nothing ran. " +
+	"To run it in the folder itself, make a workspace on that folder (POST /api/v0/workspaces with mode direct) " +
+	"and run the command in a session there. Or send no folder: it runs in a scratch of its own."
+
+// AgentNotForFolders is why an agent whose mode is not direct does no work on a
+// folder. It is never put in the folder as it is for it: nobody chose that. agent is
+// what it is called.
+func AgentNotForFolders(agent string) string {
+	return event.Named("Agent "+strconv.Quote(agent), "This agent", func(agent string) string {
+		return agent + " was saved in a mode this version of AgentBus does not run on a folder, so it does no work there. " +
+			"Your folder is unchanged. Make a new agent from Packages."
+	})
+}
+
 // PlaceReader says whether turns run in workspace ws, by control's record. One the
 // record does not hold is: a scratch's, or a session's from before workspaces.
 type PlaceReader func(ws ids.WorkspaceID) (bool, error)
@@ -60,4 +79,44 @@ func placeRefusal(spec Spec, w *Workspace) string {
 		return PlaceNotUsable
 	}
 	return spec.NotUsable
+}
+
+// turnRefusal is why a job of kind with spec, in session ("" for one it opens),
+// may not be made, or start, or nil: nothing runs where it would, or its agent does
+// not work there (ModeRefusal). Every way to make a turn asks it: a caller's, a
+// timer's and a step's (createAt), a delivered result (deliver) and one that goes on
+// (continueTurn). So does Start.
+func (q *Queue) turnRefusal(db querier, team, kind string, spec Spec, session ids.SessionID) (*ModeRefused, error) {
+	if kind != KindTurn && kind != KindExec {
+		return nil, nil
+	}
+	w, err := workspaceOf(db, Job{Team: team, Session: string(session), Spec: spec})
+	if err != nil {
+		return nil, err
+	}
+	if ws := CopyKey(spec.Workspace, string(session)); ws != "" && spec.Scratch == "" && q.place != nil {
+		runs, err := q.place(ws)
+		if err != nil {
+			return nil, err
+		}
+		if !runs {
+			spec.NotUsable = PlaceNotUsable
+		}
+	}
+	return turnRefusalIn(kind, spec, w), nil
+}
+
+// turnRefusalIn is turnRefusal of a turn or a command by its spec and its
+// workspace's row, w, read already.
+func turnRefusalIn(kind string, spec Spec, w *Workspace) *ModeRefused {
+	if why := placeRefusal(spec, w); why != "" {
+		return &ModeRefused{Why: why}
+	}
+	return ModeRefusal(kind, spec)
+}
+
+// TurnRefusal is turnRefusal of a turn not asked for yet, for a caller that
+// refuses before it makes anything of its own.
+func (q *Queue) TurnRefusal(team string, spec Spec, session ids.SessionID) (*ModeRefused, error) {
+	return q.turnRefusal(q.rd, team, KindTurn, spec, session)
 }

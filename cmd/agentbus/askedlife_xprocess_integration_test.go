@@ -136,7 +136,7 @@ func TestXProcAskOfACopyWorkerOnAFolderIsRefused(t *testing.T) {
 		}
 		return false
 	})
-	want := queue.CopyAgentRetired("Worker")
+	want := queue.AgentNotForFolders("Worker")
 	if r.State != "failed" || len(r.Steps) != 1 || r.Steps[0].Turn != "" || !strings.Contains(r.Steps[0].Error+r.Error, want) {
 		t.Fatalf("the run: %+v, want failed with %q and no turn", r, want)
 	}

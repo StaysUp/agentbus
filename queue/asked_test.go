@@ -91,7 +91,7 @@ func TestSessionRoot(t *testing.T) {
 		t.Fatalf("the person's session: %q %v", root, err)
 	}
 	// A job stored with a path names no reference.
-	if ref, con, _, err := q.SessionFolder(DefaultTeam, c.Session); err != nil || ref != "" || con != "" {
+	if ref, con, err := q.SessionFolder(DefaultTeam, c.Session); err != nil || ref != "" || con != "" {
 		t.Fatalf("folder: %q %q %v", ref, con, err)
 	}
 }
@@ -360,18 +360,6 @@ func TestResultPromptBounded(t *testing.T) {
 		Result: json.RawMessage(`{"error":"` + strings.Repeat("e", 100000) + `"}`)}, strings.Repeat("y\x00", 50000), 0, nil)
 	if len(p) > MaxResultPrompt+100 || strings.IndexByte(p, 0) >= 0 {
 		t.Fatalf("prompt of %d bytes, NUL %v", len(p), strings.IndexByte(p, 0) >= 0)
-	}
-}
-
-// A worktree's session, from before 0.6.12, names its repo as its folder.
-func TestSessionFolderOfARepo(t *testing.T) {
-	q, _ := open(t)
-	j := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
-	if _, err := q.db.Exec(`UPDATE jobs SET spec = json_set(json_remove(spec, '$.folder_ref'), '$.repo_ref', ?) WHERE id = ?`, refX, j.ID); err != nil {
-		t.Fatal(err)
-	}
-	if ref, con, repo, err := q.SessionFolder(DefaultTeam, j.Session); err != nil || ref != refX || con != conA || !repo {
-		t.Fatalf("%q %q %v", ref, con, err)
 	}
 }
 

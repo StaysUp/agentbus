@@ -138,8 +138,8 @@ func TestXProcNoNewCopyAnExistingOneTakesNoTurns(t *testing.T) {
 		t.Fatalf("a copy workspace: %d %s, want 400", code, raw)
 	}
 	code, raw = x.post("/api/v0/turns", map[string]any{"agent": string(copier.ID), "folder_ref": f.Ref, "on": f.Machine, "prompt": "write", "idempotency_key": "k-copier"})
-	if code != http.StatusGone || !strings.Contains(string(raw), "was saved in Copy mode, and Copy is retired") {
-		t.Fatalf("the Copy agent on the folder: %d %s, want 410", code, raw)
+	if code != http.StatusConflict || !strings.Contains(string(raw), "so it does no work there. Your folder is unchanged.") {
+		t.Fatalf("the Copy agent on the folder: %d %s, want 409", code, raw)
 	}
 	if n := workspaces(); n != before {
 		t.Fatalf("a refusal made %d workspaces", n-before)
@@ -150,13 +150,13 @@ func TestXProcNoNewCopyAnExistingOneTakesNoTurns(t *testing.T) {
 	copied := filepath.Join(newCopies(x.runnerHomes["laptop"]), ws)
 	wasFolder, wasCopy := treeOf(t, folder), treeOf(t, copied)
 	code, raw = x.post("/api/v0/sessions", map[string]any{"workspace": ws})
-	if code != http.StatusGone || !strings.Contains(string(raw), "Copy is retired") {
-		t.Fatalf("a new session in the copy: %d %s, want 410", code, raw)
+	if code != http.StatusConflict || !strings.Contains(string(raw), retiredWords) {
+		t.Fatalf("a new session in the copy: %d %s, want 409", code, raw)
 	}
 	for _, agent := range []string{"claude", string(copier.ID)} {
 		code, raw = x.post("/api/v0/turns", map[string]any{"session": left.copies[0].session, "agent": agent, "prompt": "write"})
-		if code != http.StatusGone || !strings.Contains(string(raw), retiredWords) {
-			t.Fatalf("a turn of %s in the copy: %d %s, want 410", agent, code, raw)
+		if code != http.StatusConflict || !strings.Contains(string(raw), retiredWords) {
+			t.Fatalf("a turn of %s in the copy: %d %s, want 409", agent, code, raw)
 		}
 	}
 	sameTree(t, "the person's folder", folder, wasFolder)

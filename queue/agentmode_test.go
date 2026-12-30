@@ -9,38 +9,28 @@ import (
 	"github.com/staysup/agentbus/policy"
 )
 
-// 0.6.15 step 0: a turn is held to its agent's mode. Its workspace may give
-// it as much room as its agent's mode or less, never more: a Copy agent
-// always works in a copy, and a Direct agent works where it is pointed. A turn on no saved agent (a harness
+// A turn is held to its agent's mode: a Direct agent works where it is pointed, and
+// one an earlier release saved in Copy mode, or as sandbox, works in a scratch alone.
+// One of a mode nobody knows works nowhere. A turn on no saved agent (a harness
 // named alone, a command line) is held to nothing here.
 func TestModeRefusalHoldsATurnToItsAgent(t *testing.T) {
-	where := map[string]Spec{
-		policy.Direct: {Folder: "/x"},
-		policy.Copy:   {Folder: "/x", Isolate: true},
-	}
-	allowed := map[[2]string]bool{ // {agent, workspace}
-		{policy.Direct, policy.Direct}: true, {policy.Direct, policy.Copy}: true,
-		{policy.Copy, policy.Copy}: true,
-		{"sandbox", policy.Copy}:   true, // stored by a release before 0.7.4: Copy
-		{"", policy.Direct}:        true, {"", policy.Copy}: true,
-	}
-	for _, agent := range []string{"", policy.Direct, policy.Copy, "sandbox"} {
-		for ws, spec := range where {
-			spec.AgentMode = agent
-			no := ModeRefusal(KindTurn, spec)
-			if ok := allowed[[2]string{agent, ws}]; ok != (no == nil) {
-				t.Errorf("agent %q in a %s workspace: refused %+v, want allowed %v", agent, ws, no, ok)
+	folder, scratch := Spec{Folder: "/x"}, Spec{Scratch: "s_1", Workspace: "s_1"}
+	for agent, in := range map[string][2]bool{"": {true, true}, policy.Direct: {true, true}, policy.Copy: {false, true}, "sandbox": {false, true}, "admin": {false, false}} {
+		for _, c := range []struct {
+			spec Spec
+			may  bool
+		}{{folder, in[0]}, {scratch, in[1]}} {
+			c.spec.AgentMode = agent
+			if no := ModeRefusal(KindTurn, c.spec); c.may != (no == nil) {
+				t.Errorf("agent %q, folder %q: refused %+v, want allowed %v", agent, c.spec.Folder, no, c.may)
 			}
 		}
 	}
-	// The refusal of a Copy agent, by its name when that is known, is for good.
+	// The refusal names the agent, by its name when that is known.
 	for name, want := range map[string]string{"Writer": "Writer", "": "a_1"} {
-		if no := ModeRefusal(KindTurn, Spec{Folder: "/x", AgentID: "a_1", AgentName: name, AgentMode: policy.Copy}); no == nil || !no.Gone || no.Why != CopyAgentRetired(want) {
-			t.Errorf("a Copy agent named %q: %+v, want %q", name, no, CopyAgentRetired(want))
+		if no := ModeRefusal(KindTurn, Spec{Folder: "/x", AgentID: "a_1", AgentName: name, AgentMode: policy.Copy}); no == nil || no.Why != AgentNotForFolders(want) {
+			t.Errorf("an agent named %q: %+v, want %q", name, no, AgentNotForFolders(want))
 		}
-	}
-	if no := ModeRefusal(KindTurn, Spec{Folder: "/x", Isolate: true, AgentMode: "admin"}); no == nil || no.Gone {
-		t.Errorf("an agent mode AgentBus does not know: %+v, want it refused", no)
 	}
 	if no := ModeRefusal(KindFolder, Spec{Folder: "/x", AgentMode: policy.Copy}); no != nil {
 		t.Errorf("a job that is no turn was held to an agent's mode: %q", no.Why)
@@ -54,7 +44,7 @@ func TestCreateRefusesATurnBeyondItsAgentsMode(t *testing.T) {
 	q, _ := open(t)
 	_, _, err := q.Create(DefaultTeam, KindTurn, "k1", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi", AgentMode: policy.Copy}, Links{})
 	var refused *ModeRefused
-	if !errors.As(err, &refused) || refused.Why != CopyAgentRetired("claude") {
+	if !errors.As(err, &refused) || refused.Why != AgentNotForFolders("claude") {
 		t.Fatalf("a Copy agent's turn in a folder used as it is: %v, want refused", err)
 	}
 	var n int
@@ -113,7 +103,7 @@ func TestDeliveryIsHeldToTheAgentsMode(t *testing.T) {
 		t.Fatalf("a Copy agent's result was delivered into a folder used as it is: %d turns", len(ds))
 	}
 	var why string
-	want := CopyAgentRetired("a_copy")
+	want := AgentNotForFolders("a_copy")
 	if err := q.db.QueryRow(`SELECT error FROM on_fires WHERE on_id = ?`, on.ID).Scan(&why); err != nil || why != want {
 		t.Fatalf("the on's fire: %q %v, want %q", why, err, want)
 	}

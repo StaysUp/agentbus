@@ -175,8 +175,7 @@ func (l *Lifecycle) decided(k event.Kind, e store.KindEvent) error {
 // archived queues what archive e removes: the session's home, and its scratch.
 // Sessions archived together are all archived by now, so what only they
 // share goes. What was opened since is read as the removal is handed out
-// (queue/scratch.go, decideShared). A copy the session worked in stays: Copy is
-// retired, and AgentBus touches none.
+// (queue/scratch.go, decideShared). A folder it worked in is never touched.
 func (l *Lifecycle) archived(e store.KindEvent) error {
 	r := queue.Removal{Event: e.ID, Seq: e.Seq, Why: e.Why, Session: e.Session}
 	machine := ""
@@ -200,7 +199,7 @@ func (l *Lifecycle) archived(e store.KindEvent) error {
 		r.Workspace = ws
 		if ok {
 			machine = w.Machine
-		} else if qws, qm, _, queued, err := l.Queue.QueuedPlace(queue.DefaultTeam, e.Session); err != nil {
+		} else if qws, qm, queued, err := l.Queue.QueuedPlace(queue.DefaultTeam, e.Session); err != nil {
 			return err
 		} else if queued {
 			// Its folder is still being checked, so the record has no
@@ -238,9 +237,6 @@ func (l *Lifecycle) queue(r queue.Removal, machine string) error {
 	return nil
 }
 
-// copyStaysWhy is why a removal an older control queued left the copy it names.
-const copyStaysWhy = "the copy stays: Copy is retired, and AgentBus touches no copy"
-
 // sharedScratchWhy is why an archive left the scratch its session ran in.
 const sharedScratchWhy = "the scratch folder stays: a session that works in it is open"
 
@@ -251,8 +247,6 @@ func removedEvent(id string, r queue.Removal, machine string, did queue.RemovedF
 	case kept != "":
 	case r.Scratch != "" && r.Shared:
 		kept = sharedScratchWhy
-	case r.Scratch == "" && (r.Copy || r.Shared):
-		kept = copyStaysWhy
 	}
 	if r.Scratch != "" {
 		ws = "" // a session with no folder has no workspace

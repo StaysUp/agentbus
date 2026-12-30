@@ -178,7 +178,7 @@ func TestACommandRunsWhereItsCallerWorks(t *testing.T) {
 			t.Errorf("%s: left %+v, was %+v: want one session, no workspace and one on more", place, now, before)
 		}
 		j := turnJob(t, e, st.Turn)
-		if s := j.Spec; s.Workspace != asker.Spec.Workspace || s.Scratch != asker.Spec.Scratch || s.Fork != nil ||
+		if s := j.Spec; s.Workspace != asker.Spec.Workspace || s.Scratch != asker.Spec.Scratch ||
 			s.Harness != harness.Shell || s.AgentID != "" || s.Prompt != "make gate" || s.AgentKey == "" || s.AgentKey != asker.Spec.AgentKey || s.TimeLimit != DefaultCommandMinutes*60 {
 			t.Errorf("%s: the job %+v\nits asker's %+v", place, s, asker.Spec)
 		}

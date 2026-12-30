@@ -63,8 +63,8 @@ func TestWorkspaceRetryIsAnsweredByItsKey(t *testing.T) {
 	// body sends, and makes no check.
 	for key, folders := range map[string]string{"k-typed-three": `"folder":"~/three"`, "k-typed-two": `"folder":"~/two","mode":"direct"`} {
 		code, raw = post(fmt.Sprintf(`{%s,"agent":%q,"idempotency_key":%q}`, folders, worker.ID, key))
-		if code != http.StatusGone || !strings.Contains(raw, quoted(queue.CopyAgentRetired("Worker"))) {
-			t.Fatalf("%s for a Copy agent: %d %s, want 410", key, code, raw)
+		if code != http.StatusConflict || !strings.Contains(raw, quoted(queue.AgentNotForFolders("Worker"))) {
+			t.Fatalf("%s for a Copy agent: %d %s, want 409", key, code, raw)
 		}
 		if _, err := e.q.ByKey(queue.DefaultTeam, queue.FolderKeyPrefix+key); !errors.Is(err, queue.ErrNotFound) {
 			t.Fatalf("%s: a refused request made a folder check: %v", key, err)

@@ -127,9 +127,9 @@ func TestSessionWhyFromTheRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	saysWhy(t, e, "term", run.NotMade)
-	saysWhy(t, e, "in_a_copy", queue.CopySessionRetired)
+	saysWhy(t, e, "in_a_copy", queue.PlaceNotUsable)
 	saysWhy(t, e, "nowhere", refusedWith(t, e, "nowhere"))
-	if got := refusedWith(t, e, "in_a_copy"); got != queue.CopySessionRetired {
+	if got := refusedWith(t, e, "in_a_copy"); got != queue.PlaceNotUsable {
 		t.Errorf("a turn in the copy: %q", got)
 	}
 	if got := nextTurnOf(t, e, "goes_on"); !got.Resumable || got.Why != nil {

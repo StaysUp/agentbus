@@ -53,8 +53,8 @@ func TestSessionFromFolderTakesAgentsMode(t *testing.T) {
 		sessions, workspaces := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated)
 		for range 2 {
 			code, _, raw := folderSession(t, e, of(copier.ID))
-			if code != http.StatusGone || !strings.Contains(raw, quoted(queue.CopyAgentRetired("Copier"))) {
-				t.Fatalf("%d %s, want 410 with the Copy agent's words", code, raw)
+			if code != http.StatusConflict || !strings.Contains(raw, quoted(queue.AgentNotForFolders("Copier"))) {
+				t.Fatalf("%d %s, want 409 with the Copy agent's words", code, raw)
 			}
 		}
 		if s, w := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated); s != sessions || w != workspaces {
@@ -105,8 +105,8 @@ func TestSessionNamingWiderWorkspaceRefused(t *testing.T) {
 	wider := e.makeWorkspace(t, ref, machine, false) // the folder as it is
 	sessions, workspaces := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated)
 	code, _, raw := folderSession(t, e, fmt.Sprintf(`{"workspace":%q,"agent":%q}`, wider, copier.ID))
-	if code != http.StatusGone || !strings.Contains(raw, quoted(queue.CopyAgentRetired("Copier"))) {
-		t.Fatalf("a copy agent's session in a direct workspace: %d %s, want 410", code, raw)
+	if code != http.StatusConflict || !strings.Contains(raw, quoted(queue.AgentNotForFolders("Copier"))) {
+		t.Fatalf("a copy agent's session in a direct workspace: %d %s, want 409", code, raw)
 	}
 	if s, w := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated); s != sessions || w != workspaces {
 		t.Fatalf("a refused session recorded %d sessions and %d workspaces, was %d and %d", s, w, sessions, workspaces)
@@ -134,8 +134,8 @@ func TestSessionFromFolderRefusedLeavesItsKey(t *testing.T) {
 	ref, machine := e.folderRef(t, t.TempDir())
 	body := fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":%q,"idempotency_key":"k-1"}`, copier.ID, ref, machine)
 	sessions, workspaces := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated)
-	if code, _, raw := folderSession(t, e, body); code != http.StatusGone || !strings.Contains(raw, "Make a new agent from Packages") {
-		t.Fatalf("a Copy agent on a folder: %d %s, want 410", code, raw)
+	if code, _, raw := folderSession(t, e, body); code != http.StatusConflict || !strings.Contains(raw, "Make a new agent from Packages") {
+		t.Fatalf("a Copy agent on a folder: %d %s, want 409", code, raw)
 	}
 	if s, w := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated); s != sessions || w != workspaces {
 		t.Fatalf("the refusal recorded %d sessions and %d workspaces", s-sessions, w-workspaces)

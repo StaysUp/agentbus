@@ -118,8 +118,6 @@ func Refused(err error) (why string, status int) {
 		return removed.Error(), 409
 	case errors.As(err, &unmet):
 		return unmet.Error(), 409
-	case errors.As(err, &mode) && mode.Gone:
-		return mode.Why, 410
 	case errors.As(err, &mode):
 		return mode.Why, 409
 	case errors.Is(err, ErrSessionClosed):

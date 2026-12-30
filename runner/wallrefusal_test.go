@@ -43,7 +43,6 @@ func TestBoxed(t *testing.T) {
 		spec queue.Spec
 		want bool
 	}{
-		{"copy", queue.Spec{Isolate: true}, true},
 		{"in the folder", queue.Spec{}, true},
 		{"in the folder, no box", queue.Spec{AgentBox: "none"}, false},
 		{"no box, stamped", queue.Spec{AgentBox: "none", Wall: queue.WallCopy}, false},

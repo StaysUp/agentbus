@@ -37,7 +37,7 @@ func TestSessionsOverEachForItself(t *testing.T) {
 	over, err := q.SessionsOver(DefaultTeam, map[ids.SessionID]Spec{
 		ids.SessionID(on.Session): {},
 		"unknown":                 {Workspace: "ws_0123456789abcdef"},
-		"copy":                    {Isolate: true},
+		"copy":                    {NotUsable: PlaceNotUsable},
 		"agent":                   {AgentID: "a_1", AgentName: "Old", AgentMode: policy.Copy},
 		"scratch":                 {AgentID: "a_1", AgentName: "Old", AgentMode: policy.Copy, Scratch: "scratch"},
 	})
@@ -47,9 +47,9 @@ func TestSessionsOverEachForItself(t *testing.T) {
 	if len(over) != 2 {
 		t.Errorf("sessions that take no more turns: %v, want copy and agent alone", over)
 	}
-	for session, want := range map[ids.SessionID]string{"copy": CopySessionRetired, "agent": CopyAgentRetired("Old")} {
-		if why, status := Refused(over[session]); why != want || status != 410 {
-			t.Errorf("%s: %d %q, want 410 %q", session, status, why, want)
+	for session, want := range map[ids.SessionID]string{"copy": PlaceNotUsable, "agent": AgentNotForFolders("Old")} {
+		if why, status := Refused(over[session]); why != want || status != 409 {
+			t.Errorf("%s: %d %q, want 409 %q", session, status, why, want)
 		}
 	}
 }

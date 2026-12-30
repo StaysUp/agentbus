@@ -114,8 +114,8 @@ func TestStartAgentOfACopyAgentMakesNothing(t *testing.T) {
 	tok := tokenOf(t, dir, "root")
 	before := workspacesMade(t, e)
 	_, _, _, failed := startAgent(t, e, tok, 1, map[string]any{"agent": string(worker.ID), "prompt": "quick"})
-	if want := queue.CopyAgentRetired("Worker"); !strings.Contains(failed, "410") || !strings.Contains(failed, quoted(want)) {
-		t.Fatalf("start_agent of a Copy agent: %q, want 410 with %q", failed, want)
+	if want := queue.AgentNotForFolders("Worker"); !strings.Contains(failed, "409") || !strings.Contains(failed, quoted(want)) {
+		t.Fatalf("start_agent of a Copy agent: %q, want 409 with %q", failed, want)
 	}
 	if after := workspacesMade(t, e); after != before {
 		t.Fatalf("a refused start_agent made %d workspaces", after-before)

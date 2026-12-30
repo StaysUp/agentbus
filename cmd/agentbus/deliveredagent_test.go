@@ -65,8 +65,8 @@ func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
 		sp.AgentMode != settings.ModeCopy {
 		t.Fatalf("into the chief's session: %+v %q %v", sp, why, err)
 	}
-	// The default codex is copy, so this one is delivered into a copy.
-	if sp, why, err = s.deliveredAgent("s_none", queue.Spec{Harness: "codex", AgentID: "codex", AgentBox: "asker", Isolate: true}); err != nil || why != "" || sp.Harness != "codex" {
+	// One that asked by its harness, in a scratch.
+	if sp, why, err = s.deliveredAgent("s_none", queue.Spec{Harness: "codex", AgentID: "codex", AgentBox: "asker", Scratch: "s_none"}); err != nil || why != "" || sp.Harness != "codex" {
 		t.Fatalf("into a session with no agent: %+v %q %v", sp, why, err)
 	}
 	if _, why, err = s.deliveredAgent("s_gone", asking); err != nil || why == "" {
@@ -102,7 +102,7 @@ func TestDeliveredResultBindsAnUnboundSession(t *testing.T) {
 	}
 	asker, saved = agentstest.SavedCopy(t, q, saved, asker.ID) // saved in Copy mode before 0.7.7
 	s := &service{store: st, saved: saved}
-	sp, why, err := s.deliveredAgent("s_new", queue.Spec{Harness: "claude", AgentID: asker.ID, Folder: "/x", Isolate: true})
+	sp, why, err := s.deliveredAgent("s_new", queue.Spec{Harness: "claude", AgentID: asker.ID, Scratch: "s_new"})
 	if err != nil || why != "" || sp.AgentID != asker.ID {
 		t.Fatalf("delivered: %+v %q %v", sp, why, err)
 	}

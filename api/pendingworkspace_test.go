@@ -97,7 +97,7 @@ func TestSessionOnAWorkspaceStillCheckedRunsOnceItIsMade(t *testing.T) {
 	if err != nil || !ok || j.Turn != st.Turn {
 		t.Fatalf("take the turn once the workspace is made: %+v %v %v", j, ok, err)
 	}
-	if j.Spec.FolderRef != ref || string(j.Spec.Workspace) != c.Workspace || j.Spec.Awaits != "" || j.Spec.Isolate {
+	if j.Spec.FolderRef != ref || string(j.Spec.Workspace) != c.Workspace || j.Spec.Awaits != "" || j.Spec.NotUsable != "" {
 		t.Fatalf("the turn's job %+v, want it in direct workspace %s on %s", j.Spec, c.Workspace, ref)
 	}
 }

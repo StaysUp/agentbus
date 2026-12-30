@@ -14,7 +14,6 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -115,7 +114,7 @@ func TestResultDeliveredIntoTerminalSessionEndsFailed(t *testing.T) {
 		if err != nil || !ok {
 			return queue.DeliverTo{}, false, err
 		}
-		return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Machine: w.Machine, Isolate: w.Mode == store.ModeCopy}, true, nil
+		return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Machine: w.Machine}, true, nil
 	}
 	var delivered string
 	testwait.Until(t, "a result delivered into the terminal session", func() bool {

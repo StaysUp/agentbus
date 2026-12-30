@@ -1812,7 +1812,7 @@ func (s *service) deliverTo(session string) (queue.DeliverTo, bool, error) {
 	if err != nil || !ok {
 		return queue.DeliverTo{}, false, err
 	}
-	return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Machine: w.Machine, Isolate: w.Mode == store.ModeCopy}, true, nil
+	return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Machine: w.Machine}, true, nil
 }
 
 // deliveredAgent is the agent a delivered result's turn runs on

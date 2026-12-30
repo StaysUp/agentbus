@@ -122,10 +122,7 @@ func TestXProcOldCopyJobsEndAndTouchNothing(t *testing.T) {
 		return len(got) == len(jobs)
 	})
 	for _, e := range got {
-		want := "Copy is retired"
-		if e.kind == "levitate" {
-			want = "does not run jobs of kind"
-		}
+		const want = "does not run jobs of kind"
 		if e.state != queue.Failed || !strings.Contains(e.result, want) {
 			t.Errorf("an old %s job ended %s %s, want it failed, saying %q", e.kind, e.state, e.result, want)
 		}

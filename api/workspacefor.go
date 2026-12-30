@@ -13,11 +13,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/settings"
 )
 
 // Refusals of folders_of and agent. Fixed wording.
@@ -94,19 +92,15 @@ func (a *API) foldersOf(w http.ResponseWriter, r *http.Request, body *WorkspaceR
 }
 
 // agentMode sets body's mode from its agent's. It has answered why not when it
-// returns false: a command has no mode, and an agent saved in Copy mode works on
-// no folder.
+// returns false: a command has no mode, and an agent of any mode but direct
+// works on no folder (folderRefused).
 func (a *API) agentMode(w http.ResponseWriter, body *WorkspaceRequest) bool {
 	ag, err := a.resolveAgent(body.Agent)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return false
 	}
-	if a.copyAgentRefused(w, ag) {
-		return false
-	}
-	if ag.Mode != settings.ModeDirect {
-		writeError(w, http.StatusConflict, "agent "+strconv.Quote(string(body.Agent))+" has a mode AgentBus does not know: make a new agent")
+	if a.folderRefused(w, ag) {
 		return false
 	}
 	body.Mode = ag.Mode

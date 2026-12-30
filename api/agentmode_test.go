@@ -13,7 +13,7 @@ import (
 
 // 0.6.15 step 0: the mode is the agent's, and a session's turns are held to
 // it. A Copy agent's turn in a workspace that works in the folder as it is is
-// refused with 410 before the agent becomes the session's, so the session can still take another agent.
+// refused with 409 before the agent becomes the session's, so the session can still take another agent.
 func TestSessionTurnsAreHeldToTheAgentsMode(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
@@ -31,8 +31,8 @@ func TestSessionTurnsAreHeldToTheAgentsMode(t *testing.T) {
 
 	direct := e.newSession(t, t.TempDir(), false)
 	code, raw := post(direct, worker.ID)
-	if code != http.StatusGone || !strings.Contains(raw, quoted(queue.CopyAgentRetired("Worker"))) {
-		t.Fatalf("a Copy agent's turn in a folder used as it is: %d %s, want 410", code, raw)
+	if code != http.StatusConflict || !strings.Contains(raw, quoted(queue.AgentNotForFolders("Worker"))) {
+		t.Fatalf("a Copy agent's turn in a folder used as it is: %d %s, want 409", code, raw)
 	}
 	if bound, found, err := e.store.SessionAgent(ids.SessionID(direct)); err != nil || found {
 		t.Fatalf("the refused agent became the session's: %q %v", bound, err)

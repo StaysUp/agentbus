@@ -257,7 +257,7 @@ func TestACommandDoesNoMoreThanItsCallersKey(t *testing.T) {
 func TestWallOfInSQL(t *testing.T) {
 	q, _ := open(t)
 	for _, kind := range []string{KindTurn, KindRemove} {
-		for _, place := range []Spec{{Folder: "/x"}, {Folder: "/x", Isolate: true}, {RepoRef: "fld_0123456789abcdef"},
+		for _, place := range []Spec{{Folder: "/x"},
 			{Scratch: "s_1", Workspace: "s_1"}, {Scratch: "s_1", Workspace: "s_1", ScratchOwn: true}} {
 			for _, box := range []string{"", "none", "None", "other"} {
 				sp := place
@@ -274,9 +274,7 @@ func TestWallOfInSQL(t *testing.T) {
 				}
 				sp.ScratchBoxed = boxed
 				want := WallOf(kind, sp)
-				// In place is in the box and in no copy: a scratch is no copy.
-				inCopy := sp.Isolate || sp.Repo != "" || sp.RepoRef != ""
-				if wall != want || inPlace != (want != "" && !inCopy) {
+				if wall != want || inPlace != (want != "") {
 					t.Errorf("%s %s: SQL says wall %q, in place %v; WallOf says %q", kind, b, wall, inPlace, want)
 				}
 			}

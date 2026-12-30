@@ -164,7 +164,17 @@ func placeOn(spec *queue.Spec, w store.Workspace, owner ids.SessionID) {
 		spec.Scratch, spec.Machine, spec.ScratchOwn = owner, w.Machine, w.ScratchOwn
 		return
 	}
-	spec.FolderRef, spec.Machine, spec.Isolate = w.FolderRef, w.Machine, w.Mode == store.ModeCopy
+	spec.FolderRef, spec.Machine, spec.NotUsable = w.FolderRef, w.Machine, notUsable(w.Mode)
+}
+
+// notUsable is why no turn runs in a workspace of mode, "" when they do: only one
+// whose turns run in its folder takes any. The queue asks the record too, as a turn
+// is made and as it starts; this says it before anything is made.
+func notUsable(mode string) string {
+	if mode == store.ModeDirect {
+		return ""
+	}
+	return queue.PlaceNotUsable
 }
 
 // mayAskUnboxed holds a turn token's turn into scratch to the promise of the

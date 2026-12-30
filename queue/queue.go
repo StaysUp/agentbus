@@ -95,14 +95,8 @@ const (
 // with ask_agent and a prompt that names what to review.
 const (
 	KindTurn = "turn"
-	// The kinds apply, preview, discard, close, put_away and update worked on a
-	// copy. Copy is retired (0.7.7): nothing makes one, and one an earlier
-	// version left queued ends undone (oldkinds.go).
-	// A "snapshot" job (a folder's snapshot, for a runner that built a copy
-	// from it before 0.5) is retired in 0.5.1: a session runs on its
-	// folder's machine, so nothing asks for one. One stored before is read
-	// as it is, and a runner refuses one, as any kind it
-	// does not run.
+	// A kind that is not here, as an earlier version left some, is read as it is
+	// and ends undone (oldkinds.go).
 	// KindFolder checks a folder a person typed, on the runner of the machine
 	// named, and registers it there: its result is the folder's reference
 	// (folder.go). It starts no turn.
@@ -373,10 +367,10 @@ func (e *GapError) Error() string { return fmt.Sprintf("queue: events must start
 const HomeAgent = "agent"
 
 // Spec is what a turn job asks for. It is frozen when the job is made. A
-// session's first job names its workspace: Folder, used as it is. (Repo,
-// a git worktree the runner made, Isolate and Fork, a copy, and several Folders
-// are an older build's, and refused: WorksInCopy.) A later job names Session, and may name an
-// agent: its turn then runs on that agent, in the session's workspace.
+// session's first job names its workspace: Folder, used as it is. A later job
+// names Session, and may name an agent: its turn then runs on that agent, in the
+// session's workspace. A field taken away here makes each stored job that has it
+// one that does not run (readSpec).
 //
 // Harness is the harness, the program that runs the turn, such as claude; its
 // JSON name is agent, as the runner protocol has always named it. AgentID, Access
@@ -387,20 +381,13 @@ type Spec struct {
 	AgentID ids.AgentID `json:"agent_id,omitempty"`
 	Access  string      `json:"access,omitempty"`
 	KeyEnv  string      `json:"key_env,omitempty"`
-	// Folder and Repo are paths, as a request names them. The control
-	// plane never keeps them: the folder's machine gives it a reference
-	// (FolderRef, RepoRef, and Machine, the machine that owns it), and
+	// Folder is a path, as a request names it. The control
+	// plane never keeps it: the folder's machine gives it a reference
+	// (FolderRef, and Machine, the machine that owns it), and
 	// only the reference is stored. A job stored before references may
 	// still hold a path; the runner that takes it registers it.
 	Folder    string `json:"folder,omitempty"`
 	FolderRef string `json:"folder_ref,omitempty"`
-	// Folders, in place of FolderRef, for a workspace with several folders:
-	// each folder's reference and name, as the workspace record holds them.
-	// A workspace with one folder names it in FolderRef, as always.
-	Folders []workspace.Place `json:"folders,omitempty"`
-	Isolate bool              `json:"isolate,omitempty"`
-	Repo    string            `json:"repo,omitempty"`
-	RepoRef string            `json:"repo_ref,omitempty"`
 	// Machine is the id of the machine whose runner takes the job.
 	Machine string `json:"machine,omitempty"`
 	// Labels: a runner takes the job only if it has every one.
@@ -532,10 +519,6 @@ type Spec struct {
 	// one goes only to a runner that reports it can build it (wallTake), and
 	// any other runner refuses it. It is not part of the request's hash.
 	Wall string `json:"wall,omitempty"`
-	// Fork, on a job of a workspace made from another workspace's copy: the
-	// source and the checkpoint its copy was made from. Only a job from before
-	// 0.7.7 has one, and it is refused (WorksInCopy).
-	Fork *Fork `json:"fork,omitempty"`
 	// TimeLimit, for a turn: the most seconds it may run before its runner
 	// stops it, as a stop does, and it ends failed with reason timeout. 0 is
 	// no limit.
@@ -558,26 +541,6 @@ type Spec struct {
 	RecordSeq int64 `json:"record_seq,omitempty"`
 }
 
-// Fork is where a workspace made from another workspace's copy comes from:
-// the source workspace and the checkpoint of its copy.
-type Fork struct {
-	Workspace  ids.WorkspaceID `json:"workspace"`
-	Checkpoint string          `json:"checkpoint"`
-}
-
-// Places are the workspace's folders as the job names them: each of Folders,
-// or the one FolderRef as a place with no name (its copy is the folder
-// itself), or none.
-func (spec Spec) Places() []workspace.Place {
-	if len(spec.Folders) > 0 {
-		return spec.Folders
-	}
-	if spec.FolderRef != "" {
-		return []workspace.Place{{Ref: spec.FolderRef}}
-	}
-	return nil
-}
-
 // asked is spec as the request named it, for the idempotency hash: the
 // saved agent by its id, without what the control plane filled in from it.
 // A retry after the agent was edited then still matches, and gets the job
@@ -596,7 +559,7 @@ func (spec Spec) asked() Spec {
 	// A turn that waited for its workspace was asked with no folders: its
 	// folders are the workspace's, filled in once it is made (awaits.go).
 	if a.Awaits != "" {
-		a.FolderRef, a.Folders = "", nil
+		a.FolderRef = ""
 	}
 	a.Awaits, a.Awaited = "", ""
 	if a.Typed != "" {
@@ -736,19 +699,20 @@ type Job struct {
 
 // InFolder says a job of kind with spec is a turn that works in a folder of the
 // person's as it is, the one rule for it on control. One in scratch has no such
-// folder, so it puts work only in its own line, and a job of a copy never runs. The
+// folder, so it puts work only in its own line, and one this version does not run
+// (Spec.NotUsable) works in none. The
 // turn's reach is read from it (jobs.TurnGrant); what it may do and its box are not
 // (WallOf).
 func InFolder(kind string, spec Spec) bool {
-	return kind == KindTurn && spec.Scratch == "" && spec.NotUsable == "" && !WorksInCopy(spec, nil)
+	return kind == KindTurn && spec.Scratch == "" && spec.NotUsable == ""
 }
 
 // ModeRefusal is why a turn job of kind with spec may not be made, or nil: the
 // one rule that holds a turn to its agent's mode (spec.AgentMode, as the saved
-// agent stores it). An agent saved in Copy mode never works in the folder as it
-// is. A Direct agent works where it is pointed. A command is held to nothing
-// here. Fixed wording: the API answers it, and a delivery or a retry that it
-// stops names it.
+// agent stores it). Only a Direct agent works in a folder: one an earlier release
+// saved in Copy mode works in a scratch alone, and one of a mode nobody knows nowhere. A command is held to
+// nothing here. Fixed wording: the API answers it, and a delivery or a retry that
+// it stops names it.
 func ModeRefusal(kind string, spec Spec) *ModeRefused {
 	agent := policy.StoredMode(spec.AgentMode)
 	switch {
@@ -763,16 +727,11 @@ func ModeRefusal(kind string, spec Spec) *ModeRefused {
 	if name == "" {
 		name = string(spec.AgentID)
 	}
-	return &ModeRefused{Why: CopyAgentRetired(name), Gone: true}
+	return &ModeRefused{Why: AgentNotForFolders(name)}
 }
 
 // ModeRefused is a turn job create would not make (turnRefusal says why).
-type ModeRefused struct {
-	Why string
-	// Gone: its workspace is a copy, or its agent was saved in Copy mode, which
-	// is retired for good: a 410, not a 409.
-	Gone bool
-}
+type ModeRefused struct{ Why string }
 
 func (e *ModeRefused) Error() string { return e.Why }
 
@@ -793,12 +752,14 @@ func WallOf(kind string, spec Spec) string {
 // wall names it the same.
 const WallCopy = "copy"
 
-// Workspace kinds.
+// Workspace kinds. A turn runs in a folder or a scratch alone (placeRefusal). The
+// others are read off rows an earlier release wrote, and off the end of a turn its
+// runner had taken (CheckFinish).
 const (
-	WorkspaceWorktree = "worktree" // a git worktree the runner made, and removes on close
-	WorkspaceCopy     = "copy"     // a copy of the job's folder the runner made, and removes on close
-	WorkspaceFolder   = "folder"   // a folder the job named, never removed
-	WorkspaceScratch  = "scratch"  // a session's scratch folder, which goes with the session (scratch.go)
+	WorkspaceWorktree = "worktree"
+	WorkspaceCopy     = "copy"
+	WorkspaceFolder   = "folder"  // a folder the job named, never removed
+	WorkspaceScratch  = "scratch" // a session's scratch folder, which goes with the session (scratch.go)
 )
 
 // Workspace is where a session's turns run, on its runner.
@@ -1263,10 +1224,6 @@ func openOn(driver, path string, now func() time.Time, owner ids.OwnerID) (*Queu
 		return nil, fmt.Errorf("queue: create tables: %w", err)
 	}
 	if err := addColumns(db); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if err := markCopyTurns(db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -1883,7 +1840,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 				return err
 			}
 		}
-		// A new turn never works in a copy, and is held to its agent's mode
+		// A new turn runs where this version runs one, and is held to its agent's mode
 		// (turnRefusal). A retry of a key that made a job gets that job above,
 		// whatever was retired or edited since, as the key promises. It comes
 		// before the archive is asked about below, so a refused turn brings no

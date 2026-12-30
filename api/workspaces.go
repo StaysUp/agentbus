@@ -22,7 +22,6 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -745,9 +744,9 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			return event.Event{}, false
 		}
 		if fromFolder {
-			// An agent saved in Copy mode is refused here, before its folder
-			// is checked or anything is made (copyAgentRefused).
-			if a.copyAgentRefused(w, own) {
+			// An agent that does no work on a folder is refused here, before the
+			// folder is checked or anything is made (folderRefused).
+			if a.folderRefused(w, own) {
 				return event.Event{}, false
 			}
 			p, ok := a.folderPlace(w, r, c, body)
@@ -804,8 +803,9 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			writeError(w, http.StatusBadRequest, refused)
 			return event.Event{}, false
 		}
-		// No session opens in a copy: its turns would never run.
-		if scratch == "" && ws.Mode == store.ModeCopy && a.cfg.Queue != nil && !a.turnMayRun(w, queue.Spec{Workspace: ids.WorkspaceID(ws.ID), Isolate: true}, "") {
+		// No session opens where its turns would never run.
+		if why := notUsable(ws.Mode); scratch == "" && why != "" && a.cfg.Queue != nil {
+			writeTurnRefused(w, &queue.ModeRefused{Why: why})
 			return event.Event{}, false
 		}
 		switch {
@@ -920,10 +920,9 @@ type sessionPlace struct {
 // never has more room than its mode (queue.ModeRefusal).
 //
 // From an asker's workspace: that workspace. From a folder: a direct agent gets
-// the folder itself (folderDirectWorkspace). An agent saved in Copy mode, and a
-// command from a folder, which has no mode, are refused, and nothing is made
-// (copyAgentRefused). An agent whose mode AgentBus does not know is refused with
-// 409 before anything is made. false once it has answered why not.
+// the folder itself (folderDirectWorkspace). An agent of any other mode, and a
+// command from a folder, which has none, are refused, and nothing is made
+// (folderRefused). false once it has answered why not.
 func (a *API) agentWorkspace(w http.ResponseWriter, c *caller, ag agents.Agent, p sessionPlace) (string, bool) {
 	where := queue.Spec{AgentID: ag.ID, AgentName: ag.Name, AgentMode: ag.Mode}
 	if ws := p.asker; ws != nil {
@@ -934,30 +933,26 @@ func (a *API) agentWorkspace(w http.ResponseWriter, c *caller, ag agents.Agent, 
 		}
 		return ws.ID, true
 	}
-	if a.copyAgentRefused(w, ag) {
-		return "", false
-	}
-	if no := queue.ModeRefusal(queue.KindTurn, where); no != nil {
-		writeTurnRefused(w, no)
+	if a.folderRefused(w, ag) {
 		return "", false
 	}
 	return a.folderDirectWorkspace(w, c, p)
 }
 
-// copyAgentRefused refuses work on a folder with no workspace for an agent saved
-// in Copy mode (queue.CopyAgentRetired) and for a command, which has no mode
+// folderRefused refuses work on a folder with no workspace for an agent whose mode
+// is not direct (queue.ModeRefusal) and for a command, which has no mode
 // (queue.CommandNoMode). Neither is put in the folder as it is for it: that edits
 // the person's folder at once, and nobody chose that. true once it has answered.
-func (a *API) copyAgentRefused(w http.ResponseWriter, ag agents.Agent) bool {
-	switch ag.Mode {
-	case "":
+func (a *API) folderRefused(w http.ResponseWriter, ag agents.Agent) bool {
+	if ag.Mode == "" {
 		writeError(w, http.StatusGone, queue.CommandNoMode)
-	case settings.ModeCopy:
-		writeError(w, http.StatusGone, queue.CopyAgentRetired(ag.Name))
-	default:
-		return false
+		return true
 	}
-	return true
+	no := queue.ModeRefusal(queue.KindTurn, queue.Spec{AgentID: ag.ID, AgentName: ag.Name, AgentMode: ag.Mode})
+	if no != nil {
+		writeTurnRefused(w, no)
+	}
+	return no != nil
 }
 
 // folderDirectWorkspace is the workspace of a direct agent's session made

@@ -49,7 +49,7 @@ func TestAFirstTurnNeedsOnlyAnAgentAndAPrompt(t *testing.T) {
 	code, _, raw := postTurnBody(t, e, body)
 	st := startedOf(t, code, raw)
 	j := turnJob(t, e, st.Turn)
-	if s := j.Spec; string(s.Scratch) != st.Session || string(s.Workspace) != st.Session || s.FolderRef != "" || s.Folder != "" || s.Machine != "" || s.Isolate || s.Wall != queue.WallCopy {
+	if s := j.Spec; string(s.Scratch) != st.Session || string(s.Workspace) != st.Session || s.FolderRef != "" || s.Folder != "" || s.Machine != "" || s.NotUsable != "" || s.Wall != queue.WallCopy {
 		t.Fatalf("the job's place: %+v", s)
 	}
 	if now := leftNow(t, e); now.workspaces != before.workspaces || now.sessions != before.sessions+1 {

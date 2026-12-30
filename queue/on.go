@@ -388,9 +388,6 @@ func (q *Queue) ListOns(team string) ([]On, error) {
 // is false for a session the record places in no workspace.
 type DeliverTo struct {
 	Workspace, FolderRef, Machine string
-	// Isolate: the workspace is an old copy, so nothing is delivered there
-	// (WorksInCopy).
-	Isolate bool
 	// NotUsable is why no turn runs there (Spec.NotUsable), "" when nothing says so.
 	NotUsable string
 	// Scratch, for a session with no working folder: the session whose scratch

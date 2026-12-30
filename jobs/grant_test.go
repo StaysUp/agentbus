@@ -20,9 +20,8 @@ func TestTurnGrantIsTheJobs(t *testing.T) {
 	}{
 		{"direct", queue.Spec{Folder: "/x"}, settings.ModeDirect, queue.WallCopy},
 		{"direct, no box", queue.Spec{Folder: "/x", AgentBox: policy.BoxNone}, settings.ModeDirect, ""},
-		{"copy", queue.Spec{Folder: "/x", Isolate: true}, settings.ModeCopy, queue.WallCopy},
+		{"one this version does not run", queue.Spec{Folder: "/x", NotUsable: queue.JobNotKnown, AgentBox: policy.BoxNone}, "", queue.WallCopy},
 		{"scratch", queue.Spec{Scratch: "s1", Workspace: "s1"}, "", queue.WallCopy},
-		{"worktree", queue.Spec{RepoRef: "fld_0123456789abcdef"}, settings.ModeCopy, queue.WallCopy},
 	} {
 		j := queue.Job{Kind: queue.KindTurn, Session: "s1", Turn: "t_1", Tree: "s0", Owner: "own_0123456789abcdef", Spec: c.spec,
 			Links: queue.Links{Chain: &queue.Chain{Depth: 2}}}

@@ -8,7 +8,6 @@ import (
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
-	"github.com/staysup/agentbus/workspace"
 )
 
 // oldCopySession is a session whose first turn ran in a copy on machine conA, as
@@ -23,14 +22,13 @@ func oldCopySession(t *testing.T, q *Queue, r Runner) Job {
 func mustRefuse(t *testing.T, what string, err error) string {
 	t.Helper()
 	var no *ModeRefused
-	if !errors.As(err, &no) || !no.Gone {
-		t.Fatalf("%s: %v, want it refused for good", what, err)
+	if !errors.As(err, &no) {
+		t.Fatalf("%s: %v, want it refused", what, err)
 	}
 	return no.Why
 }
 
-// No turn and no command is made for a copy, whether the request says isolate or
-// only the workspace's row does. The refusal makes
+// No turn and no command is made for a copy, whose row says what it is. The refusal makes
 // nothing: no job, and an archived session is not brought back.
 func TestNoTurnIsMadeForACopy(t *testing.T) {
 	q, _ := open(t)
@@ -48,15 +46,13 @@ func TestNoTurnIsMadeForACopy(t *testing.T) {
 	before := jobs()
 	session := ids.SessionID(first.Session)
 	for name, sp := range map[string]Spec{
-		"a turn that says isolate":    {Harness: "claude", AgentID: "claude", AgentMode: policy.Direct, FolderRef: refX, Machine: conA, Isolate: true},
-		"a turn with the row alone":   {Harness: "claude", AgentID: "claude", AgentMode: policy.Direct, FolderRef: refX, Machine: conA},
-		"a command that says isolate": {Harness: harness.Shell, Access: harness.None, FolderRef: refX, Machine: conA, Isolate: true},
-		"a command, the row alone":    {Harness: harness.Shell, Access: harness.None, FolderRef: refX, Machine: conA},
+		"a turn":    {Harness: "claude", AgentID: "claude", AgentMode: policy.Direct, FolderRef: refX, Machine: conA},
+		"a command": {Harness: harness.Shell, Access: harness.None, FolderRef: refX, Machine: conA},
 	} {
 		sp.Session, sp.Prompt = session, "go on"
 		_, _, err := q.Create(DefaultTeam, KindTurn, "", sp, Links{})
-		if why := mustRefuse(t, name, err); why != CopySessionRetired {
-			t.Errorf("%s: %q, want %q", name, why, CopySessionRetired)
+		if why := mustRefuse(t, name, err); why != PlaceNotUsable {
+			t.Errorf("%s: %q, want %q", name, why, PlaceNotUsable)
 		}
 	}
 	_, _, err := q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", Session: session, Workspace: CopyKey("", first.Session), Command: "true"},
@@ -67,60 +63,19 @@ func TestNoTurnIsMadeForACopy(t *testing.T) {
 	}
 }
 
-// Each way an older build's job says it is one of a copy is refused: by its spec, or
-// by its workspace's row alone. A scratch, and the folder itself, are none.
-func TestWorksInCopyKnowsEveryOldJob(t *testing.T) {
-	folder := Spec{FolderRef: refX, Machine: conA}
-	with := func(f func(*Spec)) Spec {
-		s := folder
-		f(&s)
-		return s
-	}
-	for name, c := range map[string]struct {
-		spec Spec
-		w    *Workspace
-		want bool
-	}{
-		"isolate":              {with(func(s *Spec) { s.Isolate = true }), nil, true},
-		"a repo by path":       {with(func(s *Spec) { s.Repo = "/r" }), nil, true},
-		"a repo by reference":  {with(func(s *Spec) { s.RepoRef = refX }), nil, true},
-		"a fork":               {with(func(s *Spec) { s.Fork = &Fork{Workspace: "ws_1"} }), nil, true},
-		"several folders":      {with(func(s *Spec) { s.Folders = []workspace.Place{{Name: "a", Ref: refX}, {Name: "b", Ref: refX}} }), nil, true},
-		"one listed folder":    {with(func(s *Spec) { s.FolderRef, s.Folders = "", []workspace.Place{{Ref: refX}} }), nil, true},
-		"a copy's row":         {folder, &Workspace{Kind: WorkspaceCopy}, true},
-		"a worktree's row":     {folder, &Workspace{Kind: WorkspaceWorktree}, true},
-		"the folder":           {folder, nil, false},
-		"the folder, its row":  {folder, &Workspace{Kind: WorkspaceFolder}, false},
-		"a scratch, isolate":   {Spec{Scratch: "s_1", Isolate: true}, nil, false},
-		"a scratch, a row too": {Spec{Scratch: "s_1"}, &Workspace{Kind: WorkspaceCopy}, false},
-	} {
-		if got := WorksInCopy(c.spec, c.w); got != c.want {
-			t.Errorf("%s: %v, want %v", name, got, c.want)
-		}
-		if in := InFolder(KindTurn, c.spec); in && (c.want && c.w == nil || c.spec.Scratch != "") {
-			t.Errorf("%s: it reads as a turn in the person's folder", name)
-		}
-	}
-}
-
 // A request sent again whose key made a turn before Copy was retired gets that
 // turn, as the key promises.
 func TestAKeyThatMadeACopysTurnStillFindsIt(t *testing.T) {
 	q, _ := open(t)
 	spec := Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}
-	first, _, err := q.Create(DefaultTeam, KindTurn, "k", spec, Links{})
+	k := Asked{Key: "k", Sent: "the request as it was sent"} // as the API asks
+	first, _, err := q.CreateAskedTurn(DefaultTeam, k, spec, Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec.Isolate = true
-	hash, err := requestHashOf(KindTurn, spec, hashLinks(Links{}), "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := q.db.Exec(`UPDATE jobs SET request_hash = ?, spec = json_set(spec, '$.isolate', json('true')) WHERE id = ?`, hash, first.ID); err != nil {
-		t.Fatal(err)
-	}
-	again, created, err := q.Create(DefaultTeam, KindTurn, "k", spec, Links{})
+	leftOfACopy(t, q, first, false)
+	spec.NotUsable = PlaceNotUsable
+	again, created, err := q.CreateAskedTurn(DefaultTeam, k, spec, Links{})
 	if err != nil || created || again.ID != first.ID {
 		t.Fatalf("the retry: %v, made %v, %s; want the first job %s", err, created, again.ID, first.ID)
 	}
@@ -144,7 +99,7 @@ func TestNoResultIsDeliveredIntoACopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var why string
-	if err := q.db.QueryRow(`SELECT error FROM on_fires WHERE on_id = ?`, on.ID).Scan(&why); err != nil || why != CopySessionRetired {
+	if err := q.db.QueryRow(`SELECT error FROM on_fires WHERE on_id = ?`, on.ID).Scan(&why); err != nil || why != PlaceNotUsable {
 		t.Fatalf("the on's fire: %q %v, want the retired session's words", why, err)
 	}
 	if read || len(deliveriesOf(t, q, hears.Session)) != 0 {

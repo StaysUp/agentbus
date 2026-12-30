@@ -58,8 +58,8 @@ func TestSessionFromFolderHeldToTurnReach(t *testing.T) {
 	gone := func(tok, body string) {
 		t.Helper()
 		sessions, workspaces := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated)
-		if code, _, raw := post(tok, body); code != http.StatusGone || !strings.Contains(raw, quoted(queue.CopyAgentRetired("Copier"))) {
-			t.Fatalf("%s %s: %d %s, want 410", tok, body, code, raw)
+		if code, _, raw := post(tok, body); code != http.StatusConflict || !strings.Contains(raw, quoted(queue.AgentNotForFolders("Copier"))) {
+			t.Fatalf("%s %s: %d %s, want 409", tok, body, code, raw)
 		}
 		if s, w := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated); s != sessions || w != workspaces {
 			t.Fatalf("%s %s: a refusal recorded %d sessions and %d workspaces", tok, body, s-sessions, w-workspaces)
@@ -147,8 +147,8 @@ func TestSessionFromTypedFolder(t *testing.T) {
 	// An agent saved in Copy mode is refused before its folder is checked:
 	// no check is queued, and its key is not used.
 	saved := saveCopyAgent(t, e, `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
-	if code, _, raw := folderSession(t, e, fmt.Sprintf(`{"agent":%q,"folder":"~/code","machine":%q,"idempotency_key":"t3"}`, saved.ID, machine)); code != http.StatusGone {
-		t.Fatalf("a Copy agent on a typed folder: %d %s, want 410", code, raw)
+	if code, _, raw := folderSession(t, e, fmt.Sprintf(`{"agent":%q,"folder":"~/code","machine":%q,"idempotency_key":"t3"}`, saved.ID, machine)); code != http.StatusConflict {
+		t.Fatalf("a Copy agent on a typed folder: %d %s, want 409", code, raw)
 	}
 	if _, err := e.q.ByKey(queue.DefaultTeam, queue.FolderKeyPrefix+"session.t3"); !errors.Is(err, queue.ErrNotFound) {
 		t.Fatalf("the refused session queued a folder check: %v", err)

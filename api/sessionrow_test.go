@@ -117,8 +117,8 @@ func TestSessionMadeWithAgentHeldToItsMode(t *testing.T) {
 	direct := e.makeWorkspace(t, ref, machine, false)
 	before := countKindAPI(t, e, event.SessionCreated)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/sessions", strings.NewReader(fmt.Sprintf(`{"workspace":%q,"agent":%q}`, direct, copyAgent.ID))))
-	if resp.StatusCode != http.StatusGone || !strings.Contains(raw, quoted(queue.CopyAgentRetired("Copier"))) {
-		t.Fatalf("a copy agent's session in a direct workspace: %d %s, want 410", resp.StatusCode, raw)
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(raw, quoted(queue.AgentNotForFolders("Copier"))) {
+		t.Fatalf("a copy agent's session in a direct workspace: %d %s, want 409", resp.StatusCode, raw)
 	}
 	if after := countKindAPI(t, e, event.SessionCreated); after != before {
 		t.Fatalf("a refused session was recorded: %d session.created, was %d", after, before)

@@ -37,11 +37,6 @@ var notUsable = map[string]struct {
 	"the record alone":        {rec: true, why: PlaceNotUsable},
 }
 
-// saysWhy says why and status are want's, or the words a copy still has of its own.
-func saysWhy(why string, status int, want string) bool {
-	return why == want && status == 409 || why == CopySessionRetired
-}
-
 // spoil makes job j what c says.
 func spoil(t *testing.T, q *Queue, j Job, name string) {
 	t.Helper()
@@ -62,8 +57,7 @@ func spoil(t *testing.T, q *Queue, j Job, name string) {
 
 // A turn or a command that says, in any of these ways, that this version does not
 // run it, is ended by control as it starts: no runner is told to start it, whatever
-// runner took it, and one whose lease lapsed is no exception. (The ways that still
-// have words of their own say those.)
+// runner took it, and one whose lease lapsed is no exception.
 func TestStartRefusesWhatThisVersionDoesNotRun(t *testing.T) {
 	for name, c := range notUsable {
 		for _, kind := range []string{KindTurn, KindExec} {
@@ -86,7 +80,7 @@ func TestStartRefusesWhatThisVersionDoesNotRun(t *testing.T) {
 				}
 				got := get(t, q, j.ID)
 				res, _ := ReadResult(got.Result)
-				if got.State != Failed || got.Reason != ReasonSetup || got.Ended == nil || !saysWhy(res.Refused, res.Status, c.why) {
+				if got.State != Failed || got.Reason != ReasonSetup || got.Ended == nil || res.Refused != c.why || res.Status != 409 {
 					t.Errorf("it ended %s %s, %d %q; want it failed at its setup, 409 %q", got.State, got.Reason, res.Status, res.Refused, c.why)
 				}
 				if InFolder(KindTurn, got.Spec) && c.set != "" {
@@ -128,14 +122,14 @@ func TestNoTurnIsMadeWhereNoneRuns(t *testing.T) {
 				t.Fatal(err)
 			}
 			var why string
-			if err := q.db.QueryRow(`SELECT error FROM on_fires WHERE on_id = ?`, on.ID).Scan(&why); err != nil || !saysWhy(why, 409, c.why) {
+			if err := q.db.QueryRow(`SELECT error FROM on_fires WHERE on_id = ?`, on.ID).Scan(&why); err != nil || why != c.why {
 				t.Errorf("the result for it: %q %v, want %q", why, err, c.why)
 			}
 			if c.set != "" {
 				return // the job alone says so, and nothing of its session
 			}
 			_, _, err = q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", Session: ids.SessionID(first.Session), FolderRef: refX, Machine: conA, Prompt: "more"}, Links{})
-			if got, status := Refused(err); !saysWhy(got, status, c.why) {
+			if got, status := Refused(err); got != c.why || status != 409 {
 				t.Errorf("a message: %d %q (%v), want 409 %q", status, got, err, c.why)
 			}
 		})
