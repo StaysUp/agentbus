@@ -127,7 +127,7 @@ type saidOld struct {
 }
 
 // olderControl asks OldControlOf of an answer, and says the line when it is
-// the first to find control older: once, until control is not (controlFits).
+// the first to find control older: once, until an answer says it is not.
 func (r *Runner) olderControl(ctx context.Context, status int, version, why string) *OldControl {
 	r.old.mu.Lock()
 	defer r.old.mu.Unlock()
@@ -138,6 +138,11 @@ func (r *Runner) olderControl(ctx context.Context, status int, version, why stri
 		}
 	}
 	o := OldControlOf(ctx, r.client(), r.cfg.Queue, status, version, why, r.cfg.Version)
+	if o == nil && (status/100 == 2 || status == http.StatusBadRequest) {
+		// Control answered and is not older: what it says now stands, so
+		// another 400 is never read as the older control before it.
+		r.old.said = nil
+	}
 	if o == nil || r.old.said != nil || ctx.Err() != nil {
 		return o
 	}

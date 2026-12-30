@@ -75,6 +75,38 @@ func TestASavedRunnerWaitsForAnOlderControl(t *testing.T) {
 	}
 }
 
+// A refusal that is not an older control's ends the start as it always did,
+// also right after a wait for an older one.
+func TestAnotherRefusalAfterAnOlderControlEndsTheStart(t *testing.T) {
+	for name, older := range map[string]func(jobs.RunnerBeat) bool{
+		"older at the identity check": func(b jobs.RunnerBeat) bool { return b.Generation == 0 },
+		"older at the first report":   func(b jobs.RunnerBeat) bool { return b.Generation != 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, _, _ := restartWorld(t)
+			g := newGoesBack(1, older)
+			first, others := g.fail, 0
+			g.fail = func(b jobs.RunnerBeat) (*http.Response, error) {
+				if resp, err := first(b); resp != nil || b.Generation == 0 {
+					return resp, err
+				}
+				if others++; others > 3 {
+					t.Error("the runner still waits after another refusal")
+					return nil, nil // lets it start, so the test ends
+				}
+				resp := oldReply()
+				resp.Body = io.NopCloser(strings.NewReader(`{"error":"generation must be 0 or more"}`))
+				return resp, nil
+			}
+			cfg.HTTP = &http.Client{Transport: g}
+			var old *OldControl
+			if _, err := Enroll(context.Background(), cfg); err == nil || errors.As(err, &old) || !strings.Contains(err.Error(), "400") {
+				t.Fatalf("the start ended with %v, want the refusal", err)
+			}
+		})
+	}
+}
+
 // Up's built-in runner stops with the line, and one that is stopped while it
 // waits ends.
 func TestAStartOnAnOlderControlThatDoesNotWait(t *testing.T) {
