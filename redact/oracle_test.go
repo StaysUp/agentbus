@@ -117,6 +117,7 @@ var oracleRules = []struct{ rule, text string }{
 	{"a quoted flag", `["mysql", "--password", "FAKEvalue"]`},
 	{"a quoted flag, single quotes", `'--token', 'FAKEvalue'`},
 	{"a quoted flag, escaped quotes", `[\"--token\",\"FAKEvalue\"]`},
+	{"a quoted flag, then another", `one of '--token', '--password' is required`},
 	{"Bearer", "Bearer FAKEtoken0123456789"},
 	{"Bearer, a short credential", "Bearer FAKEtok"},
 	{"Basic", "Basic dXNlcjpwYXNz"},
@@ -135,7 +136,7 @@ var oraclePlain = []string{
 	"mean_abs_percentage_error rose",
 	"max_tokens=4096",
 	"unknown flag --verbose",
-	`one of '--token', '--password' is required`,
+	`option '--token' is required`,
 	"commit 0123456789abcdef0123456789abcdef01234567",
 }
 

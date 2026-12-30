@@ -215,16 +215,13 @@ const secretFlag = `--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access
 //     character in it.
 //
 // Each quote may be escaped any number of times, as in JSON inside a JSON
-// string. An argument ends at the quote it opened with, escaped as many
-// times: "it's" and "say \"x\"" are one argument each. RE2 has no back
-// reference, so the expressions take any quote, and quotedSpan reads which
-// (sameQuote). Java's Arrays.toString and List.toString quote nothing
+// string. Java's Arrays.toString and List.toString quote nothing
 // ([mysql, --password, x]), and are not read: with no quotes, such a list
 // is also how prose lists flags.
 const (
 	quoteChar = "[\"'`]"
-	argOpen   = `(?:[bBuU]|\$)?(\\*)(` + quoteChar + `)`
-	argClose  = `(\\*)(` + quoteChar + `)`
+	argOpen   = `(?:[bBuU]|\$)?\\*` + quoteChar
+	argClose  = `\\*` + quoteChar
 	// argSep is what stands between two arguments: white space, or a comma
 	// with white space around it, a line break or a tab escaped any number
 	// of times too (Node and Rust print a long list one argument a line).
@@ -256,20 +253,12 @@ var (
 	flag = regexp.MustCompile(`(?i)(?:^|\s)(` + secretFlag + `\s+)\S`)
 	// The same flag as one argument of a command printed with each argument
 	// in quotes (argOpen, argClose), the arguments apart by white space or a
-	// comma (argSep), and its value the next quoted argument. The value must
-	// be quoted too: "option '--token' is required" is a message about a
-	// flag and stays. Groups: the flag's opening backslashes and quote (1,
-	// 2), its closing ones (3, 4), the separator (5), and the value's opening
-	// backslashes and quote (6, 7).
-	quotedFlag = regexp.MustCompile(`(?i)` + argOpen + secretFlag + argClose + `(` + argSep + `)` + argOpen)
-	// A quoted argument that is another option, not a value: one or two
-	// dashes and small-letter words joined by - or _, then "=" or the
-	// argument's end. "one of '--token', '--password' is required" and
-	// '--token', '-password' stay; "--FAKEvalue", "--abc123", "-", "--" and
-	// "--fake'FAKEvalue" are values, and hidden. Groups: the opening
-	// backslashes and quote (1, 2), the closing ones (3, 4) when it ends
-	// there.
-	nextFlag = regexp.MustCompile(`^` + argOpen + `--?[a-z]+(?:[-_][a-z]+)*(?:=|` + argClose + `)`)
+	// comma (argSep), and the next argument quoted too: whatever that
+	// argument is, another flag included, it and the rest of the text are
+	// hidden, as after a name. "option '--token' is required", which no
+	// quoted argument follows, is a message about a flag and stays. Group 1
+	// ends where the next argument starts.
+	quotedFlag = regexp.MustCompile(`(?i)` + quoteChar + `(` + secretFlag + argClose + argSep + `)` + argOpen)
 	// The password in a URL: scheme://user:password@host, as Go's url.Parse
 	// splits it: the user runs to the first : and may hold an @ (an e-mail,
 	// user@tenant) or be empty (redis://:password@host); the password runs
@@ -910,65 +899,12 @@ func namedSpans(re *regexp.Regexp, s string, rest func(string, int) (int, int), 
 }
 
 // quotedSpan calls add with the place of what follows the first quoted secret
-// flag that has a value, to the end of the text, as namedSpans does. After a
-// flag that another flag follows it looks again from that one. isMarked says
-// s marks its seams.
+// flag that a quoted argument follows, to the end of the text, as namedSpans
+// does. isMarked says s marks its seams.
 func quotedSpan(s string, isMarked bool, rest func(string, int) (int, int), add func(i, j int)) {
-	qf, nf := seamOf(quotedFlag, isMarked), seamOf(nextFlag, isMarked)
-	for i := 0; i < len(s); {
-		m := qf.FindStringSubmatchIndex(s[i:])
-		if m == nil {
-			return
-		}
-		at := i
-		if !sameQuote(s, at+m[2], at+m[4], at+m[6], at+m[8]) {
-			i = at + m[0] + 1 // not one argument: look again from the next byte
-			continue
-		}
-		i = at + m[11] // the value's start, after the separator
-		if !isFlag(nf, s, i) {
-			add(rest(s, i))
-			return
-		}
+	if m := seamOf(quotedFlag, isMarked).FindStringSubmatchIndex(s); m != nil {
+		add(rest(s, m[3]))
 	}
-}
-
-// sameQuote says the argument that opens with backslashes s[o:q] and the
-// quote at q ends at the one that closes with s[c:e] and the quote at e: the
-// same quote, escaped as many times. A seam in the opening backslashes read
-// as a space starts the argument after it, so a count after any of them
-// counts too; in the closing ones it would part the argument from its end.
-func sameQuote(s string, o, q, c, e int) bool {
-	if s[q] != s[e] {
-		return false
-	}
-	closing := strings.Count(s[c:e], `\`)
-	n := 0
-	for k := q - 1; k >= o; k-- {
-		if s[k] == mark {
-			if n == closing {
-				return true
-			}
-			continue
-		}
-		n++
-	}
-	return n == closing
-}
-
-// isFlag says the quoted argument at i in s is another option (nextFlag, nf
-// its form for s), in every reading of s: a seam inside it, read as a space,
-// would make it a value.
-func isFlag(nf *regexp.Regexp, s string, i int) bool {
-	m := nf.FindStringSubmatchIndex(s[i:])
-	// A mark after its end, which the form may take in, is outside it.
-	if m == nil || strings.IndexByte(strings.TrimRight(s[i+m[2]:i+m[1]], string(mark)), mark) >= 0 {
-		return false
-	}
-	if m[6] < 0 {
-		return true // "--name=..."
-	}
-	return s[i+m[4]] == s[i+m[8]] && m[3]-m[2] == m[7]-m[6]
 }
 
 // Cut is s cut to at most n bytes, then " (cut)", when it is longer; else s.

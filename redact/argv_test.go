@@ -41,9 +41,9 @@ func TestHidesAFlagsValueInAQuotedCommand(t *testing.T) {
 		{"one dash, a prefix", `["x","-github-token","FAKEvalue"]`, `["x","-github-token",[hidden]`},
 		{"a value of one leading dash", `["x","--token","-FAKEvalue"]`, `["x","--token",[hidden]`},
 		{"a flag without a value first",
-			`["x","--token","--password","FAKEvalue"]`, `["x","--token","--password",[hidden]`},
+			`["x","--token","--password","FAKEvalue"]`, `["x","--token",[hidden]`},
 		{"a flag of one dash without a value first",
-			`["x","-token","-password","FAKEvalue"]`, `["x","-token","-password",[hidden]`},
+			`["x","-token","-password","FAKEvalue"]`, `["x","-token",[hidden]`},
 		{"JSON over lines, in JSON in JSON",
 			`"{\"error\":\"[\\n  \\\"--password\\\",\\n  \\\"FAKEvalue\\\"\\n]\"}"`,
 			`"{\"error\":\"[\\n  \\\"--password\\\",\\n  [hidden]`},
@@ -94,11 +94,6 @@ func TestAMessageAboutAQuotedFlagStays(t *testing.T) {
 	for _, s := range []string{
 		`error: option '--token' is required`,
 		`unknown flag "--password", see --help`,
-		`error: one of '--token', '--password' is required`,
-		`error: one of "--token" "--password" is required`,
-		`error: one of '--token', '-password' is required`,
-		`error: one of "-token" "-password" is required`,
-		`["x","--token","--verbose"]`,
 		`["x","--token"]`,
 		`["x","--max-tokens","4096"]`,
 		`["x","--password-file","/run/secrets/db"]`,
@@ -144,23 +139,12 @@ func TestHidesAFlagsValueAsEachPrinterQuotesIt(t *testing.T) {
 		{"a value of two dashes alone", `["--password","--"]`, `["--password",[hidden]`},
 		{"a value of two dashes and a space", `["--password","--fake value"]`, `["--password",[hidden]`},
 		{"an option, then the value", `["--token","--verbose","--password","FAKEvalue"]`,
-			`["--token","--verbose","--password",[hidden]`},
+			`["--token",[hidden]`},
 		{"an option with =, then the value", `["--token","--log-level=debug","--password","FAKEvalue"]`,
-			`["--token","--log-level=debug","--password",[hidden]`},
+			`["--token",[hidden]`},
 	} {
 		if got := ErrorText(c.in); got != c.want {
 			t.Errorf("%s:\n in   %q\n got  %q\n want %q", c.name, c.in, got, c.want)
-		}
-	}
-	for _, s := range []string{
-		`error: one of '--token', '--password' is required`,
-		"error: one of `--token`, `--password` is required",
-		`["x","--token","--log-level=debug"]`,
-		`[b'x', b'--token', b'--no-cache']`,
-		`["x","--token","--dry_run"]`,
-	} {
-		if got := ErrorText(s); got != s {
-			t.Errorf("changed:\n in  %q\n got %q", s, got)
 		}
 	}
 }
@@ -170,5 +154,31 @@ func TestHidesAFlagsValueInPython2Text(t *testing.T) {
 	in := `[u'mysql', u'--password', u'FAKEvalue']`
 	if got, want := ErrorText(in), `[u'mysql', u'--password', [hidden]`; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A quoted secret flag that any quoted argument follows hides that argument
+// and the rest of the text, as a name does: nothing about the argument's
+// look says it is no secret, another option's look included. So a message
+// that lists two such flags in quotes loses what follows the first, the
+// price of that rule. Made up.
+func TestAQuotedFlagHidesWhateverArgumentFollows(t *testing.T) {
+	for in, want := range map[string]string{
+		`error: one of '--token', '--password' is required`: `error: one of '--token', [hidden]`,
+		`error: one of "--token" "--password" is required`:  `error: one of "--token" [hidden]`,
+		`error: one of '--token', '-password' is required`:  `error: one of '--token', [hidden]`,
+		`error: one of "-token" "-password" is required`:    `error: one of "-token" [hidden]`,
+		"error: one of `--token`, `--password` is required": "error: one of `--token`, [hidden]",
+		`["x","--token","--verbose"]`:                       `["x","--token",[hidden]`,
+		`["x","--token","--log-level=debug"]`:               `["x","--token",[hidden]`,
+		`[b'x', b'--token', b'--no-cache']`:                 `[b'x', b'--token', [hidden]`,
+		`["x","--token","--dry_run"]`:                       `["x","--token",[hidden]`,
+		`["--password", "--fake'FAKEvalue"]`:                `["--password", [hidden]`,
+		`["--password", "--fake\"FAKEvalue"]`:               `["--password", [hidden]`,
+		`["--password", "--fake\\\"FAKEvalue", "x"]`:        `["--password", [hidden]`,
+	} {
+		if got := ErrorText(in); got != want {
+			t.Errorf("ErrorText(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
