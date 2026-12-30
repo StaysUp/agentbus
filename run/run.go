@@ -1918,7 +1918,8 @@ func stepLine(o *event.Origin) string {
 
 // askedLine tells an asked agent where it was asked from and what its folder
 // holds. In its asker's workspace, with tools, it says how to read that
-// session's work through read_api. In its asker's scratch the files are before it, and
+// turn's work through read_api, and names nothing else of that session, which its key may
+// not see (api, ofAsker). In its asker's scratch the files are before it, and
 // no change of a scratch is recorded, so it names none either. In a scratch of
 // its own it has none of the asker's files, and it is told how they can reach
 // it. "" for a turn nobody asked for.
@@ -1940,11 +1941,9 @@ func askedLine(asked *event.Origin, tools, sameScratch, ownScratch bool) string 
 	}
 	get := `read_api "%s"`
 	did := fmt.Sprintf(get, "/api/v0/turns/"+asked.Turn+"/tools?session="+asked.Session)
-	list := fmt.Sprintf(get, "/api/v0/turns?session="+asked.Session)
 	return who + " Your own turn's origin says so too (" + fmt.Sprintf(get, "/api/v0/turns") + "). Your folder may not hold its changes. " +
 		"To read what that turn did, its edits and commands with what they answered, use:\n" + did +
-		"\nMore of it is there once that turn's state is no longer running. " +
-		"That session's earlier turns: " + list
+		"\nMore of it is there once that turn's state is no longer running."
 }
 
 // ToolPath is control's tool server, under a turn's API address: the API as

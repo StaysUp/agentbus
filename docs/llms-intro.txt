@@ -23,6 +23,9 @@ only inside a turn starts "Inside a turn:".
 - **Package**: a ready-made definition of an agent or an integration, and what it needs.
 - **The record**: every step of all of it. It is never removed.
 
+You see what your key and those below it made, and what one above shares. All else is 404. In a turn you also
+read your own session and the turn that asked you.
+
 Ids are whole, never shortened: a turn is `t_` and 16 hex digits. Below, `T` is a turn's id and `S` a session's.
 
 ## Start work

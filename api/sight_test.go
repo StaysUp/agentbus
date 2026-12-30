@@ -453,3 +453,60 @@ func TestAFirstShareSaysWhatGoes(t *testing.T) {
 		t.Errorf("with every level: %q", k.Warnings)
 	}
 }
+
+// An agent that is asked reads the turn that asked it, with no line that shares it, and
+// nothing else of the asker's: not the session, its list, its search or its other turns,
+// nor the context of the turn's calls, which holds the turns before. The asker reads the
+// session it opened, though another key's agent works in it, and the asked agent's key
+// reads neither once that turn is over.
+func TestTheAskedReadsTheTurnThatAsked(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	share := policy.Root()
+	share.Allow = append(share.Allow, policy.Rule{Action: "startTurn", On: "Agent::Writer"})
+	x.lines(t, x.keyID(t), share)
+	// The session's first turn is over, and its second one asks.
+	a, other := x.alice, x.alice.turn
+	if _, err := x.q.Cancel(queue.DefaultTeam, turnJob(t, x.env, other).ID); err != nil {
+		t.Fatal(err)
+	}
+	a.turn = x.turnBy(t, a.key.Key, `{"session":"`+a.session+`","prompt":"another"}`).Turn
+	if code, raw := with(t, x.env, token, "GET", "/api/v0/turns/"+other, ""); code != http.StatusOK || !strings.Contains(raw, a.session) {
+		t.Fatalf("another turn of the session: %d %s", code, raw)
+	}
+	st := x.turnBy(t, "tok_"+a.turn, `{"agent":"Writer","prompt":"look","scratch":"asker"}`)
+	asked := "tok_" + st.Turn
+	at := func(bearer, path string) int {
+		code, _ := with(t, x.env, bearer, "GET", path, "")
+		return code
+	}
+	turn := "/api/v0/turns/" + a.turn
+	for path, want := range map[string]int{
+		turn: http.StatusOK, turn + "/tools": http.StatusOK, turn + "/tools?session=" + a.session: http.StatusOK, turn + "/calls": http.StatusOK,
+		turn + "/context": http.StatusNotFound, turn + "/processes": http.StatusNotFound, turn + "/calls/x": http.StatusNotFound,
+		"/api/v0/turns/" + other: http.StatusNotFound, "/api/v0/turns/" + other + "/tools": http.StatusNotFound, "/api/v0/turns/" + a.runTurn: http.StatusNotFound,
+		"/api/v0/sessions/" + a.session: http.StatusNotFound, "/api/v0/sessions/" + a.session + "/events": http.StatusNotFound,
+		"/api/v0/sessions/" + a.session + "/search?q=quokka": http.StatusNotFound, "/api/v0/turns?session=" + a.session: http.StatusNotFound,
+		"/api/v0/agents/" + string(a.agent): http.StatusNotFound, "/api/v0/sessions/" + st.Session: http.StatusOK,
+	} {
+		if got := at(asked, path); got != want {
+			t.Errorf("the asked agent's turn, GET %s: %d, want %d", path, got, want)
+		}
+	}
+	if code, raw := with(t, x.env, asked, "POST", turn+"/stop", ""); code != http.StatusNotFound {
+		t.Errorf("it stops the turn that asked it: %d %s", code, raw)
+	}
+	for who, bearer := range map[string]string{"the asker's turn": "tok_" + a.turn, "its person": a.key.Key} {
+		if got := at(bearer, "/api/v0/sessions/"+st.Session); got != http.StatusOK {
+			t.Errorf("%s reads the session it opened: %d", who, got)
+		}
+	}
+	if got := at(x.bob.key.Key, "/api/v0/sessions/"+st.Session); got != http.StatusNotFound {
+		t.Errorf("Bob reads it: %d", got)
+	}
+	// Another turn of the same agent, asked by nobody, reads none of it.
+	alone := "tok_" + x.turnBy(t, token, `{"agent":"Writer","prompt":"hi"}`).Turn
+	if one, two := at(alone, turn), at(alone, "/api/v0/sessions/"+st.Session); one != http.StatusNotFound || two != http.StatusNotFound {
+		t.Errorf("another turn of the asked agent: %d, %d", one, two)
+	}
+}
