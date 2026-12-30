@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -516,6 +517,10 @@ type Spec struct {
 	// (Awaits cleared). A retry of the request sent while the workspace was
 	// still being made then hashes as that request did (createAt).
 	Awaited string `json:"awaited,omitempty"`
+	// NotUsable is why the job does not run (usable.go), "" when nothing says so. It
+	// is never stored: it is read off what is (readSpec), and the API sets it for a
+	// workspace whose turns do not run in its folder.
+	NotUsable string `json:"-"`
 	// Command and CommandTimeout, for an exec job: the shell command line
 	// (run by /bin/sh -c in the workspace's folder) and the most seconds it
 	// may run before the runner stops it.
@@ -735,7 +740,7 @@ type Job struct {
 // turn's reach is read from it (jobs.TurnGrant); what it may do and its box are not
 // (WallOf).
 func InFolder(kind string, spec Spec) bool {
-	return kind == KindTurn && spec.Scratch == "" && !WorksInCopy(spec, nil)
+	return kind == KindTurn && spec.Scratch == "" && spec.NotUsable == "" && !WorksInCopy(spec, nil)
 }
 
 // ModeRefusal is why a turn job of kind with spec may not be made, or nil: the
@@ -1045,6 +1050,8 @@ type Queue struct {
 	// made reads whether AgentBus made a session (ReadMadeWith), for a
 	// turn job's Spec.Made.
 	made MadeReader
+	// place reads whether a workspace takes turns (ReadPlaceWith).
+	place PlaceReader
 	// retry is how a turn whose vendor could not be reached is continued
 	// (retry.go).
 	retry      RetryPolicy
@@ -1886,7 +1893,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		if opensSession {
 			known = ""
 		}
-		if no, err := turnRefusal(tx, team, kind, spec, known); err != nil {
+		if no, err := q.turnRefusal(tx, team, kind, spec, known); err != nil {
 			return err
 		} else if no != nil {
 			return no
@@ -2251,7 +2258,7 @@ func scanJob(s scanner) (Job, error) {
 		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.EndSeq, &j.Owner, &j.Taken, &scratchOn, &boxed); err != nil {
 		return j, err
 	}
-	_ = json.Unmarshal([]byte(spec), &j.Spec)
+	j.Spec = readSpec(spec)
 	if scratchOn != "" {
 		j.Spec.Machine = scratchOn
 	}
@@ -3009,9 +3016,21 @@ func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duratio
 			if ended != nil && !errors.Is(ended, ErrTreeRevoked) {
 				return ended
 			}
+			// Nor does one that this version would not make now (turnRefusal): an
+			// older or a later release queued it, or its place changed since.
+			if ended == nil {
+				no, err := q.turnRefusal(tx, j.Team, j.Kind, j.Spec, ids.SessionID(j.Session))
+				if err != nil {
+					return err
+				}
+				if no != nil {
+					_, status := Refused(no)
+					return refuseStart(tx, a, j, ReasonSetup, status, no.Why, now)
+				}
+			}
 			// What cannot run in a boxed scratch's box never starts there.
 			if why := scratchRefusal(j.Kind, j.Spec); ended == nil && why != "" {
-				return refuseStart(tx, a, j, why, now)
+				return refuseStart(tx, a, j, ReasonNoBox, http.StatusForbidden, why, now)
 			}
 			if ended == nil && j.Kind == KindTurn {
 				chain, err := pinLines(tx, j, a.ID)

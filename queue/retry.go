@@ -328,7 +328,7 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	}
 	// The go-on turn is held to what every turn is (turnRefusal), as it is now:
 	// one in a copy, or on an agent narrowed since, gives no try.
-	if no, err := turnRefusal(tx, j.Team, KindTurn, spec, ids.SessionID(session)); err != nil {
+	if no, err := q.turnRefusal(tx, j.Team, KindTurn, spec, ids.SessionID(session)); err != nil {
 		return "", err
 	} else if no != nil {
 		return ReasonUnreachable, nil

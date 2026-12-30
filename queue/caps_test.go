@@ -40,51 +40,39 @@ func twinRunner(t *testing.T, q *Queue, caps *Capabilities) Runner {
 func makeJob(t *testing.T, q *Queue, sp Spec) Job {
 	t.Helper()
 	sp.Prompt = "hi"
-	j, err := oldJob(q, sp, Links{})
+	j, _, err := q.Create(DefaultTeam, KindTurn, "", sp, Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return j
 }
 
-// ranIn is where turn j ran, as its runner's finish says it: a folder as it is, or,
-// for one of a copy, its copy.
-func ranIn(j Job) *Workspace {
-	if j.Spec.Isolate {
-		return &Workspace{Kind: WorkspaceCopy, Space: j.ID}
+// ranIn is where turn j ran, as its runner's finish says it: a folder as it is.
+func ranIn(Job) *Workspace { return &Workspace{Kind: WorkspaceFolder, FolderRef: refX} }
+
+// leftOfACopy makes job j one that 0.7.6 left of a copy: what that release stored
+// on such a job, and, with row, what it stored of the copy's place. This version
+// makes neither, so a test makes the job as any other and rewrites it.
+func leftOfACopy(t *testing.T, q *Queue, j Job, row bool) Job {
+	t.Helper()
+	if _, err := q.db.Exec(`UPDATE jobs SET spec = json_set(spec, '$.isolate', json('true')) WHERE id = ?`, j.ID); err != nil {
+		t.Fatal(err)
 	}
-	return &Workspace{Kind: WorkspaceFolder, FolderRef: refX}
+	if row {
+		setRow(t, q, j, WorkspaceCopy)
+	}
+	return get(t, q, j.ID)
 }
 
-// oldJob is a turn of sp in the queue, one of a copy too, as a control from before
-// 0.7.7 queued it: such a turn is made no more (turnRefusal), but one an upgrade
-// finds is still in the table. It is made as a turn in a folder, and its row then
-// says what that control wrote.
-func oldJob(q *Queue, sp Spec, links Links) (Job, error) {
-	key := string(CopyKey(sp.Workspace, string(sp.Session)))
-	var kind string
-	_ = q.db.QueryRow(`SELECT kind FROM copies WHERE id = ?`, key).Scan(&kind)
-	asked, wasCopy := sp, kind == WorkspaceCopy || kind == WorkspaceWorktree
-	sp.Isolate, sp.AgentMode = false, ""
-	if wasCopy {
-		if _, err := q.db.Exec(`UPDATE copies SET kind = 'folder' WHERE id = ?`, key); err != nil {
-			return Job{}, err
-		}
+// setRow makes the row of job j's workspace one of kind.
+func setRow(t *testing.T, q *Queue, j Job, kind string) {
+	t.Helper()
+	key := string(CopyKey(j.Spec.Workspace, j.Session))
+	if _, err := q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created)
+		VALUES(?1, ?2, (SELECT id FROM runners ORDER BY created LIMIT 1), ?3, ?1, 1) ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, folder = excluded.folder`,
+		key, DefaultTeam, kind); err != nil {
+		t.Fatal(err)
 	}
-	j, _, err := q.Create(DefaultTeam, KindTurn, "", sp, links)
-	if wasCopy {
-		if _, err := q.db.Exec(`UPDATE copies SET kind = ? WHERE id = ?`, kind, key); err != nil {
-			return Job{}, err
-		}
-	}
-	if err != nil || !asked.Isolate {
-		return j, err
-	}
-	asked.AgentBox = j.Spec.AgentBox
-	if _, err := q.db.Exec(`UPDATE jobs SET spec = json_set(spec, '$.isolate', json('true'), '$.wall', ?, '$.agent_mode', ?) WHERE id = ?`, WallOf(KindTurn, asked), asked.AgentMode, j.ID); err != nil {
-		return Job{}, err
-	}
-	return q.Get(DefaultTeam, j.ID)
 }
 
 func takes(t *testing.T, q *Queue, r Runner) string {

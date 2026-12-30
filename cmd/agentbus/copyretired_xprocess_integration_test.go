@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -97,8 +98,9 @@ func (x *xproc) stopRunner(name string) {
 
 // TestXProcJobsQueuedForACopyNeverRun: jobs 0.7.6 queued for a copy reach a
 // 0.7.7 control and runner. Each way in: a turn whose job says isolate, one whose
-// workspace's row alone says a copy or a worktree, a command by each, and an old
-// run_command job. None starts anything: not in the person's folder, and not in
+// workspace's row alone says a copy or a worktree, one whose workspace only the
+// record says is a copy, a command by each, and an old run_command job. So does a
+// turn in the folder that a later release queued with a field this one does not know. None starts anything: not in the person's folder, and not in
 // the copy.
 func TestXProcJobsQueuedForACopyNeverRun(t *testing.T) {
 	t.Parallel()
@@ -115,6 +117,8 @@ func TestXProcJobsQueuedForACopyNeverRun(t *testing.T) {
 		isolate             bool
 		row                 string // the kind of the workspace's row, "" for none
 		exec                bool   // an old run_command job
+		later               bool   // a turn in the folder, with a field of a later release
+		why                 string // what its end says, "" for retiredWords
 		ws                  string
 		start               turnStart
 	}{
@@ -125,6 +129,9 @@ func TestXProcJobsQueuedForACopyNeverRun(t *testing.T) {
 		{name: "a command that says isolate", agent: "shell", prompt: "echo ran > c.txt", isolate: true},
 		{name: "a command with a row alone", agent: "shell", prompt: "echo ran > c.txt", row: "copy"},
 		{name: "a command with a worktree's row alone", agent: "shell", prompt: "echo ran > c.txt", row: "worktree"},
+		{name: "the record alone", agent: "claude", prompt: "write", why: queue.PlaceNotUsable},
+		{name: "a command, the record alone", agent: "shell", prompt: "echo ran > c.txt", why: queue.PlaceNotUsable},
+		{name: "a later release's field", agent: "claude", prompt: "write", later: true, why: queue.JobNotKnown},
 		{name: "an old run_command job", agent: "shell", prompt: "echo ran > c.txt", row: "copy", exec: true},
 	}
 	// With no runner here, each waits in the queue.
@@ -159,6 +166,10 @@ func TestXProcJobsQueuedForACopyNeverRun(t *testing.T) {
 		}
 		for i := range cases {
 			c := &cases[i]
+			if c.later {
+				must(`UPDATE jobs SET spec = json_set(spec, '$.levitate', json('true')) WHERE turn = ?`, c.start.Turn)
+				continue
+			}
 			c.ws = left.copies[i].ws
 			must(`UPDATE jobs SET spec = json_set(spec, '$.workspace', ?) WHERE turn = ?`, c.ws, c.start.Turn)
 			if c.isolate {
@@ -183,8 +194,8 @@ func TestXProcJobsQueuedForACopyNeverRun(t *testing.T) {
 			continue
 		}
 		state, why := waitEndedState(t, x, c.start.Turn)
-		if state != "failed" || !strings.Contains(why, retiredWords) {
-			t.Errorf("%s: it ended %s (%q), want failed with the retired session's words and its session", c.name, state, why)
+		if want := cmp.Or(c.why, retiredWords); state != "failed" || !strings.Contains(why, want) {
+			t.Errorf("%s: it ended %s (%q), want failed with %q", c.name, state, why, want)
 		}
 	}
 	sameTree(t, "the person's folder", folder, wasFolder)

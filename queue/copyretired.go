@@ -39,12 +39,21 @@ const CopySessionRetired = "This session worked in a copy of your folder, and Co
 // than its mode (ModeRefusal). Every way to make a turn asks it: a caller's, a
 // timer's and a step's (createAt), a delivered result (deliverResult) and a retry
 // (retryTx).
-func turnRefusal(db querier, team, kind string, spec Spec, session ids.SessionID) (*ModeRefused, error) {
+func (q *Queue) turnRefusal(db querier, team, kind string, spec Spec, session ids.SessionID) (*ModeRefused, error) {
 	var w *Workspace
 	if kind == KindTurn || kind == KindExec {
 		var err error
 		if w, err = workspaceOf(db, Job{Team: team, Session: string(session), Spec: spec}); err != nil {
 			return nil, err
+		}
+		if ws := CopyKey(spec.Workspace, string(session)); ws != "" && spec.Scratch == "" && q.place != nil {
+			runs, err := q.place(ws)
+			if err != nil {
+				return nil, err
+			}
+			if !runs {
+				spec.NotUsable = PlaceNotUsable
+			}
 		}
 	}
 	return turnRefusalIn(kind, spec, w), nil
@@ -55,13 +64,18 @@ func turnRefusalIn(kind string, spec Spec, w *Workspace) *ModeRefused {
 	if (kind == KindTurn || kind == KindExec) && WorksInCopy(spec, w) {
 		return &ModeRefused{Why: CopySessionRetired, Gone: true}
 	}
+	if kind == KindTurn || kind == KindExec {
+		if why := placeRefusal(spec, w); why != "" {
+			return &ModeRefused{Why: why}
+		}
+	}
 	return ModeRefusal(kind, spec)
 }
 
 // TurnRefusal is turnRefusal of a turn not asked for yet, for a caller that
 // refuses before it makes anything of its own.
 func (q *Queue) TurnRefusal(team string, spec Spec, session ids.SessionID) (*ModeRefused, error) {
-	return turnRefusal(q.rd, team, KindTurn, spec, session)
+	return q.turnRefusal(q.rd, team, KindTurn, spec, session)
 }
 
 // CopyAgentRetired is why an agent saved in Copy mode does no work on a folder.

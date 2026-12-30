@@ -293,7 +293,7 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		if ferr != nil {
 			return "", "", ferr
 		}
-		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Machine: first.Machine, Isolate: WorksInCopy(first, nil), Scratch: first.Scratch, ScratchOwn: first.ScratchOwn}
+		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Machine: first.Machine, Isolate: WorksInCopy(first, nil), NotUsable: first.NotUsable, Scratch: first.Scratch, ScratchOwn: first.ScratchOwn}
 		if dt.Workspace == "" {
 			// The delivery session's first turn named no workspace, so the session
 			// is its own workspace: take that from the resolver (workspaceID), never
@@ -302,10 +302,10 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		}
 	}
 	spec := Spec{Session: ids.SessionID(toSession), Workspace: ids.WorkspaceID(dt.Workspace), FolderRef: dt.FolderRef, Machine: dt.Machine,
-		Isolate: dt.Isolate, Scratch: dt.Scratch, ScratchOwn: dt.ScratchOwn, Prompt: d.prompt}
+		Isolate: dt.Isolate, NotUsable: dt.NotUsable, Scratch: dt.Scratch, ScratchOwn: dt.ScratchOwn, Prompt: d.prompt}
 	// A session that worked in a copy hears nothing more: said before its agent
 	// is read, so none is made the session's for it.
-	if no, err := turnRefusal(q.db, team, KindTurn, Spec{Workspace: spec.Workspace, Isolate: spec.Isolate, Scratch: spec.Scratch}, ids.SessionID(toSession)); err != nil {
+	if no, err := q.turnRefusal(q.db, team, KindTurn, Spec{Workspace: spec.Workspace, Isolate: spec.Isolate, NotUsable: spec.NotUsable, Scratch: spec.Scratch}, ids.SessionID(toSession)); err != nil {
 		return "", "", err
 	} else if no != nil {
 		return "", no.Why, nil

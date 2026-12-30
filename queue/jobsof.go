@@ -2,7 +2,6 @@ package queue
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -49,7 +48,5 @@ func (q *Queue) firstSpec(team string, ws ids.WorkspaceID) (Spec, error) {
 	if err != nil {
 		return Spec{}, fmt.Errorf("queue: read session: %w", err)
 	}
-	var sp Spec
-	_ = json.Unmarshal([]byte(raw), &sp)
-	return sp, nil
+	return readSpec(raw), nil
 }

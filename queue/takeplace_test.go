@@ -43,8 +43,8 @@ func runKind(t *testing.T, q *Queue, r Runner, res Result, folders bool) Job {
 
 func hexOf(c byte) string { return strings.Repeat(string(c), 64) }
 
-// A session runs on the machine that holds its folder: its first turn, an
-// isolated copy included, goes only to that machine's runner, never to
+// A session runs on the machine that holds its folder: its first turn
+// goes only to that machine's runner, never to
 // another's or to a runner of no machine. Folder jobs (a snapshot, an apply)
 // go only to that runner's folder places, and turns only to its turn places.
 // A connector of a build before 0.5 takes nothing, and none can report
@@ -55,7 +55,7 @@ func TestTakeRoutesByMachine(t *testing.T) {
 	onB := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conB})
 	legacy := capsRunner(t, q, nil, &Capabilities{Role: RoleConnector, Machine: conA})
 	onA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	turn := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA, Isolate: true})
+	turn := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
 	for _, r := range []Runner{plain, onB, legacy} {
 		if got := takes(t, q, r); got != "" {
 			t.Fatalf("a runner off the folder's machine took the turn %s", got)
@@ -86,7 +86,7 @@ func TestSessionFromBeforeKeepsItsRunner(t *testing.T) {
 	q, _ := open(t)
 	far := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conB})
 	home := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA, Isolate: true})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
 	// As 0.4 took it: bound to the far runner.
 	j, a, ok, err := q.Take(home.ID, lease, LaneInteractive)
 	if err != nil || !ok || j.ID != first.ID {
@@ -166,17 +166,17 @@ func mustAttempt(t *testing.T, q *Queue, job string) string {
 	return j.Attempt
 }
 
-// An isolated first turn stays on its folder's machine whatever harness
+// A first turn stays on its folder's machine whatever harness
 // another runner has: the folder's runner takes it, and its engine says how
 // to install the program.
-func TestTakeIsolatedStaysOnItsMachine(t *testing.T) {
+func TestAFirstTurnStaysOnItsMachine(t *testing.T) {
 	q, _ := open(t)
 	found := func(name string) []harness.Report {
 		return []harness.Report{{Name: name, Installed: true, Login: harness.LoginUnknown}}
 	}
 	here := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA, CLIs: found("claude")})
 	away := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conB, CLIs: found("codex")})
-	j := makeJob(t, q, Spec{Harness: "codex", AgentID: "codex", AgentBox: "asker", FolderRef: refX, Machine: conA, Isolate: true})
+	j := makeJob(t, q, Spec{Harness: "codex", AgentID: "codex", AgentBox: "asker", FolderRef: refX, Machine: conA})
 	if got := takes(t, q, away); got != "" {
 		t.Fatalf("the runner of another machine took %s", got)
 	}
@@ -186,7 +186,7 @@ func TestTakeIsolatedStaysOnItsMachine(t *testing.T) {
 }
 
 // A session whose first turn ends without an accepted finish is ended,
-// however that turn ended and whatever its isolation: the turn queued
+// however that turn ended: the turn queued
 // behind it ends with SessionEnded, no runner gets it, and a new turn is
 // refused. One rule (sessionEnded) decides every case.
 func TestSessionEndsWithItsFirstTurn(t *testing.T) {
@@ -194,9 +194,8 @@ func TestSessionEndsWithItsFirstTurn(t *testing.T) {
 		spec Spec
 		end  func(t *testing.T, q *Queue, c *clock, rn Runner, first Job)
 	}{
-		"lease lost, isolated":        {Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Isolate: true}, loseLease},
-		"lease lost, folder as it is": {Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x"}, loseLease},
-		"finish refused after the lease": {Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Isolate: true}, func(t *testing.T, q *Queue, c *clock, rn Runner, first Job) {
+		"lease lost": {Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x"}, loseLease},
+		"finish refused after the lease": {Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x"}, func(t *testing.T, q *Queue, c *clock, rn Runner, first Job) {
 			_, a := take(t, q, rn)
 			if _, _, err := q.Start(rn.ID, a.ID, a.Number, lease); err != nil {
 				t.Fatal(err)
@@ -207,7 +206,7 @@ func TestSessionEndsWithItsFirstTurn(t *testing.T) {
 				t.Fatal("a finish after the lease was taken")
 			}
 		}},
-		"cancelled while queued": {Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Isolate: true}, func(t *testing.T, q *Queue, c *clock, rn Runner, first Job) {
+		"cancelled while queued": {Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x"}, func(t *testing.T, q *Queue, c *clock, rn Runner, first Job) {
 			if _, err := q.Cancel(DefaultTeam, first.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -217,7 +216,7 @@ func TestSessionEndsWithItsFirstTurn(t *testing.T) {
 			q, clk := open(t)
 			rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall()})
 			c.spec.Prompt = "hi"
-			first, err := oldJob(q, c.spec, Links{})
+			first, _, err := q.Create(DefaultTeam, KindTurn, "", c.spec, Links{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -238,9 +237,7 @@ func TestSessionEndsWithItsFirstTurn(t *testing.T) {
 			if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(first.Session), Prompt: "again"}, Links{}); !errors.Is(err, ErrSessionEnded) {
 				t.Fatalf("a new turn: %v", err)
 			}
-			if !c.spec.Isolate { // an isolated one was in a copy, which is said first
-				wantOver(t, q, first.Session, Spec{Workspace: first.Spec.Workspace}, ErrSessionEnded, SessionEnded)
-			}
+			wantOver(t, q, first.Session, Spec{Workspace: first.Spec.Workspace}, ErrSessionEnded, SessionEnded)
 		})
 	}
 }

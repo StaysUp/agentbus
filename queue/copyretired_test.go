@@ -15,9 +15,9 @@ import (
 // 0.7.6 left it.
 func oldCopySession(t *testing.T, q *Queue, r Runner) Job {
 	t.Helper()
-	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA, Isolate: true})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
 	runJob(t, q, r, Result{})
-	return first
+	return leftOfACopy(t, q, first, true)
 }
 
 func mustRefuse(t *testing.T, what string, err error) string {
@@ -158,12 +158,14 @@ func TestATurnInACopyIsNotTriedAgain(t *testing.T) {
 	q, _ := open(t)
 	q.SetRetry(RetryPolicy{First: time.Second, Most: time.Second, Tries: 3})
 	r := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := oldCopySession(t, q, r)
-	next := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(first.Session), FolderRef: refX, Machine: conA, Isolate: true})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+	runJob(t, q, r, Result{})
+	next := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(first.Session), FolderRef: refX, Machine: conA})
 	_, a := take(t, q, r)
 	if _, _, err := q.Start(r.ID, a.ID, a.Number, lease); err != nil {
 		t.Fatal(err)
 	}
+	leftOfACopy(t, q, next, true) // it runs in a copy as control is updated
 	if _, err := q.End(r.ID, a.ID, a.Number, Finish{Status: Failed, Reason: ReasonAgent, Unreached: true, Result: mustResult(Result{State: "failed"})}); err != nil {
 		t.Fatal(err)
 	}

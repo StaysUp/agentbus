@@ -97,6 +97,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
@@ -279,7 +280,11 @@ const (
 // nothing of the person's in it. A runner of 26 reads neither and would run
 // such a turn as an agent saved before, so control ends such a turn on it
 // failed, saying to update AgentBus there (OlderBuilds), and still gives it
-// every other job (MinProtocol stays 26).
+// every other job (MinProtocol stays 26). And control refuses, as an attempt
+// starts, a job it would not make now, such as one an earlier release queued for a
+// copy (queue's turnRefusal, in Start), so a runner of 27 has no such check of its
+// own. A control of 26 has none at the start, so it must hand a runner of 27
+// nothing: it would run that job in the person's folder.
 const ProtocolVersion = 27
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is
@@ -414,6 +419,12 @@ func New(cfg Config) (*Server, error) {
 		// Whether AgentBus made a session is in control's record alone: the
 		// queue reads it there for every turn job it makes in a session.
 		cfg.Queue.ReadMadeWith(rec.Made)
+		// So is what a workspace is: the queue asks it as a turn is made, and as it
+		// starts.
+		cfg.Queue.ReadPlaceWith(func(ws ids.WorkspaceID) (bool, error) {
+			w, found, err := rec.Workspace(ws)
+			return !found || w.Mode == store.ModeDirect, err
+		})
 		// A turn asked for in an archived session brings it back
 		// (lifecycle.go).
 		if lr, ok := rec.(LifecycleRecord); ok {

@@ -77,7 +77,7 @@ func TestRemovedRunnerEndsWorkQueuedLater(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA, Isolate: true})
+		first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
 		j, a, ok, err := q.Take(r.ID, lease, LaneInteractive)
 		if err != nil || !ok || j.ID != first.ID {
 			t.Fatalf("take: %v %v", ok, err)

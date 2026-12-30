@@ -88,7 +88,7 @@ func TestWatchOnDeliversEveryTurnOfASession(t *testing.T) {
 	// The builder's copy is kept (its runner holds it), so its session takes
 	// more turns after its first.
 	if _, err := q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created) VALUES(?,?,?,?,?,0)`,
-		string(builder.Session), DefaultTeam, r.ID, "overlay", "/x"); err != nil {
+		string(builder.Session), DefaultTeam, r.ID, WorkspaceFolder, "/x"); err != nil {
 		t.Fatal(err)
 	}
 	on, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(builder.Session)}, coord.Session, "", "",
@@ -283,7 +283,7 @@ func TestBuilderAsksAgainAfterHearingBack(t *testing.T) {
 	}
 	// The builder's copy is kept, so its session takes the delivered turn.
 	if _, err := q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created) VALUES(?,?,?,?,?,0)`,
-		string(builder.Session), DefaultTeam, r.ID, "overlay", "/x"); err != nil {
+		string(builder.Session), DefaultTeam, r.ID, WorkspaceFolder, "/x"); err != nil {
 		t.Fatal(err)
 	}
 	// The builder's turn asks for the review and has its session watched, as

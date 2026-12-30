@@ -7,10 +7,10 @@ import (
 )
 
 func walls(levels ...string) *Capabilities {
-	return &Capabilities{Wall: &WallReport{Engine: "srt", Version: "0.0.83", Levels: levels}}
+	return &Capabilities{Wall: &WallReport{Engine: "srt", Version: "0.0.83", Levels: levels, InPlace: true}}
 }
 
-// Every turn of a Copy workspace runs in the Copy wall, which control sets
+// Every turn in the box runs in the wall, which control sets
 // and a caller cannot: a job with one goes to a runner whose wall probe lists
 // it. When no fresh runner lists it, a runner that reported a probe takes it,
 // to refuse it with the probe's reason. A runner that reported no probe (an
@@ -19,12 +19,12 @@ func walls(levels ...string) *Capabilities {
 func TestTakeRoutesByWall(t *testing.T) {
 	q, c := open(t)
 	old := capsRunner(t, q, nil, &Capabilities{OS: "darwin"})
-	none := capsRunner(t, q, nil, &Capabilities{Wall: &WallReport{Engine: "srt", Problem: "srt is not installed"}})
+	none := capsRunner(t, q, nil, &Capabilities{Wall: &WallReport{Engine: "srt", Problem: "srt is not installed", InPlace: true}})
 	built := capsRunner(t, q, nil, walls("copy"))
 
-	j := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Isolate: true})
+	j := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", Folder: "/x"})
 	if j.Spec.Wall != WallCopy {
-		t.Fatalf("a Copy workspace's turn has wall %q, want copy", j.Spec.Wall)
+		t.Fatalf("a boxed turn has wall %q, want copy", j.Spec.Wall)
 	}
 	if got := takes(t, q, old); got != "" {
 		t.Fatalf("a runner that reported no wall took walled job %s", got)
@@ -42,7 +42,7 @@ func TestTakeRoutesByWall(t *testing.T) {
 	if _, err := q.db.Exec(`UPDATE runners SET seen = ? WHERE id = ?`, nanos(c.now().Add(-2*RunnerFresh)), built.ID); err != nil {
 		t.Fatal(err)
 	}
-	j2 := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Isolate: true})
+	j2 := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", Folder: "/x"})
 	if got := takes(t, q, old); got != "" {
 		t.Fatalf("a runner that reported no wall took %s", got)
 	}
@@ -61,29 +61,29 @@ func TestTakeRoutesByWall(t *testing.T) {
 	}
 }
 
-// A Copy turn queued before control stamped the wall (a build before 0.6.9)
-// still needs it: the rule reads the job's workspace, not the stamp, so a
+// A turn queued before control stamped the wall (a build before 0.6.9)
+// still needs it: the rule reads what the job asks, not the stamp, so a
 // runner that reported no probe never takes it (found in review 2026-11-28).
-func TestUnstampedCopyJobNeedsTheWall(t *testing.T) {
+func TestUnstampedJobNeedsTheWall(t *testing.T) {
 	q, _ := open(t)
 	old := capsRunner(t, q, nil, &Capabilities{OS: "darwin"})
-	j := makeJob(t, q, Spec{Harness: "agy", AgentID: "agy", AgentBox: "asker", Folder: "/x", Isolate: true})
+	j := makeJob(t, q, Spec{Harness: "agy", AgentID: "agy", Folder: "/x"})
 	if _, err := q.db.Exec(`UPDATE jobs SET spec = json_remove(spec, '$.wall') WHERE id = ?`, j.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got := takes(t, q, old); got != "" {
-		t.Fatalf("a runner that reported no wall took the unstamped Copy job %s", got)
+		t.Fatalf("a runner that reported no wall took the unstamped job %s", got)
 	}
 }
 
 // A runner of a4fad32 reports a probe with no levels and no problem, and
 // refuses only a job whose spec names a wall. With no runner listing the
-// level it takes an unstamped Copy job, to refuse it, so the job it is
+// level it takes an unstamped job, to refuse it, so the job it is
 // handed names the wall (found in review 2026-11-28).
-func TestUnstampedCopyJobIsHandedItsWall(t *testing.T) {
+func TestUnstampedJobIsHandedItsWall(t *testing.T) {
 	q, _ := open(t)
-	old := capsRunner(t, q, nil, &Capabilities{Wall: &WallReport{Engine: "srt", Version: "0.0.83"}})
-	j := makeJob(t, q, Spec{Harness: "opencode", AgentID: "opencode", Folder: "/x", Isolate: true})
+	old := capsRunner(t, q, nil, &Capabilities{Wall: &WallReport{Engine: "srt", Version: "0.0.83", InPlace: true}})
+	j := makeJob(t, q, Spec{Harness: "opencode", AgentID: "opencode", Folder: "/x"})
 	if _, err := q.db.Exec(`UPDATE jobs SET spec = json_remove(spec, '$.wall') WHERE id = ?`, j.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestUnstampedCopyJobIsHandedItsWall(t *testing.T) {
 		t.Fatalf("the runner with a probe and no levels took %q %v %v, want %s to refuse", got.ID, ok, err, j.ID)
 	}
 	if got.Spec.Wall != WallCopy {
-		t.Fatalf("the unstamped Copy job was handed with wall %q, want copy", got.Spec.Wall)
+		t.Fatalf("the unstamped job was handed with wall %q, want copy", got.Spec.Wall)
 	}
 }
 
@@ -101,15 +101,15 @@ func TestUnstampedCopyJobIsHandedItsWall(t *testing.T) {
 // takes it to refuse it.
 func TestWallRuleCountsOnlyEligibleRunners(t *testing.T) {
 	q, _ := open(t)
-	owner := capsRunner(t, q, nil, &Capabilities{Machine: conA, Wall: &WallReport{Engine: "srt", Problem: "x"}})
-	capsRunner(t, q, nil, &Capabilities{Machine: conB, Wall: &WallReport{Engine: "srt", Levels: []string{"copy"}}})
-	j := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA, Isolate: true})
+	owner := capsRunner(t, q, nil, &Capabilities{Machine: conA, Wall: &WallReport{Engine: "srt", Problem: "x", InPlace: true}})
+	capsRunner(t, q, nil, &Capabilities{Machine: conB, Wall: &WallReport{Engine: "srt", Levels: []string{"copy"}, InPlace: true}})
+	j := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", FolderRef: refX, Machine: conA})
 	if got := takes(t, q, owner); got != j.ID {
 		t.Fatalf("the folder's runner took %q, want %s", got, j.ID)
 	}
-	plain := capsRunner(t, q, []string{"cuda"}, &Capabilities{Wall: &WallReport{Engine: "srt", Problem: "x"}})
+	plain := capsRunner(t, q, []string{"cuda"}, &Capabilities{Wall: &WallReport{Engine: "srt", Problem: "x", InPlace: true}})
 	capsRunner(t, q, nil, walls("copy"))
-	j2 := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Labels: []string{"cuda"}, Isolate: true})
+	j2 := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", Folder: "/x", Labels: []string{"cuda"}})
 	if got := takes(t, q, plain); got != j2.ID {
 		t.Fatalf("the only runner with the label took %q, want %s", got, j2.ID)
 	}

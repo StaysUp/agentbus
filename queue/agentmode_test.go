@@ -86,9 +86,9 @@ func TestCreateRefusesATurnBeyondItsAgentsMode(t *testing.T) {
 // records why.
 func TestDeliveryIsHeldToTheAgentsMode(t *testing.T) {
 	q, _ := open(t)
-	r := runner(t, q, 5)
+	r := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA, Scratch: true})
 	parent := job(t, q, "") // a session in a folder used as it is
-	worker, err := oldJob(q, Spec{Harness: "claude", AgentID: "a_copy", AgentMode: policy.Copy, Folder: "/x", Isolate: true, Prompt: "work"}, Links{})
+	worker, _, err := q.Create(DefaultTeam, KindTurn, "", inScratch("a_copy", policy.Copy), Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,9 +125,9 @@ func TestDeliveryIsHeldToTheAgentsMode(t *testing.T) {
 // session (review P2, 2026-12-08).
 func TestDeliveryAgentReaderSeesTheReceivingWorkspace(t *testing.T) {
 	q, _ := open(t)
-	r := runner(t, q, 5)
+	r := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA, Scratch: true})
 	parent := job(t, q, "") // the receiving session: a folder used as it is
-	worker, err := oldJob(q, Spec{Harness: "claude", AgentID: "a_copy", AgentMode: policy.Copy, Folder: "/x", Isolate: true, Prompt: "work"}, Links{})
+	worker, _, err := q.Create(DefaultTeam, KindTurn, "", inScratch("a_copy", policy.Copy), Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,4 +155,10 @@ func TestDeliveryAgentReaderSeesTheReceivingWorkspace(t *testing.T) {
 	if len(saw) != 1 || saw[0].AgentID != "a_copy" || !InFolder(KindTurn, saw[0]) {
 		t.Fatalf("the agent reader saw %+v, want the asking agent in the receiving direct workspace", saw)
 	}
+}
+
+// inScratch is a turn of agent, saved in mode, in a scratch: where one saved in
+// Copy mode still works.
+func inScratch(agent ids.AgentID, mode string) Spec {
+	return Spec{Harness: "claude", AgentID: agent, AgentMode: mode, Session: "s_scratch", Workspace: "s_scratch", Scratch: "s_scratch", Prompt: "work"}
 }

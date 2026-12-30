@@ -238,10 +238,7 @@ func (q *Queue) QueuedPlace(team, session string) (ws ids.WorkspaceID, machine s
 	if err != nil {
 		return "", "", false, false, fmt.Errorf("queue: read session work: %w", err)
 	}
-	var s Spec
-	if err := json.Unmarshal([]byte(raw), &s); err != nil {
-		return "", "", false, false, fmt.Errorf("queue: read session work: %w", err)
-	}
+	s := readSpec(raw)
 	return s.Workspace, s.Machine, s.Isolate, true, nil
 }
 

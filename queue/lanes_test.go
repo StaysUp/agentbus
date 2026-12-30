@@ -145,7 +145,7 @@ func wsTurn(t *testing.T, q *Queue, ws, session, root string, asker bool) Job {
 	if asker {
 		j, _, err = q.CreateTurnLinked(DefaultTeam, "", sp, asked(root, NewID("t_"), root, 1), nil)
 	} else {
-		j, err = oldJob(q, sp, Links{})
+		j, _, err = q.Create(DefaultTeam, KindTurn, "", sp, Links{})
 	}
 	if err != nil {
 		t.Fatal(err)

@@ -315,7 +315,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	const machine = "con_0123456789abcdef"
 	const ref = "fld_0123456789abcdef"
 	r, err := q.RegisterRunner(DefaultTeam, "box-main", nil, "h-main", &Capabilities{
-		Wall:      &WallReport{Engine: "srt", Levels: []string{WallCopy}},
+		Wall:      &WallReport{Engine: "srt", Levels: []string{WallCopy}, InPlace: true},
 		Machine:   machine,
 		Inventory: &Inventory{Turns: Class{Total: 4}, FolderJobs: Class{Total: 4}, CPUs: 4},
 		Folders:   []FolderInfo{{Ref: ref, Name: "repo"}},
@@ -328,7 +328,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Start a running turn under child.
-	turnJob, err := oldJob(q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: ref, Machine: machine, Prompt: "run", Isolate: true}, Links{KeyID: child.ID, KeyName: child.Name})
+	turnJob, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: ref, Machine: machine, Prompt: "run"}, Links{KeyID: child.ID, KeyName: child.Name})
 	if err != nil {
 		t.Fatal(err)
 	}

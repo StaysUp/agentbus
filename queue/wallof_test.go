@@ -35,7 +35,8 @@ func TestStoredSandboxJobIsCopy(t *testing.T) {
 	q, _ := open(t)
 	old := capsRunner(t, q, nil, &Capabilities{OS: "darwin"})
 	r := capsRunner(t, q, nil, walls(WallCopy))
-	j := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Isolate: true})
+	j := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x"})
+	leftOfACopy(t, q, j, false)
 	if _, err := q.db.Exec(`UPDATE jobs SET spec = json_set(spec, '$.mode', 'sandbox', '$.wall', 'sandbox', '$.agent_mode', 'sandbox') WHERE id = ?`, j.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ func TestStoredSandboxJobIsCopy(t *testing.T) {
 		t.Errorf("in the folder %v, wall %q, refusal %+v; want a turn of a copy", InFolder(got.Kind, got.Spec), WallOf(got.Kind, got.Spec), ModeRefusal(got.Kind, got.Spec))
 	}
 	direct := got.Spec
-	direct.Isolate = false
+	direct.Isolate, direct.NotUsable = false, ""
 	if ModeRefusal(KindTurn, direct) == nil {
 		t.Error("an agent stored as sandbox may work in the folder as it is")
 	}

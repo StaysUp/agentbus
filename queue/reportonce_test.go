@@ -60,7 +60,7 @@ func newReportRig(t *testing.T, report string) *reportRig {
 func (x *reportRig) keep(session string) {
 	x.t.Helper()
 	if _, err := x.q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created) VALUES(?,?,?,?,?,0)`,
-		session, DefaultTeam, x.r.ID, "overlay", "/x"); err != nil {
+		session, DefaultTeam, x.r.ID, WorkspaceFolder, "/x"); err != nil {
 		x.t.Fatal(err)
 	}
 }
