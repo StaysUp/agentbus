@@ -53,8 +53,13 @@ If a turn of S still works, the reply may say `"steer":"offered"`: that turn may
 note, and the turn id you got is 404 unless the message runs as a turn after all. Read `/api/v0/sessions/S/messages/{message}` to see where it is.
 
 `timeout_minutes` (1 to 240) limits the turn. Without it, a turn an agent asks for has 180, and one a key
-asks for has no limit. No agent fits: `/api/v0/packages?kind=agent` lists ready-made ones, and
-`POST /api/v0/agents` makes one.
+asks for has no limit. No agent fits: `/api/v0/packages?kind=agent` lists ready-made ones. A new agent
+is always made from one, or from a package of your own, its text in `file` in place of `from`:
+
+```
+call_api POST /api/v0/agents
+{"from":{"package":"claude"},"name":"Helper"}
+```
 
 ## Follow it
 

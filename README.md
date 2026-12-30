@@ -180,8 +180,8 @@ Everything the cockpit does goes through one API, and every agent gets it as a
 tool. An agent can start work, ask other agents, have work reviewed, stop turns
 and read the record.
 
-**The lines on its key say what an agent may do there.** An agent made without
-lines may do all that the key that made it may. Made by you, that includes
+**The lines on its key say what an agent may do there.** An agent whose key
+has no lines may do all that the key that made it may. Made by you, that includes
 managing agents, keys, secrets, integrations, automations, tools and machines. A
 package can bring its own lines.
 

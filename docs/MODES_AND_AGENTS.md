@@ -56,8 +56,8 @@ An agent works in the folder itself, and its edits land there at once. A new
 agent runs as you there, with no wall. One saved before 0.7.8 may still have the
 box, a wall round that folder: see [The box](#the-box).
 
-`POST /api/v0/agents` takes a `mode`, and `direct` is the one there is. It is
-required, unless a package gives it. It is set when the agent is made and never
+An agent's `mode` is `direct`, the one there is. Its package gives it, or you
+send it with `POST /api/v0/agents`. It is set when the agent is made and never
 changed.
 
 What the agent may do in AgentBus is up to the lines on its key. Each agent has
@@ -102,17 +102,31 @@ Copy is gone. AgentBus makes no copy of a folder, and runs nothing in an old one
 
 ## Agents from packages
 
-An agent can start from a package: a ready-made agent with a name and a role.
+A new agent is always made from a package: a ready-made agent with a name and a role.
 `claude`, `codex`, `agy` and `opencode` are general ones, with no role. A tool's name alone runs
-nothing: add its package first, or save an agent of your own. A command is no agent: it is a
+nothing: make an agent from its package first. A command is no agent: it is a
 turn with no model (`command` on `POST /api/v0/turns`), there on every install.
 `GET /api/v0/packages?kind=agent` lists them, and
 `POST /api/v0/agents {"from": {"package": "reviewer"}, "with": {"harness": "codex"}}` makes one.
-Fields you send win over the package's. The package grants nothing: only who may make an agent
+Fields you send win over the package's, such as `name`, `description`, `model` and `access`. The
+one you cannot change is `harness`: another tool is another package, or an input of the package
+where it has one, as above. The package grants nothing: only who may make an agent
 may make one from a package. A package can list the policy lines its role needs, under
 `needs.policy`. The list shows them before you make the agent, and the agent's key gets them. Your
 own key must hold each `allow` line. Send `policy` to use your own lines in place of the package's. A newer
 package changes no key of an agent you already have.
+
+**An agent of your own is a package too.** Send its text in `file`, in place of `from`:
+
+```json
+{"file": "package: porter\nkind: agent\nversion: 1\ntitle: Porter\ndescription: Ports code to Go.\nneeds:\n  runner:\n    - {name: claude, how: Install Claude Code.}\nspec:\n  name: Porter\n  description: Ports code to Go.\n  harness: claude\n  access: subscription\n  mode: direct\n"}
+```
+
+It is YAML or JSON, at most 64 KiB, and `POST /api/v0/packages/check` checks one without making
+anything. The file is used as a listed package is, and gives nothing more. AgentBus does not keep it
+as a package. The agent's `from` says `"source": "file"`, so one from a file named `claude` is not
+taken for one from the Claude package. List the tool itself under `needs.runner`, as here: a turn is
+then refused or waits when no machine has it.
 
 A package can also say what a machine must have, under `needs.runner`:
 
@@ -150,10 +164,11 @@ machine loses the tool after you asked. Needs never end a turn.
 
 The package list shows whether each need is met now, and `runner_why` says what
 no one machine has. You can make the agent before anything is there: it shows
-`ready: false`, and `why` says how to get it. Agents made without a package have
-no needs. Agents made before 0.7.8 have none either: their turns run where they
-did, and `needs_note` says when the package has come to need more. Make such an
-agent again from the package to have its needs. A turn of an agent with no needs,
+`ready: false`, and `why` says how to get it. An agent whose package lists no
+needs has none. Agents made before 0.7.8, with a package or without, have none
+either and work as before: their turns run where they did, and `needs_note` says
+when the package has come to need more. Make such an agent again from the
+package to have its needs. A turn of an agent with no needs,
 on a machine without the agent's program, ends failed and says how to install it.
 
 An agent's description is its role, up to 16 KiB. A Claude Code or
