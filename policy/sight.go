@@ -59,6 +59,40 @@ func Losing(was, now Spec) string {
 // SeesAll says the acting key of chain is a root, which sees every thing.
 func SeesAll(chain []Link) bool { return len(chain) == 1 }
 
+// DecideIn is Decide of an act in a session whose lines are asked about another object: a
+// turn, whose agent they name. So the session is asked for sight, for that act, and an
+// allow list that does not name it refuses nothing.
+//
+// In a session that is the acting key's own, no line on it is asked: a turn there never
+// was. One that another key shares is a line's gift, so a forbid that names it holds.
+func DecideIn(chain []Link, ask Ask) Decision {
+	level, ok := ActionLevel(ask.Action)
+	if !ok || len(chain) == 0 {
+		return Decide(chain, ask)
+	}
+	if d, ok := unseen(chain, ask, level); !ok {
+		return d
+	}
+	if m := ask.Made; !SeesAll(chain) && Held(ask.On) && !m.own(chain) {
+		for _, k := range chain {
+			if k.Spec == nil {
+				return Decision{Rule: k.Key + " holds no policy that can be read", Key: k.Key}
+			}
+			for _, r := range k.Spec.Forbid {
+				if r.forbids(ask, level) {
+					return Decision{Rule: k.Key + " forbid " + r.String(), Key: k.Key}
+				}
+			}
+		}
+	}
+	return Decision{Allow: true, Rule: "it sees it"}
+}
+
+// own says the thing is the acting key's of chain, or no key's.
+func (m *Made) own(chain []Link) bool {
+	return m.Own || slices.Contains(m.Of, chain[len(chain)-1].Key)
+}
+
 // unseen is why chain does not see the thing of ask, as a refusal; ok is true when it
 // does. A thing that is there only for other actions is no secret, so its refusal is
 // not Hidden. An ask that does not say who made its thing is refused.
@@ -71,7 +105,7 @@ func unseen(chain []Link, ask Ask, level Level) (d Decision, ok bool) {
 	if m == nil {
 		return d, false
 	}
-	if m.Own || slices.Contains(m.Of, chain[len(chain)-1].Key) {
+	if m.own(chain) {
 		return Decision{}, true
 	}
 	for _, k := range chain[:len(chain)-1] {

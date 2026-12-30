@@ -149,19 +149,40 @@ func (c *caller) madeBy(of *event.Automation) *policy.Made {
 	return c.sight.automationID(of.ID)
 }
 
-// decidesSight says c sees session, or has answered as if it were not there: for an act
-// in a session that its lines decide by something else, such as a turn by its agent.
-func (c *caller) decidesSight(a *API, w http.ResponseWriter, session string) bool {
-	ask := policy.Ask{Action: "startTurn", On: inSessionOn(session)}
-	d := c.Decide(ask)
-	if c.failed() != nil {
+// decidesIn says c may do action, start a turn or a session of its own, in one of sessions,
+// or has answered why not: with a refusal when it sees one, which is shared for something
+// else, and else with missing. Its lines decide the act by another object, such as a
+// turn by its agent, so of the session they are asked as policy.DecideIn says.
+func (c *caller) decidesIn(a *API, w http.ResponseWriter, action, missing string, sessions ...string) bool {
+	var no policy.Ask
+	var d policy.Decision
+	if err := c.know(sessions); err != nil {
 		a.internal(w)
 		return false
 	}
-	if d.Hidden {
-		a.refuse(w, c, ask, d)
+	for i, s := range sessions {
+		ask := policy.Ask{Action: action, On: inSessionOn(s)}
+		got := c.decideInSession(ask)
+		if c.failed() != nil {
+			a.internal(w)
+			return false
+		}
+		if got.Allow {
+			return true
+		}
+		if i == 0 || d.Hidden && !got.Hidden {
+			no, d = ask, got
+		}
 	}
-	return !d.Hidden
+	a.refuseOr(w, c, no, d, missing)
+	return false
+}
+
+func (c *caller) decideInSession(ask policy.Ask) policy.Decision {
+	if ask.Made == nil && policy.Held(ask.On) && !policy.SeesAll(c.Chain) {
+		ask.Made = c.made(ask)
+	}
+	return policy.DecideIn(c.Chain, ask)
 }
 
 // keepsRun says a list keeps the run whose start is of.

@@ -336,7 +336,7 @@ func withOf(p packages.Package, with map[string]any) (vals map[string]any, bad *
 
 // runHooks is what the queue asks of the runs its ons start.
 func (a *API) runHooks() queue.RunHooks {
-	return queue.RunHooks{Start: a.startFired, Fired: a.firedRun, Watches: a.watches}
+	return queue.RunHooks{Start: a.startFired, Fired: a.firedRun, Watches: a.watches, Sends: a.sends}
 }
 
 func (a *API) firedRun(key string) (run string, ended bool, err error) {
@@ -377,6 +377,19 @@ func (a *API) watches(on queue.On, j queue.Job) (bool, error) {
 	}
 	c := a.callerFor(run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain))
 	return c.keepsIn("registerOn", j.Session), c.failed()
+}
+
+// sends is queue.RunHooks.Sends: the session is asked as POST /api/v0/turns asks it.
+func (a *API) sends(key, session string) (bool, error) {
+	k, err := a.cfg.Keys.Key(queue.DefaultTeam, key)
+	if errors.Is(err, queue.ErrNotFound) || errors.Is(err, queue.ErrTreeRevoked) {
+		return false, nil // it is going off with its key
+	}
+	if err != nil {
+		return false, err
+	}
+	c := a.callerFor(run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain))
+	return c.decideInSession(policy.Ask{Action: "startTurn", On: inSessionOn(session)}).Allow, c.failed()
 }
 
 // startFired is queue.RunHooks.Start: the start of a run of on's automation,

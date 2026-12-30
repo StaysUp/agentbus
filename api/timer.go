@@ -364,7 +364,7 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest)
 	}
 	if body.Session != "" {
 		// A due turn passes no route, so its session is asked here.
-		if !c.decidesSight(a, w, body.Session) {
+		if !c.decidesIn(a, w, "startTurn", noSuchSession, body.Session) {
 			return agents.Agent{}, false
 		}
 		bound, found, err := a.cfg.Store.SessionAgent(ids.SessionID(body.Session))

@@ -17,10 +17,151 @@ func allowing(rules ...policy.Rule) policy.Spec {
 
 // A session shared for reading takes no turn, no timer and no session beside it from who
 // may only read it, though they may start its agent. One shared for its turns takes them,
+// but for a line that forbids it there.
+func TestASessionSharedToReadTakesNoTurn(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	root, bob := x.keyID(t), x.bob.key
+	s := x.turnBy(t, token, `{"agent":"Writer","prompt":"hi"}`).Session
+	agent := policy.Rule{Action: "startTurn", On: "Agent::Writer"}
+	send := func(body string) (int, string) { return with(t, x.env, bob.Key, "POST", "/api/v0/turns", body) }
+	turn, timer := `{"session":"`+s+`","prompt":"more"}`, `{"every":"1h","key":"bob","turn":{"session":"`+s+`","prompt":"more"}}`
+	x.lines(t, root, allowing(agent, policy.Rule{Action: "read", On: "Session::" + s}))
+	if code, raw := with(t, x.env, bob.Key, "GET", "/api/v0/sessions/"+s, ""); code != http.StatusOK {
+		t.Fatalf("it is shared to read: %d %s", code, raw)
+	}
+	if code, raw := send(turn); code != http.StatusForbidden || !strings.Contains(raw, `"action":"startTurn"`) {
+		t.Errorf("a turn in it: %d %s", code, raw)
+	}
+	// A timer is asked for registerOn there too, so that alone is shared here.
+	x.lines(t, root, allowing(agent, policy.Rule{Action: "read", On: "Session::" + s}, policy.Rule{Action: "registerOn", On: "Session::" + s}))
+	if code, raw := with(t, x.env, bob.Key, "POST", "/api/v0/ons", timer); code != http.StatusForbidden || !strings.Contains(raw, `"action":"startTurn"`) {
+		t.Errorf("a timer in it: %d %s", code, raw)
+	}
+	x.lines(t, root, allowing(agent, policy.Rule{Action: "write", On: "Session::*"}))
+	if code, raw := send(turn); code != http.StatusAccepted {
+		t.Errorf("shared for writing: %d %s", code, raw)
+	}
+	for where, id := range map[string]string{"on their own key": bob.ID, "on the key that shares": root} {
+		spec := policy.Spec{}
+		if id == root {
+			spec = allowing(agent, policy.Rule{Action: "write", On: "Session::*"})
+		}
+		plain := spec.Clone()
+		spec.Forbid = []policy.Rule{{Action: "startTurn", On: "Session::" + s}}
+		x.lines(t, id, spec)
+		if code, raw := send(turn); code != http.StatusForbidden {
+			t.Errorf("a line %s forbids it: %d %s", where, code, raw)
+		}
+		x.lines(t, id, plain)
+	}
+}
+
 // In a session of its own a key's turns are decided by its agent alone, as before 0.8.1: a
 // key whose lines name only agents sends there, and a line on startTurn that names a
+// session does nothing.
+func TestAKeysOwnSessionTakesItsTurns(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	b := x.bob
+	for name, spec := range map[string]policy.Spec{
+		"lines that name only agents": {Allow: []policy.Rule{{Action: "startTurn", On: "Agent::Mason"}}},
+		"a forbid that names it":      {Forbid: []policy.Rule{{Action: "startTurn", On: "Session::" + b.session}}},
+	} {
+		x.lines(t, b.key.ID, spec)
+		if code, raw := with(t, x.env, b.key.Key, "POST", "/api/v0/turns", `{"session":"`+b.session+`","prompt":"more"}`); code != http.StatusAccepted {
+			t.Errorf("%s: %d %s", name, code, raw)
+		}
+	}
+}
+
 // Every act of the table, on a thing shared to read: each is refused, with 403, as the
 // thing is there. A route added to the table is asked too, and so is each body that
+// names such a thing.
+func TestWhatIsSharedToReadTakesNoAct(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	r := x.person(t, "team", "Shared", "wombat")
+	below := keyWith(t, x.env, r.key.Key, "below", "")
+	x.agentBy(t, below.Key, "Mine")
+	own := x.turnBy(t, below.Key, `{"agent":"Mine","prompt":"hi"}`)
+	ref, machine := x.folderRef(t, t.TempDir())
+	place := x.makeWorkspace(t, ref, machine, false)
+	if code, raw := with(t, x.env, r.key.Key, "POST", "/api/v0/sessions", `{"agent":"Shared","workspace":"`+place+`"}`); code != http.StatusCreated {
+		t.Fatalf("a session on a folder: %d %s", code, raw)
+	}
+	x.lines(t, r.key.ID, allowing(policy.Rule{Action: "read", On: "Agent::**"}, policy.Rule{Action: "read", On: "Session::**"}, policy.Rule{Action: "read", On: "Automation::**"}))
+	acts, reads := 0, 0
+	for who, bearer := range map[string]string{"a key": below.Key, "its agent": "tok_" + own.Turn} {
+		for _, rt := range routes {
+			id := ""
+			switch {
+			case rt.public || rt.self || rt.op == "streamEvents":
+				continue
+			case rt.at == atRun:
+				id = r.run
+			case rt.in == inPath:
+				id = r.session
+			case rt.in == inTurn:
+				id = r.turn
+			case rt.in == inWorkspace:
+				id = place
+			case rt.op == "removeOn":
+				id = r.onRow
+			case rt.res == policy.Agent && strings.Contains(rt.path, "{id}"):
+				id = string(r.agent)
+			case rt.res == policy.Automation && strings.Contains(rt.path, "{id}"):
+				id = r.autoName
+			default:
+				continue
+			}
+			body := ""
+			if rt.method != http.MethodGet {
+				body = `{}`
+			}
+			if rt.op == "updateSession" {
+				body = `{"title":"mine now"}`
+			}
+			code, raw := with(t, x.env, bearer, rt.method, pathOf(rt, id), body)
+			if rt.level == policy.Read {
+				if reads++; code == http.StatusForbidden || strings.Contains(raw, `"error":"no such`) && !strings.Contains(rt.path, "{call}") && !strings.Contains(rt.path, "{message}") {
+					t.Errorf("%s reads %s: %d %.200s", who, rt.path, code, raw)
+				}
+				continue
+			}
+			if acts++; code != http.StatusForbidden {
+				t.Errorf("%s: %s %s (%s): %d %.200s, want 403", who, rt.method, rt.path, rt.op, code, raw)
+			}
+		}
+		for _, c := range []struct{ path, body string }{
+			{"/api/v0/turns", `{"session":"` + r.session + `","prompt":"x"}`},
+			{"/api/v0/turns", `{"session":"` + r.session + `","agent":"Shared","prompt":"x"}`},
+			{"/api/v0/turns", `{"session":"` + r.session + `","command":"ls"}`},
+			{"/api/v0/turns", `{"agent":"Shared","prompt":"x","scratch":"own"}`},
+			{"/api/v0/sessions", `{"agent":"Mine","workspace":"` + place + `"}`},
+			{"/api/v0/events", `{"kind":"x.p.n","session":"` + r.session + `"}`},
+			{"/api/v0/ons", `{"event":"turn.completed","filter":{"session":"` + r.session + `"},"session":"` + own.Session + `"}`},
+			{"/api/v0/ons", `{"event":"turn.completed","filter":{"session":"` + own.Session + `"},"session":"` + r.session + `"}`},
+			{"/api/v0/ons", `{"every":"1h","key":"KEY","turn":{"session":"` + r.session + `","prompt":"x"}}`},
+			{"/api/v0/ons", `{"every":"1h","key":"KEY","turn":{"agent":"Shared","prompt":"x"}}`},
+		} {
+			key := below.ID
+			if who != "a key" {
+				key = turnJob(t, x.env, own.Turn).Spec.AgentKey
+			}
+			if who != "a key" && strings.Contains(c.body, `"command"`) {
+				continue // a turn's command names no session: it runs in the turn's own
+			}
+			if code, raw := with(t, x.env, bearer, "POST", c.path, strings.Replace(c.body, "KEY", key, 1)); code != http.StatusForbidden {
+				t.Errorf("%s: POST %s %s: %d %.200s, want 403", who, c.path, c.body, code, raw)
+			}
+		}
+	}
+	if acts < 14 || reads < 30 {
+		t.Errorf("%d acts and %d reads: the table changed under this test", acts, reads)
+	}
+}
+
 // A name may be used again. What the one that had it before made stays its own key's: the
 // A stream stays open while a name goes to another's thing. What is told by a name alone,
 // The title of the automation a turn is of is told by its run: to who reads that
@@ -118,3 +259,36 @@ func TestASessionFromBeforeItsOpenerWasRecorded(t *testing.T) {
 }
 
 // An on asks with its key each time it delivers: once the session it goes to is shared
+// for reading alone, nothing more is sent there.
+func TestAnOnLosesASessionSharedOnlyToRead(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	x.delivers()
+	agent := policy.Rule{Action: "startTurn", On: "Agent::Writer"}
+	s := x.turnBy(t, token, `{"agent":"Writer","prompt":"hi"}`)
+	x.finish(t, turnJob(t, x.env, s.Turn), "ready", "")
+	x.lines(t, x.keyID(t), allowing(agent, policy.Rule{Action: "write", On: "Session::*"}))
+	if code, _, raw := x.register(t, x.bob.key.Key, `{"event":"turn.completed","filter":{"session":"`+x.bob.session+`"},"session":"`+s.Session+`","report":"every"}`); code != http.StatusCreated {
+		t.Fatalf("on: %d %s", code, raw)
+	}
+	n := func() (n int) {
+		for _, j := range x.jobs(t) {
+			if j.Session == s.Session {
+				n++
+			}
+		}
+		return n
+	}
+	x.finish(t, turnJob(t, x.env, x.bob.turn), "first", "")
+	x.loop(t)
+	if got := n(); got != 2 {
+		t.Fatalf("while it may write there: %d turns, want 2", got)
+	}
+	x.lines(t, x.keyID(t), allowing(agent, policy.Rule{Action: "read", On: "Session::*"}))
+	more := x.turnBy(t, x.bob.key.Key, `{"session":"`+x.bob.session+`","prompt":"more"}`)
+	x.finish(t, turnJob(t, x.env, more.Turn), "second", "")
+	x.loop(t)
+	if got := n(); got != 2 {
+		t.Errorf("once it may only read: %d turns, want 2", got)
+	}
+}

@@ -711,20 +711,6 @@ func (a *API) decideWorkspace(w http.ResponseWriter, c *caller, action string, w
 	return true
 }
 
-// seesWorkspace says c sees workspace ws: a session of it, or that it has none. It is
-// for a session that names one to work in.
-func (a *API) seesWorkspace(c *caller, ws ids.WorkspaceID) (bool, error) {
-	if policy.SeesAll(c.Chain) {
-		return true, nil
-	}
-	sessions, err := a.cfg.Store.SessionsIn(ws)
-	if err != nil || len(sessions) == 0 {
-		return err == nil, err
-	}
-	seen, err := c.seenIn(sessions)
-	return len(seen) > 0, err
-}
-
 // seenIn is those of sessions, the ones of a workspace, that c sees.
 func (c *caller) seenIn(sessions []string) (seen []string, err error) {
 	if err = c.know(sessions); err != nil {

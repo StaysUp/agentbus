@@ -203,7 +203,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "session is required and must match "+sessionID.String())
 		return
 	}
-	if !who.decidesSight(a, w, body.Session) {
+	if !who.decidesIn(a, w, "startTurn", noSuchSession, body.Session) {
 		return
 	}
 	if msg := run.CheckPrompt(body.Prompt, body.Model); msg != "" {

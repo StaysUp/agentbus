@@ -779,7 +779,11 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			ok = false // a scratch is no workspace to name
 		}
 		if ok && err == nil && body.Workspace != nil {
-			ok, err = a.seesWorkspace(c, wsID)
+			// Its sessions hold it: one of them must let c open another beside it.
+			var in []string
+			if in, err = a.cfg.Store.SessionsIn(wsID); err == nil && len(in) > 0 && !c.decidesIn(a, w, "createSession", noWorkspace, in...) {
+				return event.Event{}, false
+			}
 		}
 		if fromFolder {
 			ws, ok, err = plan.workspace, true, nil // as planned, written or not

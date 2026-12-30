@@ -105,3 +105,37 @@ func TestLosing(t *testing.T) {
 		}
 	}
 }
+
+// An act in a session whose lines are asked about another object, a turn's agent, needs
+// the session shared for that act. A forbid that names it holds in one that is shared,
+// and in the key's own nothing but sight is asked.
+func TestDecideIn(t *testing.T) {
+	t.Parallel()
+	on := func(action string) Rule { return Rule{Action: action, On: "Session::s"} }
+	all := Root()
+	shares := func(r ...Rule) Spec { s := Root(); s.Allow = append(s.Allow, r...); return s }
+	agents := Spec{Allow: []Rule{{Action: "startTurn", On: "Agent::A"}}}
+	theirs, own := &Made{By: "top", Of: []string{"top"}}, &Made{By: "low", Of: []string{"low", "top"}}
+	for name, c := range map[string]struct {
+		top, low      Spec
+		made          *Made
+		allow, hidden bool
+	}{
+		"not shared":                      {all, Spec{}, theirs, false, true},
+		"shared to read":                  {shares(on("read")), Spec{}, theirs, false, false},
+		"shared for turns":                {shares(on("startTurn")), agents, theirs, true, false},
+		"shared to write":                 {shares(on("write")), agents, theirs, true, false},
+		"shared, the key forbids it":      {shares(on("write")), Spec{Forbid: []Rule{on("startTurn")}}, theirs, false, false},
+		"its own, lines name only agents": {all, agents, own, true, false},
+		"its own, a forbid names it":      {all, Spec{Forbid: []Rule{on("startTurn")}}, own, true, false},
+		"nothing says whose":              {shares(on("write")), Spec{}, nil, false, true},
+	} {
+		chain := []Link{{Key: "root", Spec: &all}, {Key: "top", Spec: &c.top}, {Key: "low", Spec: &c.low}}
+		if d := DecideIn(chain, Ask{Action: "startTurn", On: "Session::s", Made: c.made}); d.Allow != c.allow || d.Hidden != c.hidden {
+			t.Errorf("%s: %+v, want allow %v, hidden %v", name, d, c.allow, c.hidden)
+		}
+	}
+	if d := DecideIn([]Link{{Key: "root", Spec: &all}}, Ask{Action: "startTurn", On: "Session::s"}); !d.Allow {
+		t.Errorf("a root: %+v", d)
+	}
+}

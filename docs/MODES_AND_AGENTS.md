@@ -402,7 +402,11 @@ Your root key sees all of them. To share, name the thing on the key that made it
   a key that had none loses the rest without them. The reply warns you.
 - An agent has a key too, below the one that made it. So your agents see each
   other only once you name them like this.
-- `read` on `Session::*` shares every session the key opened.
+- `read` on `Session::*` shares every session the key opened, to read. Nobody
+  sends to one, runs a command in it or opens another beside it with that alone.
+  Share `startTurn` too to let the keys below send.
+- `forbid startTurn` on a session holds where another key shares it. In a key's
+  own sessions it does nothing: name the agent there.
 - On a key that did not make the thing, such a line only narrows.
 
 **An integration is used by a line too.** The action is `use` on `Integration::github`. Each call is

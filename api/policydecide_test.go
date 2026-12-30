@@ -150,7 +150,8 @@ func TestTheRefusalsShape(t *testing.T) {
 }
 
 // startTurn is decided on the agent, with the asker's key, in a session that
-// goes on too, and on nothing else: a line on the session does not decide it.
+// goes on too, and on nothing else: a line on the session does not decide it in one of
+// the asker's own. In one that another key shares, see TestASessionSharedToReadTakesNoTurn.
 // The turn's own acts are its agent's key's (TestTheAgentsKeyDecides).
 func TestStartTurnIsDecidedOnTheAgent(t *testing.T) {
 	t.Parallel()
@@ -158,8 +159,17 @@ func TestStartTurnIsDecidedOnTheAgent(t *testing.T) {
 	withAgents(t, e)
 	writer := saveWorker(t, e, `{"name":"Writer","harness":"claude","access":"subscription","mode":"direct"}`).ID
 	other := saveWorker(t, e, `{"name":"Other","harness":"claude","access":"subscription","mode":"direct"}`).ID
-	mine, theirs := e.newSession(t, t.TempDir(), false), e.newSession(t, t.TempDir(), false)
-	k := keyWith(t, e, token, "asks the writer", `"policy":{"allow":[{"action":"startTurn","on":"Agent::Writer"}],"forbid":[{"action":"startTurn","on":"Session::`+mine+`"}]}`)
+	theirs := e.newSession(t, t.TempDir(), false)
+	k := keyWith(t, e, token, "asks the writer", "")
+	code, raw := with(t, e, k.Key, "POST", "/api/v0/turns", `{"agent":"Writer","prompt":"hi"}`)
+	var st Started
+	if code != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.Session == "" {
+		t.Fatalf("a session of its own: %d %s", code, raw)
+	}
+	mine := st.Session
+	if code, raw := with(t, e, token, "PATCH", "/api/v0/keys/"+k.ID, `{"version":1,"policy":{"allow":[{"action":"startTurn","on":"Agent::Writer"}],"forbid":[{"action":"startTurn","on":"Session::`+mine+`"}]}}`); code != http.StatusOK {
+		t.Fatalf("its lines: %d %s", code, raw)
+	}
 	startTurnAs(t, e, k.Key, mine, writer)
 	startTurnOf(t, e, theirs, other)
 	ask := func(session, agent string) (int, string) {

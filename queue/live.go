@@ -293,6 +293,11 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 	if d := policy.Decide(chain, policy.Ask{Action: "startTurn", On: policy.Named(policy.Agent, name), Made: made}); !d.Allow {
 		return "the policy refuses startTurn: " + d.Line(), nil
 	}
+	if q.runs.Sends != nil {
+		if may, err := q.runs.Sends(key, string(spec.Session)); err != nil || !may {
+			return "the policy refuses startTurn: that session's key does not share it for turns", err
+		}
+	}
 	return "", nil
 }
 

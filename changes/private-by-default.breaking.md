@@ -15,6 +15,8 @@
   below that key, for the actions it names. A line with no `on`, or on another
   key, shares nothing. A key with no allow list may do everything; its first
   line ends that, and the reply says so in `warnings`.
+- **Sharing to read shares nothing else.** A key that may only read a session
+  sends no turn and no timer to it. Share `startTurn` on it for that.
 - **Sessions from 0.8.0 and before** are shared by the key that opened them, as
   the record shows it. Where the record cannot show which of a session's keys
   opened it, no line shares it. Its own keys, and those above them, still see it.

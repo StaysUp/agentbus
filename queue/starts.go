@@ -39,6 +39,9 @@ type RunHooks struct {
 	// Watches says the ended turn j is one on's filter names, and one the key it
 	// asks with may watch.
 	Watches func(on On, j Job) (bool, error)
+	// Sends says key may have a turn started in session now, by an on it registered
+	// to deliver there.
+	Sends func(key, session string) (bool, error)
 }
 
 // StartRunsWith sets them. Set it before the queue is used; without it an on
