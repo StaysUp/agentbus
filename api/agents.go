@@ -153,7 +153,7 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	p, bad := a.agentPackage(f)
+	p, bad := a.agentPackage(f, sent)
 	if bad != nil {
 		writeError(w, http.StatusBadRequest, bad.Error())
 		return
@@ -207,10 +207,13 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 }
 
 // agentPackage is the package f makes its agent from. An agent has one always:
-// what its turns need of a machine is the package's to say.
-func (a *API) agentPackage(f newAgentBody) (packages.Package, *packages.Refusal) {
+// what its turns need of a machine is the package's to say. A body that has both
+// names in sent is refused whatever they hold, an empty one too.
+func (a *API) agentPackage(f newAgentBody, sent map[string]json.RawMessage) (packages.Package, *packages.Refusal) {
+	_, from := sent["from"]
+	_, file := sent["file"]
 	switch {
-	case f.From != nil && f.File != "":
+	case from && file:
 		return packages.Package{}, &packages.Refusal{Why: twoPackages}
 	case f.From != nil:
 		p, ok := a.cfg.Packages.Get(packages.KindAgent, f.From.Package)
@@ -233,7 +236,10 @@ func (a *API) agentPackage(f newAgentBody) (packages.Package, *packages.Refusal)
 // with the way to an agent on it. A package's needs belong to its tool.
 func (a *API) otherHarness(p packages.Package, filled packages.Filled, asked string) string {
 	why := "harness: package " + p.Package + " runs on " + filled.Fields.Harness + ", and the body cannot change it. "
-	if in, ok := filled.Inputs["harness"]; ok {
+	if filled.Fields.Harness == "" {
+		why = "harness: package " + p.Package + " takes its tool from an input, and the body cannot give it. "
+	}
+	if in := p.InputOf("harness"); in != "" {
 		if of := p.Inputs.Properties[in]; of.Enum == nil || slices.Contains(of.Enum, asked) {
 			return why + "Send its input with." + in + " in place of harness"
 		}

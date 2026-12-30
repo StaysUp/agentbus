@@ -281,6 +281,15 @@ func FillAgent(p Package, with map[string]json.RawMessage) (Filled, *Refusal) {
 	return out, nil
 }
 
+// InputOf is the input that gives p's spec field, sent or not, "" for none.
+func (p Package) InputOf(field string) string {
+	s, _ := p.Spec[field].(string)
+	if m := exprShape.FindStringSubmatch(s); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 func inputNames(in *Inputs) string {
 	names := sortedKeysOf(in.Properties)
 	if len(names) == 0 {

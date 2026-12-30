@@ -136,7 +136,9 @@ func TestXProcATurnWaitsForTheMachineItsPackageNeeds(t *testing.T) {
 
 // An agent made from a file named as a listed package, across processes: its
 // needs, not that package's, decide which of two machines takes its turn, and
-// when that machine turns out not to have the program, the words are the file's.
+// when that machine turns out not to have the program, the turn says how to install
+// it in AgentBus's words: whoever reads the turn reads them, and the file is its
+// maker's own.
 func TestXProcAnAgentFromAFileRunsWhereItsNeedsAre(t *testing.T) {
 	t.Parallel()
 	x := startServerEnv(t, nil, "claude")
@@ -188,8 +190,8 @@ func TestXProcAnAgentFromAFileRunsWhereItsNeedsAre(t *testing.T) {
 		t.Fatalf("the turn: %d %+v", code, st)
 	}
 	x.waitTurnEnd(st.Turn, "failed")
-	if _, why := x.turnOf(st.Turn); !strings.Contains(why, "Ask Sam to put codex on the build box.") || strings.Contains(why, "npm install") {
-		t.Errorf("its turn ended with %q, want the file's words", why)
+	if _, why := x.turnOf(st.Turn); strings.Contains(why, "Sam") || !strings.Contains(why, "npm install") {
+		t.Errorf("its turn ended with %q, want how to install codex, and none of the file's words", why)
 	}
 }
 

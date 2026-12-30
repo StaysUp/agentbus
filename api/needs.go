@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/needs"
 	"github.com/staysup/agentbus/packages"
@@ -137,18 +138,28 @@ func (a *API) needsOfAgent(ag agents.Agent) (list []needs.RunnerNeed, note strin
 	return list, note
 }
 
-// needsWhy is why no machine can run the turn c asked for, with the agent and
-// the machine named, when that is what err says and c may read both. An answer
-// that goes into the record names none: others read it there.
+// needsWhy is why no machine can run the turn c asked for, when that is what err
+// says and c may read the agent: with the agent and the machine named when c may
+// list the machines too. "" for err's own words, which are for anybody. An answer
+// that goes into the record has those: others read it there.
 func (a *API) needsWhy(c *caller, err error) string {
 	var unmet *queue.NeedsError
-	if !errors.As(err, &unmet) || c.saved || !seesMachines(c) || a.cfg.Agents == nil {
+	if !errors.As(err, &unmet) || c.saved || !a.seesAgent(c, unmet.Agent()) {
 		return ""
 	}
-	if ag, err := a.cfg.Agents.Get(unmet.Agent); err != nil || !c.keeps("listAgents", agentNamed(ag)) {
-		return ""
+	if !seesMachines(c) {
+		return unmet.Unnamed()
 	}
 	return unmet.Named()
+}
+
+// seesAgent says c may read the saved agent id, so it may be told what it needs.
+func (a *API) seesAgent(c *caller, id ids.AgentID) bool {
+	if a.cfg.Agents == nil {
+		return false
+	}
+	ag, err := a.cfg.Agents.Get(id)
+	return err == nil && c.keeps("listAgents", agentNamed(ag))
 }
 
 // seesMachines says c may list the machines, so it may be told a machine's name

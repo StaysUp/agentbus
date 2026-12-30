@@ -1419,8 +1419,11 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 				if j.Spec.AgentID != "" {
 					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err == nil {
 						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Memory: ag.Memory}
-						if ag.From != nil {
-							st.Agent.Install = s.cfg.Packages.MadeFrom(ag.From).HowOnRunner(j.Spec.Harness)
+						// The record keeps these words for all who read the turn, so
+						// those of a person's own file are not among them.
+						if ag.From != nil && ag.From.Source != packages.SourceFile {
+							p, _ := s.cfg.Packages.Get(packages.KindAgent, ag.From.Package)
+							st.Agent.Install = p.HowOnRunner(j.Spec.Harness)
 						}
 					}
 				}

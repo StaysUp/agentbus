@@ -151,6 +151,12 @@ type Placement struct {
 	// other is a connected machine that has everything, beside the one it is
 	// tied to.
 	other string
+
+	// Agent is whose needs they are, and File says they came in a package file of
+	// the person's own (Placements, needsRefusal). No list of packages shows them,
+	// so only who may read the agent is told them.
+	Agent ids.AgentID
+	File  bool
 }
 
 // PlaceTurn places a turn that needs list over all, the team's runner rows. tied is
@@ -289,6 +295,9 @@ func (p Placement) NoneWhy(machine string) string {
 // there in full.
 const listed = "The list of packages says what, and how to get it."
 
+// private ends a sentence for one who may not be told what is needed (Placement.File).
+const private = "What it needs is shown to whoever may read the agent."
+
 func (p Placement) none(head, short string) string {
 	thing, _ := thingOf(p.lacks)
 	_, goos := thingOf(p.list)
@@ -345,8 +354,16 @@ func (p Placement) lack(named bool) (needsWhat string, get [3]string) {
 // WaitWhy is why a turn placed as p waits for its needs, "" when they do not
 // hold it: a connected machine has them, or the one it is tied to does and is
 // away, as any turn waits for. named says it may name machines and say what is
-// on them.
-func (p Placement) WaitWhy(named bool) string {
+// on them, reads that the reader may read the agent.
+func (p Placement) WaitWhy(named, reads bool) string {
+	why := p.waitWhy(named)
+	if why != "" && p.File && !reads {
+		return "Waits: no machine it may run on is known to have all that its agent needs now. " + private
+	}
+	return why
+}
+
+func (p Placement) waitWhy(named bool) string {
 	what := needs.What(p.list)
 	const short = "Waits: no machine it may run on has all that its agent's package needs. "
 	switch {
@@ -377,17 +394,32 @@ func (p Placement) WaitWhy(named bool) string {
 // NeedsError: a turn somebody asks for that no machine it may run on can run,
 // by what its agent's package needs.
 type NeedsError struct {
-	Agent   ids.AgentID // the agent's id, for whether its name may be told
-	name    string      // the agent's
+	name    string // the agent's
 	pkg     string
 	implied bool // what is missing is its harness, which its package does not list
 	place   Placement
 }
 
+// Agent is the agent's id, for whether the caller may read it.
+func (e *NeedsError) Agent() ids.AgentID { return e.place.Agent }
+
 // Error names no agent, no package and no machine, and says nothing of what a
 // machine has but that the need is not met: it is for a caller who may not read
-// them, and for the record, where others read it.
+// them, and for the record, where others read it. It says nothing of what a
+// package file needs either (Placement.File).
 func (e *NeedsError) Error() string {
+	switch {
+	case !e.place.File:
+		return e.Unnamed()
+	case e.place.tied:
+		return "This agent cannot run on its session's machine, which lacks something the agent needs. " + private
+	}
+	return "No machine has all that this agent needs. " + private
+}
+
+// Unnamed is Error for a caller who may read the agent but no machine: with what
+// is needed, wherever the needs came from.
+func (e *NeedsError) Unnamed() string {
 	p := e.place
 	const all = "No machine has all that this agent's package needs. "
 	if !p.tied {
@@ -420,7 +452,15 @@ func (e *NeedsError) Named() string {
 // what a sentence calls the agent and its package.
 type needy struct {
 	turn, agent, name, pkg string
+	file                   bool // from a package file (Placement.File)
 	list                   []needs.RunnerNeed
+}
+
+// placed is PlaceTurn of n, with whose needs they are.
+func (n needy) placed(tied string, all []Runner, now time.Time) Placement {
+	p := PlaceTurn(n.list, tied, all, now)
+	p.Agent, p.File = ids.AgentID(n.agent), n.file
+	return p
 }
 
 // needyOf are those of turns whose agent has needs.
@@ -430,7 +470,7 @@ func needyOf(db reader, team string, turns []string) ([]needy, error) {
 		return nil, fmt.Errorf("queue: read needs: %w", err)
 	}
 	rows, err := db.Query(`SELECT j.turn, an.id, COALESCE(json_extract(an.data, '$.name'), an.id), COALESCE(json_extract(an.data, '$.from.package'), ''),
-		json_extract(an.data, '$.from.needs'), COALESCE(json_extract(j.spec, '$.agent'), '')
+		COALESCE(json_extract(an.data, '$.from.source') = 'file', 0), json_extract(an.data, '$.from.needs'), COALESCE(json_extract(j.spec, '$.agent'), '')
 		FROM json_each(?) t CROSS JOIN jobs j INDEXED BY jobs_turn ON j.turn = t.value AND j.team = ? CROSS JOIN `+agentNeeds, string(arg), team)
 	if err != nil {
 		return nil, fmt.Errorf("queue: read needs: %w", err)
@@ -440,7 +480,7 @@ func needyOf(db reader, team string, turns []string) ([]needy, error) {
 	for rows.Next() {
 		var n needy
 		var list, on string
-		if err := rows.Scan(&n.turn, &n.agent, &n.name, &n.pkg, &list, &on); err != nil {
+		if err := rows.Scan(&n.turn, &n.agent, &n.name, &n.pkg, &n.file, &list, &on); err != nil {
 			return nil, fmt.Errorf("queue: read needs: %w", err)
 		}
 		var all []needs.RunnerNeed
@@ -472,12 +512,12 @@ func (q *Queue) needsRefusal(tx reader, team, turn string) error {
 	if err != nil {
 		return err
 	}
-	p := PlaceTurn(n.list, tied[turn], all, q.now())
+	p := n.placed(tied[turn], all, q.now())
 	if !p.Refuse {
 		return nil
 	}
 	thing, goos := thingOf(p.lacks)
-	return &NeedsError{Agent: ids.AgentID(n.agent), name: n.name, pkg: n.pkg, implied: goos == "" && thing.How == "", place: p}
+	return &NeedsError{name: n.name, pkg: n.pkg, implied: goos == "" && thing.How == "", place: p}
 }
 
 // Placements is where each of turns whose agent has needs may run, by turn id,
@@ -497,7 +537,7 @@ func (q *Queue) Placements(team string, turns []string) (map[string]Placement, e
 	}
 	out := map[string]Placement{}
 	for _, n := range of {
-		out[n.turn] = PlaceTurn(n.list, tied[n.turn], all, q.now())
+		out[n.turn] = n.placed(tied[n.turn], all, q.now())
 	}
 	return out, nil
 }

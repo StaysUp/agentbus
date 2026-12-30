@@ -75,7 +75,14 @@ func TestACreateNeedsOnePackage(t *testing.T) {
 	for _, c := range []struct{ name, body, want string }{
 		{"no package", `{` + fields + `}`, noPackageIn},
 		{"nothing at all", `{}`, noPackageIn},
-		{"from null and file empty", `{` + fields + `,"from":null,"file":""}`, noPackageIn},
+		{"from null and file empty", `{` + fields + `,"from":null,"file":""}`, twoPackages},
+		{"from null", `{` + fields + `,"from":null}`, noPackageIn},
+		{"file empty", `{` + fields + `,"file":""}`, noPackageIn},
+		{"from, and file empty", `{"from":{"package":"claude"},"name":"B","file":""}`, twoPackages},
+		{"from, and file null", `{"from":{"package":"claude"},"name":"B","file":null}`, twoPackages},
+		{"file, and from null", withFile(file, `,"name":"B","from":null`), twoPackages},
+		{"a harness an input with no value gives", withFile(strings.Replace(strings.Replace(file, "properties: {", "properties: {tool: {type: string}, ", 1), "harness: claude", "harness: $inputs.tool", 1), `,"harness":"claude"`),
+			"harness: package claude takes its tool from an input, and the body cannot give it. Send its input with.tool in place of harness"},
 		{"both", withFile(file, `,"from":{"package":"claude"}`), twoPackages},
 		{"another harness than from's", `{"from":{"package":"claude"},"harness":"codex"}`, "harness: package claude runs on claude, and the body cannot change it. Use a package of that tool, such as codex"},
 		{"another harness than the file's", withFile(file, `,"harness":"codex"`), "harness: package claude runs on claude, and the body cannot change it. Use a package of that tool, such as codex"},
@@ -232,7 +239,49 @@ func TestAFilesLinesAreHeldToTheMaker(t *testing.T) {
 	}
 }
 
-// The install words a turn gets for a missing program are the file's own.
+// What an agent made from a file needs is in no list of packages, so a refusal and
+// a wait say it only to a key that may read the agent, whether it may list machines
+// or not. A listed package's needs are told to anybody.
+func TestAFilesNeedsAreToldToWhoMayReadTheAgent(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	const needs = `{"runner":[{"name":"claude","version":">=3","how":"h","platforms":{"darwin":{"short":"Ask Sam","url":"https://sam.example.invalid/"}}}]}`
+	servePackage(t, e, "1", needs)
+	has := func(version string) {
+		t.Helper()
+		onJobs(t, e, `UPDATE runners SET name = 'secret-mac', caps = json_set(caps, '$.os', 'darwin', '$.clis', json(?))`, `[{"name":"claude","installed":true,"version":"`+version+`"}]`)
+	}
+	noAgents := keyWith(t, e, token, "no agents", `"policy":{"forbid":[{"action":"listAgents"}]}`).Key
+	noMachines := keyWith(t, e, token, "no machines", `"policy":{"forbid":[{"action":"listRunners"}]}`).Key
+	for _, c := range []struct {
+		name, body string
+		file       bool
+	}{{"file", withFile(porter(needs, ""), `,"name":"Filed"`), true}, {"listed", `{"from":{"package":"test_role"},"name":"Listed"}`, false}} {
+		ag := saveAgent(t, e, "POST", "/api/v0/agents", c.body)
+		sess := e.newSession(t, "/tmp", false)
+		has("3.1")
+		queued := startTurnOf(t, e, sess, ag.ID)
+		has("2.1.353")
+		for tok, told := range map[string]bool{token: true, noMachines: true, noAgents: !c.file} {
+			code, raw := with(t, e, tok, "POST", "/api/v0/turns", `{"session":"`+sess+`","prompt":"more"}`)
+			reason, why := waitsOf(t, e, tok, queued)
+			if code != http.StatusConflict || reason != "needs_unmet" || why == "" {
+				t.Errorf("%s: %d %s, waits %q %q", c.name, code, raw, reason, why)
+			}
+			for _, say := range []string{raw, why} {
+				if got := strings.Contains(say, "claude") && strings.Contains(say, "3"); got != told {
+					t.Errorf("%s: told %v, want %v: %s", c.name, got, told, say)
+				}
+				if !told && (strings.Contains(say, "Sam") || strings.Contains(say, "sam.example") || !strings.Contains(say, "whoever may read the agent")) {
+					t.Errorf("%s: %s", c.name, say)
+				}
+			}
+		}
+	}
+}
+
+// The words of a file are its own, never those of the package of its name.
 func TestAFilesHowIsItsOwn(t *testing.T) {
 	t.Parallel()
 	set, err := packages.Builtin()

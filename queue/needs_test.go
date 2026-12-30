@@ -255,10 +255,10 @@ func TestWhatAPersonReadsOfNeeds(t *testing.T) {
 		if c.waitsNamed == "same" {
 			c.waitsNamed = c.waits
 		}
-		if got := p.WaitWhy(false); got != c.waits {
+		if got := p.WaitWhy(false, true); got != c.waits {
 			t.Errorf("%s, waits with no name:\n got %q\nwant %q", c.name, got, c.waits)
 		}
-		if got := p.WaitWhy(true); got != c.waitsNamed {
+		if got := p.WaitWhy(true, true); got != c.waitsNamed {
 			t.Errorf("%s, waits:\n got %q\nwant %q", c.name, got, c.waitsNamed)
 		}
 	}
@@ -282,7 +282,7 @@ func TestWhatAPersonReadsOfNeedsFits(t *testing.T) {
 		for _, all := range [][]Runner{nil, {mac}, {mac, linux}, {away(mac), away(linux)}, {stale(mac)}} {
 			for _, tied := range []string{"", macID, thirdID} {
 				p := PlaceTurn(list, tied, all, needClock)
-				says := []string{p.WaitWhy(true), p.WaitWhy(false), p.NoneWhy("connected machine")}
+				says := []string{p.WaitWhy(true, true), p.WaitWhy(false, true), p.NoneWhy("connected machine")}
 				if p.Refuse {
 					e := &NeedsError{name: strings.Repeat("A", 100), pkg: strings.Repeat("p", 64), place: p}
 					says = append(says, e.Error(), e.Named())

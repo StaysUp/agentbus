@@ -212,7 +212,7 @@ func TestATurnNoMachineCanRunIsRefused(t *testing.T) {
 	}
 	_, _, err := ask()
 	var unmet *NeedsError
-	if why, code := Refused(err); !errors.As(err, &unmet) || unmet.Agent != "a_needs" || code != 409 || why != unmet.Error() || jobsNow() != 0 {
+	if why, code := Refused(err); !errors.As(err, &unmet) || unmet.Agent() != "a_needs" || code != 409 || why != unmet.Error() || jobsNow() != 0 {
 		t.Fatalf("refused: %v, %d jobs", err, jobsNow())
 	}
 	if _, err := q.SetLabelBy(DefaultTeam, boxID, "browseros@1.2", nil, nil); err != nil {
@@ -278,7 +278,7 @@ func TestAResultAndAContinueWaitForTheirNeeds(t *testing.T) {
 		t.Errorf("%s was taken with nothing there", id)
 	}
 	placed, err := q.Placements(DefaultTeam, []string{result.Turn})
-	if err != nil || placed[result.Turn].WaitWhy(false) == "" {
+	if err != nil || placed[result.Turn].WaitWhy(false, true) == "" {
 		t.Errorf("the result says no reason: %+v %v", placed, err)
 	}
 	label(true)
