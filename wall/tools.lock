@@ -6,7 +6,7 @@
 # why. Change a tool: raise bundle, run tools/pack-tools.sh -print, and put
 # its sums here.
 
-bundle 3
+bundle 4
 node 22.23.5
 srt 0.0.83
 # ripgrep: the upstream static (musl) release builds.
@@ -43,5 +43,5 @@ source musl-COPYRIGHT-1.2.5 f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c
 # Each platform's bundle, unpacked, by wall.Sum (go run ./tools/toolsum DIR).
 darwin_arm64 f457f97e46fa4dcc0addd607287a9b593f1d1abdad20b2b039247a38b1135af2
 darwin_amd64 5ada13f725f9691fc13ddc2cb7f271945bbfe4c19fef4e5659336e219ce03f4f
-linux_arm64 81cc012a3b039d39d0ce0622aa4c71b1d187d5c3d963500b6e3a4f889fe588ee
-linux_amd64 52a5f005b250d21ce7b950394ea542c76f9fbd36fffec692bd6b9923eaba6477
+linux_arm64 8a6d258126ccb02369286615235826e47817e7d3cfd727a2427e743a849369c2
+linux_amd64 d1d9e504015abc37eb7ad391b0bd9b5ac362a85a77e72c02178e4e788f84c162
