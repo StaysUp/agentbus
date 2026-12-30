@@ -476,7 +476,9 @@ func TestHidesAKeyAfterAnyEscapedSpace(t *testing.T) {
 // A key written after a separator that is itself an escape is hidden where
 // the separator starts the boundary a shape or a name's rule expects: = as
 // %3D or \u003D, : as %3A or \u003A, the case of the hex digits either way.
-// A separator with nothing secret after it keeps its shape. Made up.
+// A name written the same way hides the value it reads in, the name's own
+// rule, the opaque one: password%3D<opaque>. A separator with nothing secret
+// after it keeps its shape. Made up.
 func TestHidesAKeyAfterAnEscapedSeparator(t *testing.T) {
 	for _, key := range []string{
 		"ghp_FAKEfake0123456789FAKEfake0123",
@@ -493,6 +495,16 @@ func TestHidesAKeyAfterAnEscapedSeparator(t *testing.T) {
 			if got := String(in); strings.Contains(got, key) || !strings.Contains(got, Marker) {
 				t.Errorf("String(%q) = %q, want the key hidden", in, got)
 			}
+		}
+	}
+	// The name's own rule, not a shape: a secret word of a name, the
+	// separator escaped, an opaque value after it, as an error body reads.
+	for _, in := range []string{
+		"password%3DFAKEopaque0123456789FAKE",
+		"token\u003aFAKEopaque0123456789FAKE",
+	} {
+		if got := String(in); strings.Contains(got, "FAKEopaque0123456789FAKE") || !strings.Contains(got, Marker) {
+			t.Errorf("String(%q) = %q, want the value after the name hidden", in, got)
 		}
 	}
 	for _, s := range []string{

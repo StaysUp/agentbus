@@ -230,13 +230,14 @@ func spaceEscape(e string) byte {
 	return 0
 }
 
-// separatorEscape says e writes one of the separators a rule reads straight
-// after a name, = or :: %3D or %3A in a URL, \u003D or \u003A in a JSON
-// string, the case of the hex digits either way. Its last letter is a word
-// letter, so a shape or a name's rule sees no word boundary where it ends,
-// and a secret it reads in stays plain. The second reading of a text writes
-// the escape as the separator it means, and the boundary is back.
-func separatorEscape(e string) bool {
+// separatorEscape is the separator the escape e writes, one of = and :,
+// and 0 when it writes no one: %3D or %3A in a URL, \u003D or \u003A in a
+// JSON string, the case of the hex digits either way. Its last letter is a
+// word letter, so a shape or a name's rule sees no word boundary where it
+// ends, and a secret it reads in stays plain. The second reading of a text
+// writes the escape as that separator, and the boundary is back. Base-16
+// ParseUint reads its digits in either case.
+func separatorEscape(e string) byte {
 	var hex string
 	switch {
 	case len(e) == 3 && e[0] == '%':
@@ -244,13 +245,17 @@ func separatorEscape(e string) bool {
 	case len(e) == 6 && e[0] == '\\' && e[1] == 'u':
 		hex = e[2:]
 	default:
-		return false
+		return 0
 	}
-	n, err := strconv.ParseUint(strings.ToUpper(hex), 16, 32)
+	n, err := strconv.ParseUint(hex, 16, 32)
 	if err != nil {
-		return false
+		return 0
 	}
-	return n == '=' || n == ':'
+	switch n {
+	case '=', ':':
+		return byte(n)
+	}
+	return 0
 }
 
 // readings is the ways a rule reads s, n of them: as it is, and, where s
@@ -283,15 +288,14 @@ func readings(s string) (texts [2]string, n int) {
 			for k := i + 1; k < i+len(e); k++ {
 				spaced[k] = ' '
 			}
-		} else if separatorEscape(e) {
+		} else if sep := separatorEscape(e); sep != 0 {
 			// The separator starts the boundary a shape or a name's rule
 			// expects, so it is written at its own place and the rest of
 			// the escape padded, the way a white space escape is.
 			if spaced == nil {
 				spaced = []byte(s)
 			}
-			n, _ := strconv.ParseUint(strings.ToUpper(e[len(e)-2:]), 16, 32)
-			spaced[i] = byte(n)
+			spaced[i] = sep
 			for k := i + 1; k < i+len(e); k++ {
 				spaced[k] = ' '
 			}
