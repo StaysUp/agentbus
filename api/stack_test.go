@@ -51,8 +51,11 @@ type stack struct {
 	holdsReport bool
 }
 
-// passWall is a stand-in for the wall that runs the harness as it is.
-func passWall(_ run.Wall, argv []string) ([]string, string, error) { return argv, "stand-in", nil }
+// passWall is a stand-in for the wall that runs the harness as it is. Like the
+// wall, it makes the folder it was given, where a turn in a boxed scratch starts.
+func passWall(w run.Wall, argv []string) ([]string, string, error) {
+	return argv, "stand-in", os.MkdirAll(w.Dir, 0o700)
+}
 
 // stackEnv is an API on loopback with a whole stack behind it.
 // holdUntil is a shell loop a fake agent holds in until file exists, or

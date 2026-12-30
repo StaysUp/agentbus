@@ -10,6 +10,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -34,7 +35,9 @@ func TestPersonAskAndReviewEventIdentity(t *testing.T) {
 	review, reviewSession := callAskAgent(t, e, tok, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ask_agent","arguments":{"agent":%q,"prompt":"Review PR #1 at commit abc"}}}`, reviewer))
 	release(dir, "root")
 	for _, turn := range []string{root.Turn, asked, review} {
-		waitEnded(t, e, turn)
+		if j := waitEnded(t, e, turn); j.State != queue.Finished {
+			t.Fatalf("turn %s ended %s (%s), want it to have run: %s", turn, j.State, j.Reason, j.Result)
+		}
 	}
 	for _, c := range []struct {
 		turn, session, agent string
