@@ -241,13 +241,9 @@ var (
 	// to the last @ before the host. A / ? or # ends the part before the
 	// host, so an @ in a path, query or fragment is not taken for it.
 	inURL = regexp.MustCompile(`(://[^\s/:?#]*:)[^\s/?#]+@`)
-	// The word after Bearer or Basic, as a header writes them: hidden
-	// whatever its length, unless it is one of the scheme's own prose words
-	// (schemeProse). The scheme is matched case-insensitively: bearer, BEARER,
-	// basic and BASIC all count as schemes; after a lowercase basic, an
-	// ordinary English word is left alone too. A labelled lowercase scheme
-	// ("Authorization: bearer ...") is still hidden by the named and header
-	// rules to the end of its text.
+	// The word after Bearer or Basic, as a header writes them, matched in
+	// any case; how much of it is hidden is read in hide. A labelled scheme ("Authorization: bearer ...") is also hidden by the
+	// named and header rules to the end of its text.
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+\\?["']?([A-Za-z0-9._~+/=-]+)`)
 	// A shared access signature in a query string (Azure's sig=, #233):
 	// the value after ?sig= or &sig=, to the next & or the end of the URL,
@@ -346,15 +342,22 @@ func readings(s string) (texts [2]string, n int) {
 	return texts, n
 }
 
-// schemeWords are the scheme's own prose words: the nouns that extend a
-// scheme's name in a diagnostic ("Basic authentication failed", "Bearer
-// authorization header is missing", "Bearer tokens are disabled"). They are
-// the only values left after Bearer/Basic, and only in the forms the word
-// rule below leaves alone (schemeProse); every other value is a credential,
-// whatever its length or letters. "bearer" and "basic" themselves are prose
-// when repeated as the scheme word ("Bearer Bearer <secret>"), so the
-// credential after them is still hidden.
+// schemeWords are the words a diagnostic puts after Bearer or Basic, read in
+// ErrorText only: the scheme's own nouns ("Basic authentication failed",
+// "Bearer tokens are disabled") and the words that say what went wrong with
+// it ("Bearer unsupported", "Basic realm=", "Bearer rejected"). With a word of
+// letters under 8, they are the only values left there, and only in the
+// forms the word rule leaves alone (schemeProse); every other value is a
+// credential, whatever its length or letters. The list stays this short: a
+// longer one would leave a credential of small letters that spells one of
+// its words. "bearer" and "basic" themselves are prose when repeated as the
+// scheme word ("Bearer Bearer <secret>"), so the credential after them is
+// still hidden.
 var schemeWords = map[string]bool{
+	"required": true, "missing": true, "invalid": true, "expected": true, "expired": true,
+	"unsupported": true, "supported": true, "rejected": true, "refused": true, "disabled": true,
+	"enabled": true, "denied": true, "failed": true, "realm": true, "challenge": true,
+	"scheme": true, "header": true,
 	"auth":           true,
 	"authentication": true,
 	"authorization":  true,
@@ -441,6 +444,17 @@ func find(s string, rest func(text string, i int) (int, int), errorText bool, kn
 			}
 			schemeWord := text[loc[0]+m[2] : loc[0]+m[3]]
 			w := text[loc[0]+m[4] : loc[0]+m[5]]
+			if !errorText {
+				// String and Text also decide whether a package or an
+				// integration's answer is refused, so they keep 0.7.8's
+				// rule: a value under 8 bytes, or a word of letters under
+				// 16, is no credential ("Basic required", "Bearer tokens").
+				if len(w) < 8 || isWord(w) && len(w) < 16 {
+					continue
+				}
+				sp.add(loc[0]+m[4], loc[0]+m[5])
+				continue
+			}
 			if schemeProse(w) {
 				// The value itself is prose (authentication, tokens, etc.):
 				// left as it is, unless a credential follows it on the same
@@ -655,6 +669,8 @@ func isAllDigits(w string) bool {
 // does not widen to AUTHENTICATION or aUTHENTICATION, forms no diagnostic
 // writes.
 func schemeProse(w string) bool {
+	// A word and "=" is a parameter's name: Bearer realm="api".
+	w = strings.TrimSuffix(w, "=")
 	return isWord(w) && schemeWords[strings.ToLower(w)]
 }
 

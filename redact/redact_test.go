@@ -334,6 +334,7 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 	}
 }
 
+// ErrorText's rule after a scheme (#252).
 // A credential after Bearer/Basic is hidden: no minimum length exempts
 // mixed-case or digit-bearing values (#252). Short pure-letter words are
 // ordinary text and are kept ("Bearer or Basic", "Bearer header missing").
@@ -350,16 +351,17 @@ func TestSchemeHidesShortCredentials(t *testing.T) {
 		{"refused Bearer MixedCase0123 and more", "refused Bearer " + Marker + " and more"},
 		{"Bearer abc123secret failed, please check", "Bearer " + Marker + " failed, please check"},
 	} {
-		got := String(c.in)
+		got := ErrorText(c.in)
 		if got != c.want {
 			t.Errorf("%q: got %q, want %q", c.in, got, c.want)
 		}
-		if again := String(got); again != got {
+		if again := ErrorText(got); again != got {
 			t.Errorf("%q: a second pass changed %q to %q", c.in, got, again)
 		}
 	}
 }
 
+// ErrorText's rule after a scheme (#252).
 // The prose exception covers only the case forms diagnostics write: small
 // letters, or a capital first. Other casings were hidden before #252 and stay
 // hidden, so a credential spelled AUTHENTICATION does not pass through.
@@ -371,12 +373,13 @@ func TestSchemeProseCaseForms(t *testing.T) {
 		"Basic Authentication required": "Basic Authentication required",
 		"Bearer Credentials expired":    "Bearer Credentials expired",
 	} {
-		if got := String(in); got != want {
+		if got := ErrorText(in); got != want {
 			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
 	}
 }
 
+// ErrorText's rule after a scheme (#252).
 // Ordinary diagnostics stay readable: the scheme's own nouns after a
 // capitalized scheme, and ordinary English after a lowercase basic/bearer.
 func TestSchemeKeepsProse(t *testing.T) {
@@ -406,12 +409,13 @@ func TestSchemeKeepsProse(t *testing.T) {
 		"a basic requirement",
 		"basic validation failed",
 	} {
-		if got := String(s); got != s {
+		if got := ErrorText(s); got != s {
 			t.Errorf("changed %q to %q", s, got)
 		}
 	}
 }
 
+// ErrorText's rule after a scheme (#252).
 // A credential after a prose word is still hidden, and only that credential:
 // "Basic authentication <credential>" hides the credential, while the
 // English after a prose word (failed, are, required) stays whole.
@@ -422,11 +426,11 @@ func TestSchemeHidesAfterProseWord(t *testing.T) {
 		{"Basic authentication a1b2c3d", "Basic authentication " + Marker},
 		{"Bearer authorization FAKEtoken0123456789 was rejected", "Bearer authorization " + Marker + " was rejected"},
 	} {
-		got := String(c.in)
+		got := ErrorText(c.in)
 		if got != c.want {
 			t.Errorf("%q: got %q, want %q", c.in, got, c.want)
 		}
-		if again := String(got); again != got {
+		if again := ErrorText(got); again != got {
 			t.Errorf("%q: a second pass changed %q to %q", c.in, got, again)
 		}
 	}
@@ -437,12 +441,13 @@ func TestSchemeHidesAfterProseWord(t *testing.T) {
 		"Basic authentication required",
 		"Bearer authorization header is missing",
 	} {
-		if got := String(s); got != s {
+		if got := ErrorText(s); got != s {
 			t.Errorf("changed %q to %q", s, got)
 		}
 	}
 }
 
+// ErrorText's rule after a scheme (#252).
 // The scheme matches case-insensitively: bearer, BEARER, basic and BASIC all
 // count as schemes, and short credentials after them are hidden. Lowercase
 // "basic" is ordinary English as often as it is a scheme, so ordinary words
@@ -465,16 +470,17 @@ func TestSchemeCaseInsensitive(t *testing.T) {
 		{"Basic auth /v1/users failed", "Basic auth /v1/users failed"},
 		{"Basic authentication 401", "Basic authentication 401"},
 	} {
-		got := String(c.in)
+		got := ErrorText(c.in)
 		if got != c.want {
 			t.Errorf("%q: got %q, want %q", c.in, got, c.want)
 		}
-		if again := String(got); again != got {
+		if again := ErrorText(got); again != got {
 			t.Errorf("%q: a second pass changed %q to %q", c.in, got, again)
 		}
 	}
 }
 
+// ErrorText's rule after a scheme (#252).
 // A credential after Bearer/Basic is hidden when the separator is written
 // as an escape (\uXXXX or %XX), and short credentials are not exempt (#252).
 // Short pure-letter words are ordinary text and are kept; longer runs and
@@ -499,7 +505,7 @@ func TestSchemeAfterEscapedSeparator(t *testing.T) {
 		// A credential after an escaped prose word is still hidden.
 		`Bearer\u0020credentials\u0020sk1234567890ab`: `Bearer\u0020credentials\u0020` + Marker,
 	} {
-		if got := String(in); got != want {
+		if got := ErrorText(in); got != want {
 			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
 	}
@@ -509,7 +515,7 @@ func TestSchemeAfterEscapedSeparator(t *testing.T) {
 		`Bearer\u000afakeToken0123456789`,
 		`Bearer%0AfakeToken0123456789`,
 	} {
-		if got := String(in); got != in {
+		if got := ErrorText(in); got != in {
 			t.Errorf("%q: changed to %q", in, got)
 		}
 	}
@@ -800,6 +806,44 @@ func TestHidesASecretByItsPlaceAfterAnEscapedSpace(t *testing.T) {
 	} {
 		if got := String(s); got != s {
 			t.Errorf("changed:\n in  %q\n got %q", s, got)
+		}
+	}
+}
+
+// After Bearer or Basic, String and Text keep 0.7.8's rule, as they also
+// decide whether a package or an integration's answer is refused: a word of
+// letters under 16 is left. ErrorText hides a credential of any length, but
+// leaves a word of letters under 8 and the few words diagnostics put there.
+func TestSchemeWordsByCaller(t *testing.T) {
+	for _, s := range []string{
+		"Basic required", "Bearer unsupported", "Bearer rejected", "Bearer realm=\"api\"",
+		"Bearer challenge failed", "Basic scheme is disabled", "Bearer header is missing",
+		"Bearer expired", "Basic denied", "Bearer invalid", "Bearer expected",
+		"Bearer supported, Basic enabled", "Basic refused",
+	} {
+		for name, f := range map[string]func(string) string{
+			"String": func(s string) string { return String(s) }, "Text": Text,
+			"ErrorText": func(s string) string { return ErrorText(s) },
+		} {
+			if got := f(s); got != s {
+				t.Errorf("%s(%q) = %q", name, s, got)
+			}
+		}
+	}
+	for _, c := range []struct{ in, errorText, other string }{
+		{"Bearer protocol", "Bearer " + Marker, "Bearer protocol"},
+		{"Bearer s3cr3t", "Bearer " + Marker, "Bearer s3cr3t"},
+		{"Bearer abcdefghijklmno", "Bearer " + Marker, "Bearer abcdefghijklmno"},
+		{"Bearer FAKEtoken0123456789", "Bearer " + Marker, "Bearer " + Marker},
+	} {
+		if got := ErrorText(c.in); got != c.errorText {
+			t.Errorf("ErrorText(%q) = %q, want %q", c.in, got, c.errorText)
+		}
+		if got := String(c.in); got != c.other {
+			t.Errorf("String(%q) = %q, want %q", c.in, got, c.other)
+		}
+		if got := Text(c.in); got != c.other {
+			t.Errorf("Text(%q) = %q, want %q", c.in, got, c.other)
 		}
 	}
 }
