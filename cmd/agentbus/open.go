@@ -29,6 +29,10 @@ const openTimeout = 15 * time.Second
 const (
 	// openInTurn is the refusal inside a turn.
 	openInTurn = "agentbus open: not inside a turn: a sign-in link would reach the turn's output and the record. Run it in your own terminal"
+	// addressFileFailed is what the service logs when it cannot record its
+	// address. open does not read that file (it asks the socket), so the line
+	// says nothing about open, and -listen is retired, so it is no way round.
+	addressFileFailed = "the address file in %s could not be written"
 	// openListenRetired: open finds the service by its data folder.
 	openListenRetired = "agentbus open: -listen is retired: open asks the service through its socket in the data folder; set AGENTBUS_HOME to pick the service"
 )

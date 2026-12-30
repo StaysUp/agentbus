@@ -138,12 +138,10 @@ func writePrivate(page, content string) error {
 
 // addressFile is where agentbus up and server record, in the 0700 data
 // folder, the address a browser on this machine reaches them by:
-// http://127.0.0.1:<port>. agentbus open sends this data folder's token
-// there and nowhere it guessed. It is a protected file
-// (settings.dataFiles): a turn that rewrote it could have open send the
-// token to a listener of its own. A clean stop removes it; a crash or a
-// SIGKILL leaves it, and open then sends the token to whatever listens on
-// that loopback port until up starts again.
+// http://127.0.0.1:<port>. agentbus open does not read it: it asks the
+// service through its socket in the data folder (opensock.go). It is a
+// protected file (settings.dataFiles). A clean stop removes it; a crash or a
+// SIGKILL leaves it until up starts again.
 const addressFile = "address"
 
 // writeAddress records listen's address in home, and answers what it wrote.
