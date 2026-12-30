@@ -178,7 +178,8 @@ def up(args):
         time.sleep(0.5)
     time.sleep(1)
     c = Client(data)
-    c.call("POST", R["agents"], {"mode": "direct", "name": SEED_AGENT, "harness": "claude", "access": "subscription", "model": SEED_MODEL})
+    # policy {}: the agent under test keeps every line of its maker's key, as before 0.7.8.
+    c.call("POST", R["agents"], {"from": {"package": "claude"}, "policy": {}, "name": SEED_AGENT, "model": SEED_MODEL})
     print(f"up: pid {p.pid}, {c.url}, data {home}")
     print(json.dumps(c.call("GET", "/api/v0/harnesses"))[:600])
 
@@ -193,7 +194,7 @@ def agents(args):
         for a in codex:
             c.call("DELETE", R["agent"].format(id=a["id"]))
     elif flag(args, "-with-codex", takes=False) and not codex:
-        c.call("POST", R["agents"], {"mode": "direct", "name": "Codex", "harness": "codex", "access": "subscription"})
+        c.call("POST", R["agents"], {"from": {"package": "codex"}, "policy": {}, "name": "Codex"})
     print([(a["id"], a["name"], a.get("harness"), a.get("model")) for a in c.get("agents")["agents"]])
 
 

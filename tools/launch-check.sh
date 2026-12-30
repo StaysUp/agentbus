@@ -413,12 +413,12 @@ step_agents() {
     claude_logged_in || return 1
     access=subscription
   fi
-  api POST /api/v0/agents "{\"mode\":\"direct\",\"name\":\"Launch author\",\"harness\":\"claude\",\"access\":\"$access\"}"
+  api POST /api/v0/agents "{\"from\":{\"package\":\"claude\"},\"name\":\"Launch author\",\"access\":\"$access\"}"
   author=$(field id)
   [ "$code" = 201 ] && [ -n "$author" ] || { why="saving the author answered $code: $resp"; return 1; }
   model=
   [ "$real" = no ] || model=',"model":"haiku"'
-  api POST /api/v0/agents "{\"mode\":\"direct\",\"name\":\"Launch reviewer\",\"harness\":\"claude\",\"access\":\"$access\"$model}"
+  api POST /api/v0/agents "{\"from\":{\"package\":\"claude\"},\"name\":\"Launch reviewer\",\"access\":\"$access\"$model}"
   reviewer=$(field id)
   [ "$code" = 201 ] && [ -n "$reviewer" ] || { why="saving the reviewer answered $code: $resp"; return 1; }
 }
