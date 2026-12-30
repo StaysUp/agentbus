@@ -1368,6 +1368,8 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	if t.walled {
 		hint = joinText(hint, WallScratchLine)
 	}
+	// What the harness keeps off on every turn, in every mode.
+	hint = joinText(hint, alwaysOffText(h.Info()))
 	hint = contextText(hint)
 	// The folder's AGENTS.md, then the instructions, then who asked: the same for
 	// every harness, each once, and each a notice of its own.
