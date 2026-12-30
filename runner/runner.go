@@ -1514,7 +1514,12 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	}
 	// A cancel, a stale attempt or the runner stopping ends the setup, as it
 	// ends a running turn in follow (#95).
-	refused := r.prepare(at)
+	var refused *queue.Result
+	if r.sweepBefore(ctx, at) {
+		refused = r.prepare(at)
+	} else {
+		refused = &queue.Result{Refused: ErrControlRead.Error(), Status: http.StatusServiceUnavailable}
+	}
 	if refused != nil && r.setupStopped(ctx, at) {
 		return
 	}

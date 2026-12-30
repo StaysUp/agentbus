@@ -7,7 +7,8 @@ package runner
 // runner reads the tags of its machine's running processes, asks control
 // which of their turns ended on it (POST /api/v0/runner/ended; the record is
 // the only source of truth), and stops what still runs of those. It does so
-// at start, which covers a restart, and every SweepEvery after.
+// at start, which covers a restart, every SweepEvery after, and before each
+// turn starts (sweepBefore).
 //
 // On Linux a runner of 0.7.8 ran in a user namespace it made again at each
 // start. A runner makes none now, so it reads the tags of what such a runner
@@ -49,11 +50,11 @@ func (r *Runner) sweepLoop(ctx context.Context) {
 }
 
 // sweepEnded stops what still runs of every turn the record says ended on
-// this runner, and says how many processes it signalled. A turn this runner
-// runs now is never swept, whatever control says: a job taken again after
-// control answered is this runner's again. A control that does not know the
-// route (older than 0.6.16) sweeps nothing.
-func (r *Runner) sweepEnded(ctx context.Context) int {
+// this runner, and says how control answered (verdictOf): not heard, it swept
+// nothing. A turn this runner runs now is never swept, whatever control says:
+// a job taken again after control answered is this runner's again. A control
+// that does not know the route (older than 0.6.16) sweeps nothing.
+func (r *Runner) sweepEnded(ctx context.Context) verdict {
 	ps, _ := proctag.List() // none readable: the saved trees still count
 	saved := r.savedTrees()
 	// The turns some process still runs for (run.LiveTurns), the same
@@ -69,7 +70,7 @@ func (r *Runner) sweepEnded(ctx context.Context) int {
 			for _, s := range saved {
 				s.Keep() // what the load found is kept, whatever control says
 			}
-			return 0
+			return verdictOf(status, err)
 		}
 		for _, t := range rep.Ended {
 			ended[t] = true
@@ -91,7 +92,7 @@ func (r *Runner) sweepEnded(ctx context.Context) int {
 		r.cfg.Logf("runner.sweep saved=%d ended=%d", len(saved), stopped)
 	}
 	if len(ended) == 0 {
-		return 0
+		return heard
 	}
 	st := proctag.Stop(func(p proctag.Proc) bool {
 		if r.runsAny(p) {
@@ -107,7 +108,17 @@ func (r *Runner) sweepEnded(ctx context.Context) int {
 	if st.Signalled > 0 {
 		r.cfg.Logf("runner.sweep stopped=%d turns=%d left=%d", st.Signalled, len(ended), st.Left)
 	}
-	return st.Signalled
+	return heard
+}
+
+// sweepBefore sweeps before the turn of at starts, so no agent of an ended
+// turn still works in the folder beside it. The sweep at a runner's start
+// leaves the turns a crash cut off, since the record says they run until
+// their lease runs out, and the session's next turn starts at that moment,
+// not a minute later. It waits for control as a setup's reads do, and says
+// false when control did not say which turns ended.
+func (r *Runner) sweepBefore(ctx context.Context, at *attempt) bool {
+	return at.await(ctx, forSetup, r.sweepEnded) == awaitHeard
 }
 
 // runsAny says whether this runner runs p's turn, or a turn p runs inside, now.
