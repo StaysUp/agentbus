@@ -244,8 +244,8 @@ var (
 	// The word after Bearer or Basic, as a header writes them: hidden
 	// whatever its length, unless it is one of the scheme's own prose words
 	// (schemeProse). The scheme is matched case-insensitively: bearer, BEARER,
-	// basic and BASIC all count as schemes, and lowercase bearer/basic in
-	// ordinary English is left alone. A labelled lowercase scheme
+	// basic and BASIC all count as schemes; after a lowercase basic, an
+	// ordinary English word is left alone too. A labelled lowercase scheme
 	// ("Authorization: bearer ...") is still hidden by the named and header
 	// rules to the end of its text.
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+\\?["']?([A-Za-z0-9._~+/=-]+)`)

@@ -638,15 +638,22 @@ two ways. The code is in [`redact/`](redact/redact.go).
 
 A name counts when its last word is `key`, `apikey`, `token`, `secret`,
 `password`, `passwd`, `passphrase`, `authorization`, `credential`, `cookie` or
-`signature`.
+`signature`, or it is Azure's `AccountKey`.
 
 **Keys it never handled are hidden in error text,** by their look: the
-known prefixes of common vendors, a private key block, a password in a URL, and
-what follows a label such as `password:`, a flag such as `--token`, or `Bearer`.
+known prefixes of common vendors, a private key block, a password in a URL, a
+shared access signature's `sig` in a URL's query, and what follows a label such
+as `password:` or `AccountKey=`, a flag such as `--token` or `--account-key`,
+or `Bearer` and `Basic`.
 A prefix counts at the start of a word or right after an `_`
-(`invalid_auth_xoxb-...`), not inside a longer word. Right after an `_`,
-AgentBus's own count only with a digit in what follows, so a name such as
+(`invalid_auth_xoxb-...`), not inside a longer word, and an AWS key id is
+touched by no letter or digit at its end. Right after an `_`, AgentBus's own
+count only with the hex they are made of, so a name such as
 `mean_abs_percentage_error` stays.
+After `Bearer` or `Basic`, any value is hidden but a word of letters under 8,
+or one of the scheme's own words such as `authentication`, so `Basic
+authentication failed` stays. After a lowercase `basic`, a word of letters
+under 16 stays too.
 The same holds for what an integration's tool answers. Where an answer
 is JSON, a label hides to the end of the string it stands in, or the value of
 the field it names, so the rest of a list stays. A string that ends with the
@@ -654,6 +661,8 @@ label, and a field's name that holds one with more after it, hide all that
 follows.
 In error text, a flag counts in a printed list of quoted arguments too, such
 as `["--token", "..."]`, when its value is in quotes.
+In a run's error output, a terminal's colour and control codes are removed, and
+a key is looked for with them removed, read as spaces, and left in place.
 Ordinary ids, hashes and blockchain addresses are left as they are.
 
 What this does not cover:
