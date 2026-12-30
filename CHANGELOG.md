@@ -179,8 +179,8 @@ ships in 0.7.3.
 
 ### Fixed
 
-- **The box's Linux tools are built again with musl's fixes of 30
-  December** (tools bundle 4): OVE-20261229-0001 and more for CVE-2026-107891. musl is the C
+- **The box's `bwrap` and `socat` are built again with musl's fixes of
+  30 December** (tools bundle 4): OVE-20261229-0001 and more for CVE-2026-107891. musl is the C
   library inside the `bwrap` and `socat` that AgentBus ships on Linux.
 - **An agent's own long error is kept whole.** When an agent ended its turn
   with an error longer than a turn's `error` line (300 bytes), such as Claude
