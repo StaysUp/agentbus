@@ -313,7 +313,7 @@ var apiKeyRoutes = []route{
 			"The key keeps its id, name, policy, version and parent. The keys below it, agents' own among them, its cockpit sign-ins, sessions, automations, timers and running turns all go on. " +
 			"So does whatever somebody made with the leaked secret, such as a key or a sign-in: look for it with GET /api/v0/keys, GET /api/v0/keys/{id}/signins and GET /api/v0/keys/{id}/made, or revoke the key to end all of it. " +
 			"A key replaces its own secret and those of the keys below it, the root key its own too; any other is refused with 403. A cockpit sign-in asks as its key, and a turn as its agent's key. The caller's policy must allow updateKey on the key. " +
-			"Of two calls made with the same secret at once, one replaces it and the other gets 401. " +
+			"Of two calls a key makes at once on itself with one secret, one replaces it and the other gets 401. A key above it, or a cockpit sign-in, still works after a replace, so two such calls can both answer 200: the secret of the later one is in force, and the other's gets 401. " +
 			"If the reply is lost, so is the new secret: call this again with a key above it or a cockpit sign-in of the key. For the root key, agentbus open on control's machine gives such a sign-in. " +
 			"The data folder's token file is not changed: if it held this key's secret, it now holds one that no longer works. " +
 			"A key.secret_replaced event records which key, when and who asked, never a secret or a hash. If it cannot be written at once, the reply is the same and the event is written later.",

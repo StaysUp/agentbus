@@ -323,8 +323,10 @@ const replacedLabel = "replaced API key secret"
 // by is who asks: the key itself or one above it (rules), nil for AgentBus
 // itself. with is the hash of the credential by asked with, "" for a caller that
 // sent none of a key's (a turn, a step of a run). It must still be in force
-// here: of two callers with one secret, the second is refused
-// (ErrCredentialEnded) and gets no secret. actor is who asks, as the record's by.
+// here: of two callers with the key's own secret, the second is refused
+// (ErrCredentialEnded) and gets no secret. Two who ask with a credential that a
+// replace does not end (a key above, a sign-in) both replace it, one after the
+// other, and the later secret is in force. actor is who asks, as the record's by.
 func (q *Queue) ReplaceKeySecret(team, id string, by *By, with, secretHash string, actor json.RawMessage, now time.Time) (Key, error) {
 	row, err := newSignInID()
 	if err != nil {

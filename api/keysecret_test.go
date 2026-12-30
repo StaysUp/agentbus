@@ -243,3 +243,49 @@ func TestTheNewSecretIsToldWithNoRecord(t *testing.T) {
 		t.Errorf("events once the record can be written: %+v", evs)
 	}
 }
+
+// A key above, and a sign-in of the key, still work after a replace. So a second
+// one can be done before the first is answered: both answer 200, the later
+// secret is in force and the earlier is refused, and the record has both.
+func TestTheLaterOfTwoReplacesIsInForce(t *testing.T) {
+	t.Parallel()
+	for _, who := range []string{"key above", "sign-in"} {
+		t.Run(who, func(t *testing.T) {
+			t.Parallel()
+			e := newJobsEnv(t)
+			k := makeKeyAs(t, e, token, "k")
+			tok := token
+			if who == "sign-in" {
+				tok = signInWith(t, e, k.Key)
+			}
+			keys := &beforeRecord{KeyStore: e.api.cfg.Keys}
+			e.api.cfg.Keys = keys
+			var later MadeKey
+			keys.do = func() { later = replaceSecret(t, e, tok, k.ID) }
+			earlier := replaceSecret(t, e, tok, k.ID)
+			if got := me(t, e, later.Key); got.ID != k.ID {
+				t.Errorf("the later secret opens %q, want %s", got.ID, k.ID)
+			}
+			if code, _ := with(t, e, earlier.Key, "GET", "/api/v0/keys/me", ""); code != http.StatusUnauthorized {
+				t.Errorf("the earlier secret: %d, want 401", code)
+			}
+			if n := len(recorded(t, e, event.KeySecretReplaced)); n != 2 {
+				t.Errorf("%d key.secret_replaced, want 2", n)
+			}
+		})
+	}
+}
+
+// beforeRecord is a key store that runs do once, between a change and its record.
+type beforeRecord struct {
+	KeyStore
+	do func()
+}
+
+func (k *beforeRecord) SettleDue(page int, write func(queue.Due) error, aside func(queue.Due)) (int, error) {
+	if do := k.do; do != nil {
+		k.do = nil
+		do()
+	}
+	return k.KeyStore.SettleDue(page, write, aside)
+}
