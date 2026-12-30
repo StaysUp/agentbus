@@ -873,7 +873,7 @@ func TestFirstBoxedTurnIsWalled(t *testing.T) {
 	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	// It runs inside AgentBus's wall, with Claude Code's own sandbox off.
-	made, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "name": "Boxed", "harness": "claude", "access": "subscription"})
+	made, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"home": "person", "mode": "direct", "box": "", "name": "Boxed", "harness": "claude", "access": "subscription"})
 	if made != http.StatusCreated {
 		t.Fatalf("save the agent: %d %v", made, ag)
 	}

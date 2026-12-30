@@ -46,7 +46,7 @@ func saveAgentOf(t *testing.T, x *xproc, name, how string) string {
 // boxedAgent saves body as an agent that works in the box, and answers its id.
 func boxedAgent(t *testing.T, x *xproc, body map[string]any) string {
 	t.Helper()
-	body["mode"] = "direct"
+	body["mode"], body["box"] = "direct", ""
 	if _, ok := body["home"]; !ok {
 		body["home"] = "person"
 	}

@@ -20,13 +20,10 @@ import (
 	"github.com/staysup/agentbus/queue"
 )
 
-// boxAgent saves a Direct claude agent with box ("" leaves it out).
+// boxAgent saves a Direct claude agent with box ("" is the box).
 func boxAgent(t *testing.T, x *xproc, name, box string) string {
 	t.Helper()
-	body := map[string]any{"home": "person", "mode": "direct", "name": name, "harness": "claude", "access": "subscription"}
-	if box != "" {
-		body["box"] = box
-	}
+	body := map[string]any{"home": "person", "mode": "direct", "name": name, "harness": "claude", "access": "subscription", "box": box}
 	code, raw := x.post("/api/v0/agents", body)
 	var a struct{ ID, Box string }
 	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" || a.Box != box {
@@ -105,6 +102,66 @@ func TestXProcTheBoxInTheFolder(t *testing.T) {
 	}
 	if _, _, state, why = run(open); state != queue.TurnCompleted || !ran() {
 		t.Errorf("with the line back: %s %q, ran %v", state, why, ran())
+	}
+}
+
+// A new agent across processes, its box never named: made by hand and from a
+// package it runs with no wall, and the record of its turn says so. One made by a
+// turn in the box runs in the box, as does an agent saved before and edited since.
+func TestXProcANewAgentRunsWithoutTheBox(t *testing.T) {
+	t.Parallel()
+	out := filepath.Join(t.TempDir(), "made")
+	steps, _ := json.Marshal(map[string]any{"make one": []map[string]any{
+		{"post": `/api/v0/agents {"name":"Made in the box","harness":"claude","access":"subscription","mode":"direct","home":"person"}`, "out": out}}})
+	x := startServerEnv(t, nil, "claude")
+	x.setAgentEnv("ABTEST_FAKE_STEPS=" + string(steps))
+	x.addRunner("far", realTemp(t))
+	waitWallReport(t, x, "far")
+	f := x.folders()[0]
+	idOf := func(raw []byte) string {
+		t.Helper()
+		var a struct{ ID string }
+		if json.Unmarshal(raw, &a) != nil || a.ID == "" {
+			t.Fatalf("no agent: %s", raw)
+		}
+		return a.ID
+	}
+	save := func(method, path string, body map[string]any) string {
+		t.Helper()
+		code, raw := x.do(method, path, body)
+		if code/100 != 2 {
+			t.Fatalf("%s %s: %d %s", method, path, code, raw)
+		}
+		return idOf(raw)
+	}
+	runs := func(agent, prompt string) string {
+		t.Helper()
+		session, _ := sessionIn(t, x, f)
+		turn := startAs(t, x, x.tok, session, agent, prompt).Turn
+		if state, why := waitEndedState(t, x, turn); state != queue.TurnCompleted {
+			t.Fatalf("a turn of %s: %s %q", agent, state, why)
+		}
+		return wallLevelOf(t, x, session, turn)
+	}
+	const agents = "/api/v0/agents"
+	hand := save("POST", agents, map[string]any{"name": "By hand", "harness": "claude", "access": "subscription", "mode": "direct", "home": "person"})
+	packed := save("POST", agents, map[string]any{"name": "Packed", "from": map[string]any{"package": "claude"}, "home": "person"})
+	// As 0.7.7 stored it: its row has no word of the box.
+	old := boxAgent(t, x, "Old", "")
+	save("PUT", agents+"/"+old, map[string]any{"name": "Old, edited", "harness": "claude", "access": "subscription"})
+	if l := runs(old, "make one"); l != "copy" {
+		t.Errorf("an agent saved before, edited: wall %q, want copy", l)
+	}
+	status, raw := readOut(t, out)
+	if status != "201" || !strings.Contains(string(raw), "the turn that made it runs in the box") {
+		t.Fatalf("made by a turn in the box: %s %s", status, raw)
+	}
+	for _, c := range []struct{ name, agent, wall string }{
+		{"by hand", hand, "direct"}, {"from a package", packed, "direct"}, {"by a turn in the box", idOf(raw), "copy"},
+	} {
+		if l := runs(c.agent, "hi"); l != c.wall {
+			t.Errorf("a new agent made %s: wall %q, want %s", c.name, l, c.wall)
+		}
 	}
 }
 
