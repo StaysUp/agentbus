@@ -182,7 +182,7 @@ var Shapes = []Shape{
 // secretFlag is a command-line flag whose name says its value is a secret,
 // bare or prefixed: --password, -token, --github-token. flag and quotedFlag
 // are the two ways a command is printed around it.
-const secretFlag = `--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|passphrase|credential)`
+const secretFlag = `--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|account[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|passphrase|credential)`
 
 // The rules that know a secret by its place.
 var (
@@ -192,10 +192,11 @@ var (
 	// (Ocp-Apim-Subscription-Key:). Names joined by _ are not widened so:
 	// they are code's, as foreign_key is. Each word of the list matches at
 	// the end of a longer name too, so access_token: and GITHUB_TOKEN= are
-	// hidden, and so is unexpected_token:, a cost taken knowingly. The
+	// hidden, and so is unexpected_token:, a cost taken knowingly. Azure's
+	// AccountKey (a storage account's key, #233) is account_key here. The
 	// separator, and the value, may start on the next line, as JSON allows. "token" takes no plural:
 	// max_tokens=4096 is a count.
-	named = regexp.MustCompile(`(?i)((?:api[_-]?keys?|access[_-]?keys?|secret(?:[_-]?key)?s?|private[_-]?keys?|token|passwords?|passwd|passphrases?|authorization|(?:set-)?cookies?|credentials?|\b[a-z0-9]+(?:-[a-z0-9]+)*-(?:key|apikey|token|secret|password|passwd|passphrase|authorization|credential|cookie|signature))\\?["']?\s*[:=]\s*)`)
+	named = regexp.MustCompile(`(?i)((?:api[_-]?keys?|access[_-]?keys?|account[_-]?keys?|secret(?:[_-]?key)?s?|private[_-]?keys?|token|passwords?|passwd|passphrases?|authorization|(?:set-)?cookies?|credentials?|\b[a-z0-9]+(?:-[a-z0-9]+)*-(?:key|apikey|token|secret|password|passwd|passphrase|authorization|credential|cookie|signature))\\?["']?\s*[:=]\s*)`)
 	// A header line whose name says its value is a secret
 	// (SecretName): the value is hidden to the end of the line.
 	headerLine = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]*:[ \t]*([^\r\n]*)`)
@@ -232,6 +233,14 @@ var (
 	// ("Authorization: bearer ...") is still hidden by the named and header
 	// rules to the end of its text.
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+\\?["']?([A-Za-z0-9._~+/=-]+)`)
+	// A shared access signature in a query string (Azure's sig=, #233):
+	// the value after ?sig= or &sig=, to the next & or the end of the URL,
+	// the & written as &amp; (Azure's XML errors) or \u0026 (Go's JSON
+	// encoder) too. Only a query parameter named exactly sig counts:
+	// ?signal= and design= are not it, and a sig= outside a query is a
+	// word. The value ends at a # (a fragment) or a backslash too: a signature is
+	// percent-encoded base64 and has none.
+	querySig = regexp.MustCompile(`(?i)(?:[?&]|&amp;|\\u0026)sig=([^&\s"'<>#\\]+)`)
 )
 
 // escapeAt is the escape s starts with, one that may write a space, a tab or
@@ -399,6 +408,9 @@ func find(s string, rest func(text string, i int) (int, int), errorText bool, kn
 	}
 	for _, m := range inURL.FindAllStringSubmatchIndex(s, -1) {
 		sp.add(m[3], m[1]-1) // after "://user:", before the "@"
+	}
+	for _, m := range querySig.FindAllStringSubmatchIndex(s, -1) {
+		sp.add(m[2], m[3]) // the value of sig
 	}
 	pemEnds(s, sp.add)
 	// The shapes and the rules that know a secret by its place read s every
