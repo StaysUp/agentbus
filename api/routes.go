@@ -492,8 +492,15 @@ var routes = slices.Concat([]route{
 	{method: "GET", path: "/api/v0/workspaces", op: "listWorkspaces", level: policy.Read, in: inItems, res: policy.Session,
 		tag:     "Workspaces",
 		summary: "List workspaces",
-		doc:     "Every workspace, newest first, each with its folder, machine and mode.",
-		replies: []reply{ok(200, WorkspacesPage{}, "The workspaces."), storeFailed},
+		doc: "The workspaces, newest first, each with its folder, machine and mode. Without limit the list is whole. " +
+			"With limit it comes a page at a time: page older workspaces with before set to the next_before of the page before, until next_before is null. " +
+			"agent and folder_ref keep only the workspaces that match; they and the caller's policy are applied before the page is cut, so a page holds limit workspaces while that many older ones match.",
+		query: []param{
+			{name: "before", doc: "Only workspaces created before it: the next_before of the previous page.", integer: true, min: 1},
+			{name: "limit", doc: "Workspaces per page. The whole list when absent.", integer: true, min: 1, max: maxTurnLimit},
+			{name: "agent", doc: "Only workspaces with a session of this agent that the caller may read: its id as a session's agent_id names it (GET /api/v0/sessions)."},
+			{name: "folder_ref", doc: "Only workspaces that work in this folder (fld_ and 16 hex digits), as one of their folders or their one folder_ref."}},
+		replies: []reply{ok(200, WorkspacesPage{}, "The workspaces, or a page of them."), badRequest, storeFailed},
 		serve:   plain((*API).listWorkspaces)},
 	{method: "GET", path: "/api/v0/workspaces/{id}", op: "getWorkspace", level: policy.Read, in: inWorkspace, res: policy.Session,
 		tag:     "Workspaces",

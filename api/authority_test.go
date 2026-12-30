@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	gotoken "go/token"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -371,6 +373,44 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	// A Direct agent reaches what the person reaches: every machine.
 	lists(may("abr_direct", "GET", "/api/v0/sessions", ""), []string{"s_d", "s_e", "s_asker", "s_other", "s_f"}, nil)
 	lists(may("abr_direct", "GET", "/api/v0/workspaces", ""), []string{"ws_d", "ws_e", "ws_a", "ws_f"}, nil)
+	// #929: pages of its list hold what its key may read, a page of one at a
+	// time, and together the whole list: the policy is asked before the page
+	// is cut.
+	for _, tok := range []string{"abr_copy", "abr_direct"} {
+		var whole, paged struct {
+			Workspaces []struct {
+				ID string `json:"workspace"`
+			} `json:"workspaces"`
+			NextBefore *int64 `json:"next_before"`
+		}
+		if err := json.Unmarshal([]byte(may(tok, "GET", "/api/v0/workspaces", "")), &whole); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for path := "/api/v0/workspaces?limit=1"; ; {
+			paged.NextBefore = nil
+			if err := json.Unmarshal([]byte(may(tok, "GET", path, "")), &paged); err != nil {
+				t.Fatal(err)
+			}
+			if paged.NextBefore != nil && len(paged.Workspaces) != 1 {
+				t.Fatalf("%s %s: a page of %d with more to read", tok, path, len(paged.Workspaces))
+			}
+			for _, w := range paged.Workspaces {
+				got = append(got, w.ID)
+			}
+			if paged.NextBefore == nil || len(got) > len(whole.Workspaces) {
+				break
+			}
+			path = fmt.Sprintf("/api/v0/workspaces?limit=1&before=%d", *paged.NextBefore)
+		}
+		var want []string
+		for _, w := range whole.Workspaces {
+			want = append(want, w.ID)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: pages of one hold %v, the whole list %v", tok, got, want)
+		}
+	}
 	// Rename a session or bring one back, start or continue a turn in one, write a program
 	// event there (its origin names the agent), read the tools, runners,
 	// version, settings and approvals.

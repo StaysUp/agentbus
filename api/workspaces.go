@@ -14,7 +14,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/staysup/agentbus/agents"
@@ -421,26 +423,119 @@ type Workspace struct {
 
 // WorkspacesPage is a page of workspaces.
 type WorkspacesPage struct {
-	Workspaces []Workspace `json:"workspaces" doc:"The workspaces the caller's key may read, newest first."`
+	Workspaces []Workspace `json:"workspaces" doc:"The workspaces the caller's key may read that match the filters, newest first: every one, or a page of limit with limit."`
+	// NextBefore is the before for the next, older page.
+	NextBefore *int64 `json:"next_before" doc:"The before for the next, older page, or null when no older workspace matches. Always null without limit, since the list is then whole."`
+}
+
+// workspaceFilter is what GET /api/v0/workspaces keeps: workspaces created
+// before before (their workspace.created's seq, 0 for any), that have a
+// session of agent (any when empty) and that hold the folder folderRef (any
+// when empty). limit is the page's size, 0 for the whole list.
+type workspaceFilter struct {
+	before    int64
+	limit     int
+	agent     string
+	folderRef string
+}
+
+// workspaceFilterOf reads the filter from the query, or answers why it is
+// refused. Each parameter may be sent once.
+func workspaceFilterOf(q url.Values) (f workspaceFilter, refused string) {
+	for _, name := range []string{"before", "limit", "agent", "folder_ref"} {
+		if len(q[name]) > 1 {
+			return f, name + " may be sent once"
+		}
+	}
+	if q.Has("before") {
+		n, err := strconv.ParseInt(q.Get("before"), 10, 64)
+		if err != nil || n < 1 {
+			return f, "before must be a whole number, 1 or more"
+		}
+		f.before = n
+	}
+	if q.Has("limit") {
+		n, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || n < 1 || n > maxTurnLimit {
+			return f, "limit must be from 1 to 1000"
+		}
+		f.limit = n
+	}
+	if q.Has("agent") {
+		if !plainWord.MatchString(q.Get("agent")) {
+			return f, "agent must be an agent id, as a session's agent_id names it"
+		}
+		f.agent = q.Get("agent")
+	}
+	if q.Has("folder_ref") {
+		if !plainWord.MatchString(q.Get("folder_ref")) {
+			return f, "folder_ref must be a folder reference, fld_ and 16 hex digits"
+		}
+		f.folderRef = q.Get("folder_ref")
+	}
+	return f, ""
+}
+
+// holdsFolder says whether workspace x works in the folder ref.
+func holdsFolder(x store.Workspace, ref string) bool {
+	if x.FolderRef == ref {
+		return true
+	}
+	for _, f := range x.Folders {
+		if f.FolderRef == ref {
+			return true
+		}
+	}
+	return false
+}
+
+// hasAgent says whether one of the sessions that c sees was opened with agent,
+// so a session c does not see never decides the filter.
+func hasAgent(c *caller, sessions []string, agents map[ids.SessionID]ids.AgentID, agent string) bool {
+	seen, err := c.seenIn(sessions)
+	if err != nil {
+		return false
+	}
+	for _, s := range seen {
+		if string(agents[ids.SessionID(s)]) == agent {
+			return true
+		}
+	}
+	return false
 }
 
 // listWorkspaces serves GET /api/v0/workspaces: the workspaces the caller's
-// reach holds, every one for the owner.
+// reach holds, every one for the owner, that match the query's filters, whole
+// or a page at a time. The filters and the policy are applied before the
+// page is cut, so a page holds limit workspaces whenever that many older
+// ones match (#929).
 func (a *API) listWorkspaces(w http.ResponseWriter, r *http.Request) {
+	f, refused := workspaceFilterOf(r.URL.Query())
+	if refused != "" {
+		writeError(w, http.StatusBadRequest, refused)
+		return
+	}
 	ws, err := a.cfg.Store.Workspaces()
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	// Each workspace is asked of the caller's policy, on every session of it
-	// (read for the whole list at once).
-	c := callerOf(r)
-	see := a.seenBy(c)
 	sessions, err := a.cfg.Store.WorkspaceSessions()
 	if err != nil {
 		a.internal(w)
 		return
 	}
+	var agents map[ids.SessionID]ids.AgentID
+	if f.agent != "" {
+		if agents, err = a.cfg.Store.SessionAgents(); err != nil {
+			a.internal(w)
+			return
+		}
+	}
+	// Each workspace is asked of the caller's policy, on every session of it
+	// (read for the whole list at once).
+	c := callerOf(r)
+	see := a.seenBy(c)
 	see.inside = make(map[string][]string, len(ws))
 	var all []string
 	for _, x := range ws {
@@ -451,13 +546,32 @@ func (a *API) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	out := WorkspacesPage{Workspaces: make([]Workspace, 0, len(ws))}
+	page := WorkspacesPage{Workspaces: make([]Workspace, 0, len(ws))}
 	for _, x := range ws {
-		if v := (Workspace{Workspace: x, Viewed: viewOf(ids.WorkspaceID(x.ID))}); c.keepsWorkspace("listWorkspaces", see.inside[x.ID]) && see.shows(&v, "listWorkspaces") {
-			out.Workspaces = append(out.Workspaces, v)
+		if f.before > 0 && x.Seq >= f.before {
+			continue
 		}
+		if f.folderRef != "" && !holdsFolder(x, f.folderRef) {
+			continue
+		}
+		in := see.inside[x.ID]
+		v := Workspace{Workspace: x, Viewed: viewOf(ids.WorkspaceID(x.ID))}
+		if !c.keepsWorkspace("listWorkspaces", in) || !see.shows(&v, "listWorkspaces") {
+			continue
+		}
+		if f.agent != "" && !hasAgent(c, in, agents, f.agent) {
+			continue
+		}
+		if f.limit > 0 && len(page.Workspaces) == f.limit {
+			// One more matches: the page is full, and the next one starts
+			// after its last workspace.
+			next := page.Workspaces[len(page.Workspaces)-1].Seq
+			page.NextBefore = &next
+			break
+		}
+		page.Workspaces = append(page.Workspaces, v)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, page)
 }
 
 // createSession serves POST /api/v0/sessions.
