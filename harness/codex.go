@@ -172,6 +172,12 @@ func (codex) Info() Info {
 		// listed models are read; nothing else of the file or the folder.
 		ModelsCache: "models_cache.json", ReadModelsCache: codexModels,
 		ToolServer: true,
+		// Its patch tool, which its model calls from the JavaScript of exec, and
+		// which it also ran when called by its own name. codex-cli 0.164.0,
+		// 2026-12-30, on a local stand-in model: a relative path landed in the
+		// turn's folder, and "~/x" in a folder named ~ there.
+		FileTools: FileTools{Relative: true, Tools: []FileTool{
+			{Tool: "exec", Holds: ScriptPaths}, {Tool: "apply_patch", Holds: PatchPaths}}},
 		// OpenAI's API takes a key as "Authorization: Bearer"
 		// (platform.openai.com/docs/api-reference/authentication, read
 		// 2026-11-13).

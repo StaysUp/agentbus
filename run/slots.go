@@ -182,10 +182,12 @@ func turnEnv(env, parent []string) []string {
 type turnKey struct{ session, turn string }
 
 // replacements are the running turns' replaced tools
-// (harness.Info.Replacements), for the gateway's guard.
+// (harness.Info.Replacements), for the gateway's guard, and their file tools
+// (outside.go), for its mark.
 type replacements struct {
-	mu sync.Mutex
-	m  map[turnKey][]harness.Replacement
+	mu    sync.Mutex
+	m     map[turnKey][]harness.Replacement
+	files map[turnKey]*turnFiles
 }
 
 // set records the replacements of a running turn with the tool server.
@@ -202,6 +204,7 @@ func (t *replacements) clear(session, turn string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.m, turnKey{session, turn})
+	delete(t.files, turnKey{session, turn})
 }
 
 // Replaced are a running turn's replaced tools, for the gateway's guard

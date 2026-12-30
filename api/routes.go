@@ -907,7 +907,7 @@ var routes = slices.Concat([]route{
 			"Both get two tools that reach the whole API with the caller's own rights. read_api makes one GET and is marked read-only. call_api makes any one call, by method, path and body. Both also read the guide, /docs/llms.txt, which says how to start and follow work: read it first. " +
 			"The tools of the ready integrations the key may use are listed too; one whose server runs on a runner is listed to a turn only. ask_agent, run_command, the other tools of several calls and any tool added from a package are for a turn, so only a turn gets them.\n\n" +
 			"Each call's own route decides it, as over HTTP. The reply of read_api or call_api is cut at 64 KiB, with a note naming, for a GET, the from argument that reads the next part; a write is never called again.\n\n" +
-			"tools/list answers the tools the token's key lets it call. " +
+			"tools/list answers the tools the token's key lets it call. A tool that a refusal can name, such as run_command, has _meta with anthropic/alwaysLoad true, so Claude Code loads it with no search first. " +
 			"The list is discovery only. tools/call sends the operation it names through this API with the same token, so it is refused, limited and answered exactly as that HTTP call is. " +
 			"A tool's answer is the operation's JSON; one that failed is an error result that starts with its HTTP status. " +
 			"Each operation's tools are in its x-agentbus-tools. No session is kept: a token that has stopped working gets 401.",

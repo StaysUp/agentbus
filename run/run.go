@@ -1445,6 +1445,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	if tools {
 		e.replaced.set(t.session, t.id, h.Info().Replacements)
 	}
+	e.replaced.setFiles(t.session, t.id, newTurnFiles(h.Info().FileTools, t.folder, turnTemp.pathOf(), envValue(cmd.Env, "HOME")))
 	if hint != "" {
 		if why := h.OwnInstructions(cmd.Env, t.folder); why != "" {
 			hint, added = "", nil

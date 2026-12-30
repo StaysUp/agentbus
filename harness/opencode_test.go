@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -110,7 +111,7 @@ func TestOpencodeTurnEnv(t *testing.T) {
 	}
 	ag := cfg["agent"].(map[string]any)[opencodeAgent].(map[string]any)
 	perm := ag["permission"].(map[string]any)
-	if ag["mode"] != "primary" || perm["edit"] != "allow" || perm["task"] != "deny" {
+	if ag["mode"] != "primary" || !reflect.DeepEqual(perm["edit"], map[string]any{"*": "allow", "../*": "deny", "/*": "deny", "/work/*": "allow"}) || perm["task"] != "deny" {
 		t.Errorf("agent %v", ag)
 	}
 	if !strings.Contains(raw, `"bash":{"*":"allow"}`) {
@@ -226,7 +227,7 @@ func TestOpencodePermission(t *testing.T) {
 	}{
 		{Turn{InWall: true}, `{"*":"allow","task":"deny"}`},
 		{Turn{InWall: true, Writes: Writes{Edit: []string{"/x"}}}, `{"*":"allow","task":"deny"}`},
-		{Turn{Writes: Writes{Edit: []string{"/x"}}}, `{"bash":{"*":"allow"},"edit":"allow","task":"deny"}`},
+		{Turn{Writes: Writes{Edit: []string{"/x"}}}, `{"bash":{"*":"allow"},"edit":{"*":"allow","../*":"deny","/*":"deny","/x/*":"allow"},"task":"deny"}`},
 		{Turn{}, `{"bash":{"*":"allow"},"edit":"deny","task":"deny"}`},
 	} {
 		b, err := json.Marshal(opencodePermission(c.turn))

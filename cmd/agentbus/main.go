@@ -1409,6 +1409,7 @@ func start(c config) (*service, error) {
 		// turn's replies (gateway/guard.go).
 		if eng != nil {
 			g.SetGuard(eng)
+			g.SetFiles(eng.FileCalls)
 		}
 	}
 	if claudeReplay != nil {

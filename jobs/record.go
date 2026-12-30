@@ -160,6 +160,7 @@ var RunnerKinds = map[event.Kind]bool{
 	// history beside its turn.started, in the batch that starts the turn
 	// (run/run.go): a kind left off here refused the turn's start.
 	event.HistoryMissing: true,
+	event.ToolOutside:    true,
 	event.ToolRefused:    true, event.CallRefused: true, event.VendorCalled: true,
 	// A runner reads the writes a turn's wall refused once its command ends
 	// and records each before run.ended (run/run.go); a kind left off here

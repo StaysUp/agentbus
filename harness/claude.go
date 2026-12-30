@@ -162,6 +162,13 @@ func (claude) Info() Info {
 		// 2026-12-21): a background command held its turn open for 36
 		// minutes (2026-12-12) and again on 2026-12-21 (claudeReplacements).
 		Replacements: slices.Clone(claudeReplacements),
+		// Its tools that write a file. Claude Code 2.1.358, 2026-12-30, on a
+		// local stand-in model: "~/x" landed in HOME, and a relative path
+		// where its shell last went (after cd sub, in sub), which AgentBus
+		// does not see. Its tool texts ask for an absolute path. NotebookEdit
+		// is loaded on demand: its field is from its own tool text.
+		FileTools: FileTools{Home: true, Tools: []FileTool{
+			{Tool: "Write", Field: "file_path"}, {Tool: "Edit", Field: "file_path"}, {Tool: "NotebookEdit", Field: "notebook_path"}}},
 		// Its own subagents are off on every turn, in every mode (his call,
 		// 2026-12-02): AgentBus is how agents ask agents (Args).
 		AlwaysOff: []Off{{Name: "subagents", Kept: true, Note: "Claude Code's own subagents are off, in every mode."}},
@@ -589,7 +596,7 @@ var claudeSubagentTools = []string{"Task", "Agent", "Workflow"}
 var claudeReplacements = []Replacement{
 	{Tool: "Task", By: "ask_agent", Why: claudeAgentsWhy},
 	{Tool: "Agent", By: "ask_agent", Why: claudeAgentsWhy},
-	{Tool: "ListAgents", By: "call_api", Why: "AgentBus agents replace Claude Code's own: list them with call_api GET /api/v0/agents."},
+	{Tool: "ListAgents", By: "call_api", Why: "List AgentBus's agents with " + claudeOurTools + "call_api: GET /api/v0/agents."},
 	{Tool: "SendMessage", By: "ask_agent", Why: claudeAgentsWhy},
 	{Tool: "Bash", Field: "run_in_background", Value: "true", By: "run_command", Why: claudeBackgroundWhy},
 	{Tool: "Monitor", By: "run_command", Why: claudeBackgroundWhy},
@@ -598,8 +605,13 @@ var claudeReplacements = []Replacement{
 }
 
 const (
-	claudeAgentsWhy     = "AgentBus agents replace Claude Code's own: ask one with ask_agent."
-	claudeBackgroundWhy = "Long commands go to run_command; end your turn and the result comes back. Nothing runs in the background."
+	// claudeOurTools is what Claude Code puts before the name of a tool of ours
+	// in its tool list (2.1.358, seen 2026-12-30;
+	// TestRefusalNamesAToolTheAgentHas).
+	claudeOurTools = "mcp__" + ToolServer + "__"
+
+	claudeAgentsWhy     = "Ask an AgentBus agent with " + claudeOurTools + "ask_agent."
+	claudeBackgroundWhy = "Run the command with " + claudeOurTools + "run_command, then end your turn: its result comes back."
 )
 
 // claudeMCPConfig is the --mcp-config value of a turn with the tool server at

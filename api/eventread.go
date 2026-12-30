@@ -303,6 +303,7 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.HistoryMissing:       ofASession,
 	event.NoteHeld:             ofASession,
 	event.ToolRefused:          ofASession,
+	event.ToolOutside:          ofASession,
 	event.ApprovalRequested:    ofASession,
 	event.ApprovalDecided:      ofASession,
 	event.ToolsListed:          ofASession,

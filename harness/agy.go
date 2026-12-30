@@ -182,6 +182,12 @@ func (agy) Info() Info {
 		// The tool server comes in as an MCP server of a folder of the
 		// turn's own, added to its workspace (ToolsFiles, Args).
 		ToolServer: true,
+		// Its tools that write a file. agy 1.6.4, 2026-12-30, on a local
+		// stand-in model, the same two for five of its models: it took an
+		// absolute path and file:///path, and refused a relative one and "~/x"
+		// ("must be an absolute path").
+		FileTools: FileTools{FileURL: true, Tools: []FileTool{
+			{Tool: "write_file", Field: "Path"}, {Tool: "edit_file", Field: "Path"}}},
 	}
 }
 

@@ -210,6 +210,10 @@ type Info struct {
 	// call, and the refusal names the replacement (gateway/guard.go). The
 	// gateway applies any harness's entries alike: it names no tool.
 	Replacements []Replacement
+	// FileTools are its tools that write a file, for the mark on a call that
+	// names a path outside the turn's folders (filetools.go). Empty: none is
+	// marked.
+	FileTools FileTools
 	// ModelsCache is a file the unmodified harness writes in its config
 	// folder of a session's home (ConfigDir) that lists the models its
 	// sign-in may use, and ReadModelsCache reads only their names from it.
@@ -621,9 +625,21 @@ type Replacement struct {
 	Field, Value string
 	// By is the AgentBus tool that replaces it, such as run_command.
 	By string
-	// Why says in fixed words what to do instead, for the model to read in
-	// the refusal and for the record.
+	// Why says in fixed words the one thing to do instead, for the model to
+	// read in the refusal and for the record: one line, with By's name exactly
+	// as the harness's own tool list has it.
 	Why string
+}
+
+// Named says a harness's refusal can send the agent to the AgentBus tool name
+// (Replacement.By), so the tool server asks for it to be loaded from the start.
+func Named(name string) bool {
+	for _, h := range All() {
+		if slices.ContainsFunc(h.Info().Replacements, func(r Replacement) bool { return r.By == name }) {
+			return true
+		}
+	}
+	return false
 }
 
 // Whole says the replacement takes the whole tool, in every mode: it is
