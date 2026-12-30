@@ -242,9 +242,11 @@ var (
 	// host, so an @ in a path, query or fragment is not taken for it.
 	inURL = regexp.MustCompile(`(://[^\s/:?#]*:)[^\s/?#]+@`)
 	// The word after Bearer or Basic, as a header writes them, matched in
-	// any case; how much of it is hidden is read in hide. A labelled scheme ("Authorization: bearer ...") is also hidden by the
+	// any case; how much of it is hidden is read in hide. The space after
+	// the scheme may be a no-break space, which some loggers write for one.
+	// A labelled scheme ("Authorization: bearer ...") is also hidden by the
 	// named and header rules to the end of its text.
-	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+\\?["']?([A-Za-z0-9._~+/=-]+)`)
+	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t\x{a0}]+\\?["']?([A-Za-z0-9._~+/=-]+)`)
 	// A shared access signature in a query string (Azure's sig=, #233):
 	// the value after ?sig= or &sig=, to the next & or the end of the URL,
 	// the & written as &amp; (Azure's XML errors) or \u0026 (Go's JSON

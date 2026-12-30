@@ -835,6 +835,8 @@ func TestSchemeWordsByCaller(t *testing.T) {
 		{"Bearer s3cr3t", "Bearer " + Marker, "Bearer s3cr3t"},
 		{"Bearer abcdefghijklmno", "Bearer " + Marker, "Bearer abcdefghijklmno"},
 		{"Bearer FAKEtoken0123456789", "Bearer " + Marker, "Bearer " + Marker},
+		// A no-break space after the scheme is a space.
+		{"Bearer\u00a0FAKEtoken0123456789", "Bearer\u00a0" + Marker, "Bearer\u00a0" + Marker},
 	} {
 		if got := ErrorText(c.in); got != c.errorText {
 			t.Errorf("ErrorText(%q) = %q, want %q", c.in, got, c.errorText)
