@@ -27,12 +27,18 @@ from other users of the machine, and from callers with no key:
   it. So it is not the agent's own account of what it did. The logins and keys
   AgentBus handles are hidden in it.
 
-The security boundary is the wall. It is early work, and we are still hardening
-it. Its exceptions are under [Known limits](#known-limits).
+**The box goes in 0.7.9.** New agents have none since 0.7.8. An agent saved
+before keeps it until then. What limits an agent is the machine it runs on, and
+what its key may do on control. Work you do not trust belongs on a machine that
+holds none of your keys. Control belongs on a machine of its own.
+
+Until 0.7.9, an agent that still has the box runs inside a wall. The wall's
+exceptions are under [Known limits](#known-limits).
 
 ## What AgentBus does not protect
 
-- **Anything, from an agent with `box: none`.** It has no wall. It acts as you.
+- **Anything on its machine, from an agent with no box** (`box: none`), as every
+  new agent is. It has no wall. It acts as you there.
 - **Control, from an agent on control's own machine.** AgentBus is designed for
   control on a machine where no agent runs. `agentbus up` puts both on one
   machine, and that is your responsibility. The wall hides control's data folder
@@ -41,12 +47,15 @@ it. Its exceptions are under [Known limits](#known-limits).
 - **The folder you start an agent on.** In the box it still writes that folder
   at once.
 - **AgentBus, from an agent whose key is wide.** It may do in AgentBus what its
-  key may do. That is all you can do, unless you narrow the key: it could save an
-  agent with `box: none` and ask it.
+  key may do. That is all you can do, unless you narrow the key. So an agent in
+  the box can get out of it: it saves an agent with `box: none` and asks it, or
+  asks one that has no box already. Forbid `permissions` and `startTurn` to stop
+  that.
 - **Your secrets, from an agent that can read your disk.** Every agent can read
   what your terminal reads, such as `~/.ssh`, `~/.aws` and a `.env`, and the
   network is open. The wall limits writes. It does not stop an agent from
-  sending out what it read.
+  sending out what it read. With no box, an agent on a key can also read the
+  logins your tools keep on that machine, which the wall hides from it.
 - **What a command does elsewhere.** A push, a post or a deploy made with your
   credentials is real, in the box or not. Nothing undoes it.
 - **You, from code an agent wrote.** Read a change before you merge or run it.
@@ -54,8 +63,8 @@ it. Its exceptions are under [Known limits](#known-limits).
   plain files that only your OS user can read. They are not encrypted.
 
 **AgentBus reads no command to allow or refuse it, and no call waits for you.** A
-`git push` or an `rm` runs when the box and your own credentials let it. The box
-limits what a turn can write. A key's lines limit what it does through AgentBus.
+`git push` or an `rm` runs when your own credentials let it, and the box, for an
+agent that still has it. A key's lines limit what a turn does through AgentBus.
 
 ## What a key can do
 
@@ -117,8 +126,10 @@ A turn never gets an API key from AgentBus. It gets a token of its own.
 
 **What a policy is not.** It decides what goes through AgentBus's API. It does
 not hold an agent's own processes: that is the wall, and a turn with
-`box: none` has none. Whether an agent may ask for none is its key's:
-`{"action": "box", "on": "Box::none"}`, read as each turn starts.
+`box: none` has none. Whether an agent may run with none is its key's:
+`{"action": "box", "on": "Box::none"}`, read as each turn starts. `forbid
+permissions` takes it away too, unless the line has `except: ["box"]`. That
+exception gives no other right.
 In this release a line on `Model::` or `Folder::` is kept, with a warning, and
 not applied.
 
@@ -427,9 +438,15 @@ run, in another session and on another project. No other agent reads or writes
 it, and AgentBus runs nothing from it outside the box. Use separate agents for
 work you want kept apart.
 
+**Which agents have the box.** Those saved before 0.7.8 that had it. Of the new
+ones, three kinds, and the reply to the create says so: one you ask it for (`box`
+`""`), one whose key does not allow running without it, and one made by a turn
+that runs in the box.
+
 **An agent with `box: none` has no wall.** It runs as you. It can read and
 change AgentBus's data folder, with your stored keys and tokens and the record in
-it. Use it only for an agent you trust as you trust yourself. That holds in a
+it, when control is on the same machine. There, use it only for an agent you
+trust as you trust yourself. That holds in a
 session with no folder too: that you named no folder does not limit what it
 reaches. One place has the box all the same: a scratch asked for with `scratch`
 `own` whose first agent ran in the box. Your own "!" line has no wall either,
@@ -438,7 +455,7 @@ except in such a scratch, or when your key does not allow `Box::none`.
 **A session with no folder works in scratch,** a folder its runner makes. In the
 box its agent writes there, and in no folder of yours.
 
-**In every other turn the whole agent runs inside one wall:** its commands,
+**In a turn in the box the whole agent runs inside one wall:** its commands,
 hooks, MCP servers and file tools. AgentBus builds it with
 [srt](https://github.com/anthropics/sandbox-runtime). It refuses every write
 that is not on the list above: your code anywhere else, your shell and tool
@@ -498,8 +515,9 @@ make one of them worse is.
   closed in the box.** With them open, a command could undo the wall.
   The runner tests this when it starts. If the wall cannot hold either way, it
   runs no turn in the box.
-- **On Ubuntu 24.04 and later, install AgentBus's AppArmor profile.** Without it
-  the wall may not start, so turns in the box do not run. The [README](README.md#known-limits) has the command.
+- **On Ubuntu 24.04 and later, the box needs AgentBus's AppArmor profile.** Without
+  it the wall may not start, so agents that still have the box do not run. The
+  [README](README.md#known-limits) has the command.
 - **A home folder whose path holds `*`, `?`, `[` or `]` stops turns in the box.** The wall reads such a path as a pattern and refuses to start.
 - **A relative path in your global Cargo config does not resolve in the wall.**
   Use an absolute one.

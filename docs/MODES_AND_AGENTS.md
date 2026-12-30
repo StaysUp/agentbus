@@ -52,9 +52,9 @@ that work, the asker does one of three things:
 
 ## On a folder of yours
 
-An agent works in the folder itself, and its edits land there at once. It runs
-in the box, a wall round that folder, unless the agent asks for none: see
-[The box](#the-box).
+An agent works in the folder itself, and its edits land there at once. A new
+agent runs as you there, with no wall. One saved before 0.7.8 may still have the
+box, a wall round that folder: see [The box](#the-box).
 
 `POST /api/v0/agents` takes a `mode`, and `direct` is the one there is. It is
 required, unless a package gives it. It is set when the agent is made and never
@@ -69,15 +69,17 @@ whatever its key allows. To let it do less, narrow its key: send `policy` with
 /api/v0/keys` lists each agent's key by `agent`. For example,
 `{"forbid": [{"action": "permissions", "except": ["box"]}]}` keeps it from all of
 the above. The change holds from its next turn. Leave `except` out and it may not
-run without a wall either: if it asks for none, its turns then end failed.
+run without the box either: the turns of an agent that has none then end failed.
+The reply to the change says whose, and what to add.
 
 A command has no mode. To run one in a folder, make a workspace of mode `direct`
 on it and run the command in a session there. Or send no folder: it runs in a
 scratch.
 
 No tool call waits for you, and AgentBus reads no command to allow or refuse it.
-The box limits what a turn's commands can write. The lines on an agent's key
-limit what it does in AgentBus and with your integrations.
+The lines on an agent's key limit what it does in AgentBus and with your
+integrations. For an agent that still has it, the box limits what its commands
+can write.
 
 ## Copies from before 0.7.7
 
@@ -160,9 +162,19 @@ limits below), so they do not get the role either.
 
 ## The box
 
-Every turn runs in the box: a wall AgentBus builds around it. An agent may ask for none, with
-`"box": "none"` in `POST /api/v0/agents` or `PUT /api/v0/agents/{id}`. `"box": ""` takes the ask
-back.
+**The box goes in 0.7.9.** It is a wall AgentBus builds around a turn. From then
+on every agent runs without it. What limits an agent is the machine it runs on,
+and what its key may do on control. Work you do not trust belongs on a machine
+that holds none of your keys.
+
+**In 0.7.8, a new agent has none:** its `box` is `none`. An agent saved before
+keeps what it has, and an edit that says nothing of `box` changes nothing. To
+take the box off one, send `"box": "none"` in `PUT /api/v0/agents/{id}`. A new
+agent has the box in three cases, and `warnings` in the reply says why:
+
+- you send `"box": ""`;
+- its key does not allow running without it;
+- a turn that runs in the box makes it.
 
 | | In the box | With `box: none` |
 |---|---|---|
@@ -183,6 +195,8 @@ back.
 - **One scratch always has the box.** `box: none` holds in your folder and in a
   session with no folder. In a scratch asked for with `scratch` `own` whose
   first agent ran in the box, such an agent is refused.
+- **Out of the box.** An agent in the box whose key may make or change agents can
+  still leave it: it makes one with `"box": "none"` and asks it.
 - **What an agent hands on.** A command (`run_command`) runs in its caller's box
   and with its caller's key: in the box when the turn that asked is in it, and
   never able to do what that turn could not. An agent runs as it is saved,
@@ -218,12 +232,13 @@ does in your terminal.
 Codex's, OpenCode's and Antigravity's own permission checks, and Claude Code's
 and Codex's own sandbox: the wall is the limit. With no box, no tool asks before
 a command either. Codex then keeps its own sandbox, which lets it write your
-folder and temp folders only. On every turn each tool's own subagents are off
-where the tool allows it (the table under What each agent gets); an agent asks
-another with `ask_agent`.
+folder and temp folders only, and it cannot use `run_command`. The other tools'
+own edit tools stay in the folder too, but not the commands they run. On every
+turn each tool's own subagents are off where the tool allows it (the table under
+What each agent gets); an agent asks another with `ask_agent`.
 
-**What the box needs.** A runner needs srt for every turn in the box. The
-release tarball and Homebrew ship AgentBus's own tools, pinned, in
+**What the box needs.** A runner needs srt for every turn in the box, and for no
+other. The release tarball and Homebrew ship AgentBus's own tools, pinned, in
 `libexec/agentbus-tools` beside `agentbus`: srt, the Node.js it runs on, and on
 Linux bwrap, socat and ripgrep. You install none of them. On Linux they need
 glibc, so on musl (Alpine) turns in the box do not run. No git is among them: an
