@@ -16,6 +16,11 @@ package queue
 // Prior art: an OAuth refresh token or a session of a GitHub account is a
 // credential of one principal, listed and revoked on its own, with no rights
 // of its own.
+//
+// The secret a key is made with is the key's other credential. The one in
+// force is on the key's own row (api_keys.key_hash). One that was replaced
+// (0.7.8, ReplaceKeySecret) is a row here that has ended, so it opens nothing
+// and a start still hides its value (KeyHashes).
 
 import (
 	"crypto/rand"
@@ -29,8 +34,9 @@ import (
 
 // signInsSchema makes the sign-ins' table. key is the key it is a credential
 // of. token_hash is the hash of its token, never the token. ended is when
-// it ended, and ended_why why: ended (asked for) or limit (one more sign-in of
-// its key, past MaxSignIns). made_actor and ended_actor are who did it, as the
+// it ended, and ended_why why: ended (asked for), limit (one more sign-in of
+// its key, past MaxSignIns), or replaced (no sign-in: the key's own secret
+// before a new one, ended as it is written here). made_actor and ended_actor are who did it, as the
 // record's by; made_due and ended_due mark an event the record is owed
 // (due.go).
 const signInsSchema = `
@@ -38,7 +44,6 @@ CREATE TABLE IF NOT EXISTS signins (
 	id          TEXT PRIMARY KEY,
 	team        TEXT NOT NULL REFERENCES teams(id),
 	key         TEXT NOT NULL REFERENCES api_keys(id),
-	kind        TEXT NOT NULL DEFAULT 'signin',
 	label       TEXT NOT NULL,
 	token_hash  TEXT NOT NULL UNIQUE,
 	created     INTEGER NOT NULL,
@@ -53,21 +58,16 @@ CREATE TABLE IF NOT EXISTS signins (
 CREATE INDEX IF NOT EXISTS signins_key ON signins(team, key) WHERE ended IS NULL;
 `
 
-// Credential kinds kept in signins.
-const (
-	CredSignIn = "signin"
-	CredSecret = "secret"
-)
-
 // MaxSignIns bounds a key's live sign-ins: one more ends the one used longest
 // ago, so sign-ins never pile up.
 const MaxSignIns = 10
 
-// Why a sign-in or key secret ended (signins.ended_why).
+// Why a sign-in ended (signins.ended_why).
 const (
-	SignInEnded    = "ended"
-	SignInLimit    = "limit"
-	SignInReplaced = "replaced"
+	SignInEnded = "ended"
+	SignInLimit = "limit"
+	// SecretReplaced: the row is a key's own secret, which a new one replaced.
+	SecretReplaced = "replaced"
 )
 
 // SignIn is a sign-in as it is listed: never its secret or its hash.
@@ -77,9 +77,8 @@ type SignIn struct {
 	Label    string     `json:"label" doc:"Its browser and the day it was made, such as cockpit, Chrome, Dec 9."`
 	Created  time.Time  `json:"created" doc:"When it was made."`
 	LastUsed *time.Time `json:"last_used,omitempty" doc:"When it was last used, to the minute. Absent if it was never used."`
-	// Team is its key's team; Kind, Ended, Why and KeyName are read for the record.
+	// Team is its key's team; Ended, Why and KeyName are read for the record.
 	Team    string    `json:"-"`
-	Kind    string    `json:"-"`
 	Ended   time.Time `json:"-"`
 	Why     string    `json:"-"`
 	KeyName string    `json:"-"`
@@ -88,44 +87,12 @@ type SignIn struct {
 // ErrSignInLabel: a sign-in's label is not one a key's name could be.
 var ErrSignInLabel = errors.New("queue: a sign-in's label is not a valid name")
 
-// ErrAgentKey: an agent's own key has no secret value and cannot take one.
-var ErrAgentKey = errors.New("queue: an agent's own key has no secret")
-
 func newSignInID() (string, error) {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		return "", fmt.Errorf("queue: sign-in id: %w", err)
 	}
 	return "si_" + hex.EncodeToString(b), nil
-}
-
-func newSecretCredID() (string, error) {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("queue: key secret id: %w", err)
-	}
-	return "sec_" + hex.EncodeToString(b), nil
-}
-
-// insertSecretTx stores a key's secret hash as a credential row of kind 'secret'
-// in the signins table. When due is true (rotation), made_due marks a
-// key.secret_replaced event owed to the record.
-func insertSecretTx(tx *sql.Tx, team, key, tokenHash string, actor json.RawMessage, now time.Time, due bool) error {
-	id, err := newSecretCredID()
-	if err != nil {
-		return err
-	}
-	if due {
-		_, err = tx.Exec(`INSERT INTO signins (id, team, key, kind, label, token_hash, created, made_actor, made_due) VALUES (?, ?, ?, ?, 'secret', ?, ?, ?, `+nextDue+`)`,
-			id, team, key, CredSecret, tokenHash, nanos(now), string(actor))
-	} else {
-		_, err = tx.Exec(`INSERT INTO signins (id, team, key, kind, label, token_hash, created, made_actor) VALUES (?, ?, ?, ?, 'secret', ?, ?, ?)`,
-			id, team, key, CredSecret, tokenHash, nanos(now), string(actor))
-	}
-	if err != nil {
-		return fmt.Errorf("queue: keep key secret: %w", err)
-	}
-	return nil
 }
 
 // CreateSignIn keeps a new sign-in of team, labelled label, by its secret's
@@ -191,12 +158,12 @@ func (q *Queue) CreateSignIn(team, label string, by *By, tokenHash string, actor
 // in use (StaysUp/agentbus#707, fixed by #708 for the sign-in keys before
 // these).
 func liveSignIns(tx *sql.Tx, team, key string) ([]string, error) {
-	return column(tx, `SELECT id FROM signins WHERE team = ? AND key = ? AND kind = ? AND ended IS NULL
-		ORDER BY COALESCE(last_used, created - created % ?), last_used IS NOT NULL, created, id`, team, key, CredSignIn, int64(time.Minute))
+	return column(tx, `SELECT id FROM signins WHERE team = ? AND key = ? AND ended IS NULL
+		ORDER BY COALESCE(last_used, created - created % ?), last_used IS NOT NULL, created, id`, team, key, int64(time.Minute))
 }
 
 // signInCols are the columns scanSignIn reads, in its order.
-const signInCols = `s.id, s.team, s.key, s.kind, s.label, s.created, s.last_used, COALESCE(s.ended, 0), s.ended_why, COALESCE(k.name, '')`
+const signInCols = `s.id, s.team, s.key, s.label, s.created, s.last_used, COALESCE(s.ended, 0), s.ended_why, COALESCE(k.name, '')`
 
 const signInFrom = ` FROM signins s LEFT JOIN api_keys k ON k.id = s.key `
 
@@ -204,7 +171,7 @@ func scanSignIn(sc interface{ Scan(...any) error }) (SignIn, error) {
 	var s SignIn
 	var created, ended int64
 	var used sql.NullInt64
-	if err := sc.Scan(&s.ID, &s.Team, &s.Key, &s.Kind, &s.Label, &created, &used, &ended, &s.Why, &s.KeyName); err != nil {
+	if err := sc.Scan(&s.ID, &s.Team, &s.Key, &s.Label, &created, &used, &ended, &s.Why, &s.KeyName); err != nil {
 		return s, err
 	}
 	s.Created = time.Unix(0, created).UTC()
@@ -233,7 +200,7 @@ func (q *Queue) signIn(db rowReader, where string, args ...any) (SignIn, error) 
 // key as KeyByHash gives a key: live, with its chain. ErrNotFound when there
 // is none, or its key, or one above it, has ended.
 func (q *Queue) SignInByHash(tokenHash string) (SignIn, Key, error) {
-	s, err := q.signIn(q.rd, `s.token_hash = ? AND s.kind = ? AND s.ended IS NULL`, tokenHash, CredSignIn)
+	s, err := q.signIn(q.rd, `s.token_hash = ? AND s.ended IS NULL`, tokenHash)
 	if err != nil {
 		return SignIn{}, Key{}, err
 	}
@@ -253,7 +220,7 @@ func (q *Queue) SignIns(team, key string, by *By) ([]SignIn, error) {
 	if err := q.Rules(team, by, []string{key}); err != nil {
 		return nil, err
 	}
-	rows, err := q.rd.Query(`SELECT `+signInCols+signInFrom+`WHERE s.team = ? AND s.key = ? AND s.kind = ? AND s.ended IS NULL ORDER BY s.created, s.id`, team, key, CredSignIn)
+	rows, err := q.rd.Query(`SELECT `+signInCols+signInFrom+`WHERE s.team = ? AND s.key = ? AND s.ended IS NULL ORDER BY s.created, s.id`, team, key)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list sign-ins: %w", err)
 	}
@@ -278,7 +245,7 @@ func (q *Queue) CountSignIns(team string, keys []string) (int, error) {
 	n := 0
 	for _, key := range keys {
 		var c int
-		if err := q.rd.QueryRow(`SELECT COUNT(*) FROM signins WHERE team = ? AND key = ? AND kind = ? AND ended IS NULL`, team, key, CredSignIn).Scan(&c); err != nil {
+		if err := q.rd.QueryRow(`SELECT COUNT(*) FROM signins WHERE team = ? AND key = ? AND ended IS NULL`, team, key).Scan(&c); err != nil {
 			return 0, fmt.Errorf("queue: count sign-ins: %w", err)
 		}
 		n += c
@@ -297,7 +264,7 @@ func (q *Queue) EndSignIn(team, key, id string, by *By, actor json.RawMessage) (
 		if err := q.askerLive(tx, team, by); err != nil {
 			return err
 		}
-		if _, err := q.signIn(tx, `s.team = ? AND s.key = ? AND s.id = ? AND s.kind = ? AND s.ended IS NULL`, team, key, id, CredSignIn); err != nil {
+		if _, err := q.signIn(tx, `s.team = ? AND s.key = ? AND s.id = ? AND s.ended IS NULL`, team, key, id); err != nil {
 			return err
 		}
 		if by == nil || by.SignIn != id {
@@ -335,19 +302,47 @@ func (q *Queue) SignInUsed(id string, now time.Time) error {
 	return nil
 }
 
-// ReplaceKeySecret replaces team's key id's secret with secretHash in one
-// transaction, keeping the key, its policy, its keys below (including agents'
-// own), its cockpit sign-ins, and all its work untouched. The old secret stops
-// working immediately: any live secret row in signins is ended with reason
-// replaced, and any pre-0.7.8 hash stored directly on api_keys.key_hash is
-// cleared. Who may replace a key's secret is who may end or change the key
-// (Rules): the key itself (including the root key) or a key above it; nil is
-// AgentBus itself. Its key.secret_replaced event is due with it.
-func (q *Queue) ReplaceKeySecret(team, id string, by *By, secretHash string, actor json.RawMessage, now time.Time) (Key, error) {
+var (
+	// ErrNoSecret: the key has no secret to replace: an agent's own key, or a
+	// root nobody holds (newRootTx).
+	ErrNoSecret = errors.New("queue: the key has no secret")
+	// ErrCredentialEnded: the credential the caller asked with was replaced or
+	// ended after the door let the request in.
+	ErrCredentialEnded = errors.New("queue: the credential this was asked with has ended")
+)
+
+// replacedLabel is the label of a replaced secret's row. A release before
+// 0.7.8 that writes its due event calls it a sign-in by this name.
+const replacedLabel = "replaced API key secret"
+
+// ReplaceKeySecret gives team's key id the secret whose hash is secretHash, in
+// place of the one it has, in one transaction. The key and all that belongs to
+// it stay as they are. The old hash is kept in a row of signins that has ended,
+// and the key.secret_replaced is due on that row.
+//
+// by is who asks: the key itself or one above it (rules), nil for AgentBus
+// itself. with is the hash of the credential by asked with, "" for a caller that
+// sent none of a key's (a turn, a step of a run). It must still be in force
+// here: of two callers with one secret, the second is refused
+// (ErrCredentialEnded) and gets no secret. actor is who asks, as the record's by.
+func (q *Queue) ReplaceKeySecret(team, id string, by *By, with, secretHash string, actor json.RawMessage, now time.Time) (Key, error) {
+	row, err := newSignInID()
+	if err != nil {
+		return Key{}, err
+	}
 	var out Key
-	err := q.tx(func(tx *sql.Tx) error {
+	err = q.tx(func(tx *sql.Tx) error {
 		if err := q.askerLive(tx, team, by); err != nil {
 			return err
+		}
+		if with != "" {
+			var live bool
+			if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM api_keys WHERE key_hash = ?1) OR EXISTS (SELECT 1 FROM signins WHERE token_hash = ?1 AND ended IS NULL)`, with).Scan(&live); err != nil {
+				return fmt.Errorf("queue: read credential: %w", err)
+			}
+			if !live {
+				return ErrCredentialEnded
+			}
 		}
 		var err error
 		out, err = scanKey(tx.QueryRow(`SELECT `+keyCols+` FROM api_keys WHERE team = ? AND id = ? AND revoked IS NULL AND `+isKeyRow, team, id))
@@ -357,30 +352,28 @@ func (q *Queue) ReplaceKeySecret(team, id string, by *By, secretHash string, act
 		if err != nil {
 			return fmt.Errorf("queue: read key: %w", err)
 		}
-		chain, err := chainOf(tx, team, id)
-		if errors.Is(err, ErrTreeRevoked) {
+		if out.Chain, err = chainOf(tx, team, id); errors.Is(err, ErrTreeRevoked) {
 			return ErrNotFound
-		}
-		if err != nil {
+		} else if err != nil {
 			return err
-		}
-		if out.Agent != "" {
-			return ErrAgentKey
 		}
 		if err := rules(tx, team, by, []string{id}); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE api_keys SET key_hash = NULL WHERE team = ? AND id = ? AND key_hash IS NOT NULL`, team, id); err != nil {
-			return fmt.Errorf("queue: clear key secret: %w", err)
+		res, err := tx.Exec(`INSERT INTO signins (id, team, key, label, token_hash, created, ended, ended_why, ended_actor, ended_due)
+			SELECT ?, team, id, ?, key_hash, created, ?, ?, ?, `+nextDue+` FROM api_keys WHERE team = ? AND id = ? AND key_hash IS NOT NULL`,
+			row, replacedLabel, nanos(now), SecretReplaced, string(actor), team, id)
+		if err != nil {
+			return fmt.Errorf("queue: keep the replaced secret: %w", err)
 		}
-		if _, err := tx.Exec(`UPDATE signins SET ended = ?, ended_why = ?, ended_actor = ? WHERE team = ? AND key = ? AND kind = ? AND ended IS NULL`,
-			nanos(now), SignInReplaced, string(actor), team, id, CredSecret); err != nil {
-			return fmt.Errorf("queue: end old key secret: %w", err)
+		if n, err := res.RowsAffected(); err != nil {
+			return fmt.Errorf("queue: keep the replaced secret: %w", err)
+		} else if n == 0 {
+			return ErrNoSecret
 		}
-		if err := insertSecretTx(tx, team, id, secretHash, actor, now, true); err != nil {
-			return err
+		if _, err := tx.Exec(`UPDATE api_keys SET key_hash = ? WHERE team = ? AND id = ?`, secretHash, team, id); err != nil {
+			return fmt.Errorf("queue: replace key secret: %w", err)
 		}
-		out.Chain = chain
 		return nil
 	})
 	if err != nil {
@@ -390,14 +383,11 @@ func (q *Queue) ReplaceKeySecret(team, id string, by *By, secretHash string, act
 	return out, nil
 }
 
-// dueSignIn fills d's sign-in or key secret, when it was made or ended, and who did it.
+// dueSignIn fills d's sign-in, when it was made or ended, and who did it.
 func (q *Queue) dueSignIn(d *Due) error {
 	var err error
 	if d.SignIn, err = scanSignIn(q.rd.QueryRow(`SELECT `+signInCols+signInFrom+`WHERE s.id = ?`, d.ID)); err != nil {
 		return err
-	}
-	if d.What == DueSignInMade && d.SignIn.Kind == CredSecret {
-		d.What = DueKeySecretReplaced
 	}
 	at, actor := "created", "made_actor"
 	if d.What == DueSignInEnded {

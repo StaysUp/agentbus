@@ -34,7 +34,8 @@ import (
 
 // keysSchema makes the keys' table.
 const keysSchema = `
--- A key (keys.go). Only its value's hash is kept. key_hash is NULL for a key
+-- A key (keys.go). Only its value's hash is kept, the one in force: one that
+-- was replaced is in signins (ReplaceKeySecret). key_hash is NULL for a key
 -- with no value: an agent's, or a root nobody holds. policy is the key's own
 -- lines as JSON (policy.Spec, SpecColumn), never the worked-out result, and
 -- version its version. made_by is the key that made it, NULL for a root only.
@@ -193,11 +194,11 @@ func (q *Queue) CreateKeyBy(team, name string, spec policy.Spec, by *By, keyHash
 		if len(others) >= MaxKeys {
 			return ErrTooManyKeys
 		}
-		if _, err := tx.Exec(`INSERT INTO api_keys (id, team, name, key_hash, created, policy, made_by, by_turn, made_actor, made_due) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, `+nextDue+`)`,
-			k.ID, team, name, nanos(now), col, nullable(maker), nullable(k.ByTurn), string(actor)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO api_keys (id, team, name, key_hash, created, policy, made_by, by_turn, made_actor, made_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, `+nextDue+`)`,
+			k.ID, team, name, keyHash, nanos(now), col, nullable(maker), nullable(k.ByTurn), string(actor)); err != nil {
 			return fmt.Errorf("queue: keep key: %w", err)
 		}
-		return insertSecretTx(tx, team, k.ID, keyHash, actor, now, false)
+		return nil
 	})
 	if err != nil {
 		return Key{}, err
@@ -290,7 +291,7 @@ func (q *Queue) HasKeys(team string) (bool, error) {
 }
 
 // KeyHashes are the hashes of every key and sign-in team ever had, ended or
-// not: a start pins them for redaction (cmd/agentbus, pinKeyHashes).
+// not, and of every secret a new one replaced: a start pins them for redaction (cmd/agentbus, pinKeyHashes).
 func (q *Queue) KeyHashes(team string) ([]string, error) {
 	rows, err := q.db.Query(`SELECT key_hash FROM api_keys WHERE team = ?1 AND key_hash IS NOT NULL
 		UNION ALL SELECT token_hash FROM signins WHERE team = ?1`, team)
@@ -312,18 +313,8 @@ func (q *Queue) KeyHashes(team string) ([]string, error) {
 	return out, nil
 }
 
-// KeyByHash is the key not revoked whose secret's hash this is, or ErrNotFound.
-// New and rotated secrets live in signins (kind 'secret') and share the same
-// live-key and chain check as cockpit sign-ins (q.Key). Pre-0.7.8 rows stored in
-// api_keys.key_hash still match until replaced, when key_hash is cleared.
+// KeyByHash is the key not revoked whose hash this is, or ErrNotFound.
 func (q *Queue) KeyByHash(keyHash string) (Key, error) {
-	s, err := q.signIn(q.rd, `s.token_hash = ? AND s.kind = ? AND s.ended IS NULL`, keyHash, CredSecret)
-	if err == nil {
-		return q.Key(s.Team, s.Key)
-	}
-	if !errors.Is(err, ErrNotFound) {
-		return Key{}, err
-	}
 	k, err := q.key(`key_hash = ? AND revoked IS NULL AND `+isKeyRow, keyHash)
 	if err != nil {
 		return k, err

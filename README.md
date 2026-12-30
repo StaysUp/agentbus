@@ -216,6 +216,8 @@ stays.
   your first key and saves it in the data folder's `token` file. Make and remove others under
   **Keys**, **API keys**. A key may do what its lines allow. The first key may do everything, so
   keep it as you keep a password.
+- **If a key's secret leaks,** replace it with `POST /api/v0/keys/{id}/secret`. The old one stops
+  working at once, and the key and all it made go on. This works for the first key too.
 - **What a key makes belongs to it:** keys, agents, automations and their work. Revoke it and they
   end with it. A turn that is already running may finish, but sends and starts nothing more through
   AgentBus. Its model calls on a harness's own login go on, so stop the turn to end those.

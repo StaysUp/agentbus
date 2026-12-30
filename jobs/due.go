@@ -115,8 +115,6 @@ func dueEvent(d queue.Due) event.Event {
 		return e
 	case queue.DueKeyRevoked:
 		return keyEvent("evt_kr_", event.KeyRevoked, d.APIKey, byOf(d.Actor), time.Unix(0, d.At))
-	case queue.DueKeySecretReplaced:
-		return event.Event{ID: "evt_sr_" + d.SignIn.ID, Kind: event.KeySecretReplaced, Time: time.Unix(0, d.At).UTC(), KeyID: d.SignIn.Key, KeyName: d.SignIn.KeyName, By: byOf(d.Actor)}
 	case queue.DueSignInMade, queue.DueSignInEnded:
 		return signInEvent(d)
 	case queue.DueLabelSet:
@@ -215,9 +213,13 @@ func byOf(raw json.RawMessage) *event.By {
 // which is made once and ends once. Made or changed, it holds the key's own
 // lines and their version.
 // signInEvent is the signin.created or signin.ended of d: its key, its id, its
-// label, why it ended, and who did it. Never its secret or its hash.
+// label, why it ended, and who did it. Never its secret or its hash. The end of a
+// key's own secret, which a new one replaced, is the key's key.secret_replaced.
 func signInEvent(d queue.Due) event.Event {
 	s := d.SignIn
+	if s.Why == queue.SecretReplaced {
+		return event.Event{ID: "evt_sr_" + s.ID, Kind: event.KeySecretReplaced, Time: time.Unix(0, d.At).UTC(), KeyID: s.Key, KeyName: s.KeyName, By: byOf(d.Actor)}
+	}
 	e := event.Event{ID: "evt_sc_" + s.ID, Kind: event.SignInCreated, Time: time.Unix(0, d.At).UTC(), KeyID: s.Key, KeyName: s.KeyName,
 		SignIn: &event.SignInRef{ID: s.ID, Label: s.Label}, By: byOf(d.Actor)}
 	if d.What == queue.DueSignInEnded {

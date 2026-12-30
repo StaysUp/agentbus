@@ -404,7 +404,8 @@ Scripts and tools call the API with an API key. The first `agentbus up` shows yo
 on the terminal. It is also in the file `token` in the data folder (`$AGENTBUS_HOME`, by default
 `~/.local/share/agentbus`) until you remove it. Keep keys where you like: a password manager, the
 Keychain, an environment variable. Make one key per tool with `POST /api/v0/keys`, and revoke any
-key, the last one too, with `DELETE /api/v0/keys/{id}`. Anyone with a key controls your agents, so
+key, the last one too, with `DELETE /api/v0/keys/{id}`. If a key's secret leaks, replace it with
+`POST /api/v0/keys/{id}/secret`: the key and all it made go on. Anyone with a key controls your agents, so
 keep keys to yourself. SECURITY.md says how to move the first key out of the data folder.
 
 Your first key is the root key. It holds everything. Every other key is made from a key and starts

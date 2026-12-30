@@ -205,7 +205,35 @@ two agents gives neither the other's sessions, nor yours. A session opened from
 a copy before 0.7.7 sends only to others opened from one. This limits sending
 only: what an agent may read, rename or stop is in its key's lines.
 
-**After a leak,** revoke the key. What stays is what its turns made before that:
+**After a leak of a key's secret,** replace the secret first:
+
+```sh
+curl -X POST -H "Authorization: Bearer $KEY" \
+  http://127.0.0.1:8787/api/v0/keys/KEY_ID/secret
+```
+
+The leaked secret stops working at once. The answer shows the new one, once.
+The key and everything that belongs to it go on: the keys below it, your
+agents, sessions, automations and running turns. This works for your first key
+too. `GET /api/v0/keys/me` gives a key's own id.
+
+Then look for what somebody made with the leaked secret, since that goes on too:
+
+- Keys: `GET /api/v0/keys`. Revoke any you do not know.
+- Cockpit sign-ins: `GET /api/v0/keys/{id}/signins`. End any you do not know. A
+  sign-in link made with the old secret still works for up to ten minutes, so
+  look again after that.
+- Agents, automations and triggers: `GET /api/v0/keys/{id}/made`.
+- Machines it let join: `GET /api/v0/runners`.
+
+Lost the answer? The new secret is lost with it. Replace it again with a key
+above this one, or in a cockpit signed in with this key. For your first key, run
+`agentbus open` on control's machine to sign in.
+
+**Revoke the key instead** when you no longer need it, or when you cannot tell
+what was made with the leaked secret. That ends the key and every key, agent and
+automation below it. Revoking your first key ends everything. What stays is what
+its turns made before that:
 
 - Keys, agents and automations. They are below the agent's key, not the leaked
   one. The schedule or event that started such an automation ends all the same;
@@ -253,6 +281,10 @@ if it runs in a terminal. It is also in the data folder's `token` file (mode
    `curl -H "Authorization: Bearer $KEY" http://127.0.0.1:8787/api/v0/sessions`.
 3. Remove the file: `rm ~/.local/share/agentbus/token`. AgentBus keeps working
    and does not write it again.
+
+If you replace your first key's secret, the file is not changed. It then holds a
+secret that no longer works, and `agentbus up` says so at its next start. Save
+the new secret where you keep secrets, and remove the file.
 
 ## Where credentials live
 

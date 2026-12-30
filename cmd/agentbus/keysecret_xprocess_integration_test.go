@@ -24,7 +24,8 @@ import (
 func TestXProcReplaceKeySecret(t *testing.T) {
 	t.Parallel()
 	x := startServerEnv(t, nil, "claude")
-	x.setAgentEnv(`ABTEST_FAKE_STDOUT={"type":"result","session_id":"rot","result":"done"}`)
+	release := filepath.Join(t.TempDir(), "release")
+	x.setAgentEnv("ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_WAIT_PROMPT=hold", `ABTEST_FAKE_STDOUT={"type":"result","session_id":"rot","result":"done"}`)
 	x.addRunner("far", t.TempDir())
 	f := x.folders()[0]
 	session, _ := sessionIn(t, x, f)
@@ -41,6 +42,10 @@ func TestXProcReplaceKeySecret(t *testing.T) {
 	if code != http.StatusCreated || json.Unmarshal(raw, &child) != nil || child.Key == "" {
 		t.Fatalf("create child: %d %s", code, raw)
 	}
+
+	// A turn the parent asked for runs across the replace.
+	held := startAs(t, x, parent.Key, session, agent, "hold")
+	waitFor(t, "the held turn to run", func() bool { return x.turnState(held.Turn) == queue.TurnWorking })
 
 	// Replace parent's secret.
 	code, raw = doAs(t, x, parent.Key, "POST", "/api/v0/keys/"+parent.ID+"/secret", nil)
@@ -64,6 +69,25 @@ func TestXProcReplaceKeySecret(t *testing.T) {
 		t.Fatalf("new parent secret refused: %d %s", code, raw)
 	}
 
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the held turn ended", func() bool { return x.turnState(held.Turn) == queue.TurnCompleted })
+
+	// The first key too: what the test asks with from here on.
+	var root struct{ ID, Key string }
+	first := x.tok
+	if code, raw := doAs(t, x, first, "GET", "/api/v0/keys/me", nil); code != http.StatusOK || json.Unmarshal(raw, &root) != nil {
+		t.Fatalf("the first key: %d", code)
+	}
+	if code, raw := doAs(t, x, first, "POST", "/api/v0/keys/"+root.ID+"/secret", nil); code != http.StatusOK || json.Unmarshal(raw, &root) != nil || root.Key == "" {
+		t.Fatalf("replace the first key's secret: %d", code)
+	}
+	x.tok = root.Key
+	if code, _ := doAs(t, x, first, "GET", "/api/v0/keys/me", nil); code != http.StatusUnauthorized {
+		t.Fatalf("the first key's old secret: %d, want 401", code)
+	}
+
 	// Child key still starts and completes a turn on the separate runner.
 	st := startAs(t, x, child.Key, session, agent, "hello")
 	waitFor(t, "the child turn ended", func() bool { return x.turnState(st.Turn) == queue.TurnCompleted })
@@ -85,7 +109,7 @@ func TestXProcReplaceKeySecret(t *testing.T) {
 					return nil
 				}
 				if b, err := os.ReadFile(p); err == nil {
-					if bytes.Contains(b, []byte(parent.Key)) || bytes.Contains(b, []byte(rotated.Key)) {
+					if bytes.Contains(b, []byte(root.Key)) || bytes.Contains(b, []byte(parent.Key)) || bytes.Contains(b, []byte(rotated.Key)) {
 						t.Errorf("%s holds a key secret", p)
 					}
 					if strings.Contains(filepath.Base(p), "events") && bytes.Contains(b, []byte(child.Key)) {
@@ -96,4 +120,16 @@ func TestXProcReplaceKeySecret(t *testing.T) {
 			})
 		}
 	})
+	// The same after control's restart.
+	for name, c := range map[string]struct {
+		tok  string
+		want int
+	}{"parent's old": {parent.Key, 401}, "parent's new": {rotated.Key, 200}, "the first key's old": {first, 401}, "the first key's new": {root.Key, 200}, "the child's": {child.Key, 200}} {
+		if code, _ := doAs(t, x, c.tok, "GET", "/api/v0/keys/me", nil); code != c.want {
+			t.Errorf("%s secret after a restart: %d, want %d", name, code, c.want)
+		}
+	}
+	if log := x.logText(); !strings.Contains(log, "no longer works") {
+		t.Error("control's start does not say the token file's key no longer works")
+	}
 }

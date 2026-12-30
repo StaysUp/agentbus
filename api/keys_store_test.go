@@ -400,7 +400,7 @@ func (m *memKeys) RevokeKeyBy(_, id string, by *queue.By, actor json.RawMessage)
 	return k.k, nil
 }
 
-func (m *memKeys) ReplaceKeySecret(_, id string, by *queue.By, hash string, actor json.RawMessage, now time.Time) (queue.Key, error) {
+func (m *memKeys) ReplaceKeySecret(_, id string, by *queue.By, _, hash string, actor json.RawMessage, now time.Time) (queue.Key, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.live(refOf(by)); err != nil {
@@ -410,18 +410,13 @@ func (m *memKeys) ReplaceKeySecret(_, id string, by *queue.By, hash string, acto
 	if !ok || k.revoked {
 		return queue.Key{}, queue.ErrNotFound
 	}
-	if k.k.Agent != "" {
-		return queue.Key{}, queue.ErrAgentKey
+	if k.hash == "" {
+		return queue.Key{}, queue.ErrNoSecret
 	}
 	k.hash = hash
 	m.n++
-	m.due = append(m.due, queue.Due{
-		What:   queue.DueKeySecretReplaced,
-		ID:     fmt.Sprintf("sec_%016x", m.n),
-		SignIn: queue.SignIn{ID: fmt.Sprintf("sec_%016x", m.n), Key: k.k.ID, KeyName: k.k.Name, Kind: queue.CredSecret},
-		Actor:  actor,
-		At:     now.UnixNano(),
-	})
+	old := queue.SignIn{ID: fmt.Sprintf("si_%016x", m.n), Key: k.k.ID, KeyName: k.k.Name, Why: queue.SecretReplaced}
+	m.due = append(m.due, queue.Due{What: queue.DueSignInEnded, ID: old.ID, SignIn: old, Actor: actor, At: now.UnixNano()})
 	return m.full(k), nil
 }
 

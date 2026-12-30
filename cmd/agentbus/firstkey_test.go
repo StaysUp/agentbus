@@ -84,6 +84,60 @@ func TestUpgradeTurnsTheOldTokenIntoKeyOne(t *testing.T) {
 	}
 }
 
+// Once the first key's secret is replaced, the token file holds one that no longer
+// works. AgentBus leaves the file as it is, and the next start says so, in place
+// of "your API key is saved in" it. The old value, which has no prefix here, is
+// still hidden after a restart, by its hash.
+func TestReplacedFirstKeyAndItsFile(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	raw := make([]byte, 32)
+	rand.Read(raw)
+	old, file := hex.EncodeToString(raw), filepath.Join(home, tokenFile)
+	if err := os.WriteFile(file, []byte(old+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	q, err := queue.Open(filepath.Join(home, "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	k, err := q.CreateKey(queue.DefaultTeam, firstKeyName, policy.Root(), nil, api.HashOf(old), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	says := func() string {
+		t.Helper()
+		shown, say, err := firstKey(home, q, nil, time.Now())
+		if err != nil || shown != "" || !strings.Contains(say, file) || strings.Contains(say, old) {
+			t.Fatalf("a start with keys: shown %v, says %q, %v", shown != "", say, err)
+		}
+		return say
+	}
+	if say := says(); say != tokenFileKept(file) {
+		t.Errorf("before the replace: %q", say)
+	}
+	if _, err := q.ReplaceKeySecret(queue.DefaultTeam, k.ID, nil, "", api.HashOf("abp_new"), nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if say := says(); !strings.Contains(say, "no longer works") || strings.Contains(say, "is saved in") {
+		t.Errorf("after the replace: %q", say)
+	}
+	if b, err := os.ReadFile(file); err != nil || string(b) != old+"\n" {
+		t.Errorf("the token file was changed: %v", err)
+	}
+	text := "export AGENTBUS_TOKEN=" + old + " # mine"
+	if got := redact.Known.Hide(text); got != text {
+		t.Fatal("hidden before any start pinned it")
+	}
+	if err := pinKeyHashes(q); err != nil {
+		t.Fatal(err)
+	}
+	if got := redact.Known.Hide(text); strings.Contains(got, old) {
+		t.Error("the replaced secret is not hidden after a start")
+	}
+}
+
 // The upgrade's turn keys derive from no key: not from the old token, which
 // is now a key the person may revoke. A revoked key must leave nothing it
 // could sign (found in review, 2026-12-09).

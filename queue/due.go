@@ -46,7 +46,8 @@ package queue
 // key (key.created), a change of its policy (key.updated) and the end of any key
 // (key.revoked) are marked by the write that makes them (agents.go, keys.go),
 // with who did it, and so are the making and the end of a sign-in
-// (signin.created, signin.ended; signins.go). The add and the removal of an integration (integration.added,
+// (signin.created, signin.ended; signins.go) and a key's new secret
+// (key.secret_replaced, due as the end of the old one). The add and the removal of an integration (integration.added,
 // integration.removed) are marked the same way (integrations.go), and so
 // are a label set on a machine through the API and its removal
 // (runner.label_set, runner.label_removed; labels.go).
@@ -86,13 +87,12 @@ const (
 	DueRunnerBack  = "runner.back"
 	DueRunnerNamed = "runner.named"
 
-	DueAgentChanged      = "agent.changed"
-	DueKeyMade           = "key.made"
-	DueKeyUpdated        = "key.updated"
-	DueKeyRevoked        = "key.revoked"
-	DueKeySecretReplaced = "key.secret_replaced"
-	DueSignInMade        = "signin.made"
-	DueSignInEnded       = "signin.ended"
+	DueAgentChanged = "agent.changed"
+	DueKeyMade      = "key.made"
+	DueKeyUpdated   = "key.updated"
+	DueKeyRevoked   = "key.revoked"
+	DueSignInMade   = "signin.made"
+	DueSignInEnded  = "signin.ended"
 
 	DueIntegrationChanged = "integration.changed"
 
