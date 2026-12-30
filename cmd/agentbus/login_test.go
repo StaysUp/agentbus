@@ -109,7 +109,7 @@ func (l *tokenLog) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // signInRunner signs a machine with runner folder home in to the control at
-// base, as agentbus login and the person on the Runners page do together:
+// base, as agentbus login and the person on the Machines page do together:
 // the sign-in, its approval with the main token, and the identity saved in
 // home's state folder.
 func signInRunner(t *testing.T, base, mainToken, home, name string) {

@@ -3,7 +3,7 @@ package main
 // agentbus join (agentbus login does the same): this machine joins a
 // control as a runner. The machine asks control
 // (POST /api/v0/runner/login), shows the code control gave, and waits while
-// the person types that code on the cockpit's Runners page. Once approved it
+// the person types that code on the cockpit's Machines page. Once approved it
 // saves its runner identity in the state folder of the runner's own folder (runner.json) and prints the one command that starts the runner. It sets up no
 // background service: the runner runs where that command is run. It takes
 // agentbus runner's flags, which that command carries.
@@ -50,7 +50,7 @@ type loginDeps struct {
 	// self is this program's path, which the printed command runs.
 	self string
 	// caps is what the machine reports when it asks: its OS and processor,
-	// which the Runners page shows.
+	// which the Machines page shows.
 	caps func() *queue.Capabilities
 	// poll, when not zero, is how often to ask, in place of control's.
 	poll time.Duration
@@ -172,7 +172,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 		fmt.Fprintf(stderr, "agentbus join: %s could not be reached\n", target)
 		return 1
 	case status == http.StatusTooManyRequests:
-		fmt.Fprintln(stderr, "agentbus join: too many machines wait for approval on that control; approve or refuse them on its Runners page, then try again")
+		fmt.Fprintln(stderr, "agentbus join: too many machines wait for approval on that control; approve or refuse them on its Machines page, then try again")
 		return 1
 	case status == http.StatusNotFound:
 		fmt.Fprintln(stderr, "agentbus join: that address is not a control of this release, or it keeps no job queue; run the same agentbus release on both")
@@ -181,7 +181,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 		fmt.Fprintf(stderr, "agentbus join: control refused the request to join (HTTP %d)\n", status)
 		return 1
 	}
-	fmt.Fprintf(stdout, "\nTo let this machine (%s) work for %s, open its cockpit's Runners page and approve it with this code:\n\n    %s\n\n", name, target, started.Code)
+	fmt.Fprintf(stdout, "\nTo let this machine (%s) work for %s, open its cockpit's Machines page and approve it with this code:\n\n    %s\n\n", name, target, started.Code)
 	fmt.Fprintf(stdout, "Waiting for approval, up to %s. Ctrl-C stops waiting.\n", started.Expires.Sub(clock.Now()).Round(time.Minute))
 
 	poll := time.Duration(started.PollMS) * time.Millisecond
@@ -196,7 +196,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 		select {
 		case <-ctx.Done():
 			fmt.Fprintln(stderr, "agentbus join: stopped waiting; the machine has not joined. Run agentbus join again.")
-			// Control is told, so the Runners page lists the request no
+			// Control is told, so the Machines page lists the request no
 			// more. Best effort: a control that does not answer lets it
 			// expire. Ctrl-C is the system's again first, so a second one
 			// ends the command at once.
@@ -223,7 +223,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 	switch st.State {
 	case queue.LoginApproved:
 	case queue.LoginRefused:
-		fmt.Fprintln(stderr, "agentbus join: the request to join was refused on the Runners page. Nothing was saved.")
+		fmt.Fprintln(stderr, "agentbus join: the request to join was refused on the Machines page. Nothing was saved.")
 		return 1
 	case queue.LoginExpired:
 		fmt.Fprintln(stderr, "agentbus join: nobody approved the request to join within 15 minutes. Run agentbus join again.")
