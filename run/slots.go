@@ -65,7 +65,10 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 	rs.mu.Unlock()
 
 	if err := startCmd(); err != nil {
-		rs.wg.Done() // balance the Add above for a failed launch
+		// Balance the Add above: no child exists, and Engine.start will store
+		// run.ended via closeHoldWhy before releasing its own WaitGroup count
+		// on the refusal path.
+		rs.wg.Done()
 		var ne *netjail.Error
 		if errors.As(err, &ne) {
 			return http.StatusInternalServerError, event.Named(ne.Error(), "the agent's network could not be closed off on this machine", func(why string) string { return why }), nil
@@ -87,14 +90,11 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		lt.end.begin(endShutdown)
 		// Complete cleanup before releasing shutdown: reap the child, mark it
 		// exited, and finish the ending so the process tree is fully
-		// terminated before wg.Done() lets StopAll return. Engine.start skips
-		// its own cmd.Wait/lt.exit/ending.finish on this error return, so we
-		// must do it here; otherwise StopAll can return while a child that
-		// ignores SIGTERM still runs.
+		// terminated. Engine.start calls rs.wg.Done() after closeHoldWhy
+		// stores run.ended, so StopAll cannot return before record cleanup.
 		cmd.Wait()
 		lt.exit()
 		lt.end.finish()
-		rs.wg.Done()
 		return http.StatusServiceUnavailable, "the service is stopping", nil
 	}
 

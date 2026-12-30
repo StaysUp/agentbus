@@ -1894,6 +1894,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		pipes.closeReaders()
 		closeStdin()
 		closeHoldWhy(msg)
+		if lt != nil {
+			// Transfer ownership of the startup WaitGroup count: release it
+			// only after closeHoldWhy stores run.ended, so StopAll cannot
+			// return before record cleanup completes.
+			e.runs.wg.Done()
+		}
 		return nil, refuse(code, msg)
 	}
 	// The harness's own end of its turn on its stdout starts the done grace:
