@@ -292,6 +292,53 @@ func (s *Store) SessionOpening(session string) (by event.Origin, owners []string
 	return by, owners, nil
 }
 
+// SessionMade is who a session's session.created says made it.
+type SessionMade struct {
+	// Opener is the key that opened it, "" for one from before that was recorded.
+	Opener string
+	// Owners are the keys it belongs to (event.Owners), none before 0.7.6.
+	Owners []string
+}
+
+// sessionsMadeSQL searches events_session_kind once for each session named: it never
+// scans the events.
+const sessionsMadeSQL = `SELECT s.value, COALESCE(json_extract(e.data, '$.key_id'), ''), COALESCE(json_extract(e.data, '$.owners'), '[]')
+	FROM json_each(?1) s LEFT JOIN events e ON e.seq = (SELECT MIN(seq) FROM events WHERE session = s.value AND kind = 'session.created')
+	WHERE e.seq IS NOT NULL OR EXISTS (SELECT 1 FROM events WHERE session = s.value)`
+
+// SessionsMade is who made each of sessions, in one read however many it names. One
+// the record does not hold is left out.
+func (s *Store) SessionsMade(sessions []string) (map[string]SessionMade, error) {
+	out := make(map[string]SessionMade, len(sessions))
+	if len(sessions) == 0 {
+		return out, nil
+	}
+	names, err := json.Marshal(sessions)
+	if err != nil {
+		return nil, fmt.Errorf("store: read who made sessions: %w", err)
+	}
+	rows, err := s.r.Query(sessionsMadeSQL, string(names))
+	if err != nil {
+		return nil, fmt.Errorf("store: read who made sessions: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, owners string
+		var m SessionMade
+		if err = rows.Scan(&id, &m.Opener, &owners); err == nil {
+			err = json.Unmarshal([]byte(owners), &m.Owners)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("store: read who made sessions: %w", err)
+		}
+		out[id] = m
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read who made sessions: %w", err)
+	}
+	return out, nil
+}
+
 // WorkspaceMaker is the session whose turn made workspace id (its
 // workspace.created origin), or "" for a workspace the person made, or none.
 func (s *Store) WorkspaceMaker(id ids.WorkspaceID) (session string, err error) {

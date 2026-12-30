@@ -152,7 +152,7 @@ func genSpec(r *rand.Rand) *Spec {
 }
 
 func genAsk(r *rand.Rand) Ask {
-	a := Ask{Action: pick(r, genActions), Level: useLevels[r.Intn(len(useLevels))]}
+	a := Ask{Action: pick(r, genActions), Level: useLevels[r.Intn(len(useLevels))], Made: own}
 	name := func() string { return pick(r, []string{"a", "ab", "a/b", "b", "axb", "c", "a*"}) }
 	switch typ := pick(r, genTypes); r.Intn(6) {
 	case 0:

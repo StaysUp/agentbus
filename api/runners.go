@@ -238,7 +238,8 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 	if err != nil {
 		return nil, Delegated{}, err
 	}
-	reach, err := callerOf(r).limits.machines(a)
+	c := callerOf(r)
+	reach, err := c.limits.machines(a)
 	if err != nil {
 		return nil, Delegated{}, err
 	}
@@ -253,6 +254,11 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 			}
 		}
 		v.Folders = kept
+		// A home names its agent: one the caller does not see has no row.
+		v.Logins = slices.DeleteFunc(v.Logins, func(l RunnerHomeLogin) bool { return !a.seesAgentID(c, l.Agent) })
+		if len(v.Logins) == 0 {
+			v.Logins = nil
+		}
 		list = append(list, v)
 	}
 	return list, del, nil

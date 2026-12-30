@@ -81,14 +81,14 @@ var (
 )
 
 var secretRoutes = []route{
-	{method: "GET", path: "/api/v0/secrets", op: "listSecrets", level: policy.Permissions, in: inNone,
+	{method: "GET", path: "/api/v0/secrets", op: "listSecrets", level: policy.Permissions, in: inNone, open: openShared,
 		tag:     "Settings",
 		summary: "List secrets",
 		doc: "The secrets control keeps, by name: whether each is set, when, by whom, the store that keeps it, and its version. Never a value. " +
 			noReadDoc + atRestDoc + "Which secrets are set is at level permissions, as their writes are: a caller whose key forbids permissions gets 403. No body is read.",
 		replies: []reply{ok(200, SecretList{}, "The secrets."), badRequest, fail(404, noSecrets), storeFailed},
 		serve:   plain((*API).listSecrets)},
-	{method: "PUT", path: "/api/v0/secrets/{kind}/{name}", op: "setSecret", level: policy.Permissions, in: inNone,
+	{method: "PUT", path: "/api/v0/secrets/{kind}/{name}", op: "setSecret", level: policy.Permissions, in: inNone, open: openShared,
 		tag:     "Settings",
 		summary: "Set a secret",
 		doc: "Keep a secret under its name, in place of any value set before. " + secretNameDoc + " " +
@@ -107,7 +107,7 @@ var secretRoutes = []route{
 		headers: secretWriteHeaders,
 		replies: []reply{ok(200, SecretSaved{}, "Kept."), badRequest, secretsMissing, fail(http.StatusConflict, "For integration/<name>: no integration of that name is added, it takes no secret, or its package is not in this release; error says which. Nothing was kept or sent."), secretChanged, secretNoMatch, secretNotKept},
 		serve:   plain((*API).setSecret)},
-	{method: "DELETE", path: "/api/v0/secrets/{kind}/{name}", op: "removeSecret", level: policy.Permissions, in: inNone,
+	{method: "DELETE", path: "/api/v0/secrets/{kind}/{name}", op: "removeSecret", level: policy.Permissions, in: inNone, open: openShared,
 		tag:     "Settings",
 		summary: "Remove a secret",
 		doc: "Forget a secret. " + secretNameDoc + " " +

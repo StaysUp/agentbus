@@ -140,14 +140,17 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	// that may have changed since (the agent, the folder, the session, the
 	// caller's reach): the request is named by every field it sent
 	// (turnFingerprint), and the queue's own key lookup matches it. The key
-	// is its caller's (turnScope), so a hit is the caller's own turn, which
-	// it was let ask for, and reads, already.
+	// is its caller's (turnScope), and of API keys it is one for them all, so a
+	// hit may be another key's turn: that is told only to a key that sees it.
 	who := callerOf(r)
 	k := queue.Asked{Key: body.IdempotencyKey, Scope: turnScope(who), Sent: turnFingerprint(body)}
 	if who.step != nil {
 		k.Step = &who.step.StepAsk
 	}
 	if job, found, err := a.cfg.Queue.TurnOfKey(queue.DefaultTeam, k); err != nil || found {
+		if err == nil && !who.sees(inSessionOn(turnSession(job))) {
+			err = queue.ErrKeyConflict
+		}
 		a.answerQueued(w, r, job, false, err)
 		return
 	}
@@ -179,7 +182,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	}
 	// A name is read as the id it names, once, here (turnnames.go).
 	var msg string
-	if body.Agent, msg = a.namedAgentID(body.Agent); msg != "" {
+	if body.Agent, msg = a.namedAgentID(who, body.Agent); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -200,6 +203,9 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "session is required and must match "+sessionID.String())
 		return
 	}
+	if !who.decidesSight(a, w, body.Session) {
+		return
+	}
 	if msg := run.CheckPrompt(body.Prompt, body.Model); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
@@ -209,7 +215,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	var named agents.Agent
 	if body.Agent != "" {
 		var ok bool
-		if named, ok = a.turnAgent(w, body.Agent, ids.SessionID(body.Session), k); !ok {
+		if named, ok = a.turnAgent(w, who, body.Agent, ids.SessionID(body.Session), k); !ok {
 			return
 		}
 	}
@@ -234,7 +240,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !found {
-		writeError(w, http.StatusNotFound, "no such session")
+		writeError(w, http.StatusNotFound, noSuchSession)
 		return
 	}
 	// A workspace still being made (its folder is being checked): the turn
@@ -508,7 +514,7 @@ func (a *API) sessionTurnAgent(w http.ResponseWriter, r *http.Request, session i
 	case asked != "":
 		return named, true
 	}
-	return a.turnAgent(w, bound, session, key)
+	return a.turnAgent(w, callerOf(r), bound, session, key)
 }
 
 // turnAgent is the saved agent a turn names, or false once it has answered
@@ -517,12 +523,12 @@ func (a *API) sessionTurnAgent(w http.ResponseWriter, r *http.Request, session i
 // asked, the agent by its id, and answers with the first job. session is the
 // one the turn goes on in, "" for none: when the removed agent is its own, the
 // refusal says the session is over, since no other agent runs in it.
-func (a *API) turnAgent(w http.ResponseWriter, id ids.AgentID, session ids.SessionID, key queue.Asked) (agents.Agent, bool) {
+func (a *API) turnAgent(w http.ResponseWriter, c *caller, id ids.AgentID, session ids.SessionID, key queue.Asked) (agents.Agent, bool) {
 	var retried func() (bool, error)
 	if key.Key != "" && sessionID.MatchString(string(id)) {
 		retried = func() (bool, error) { return a.cfg.Queue.HasAskedKey(queue.DefaultTeam, key) }
 	}
-	ag, why, err := agents.Lookup(id, a.resolveAgent, retried)
+	ag, why, err := agents.Lookup(id, func(id ids.AgentID) (agents.Agent, error) { return a.resolveAgent(c, id) }, retried)
 	switch {
 	case err != nil:
 		a.internal(w)
@@ -566,9 +572,9 @@ func (e *agentRemoved) Error() string {
 func (e *agentRemoved) Is(target error) bool { return target == agents.ErrRemoved }
 
 // resolveAgent is the saved agent a turn names, or a command, or why it cannot
-// start, in fixed words fit for the caller. A name that is no agent's but is
+// start, in fixed words fit for the caller: one c does not see is not there for it. A name that is no agent's but is
 // that of an agent package is refused with how to add it.
-func (a *API) resolveAgent(id ids.AgentID) (agents.Agent, error) {
+func (a *API) resolveAgent(c *caller, id ids.AgentID) (agents.Agent, error) {
 	if a.cfg.Agents == nil {
 		if c, ok := agents.Command(id); ok {
 			return c, nil
@@ -579,11 +585,12 @@ func (a *API) resolveAgent(id ids.AgentID) (agents.Agent, error) {
 		return agents.Agent{}, errors.New("agent must be a saved agent's id; GET /api/v0/agents lists them")
 	}
 	ag, err := a.cfg.Agents.Resolve(id)
+	seen := err != nil && !errors.Is(err, agents.ErrRemoved) || a.seesAgentID(c, id)
 	var removed *agents.RemovedError
-	if errors.As(err, &removed) {
+	if seen && errors.As(err, &removed) {
 		return agents.Agent{}, &agentRemoved{id}
 	}
-	if err != nil {
+	if err != nil || !seen {
 		why := "agent " + strconv.Quote(string(id)) + " is not a saved agent; GET /api/v0/agents lists them"
 		if p, ok := a.cfg.Packages.Get(packages.KindAgent, strings.ToLower(string(id))); ok {
 			why += ". The package " + p.Package + " makes one: POST /api/v0/agents with " + `{"from":{"package":"` + p.Package + `"}}`
@@ -725,6 +732,8 @@ type Stopping struct {
 const (
 	turnNotRunning = "this turn has ended, or it is not a turn of this service"
 	noTurn         = "no such turn"
+	noSuchSession  = "no such session"
+	noWorkspace    = "no such workspace"
 )
 
 // POST /api/v0/turns/<id>/stop: a stop cancels the turn's job. A queued one

@@ -388,9 +388,11 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 			writeError(w, http.StatusNotFound, noOn)
 			return
 		}
-		if !c.decideIn(a, w, "removeOn", on.Session) ||
-			on.Filter.Session != "" && !c.decideIn(a, w, "removeOn", on.Filter.Session) {
-			return
+		// One of a session the caller does not see is not there for it.
+		for _, s := range []string{on.Session, on.Filter.Session} {
+			if (s != "" || s == on.Session) && !c.decideOr(a, w, policy.Ask{Action: "removeOn", On: inSessionOn(s)}, noOn) {
+				return
+			}
 		}
 	} else if !errors.Is(err, queue.ErrNotFound) {
 		a.internal(w)

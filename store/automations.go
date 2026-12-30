@@ -196,9 +196,9 @@ func (s *Store) LastRuns(names []string) (map[string]Run, error) {
 }
 
 // RunPage is up to limit runs newest first, before a seq (0: from the newest), of
-// the automation of this name, or, for "", of each whose name keep holds; more says
+// the automation of this name, or, for "", of all, that keep holds; more says
 // there are older ones. It is one read, which goes on past those not kept.
-func (s *Store) RunPage(name string, before int64, limit int, keep func(name string) bool) (runs []Run, more bool, err error) {
+func (s *Store) RunPage(name string, before int64, limit int, keep func(of *event.Automation) bool) (runs []Run, more bool, err error) {
 	if before == 0 {
 		before = 1<<63 - 1
 	}
@@ -207,7 +207,7 @@ func (s *Store) RunPage(name string, before int64, limit int, keep func(name str
 		args = append(args, name)
 	}
 	err = s.eachRun(runPageSQL(name != ""), args, func(r Run) bool {
-		if !keep(r.Start.Automation.Name) {
+		if !keep(r.Start.Automation) {
 			return true
 		}
 		if more = len(runs) == limit; !more {

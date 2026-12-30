@@ -1704,7 +1704,8 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 	}
 	mkSess := func(name string) string {
 		t.Helper()
-		if _, err := e.store.AppendOnce(event.Event{ID: "sc_" + name, Kind: event.SessionCreated, Time: time.Now().UTC(), Session: name, Workspace: wsBase}); err != nil {
+		if _, err := e.store.AppendOnce(event.Event{ID: "sc_" + name, Kind: event.SessionCreated, Time: time.Now().UTC(), Session: name, Workspace: wsBase,
+			Owners: []string{e.api.cfg.Keys.(queueKeys).first}}); err != nil {
 			t.Fatal(err)
 		}
 		return name

@@ -1,0 +1,81 @@
+package policy
+
+import (
+	"math/rand"
+	"testing"
+)
+
+// Sight: what a key sees of a thing another key made, and what it takes to share one.
+func TestSight(t *testing.T) {
+	t.Parallel()
+	root := Root()
+	none := spec(nil, nil)
+	top := Link{"key_root", &root}
+	readable := spec([]Rule{{Action: "read"}, {Action: "write"}, {Action: "read", On: "Agent::*"}, {Action: "startTurn", On: "Agent::*"}}, nil)
+	team := []Link{top, {"key_team", readable}}
+	below := func(l []Link, id string, s *Spec) []Link { return append(l[:len(l):len(l)], Link{id, s}) }
+	alice := []string{"key_alice", "key_team", "key_root"}
+	of := func(keys ...string) *Made { return &Made{By: keys[0], Of: keys} }
+	get := Ask{Action: "getAgent", On: "Agent::A"}
+	with := func(a Ask, m *Made) Ask { a.Made = m; return a }
+	for _, c := range []struct {
+		name          string
+		chain         []Link
+		ask           Ask
+		allow, hidden bool
+	}{
+		{"the root sees all", []Link{top}, get, true, false},
+		{"a key above the maker sees", team, with(get, of(alice...)), true, false},
+		{"the maker sees", below(team, "key_alice", none), with(get, of(alice...)), true, false},
+		{"its own needs no key", below(team, "key_bob", none), with(get, own), true, false},
+		{"another key does not", below(team, "key_bob", none), with(get, of(alice...)), false, true},
+		{"a key below the maker does not", below(below(team, "key_alice", none), "key_agent", none), with(get, of(alice...)), false, true},
+		{"one that says no maker is refused", below(team, "key_bob", none), get, false, true},
+		{"one no key made is no key's", below(team, "key_bob", none), with(get, &Made{}), false, true},
+		{"a line with an on, on the maker, shares", below(team, "key_bob", none), with(get, of("key_team", "key_root")), true, false},
+		{"it shares two below", below(below(team, "key_bob", none), "key_c", none), with(get, of("key_team", "key_root")), true, false},
+		{"it shares the action it names", below(team, "key_bob", none), with(Ask{Action: "startTurn", On: "Agent::A"}, of("key_team", "key_root")), true, false},
+		{"another action of it is refused, and not hidden", below(team, "key_bob", none), with(Ask{Action: "updateAgent", On: "Agent::A"}, of("key_team", "key_root")), false, false},
+		{"a line with no on shares nothing", below(team, "key_bob", none), with(Ask{Action: "getSession", On: "Session::s"}, of("key_team", "key_root")), false, true},
+		{"no list shares nothing", below([]Link{top, {"key_team", spec(nil, nil)}}, "key_bob", none), with(get, of("key_team", "key_root")), false, true},
+		{"a line on a key that did not make it shares nothing", below(team, "key_bob", none), with(get, of("key_root")), false, true},
+		{"the asker's own line shows it nothing", below([]Link{top}, "key_bob", readable), with(get, of(alice...)), false, true},
+		{"what it left out is not shared", below([]Link{top, {"key_team", spec([]Rule{{Action: "read", On: "Agent::*", Except: []string{"Agent::A"}}}, nil)}}, "key_bob", none), with(get, of("key_team")), false, true},
+		{"sight gives no right a line refuses", below(team, "key_bob", spec(nil, []Rule{{Action: "read"}})), with(get, of("key_team", "key_root")), false, false},
+		{"every one of a type is the lines' alone", below(team, "key_bob", none), Ask{Action: "listAgents", On: Every(Agent)}, true, false},
+		{"one with no name yet too", below(team, "key_bob", none), Ask{Action: "createSession", On: New(Session)}, true, false},
+		{"a type that is not held too", below([]Link{top}, "key_bob", none), Ask{Action: "getKey", On: "Key::x"}, true, false},
+		{"by its name's other spelling", below(team, "key_bob", none), with(Ask{Action: "getAgent", On: `Agent::"A"`}, of(alice...)), false, true},
+	} {
+		if d := Decide(c.chain, c.ask); d.Allow != c.allow || d.Hidden != c.hidden {
+			t.Errorf("%s: allow %v, hidden %v (%s), want %v, %v", c.name, d.Allow, d.Hidden, d.Rule, c.allow, c.hidden)
+		}
+	}
+}
+
+// Sight only takes away: whatever a chain may do on a thing another key made, it may
+// do on one of its own.
+func TestSightGivesNoRight(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewSource(11))
+	seen, hidden := 0, 0
+	for range 40000 {
+		root := Root()
+		chain := []Link{{"key_root", &root}, {"key_a", genSpec(r)}, {"key_b", genSpec(r)}, {"key_c", genSpec(r)}}
+		ask := genAsk(r)
+		ask.Made = &Made{By: chain[r.Intn(3)].Key, Of: []string{"key_other"}}
+		d := Decide(chain, ask)
+		ask.Made = own
+		if d.Allow {
+			seen++
+			if !Decide(chain, ask).Allow {
+				t.Fatalf("%+v is allowed on another key's thing and not on its own", ask)
+			}
+		} else if d.Hidden {
+			hidden++
+		}
+	}
+	if seen < 500 || hidden < 500 {
+		t.Fatalf("too few cases met: %d seen, %d hidden", seen, hidden)
+	}
+}

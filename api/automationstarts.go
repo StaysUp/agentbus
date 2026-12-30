@@ -31,6 +31,7 @@ import (
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/toolreg"
 )
 
@@ -182,7 +183,7 @@ func (own *ownStart) need(ask policy.Ask, on string) {
 // refused is the first of the needs that c's key refuses; ok is false for none.
 func (own ownStart) refused(c *caller) (ask policy.Ask, d policy.Decision, ok bool) {
 	for _, ask := range own.needs {
-		if d := c.Decide(ask); !d.Allow {
+		if d := c.decideNamed(ask); !d.Allow {
 			return ask, d, true
 		}
 	}
@@ -240,7 +241,7 @@ func (a *API) needsOf(c *caller, own *ownStart, p packages.Package, vals map[str
 			if ag, command := agents.Command(ids.AgentID(name)); command && call.turns() {
 				ask, said = c.turnAsk("", ag), ""
 			} else if typ == policy.Agent {
-				id, _ := a.namedAgentID(ids.AgentID(name))
+				id, _ := a.namedAgentID(c, ids.AgentID(name))
 				if on = a.agentResource(id); on != said {
 					if _, seen := see.agentNamed(name); seen {
 						said = on
@@ -374,7 +375,8 @@ func (a *API) watches(on queue.On, j queue.Job) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return policy.Decide(k.Chain, policy.Ask{Action: "registerOn", On: policy.Named(policy.Session, j.Session)}).Allow, nil
+	c := a.callerFor(run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain))
+	return c.keepsIn("registerOn", j.Session), c.failed()
 }
 
 // startFired is queue.RunHooks.Start: the start of a run of on's automation,

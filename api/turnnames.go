@@ -56,8 +56,8 @@ const (
 // agent's name, ignoring case. A value that names neither and has no id's
 // shape is refused here, in the turn's own words (msg); one of an id's shape
 // goes on to resolveAgent, which says it is not a saved agent, as for every
-// route that takes an agent's id.
-func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
+// route that takes an agent's id. The name of one c does not see names none.
+func (a *API) namedAgentID(c *caller, v ids.AgentID) (id ids.AgentID, msg string) {
 	if v == "" || a.cfg.Agents == nil {
 		return v, ""
 	}
@@ -67,7 +67,7 @@ func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
 	if a.isAgentID(v) {
 		return v, ""
 	}
-	if ag, ok := a.cfg.Agents.Named(string(v)); ok {
+	if ag, ok := a.cfg.Agents.Named(string(v)); ok && a.seesAgentID(c, ag.ID) {
 		return ag.ID, ""
 	}
 	if !sessionID.MatchString(string(v)) {
@@ -150,20 +150,20 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 		writeError(w, http.StatusBadRequest, commandBadTimeout)
 		return
 	}
+	who := callerOf(r)
 	var msg string
-	if body.Agent, msg = a.namedAgentID(body.Agent); msg != "" {
+	if body.Agent, msg = a.namedAgentID(who, body.Agent); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	// Who asks: a turn token's turn asks for work in its tree (askedLinks).
-	who := callerOf(r)
 	var links queue.Links
 	asker, asked := who.limits.(agentLimits)
 	if asked {
 		links = askedLinks(asker.g)
 	}
 	links.KeyID, links.KeyName, links.SignIn = who.KeyID, who.KeyName, who.SignIn
-	ag, ok := a.turnAgent(w, body.Agent, "", k)
+	ag, ok := a.turnAgent(w, who, body.Agent, "", k)
 	if !ok {
 		return
 	}

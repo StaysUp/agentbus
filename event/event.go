@@ -734,8 +734,9 @@ type Event struct {
 	Label string `json:"label,omitempty" doc:"On runner.label_set and runner.label_removed: the label set or removed, a name or a name@version such as claude@2.1.358."`
 	// KeyID and KeyName: on key.created and key.revoked, the key; on a turn's
 	// events, the API key the person started the turn with, bound by control
-	// from the turn's job (jobs/record.go). Never its value.
-	KeyID   string `json:"key_id,omitempty" doc:"On key.created, key.updated and key.revoked: the API key's id (key_ and 16 hex digits). On a turn's events: the key the person started the turn's request with: the key of the person's own turn, carried to the turns it asked for, the results delivered back and the retries. Absent when no key was used, on a turn an agent asked for before 0.6.16, and before 0.6.15."`
+	// from the turn's job (jobs/record.go); KeyID alone on session.created, the key
+	// that opened it, whose lines alone share it (policy.Made). Never its value.
+	KeyID   string `json:"key_id,omitempty" names:"key,leave" doc:"On key.created, key.updated and key.revoked: the API key's id (key_ and 16 hex digits). On session.created: the key that opened the session, an agent's own when its turn did; left out for a reader whose own key it is not and who may not read it (getKey), and absent on a session from before that was recorded. On a turn's events: the key the person started the turn's request with: the key of the person's own turn, carried to the turns it asked for, the results delivered back and the retries. Absent when no key was used, on a turn an agent asked for before 0.6.16, and before 0.6.15."`
 	KeyName string `json:"key_name,omitempty" doc:"On key.created, key.updated and key.revoked: the API key's name. On a turn's events: the name of the key in key_id. Never its value."`
 	// SignIn, on signin.created and signin.ended: the sign-in; on the events
 	// of the person's own turn, the sign-in of key_id the cockpit asked for

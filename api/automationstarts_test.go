@@ -747,7 +747,8 @@ func TestNoTurnOfARunStartsOnceItsKeyEnded(t *testing.T) {
 			case "the automation":
 				adds, starts = starts, adds
 			case "a key above both":
-				adds, starts = makeKeyAs(t, x.env, key.Key, "adds").Key, makeKeyAs(t, x.env, key.Key, "starts").Key
+				adds = makeKeyWith(t, x, key.Key, sharesAllJSON()).Key
+				starts = makeKeyWith(t, x, adds, `{}`).Key
 			}
 			x.added(t, adds, gapScan, nil)
 			x.finish(t, turnJob(t, x.env, x.session(t, "Writer").Turn), "ready", "") // the runner is there
@@ -1057,9 +1058,11 @@ func TestTheFirstKeyToEndIsTheCause(t *testing.T) {
 	t.Parallel()
 	for _, chain := range []bool{false, true} {
 		x := newAutoEnv(t)
-		first := makeKeyWith(t, x, token, `{}`)
-		later, adds := makeKeyWith(t, x, token, `{}`), first.Key
+		later := makeKeyWith(t, x, token, `{}`) // above first, so it sees what first adds
+		first := makeKeyWith(t, x, later.Key, `{}`)
+		adds := first.Key
 		if chain {
+			first = makeKeyWith(t, x, token, `{}`)
 			later, adds = makeKeyWith(t, x, first.Key, `{}`), token
 		}
 		x.added(t, adds, gapScan, nil)
@@ -1127,11 +1130,13 @@ func TestATakeNeedsNoRecord(t *testing.T) {
 func TestAnEndedKeyIsNamedToWhoMayReadIt(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
-	parent := makeKeyAs(t, x.env, token, "parent")
+	// Both are above the key that made the agent, so they see it.
+	reader := madeWith(t, x, `{"forbid":[{"action":"removeOn"}]}`)
+	blind := makeKeyWith(t, x, reader, `{"forbid":[{"action":"getKey"}]}`).Key
+	parent := makeKeyAs(t, x.env, blind, "parent")
 	if code, raw := with(t, x.env, parent.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`)); code != http.StatusCreated {
 		t.Fatalf("save an agent: %d %s", code, raw)
 	}
-	blind, reader := madeWith(t, x, `{"forbid":[{"action":"getKey"}]}`), madeWith(t, x, `{"forbid":[{"action":"removeOn"}]}`)
 	x.endsKey(t, parent.ID)
 	for bearer, sees := range map[string]bool{token: true, reader: true, blind: false} {
 		code, raw := with(t, x.env, bearer, "POST", "/api/v0/turns", `{"agent":"Below","prompt":"hi"}`)
@@ -1725,6 +1730,9 @@ func TestWhatMayNotBeReadIsNotThere(t *testing.T) {
 func TestAnOnIsReadByAllItRefersTo(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
+	for _, name := range []string{"A", "B"} {
+		x.automationOf(t, name, name)
+	}
 	w := x.session(t, "Writer")
 	on := func(id string, o event.On) event.Event {
 		return event.Event{ID: id, Kind: event.OnSkipped, On: &o}

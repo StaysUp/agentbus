@@ -11,7 +11,6 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/policy"
-	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -41,9 +40,7 @@ func TestEveryKindSaysWhoReadsIt(t *testing.T) {
 // readsOf says which of evs a caller with lines reads, by their ids.
 func readsOf(t *testing.T, e *env, spec policy.Spec, evs []event.Event) string {
 	t.Helper()
-	root := policy.Root()
-	c := &caller{Grant: run.KeyGrant("own_x", "key_00000000000000aa", "k", []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &spec}}), limits: noLimits{}}
-	r := e.api.eventsFor(c, "streamEvents")
+	r := e.api.eventsFor(readerOf(t, e, spec), "streamEvents")
 	var out []string
 	for _, ev := range evs {
 		b, err := json.Marshal(ev)
@@ -110,7 +107,7 @@ func TestAnEventOfNoSessionIsReadByWhatItHolds(t *testing.T) {
 		spec policy.Spec
 		want string
 	}{
-		{"nothing taken away", policy.Spec{}, without()},
+		{"nothing taken away", policy.Spec{}, without("lost", "new")},
 		{"a line that matches nothing here", forbid("removeOn", ""), without("lost", "new")},
 		{"no getKey on that key", forbid("getKey", "Key::"+k.ID), without("made", "refused", "lost", "new")},
 		{"no getKey on it, by its name", forbid("getKey", "Key::narrow one"), without("made", "refused", "lost", "new")},
@@ -152,8 +149,7 @@ func TestASessionsOwnersAreToldAsKeysAre(t *testing.T) {
 		"not the session":   {forbid: policy.Rule{Action: "read", On: "Session::" + x.s1}, unread: true},
 		"not who opened it": {forbid: policy.Rule{Action: "read", On: "Session::" + x.s2}, want: []string{one.ID, two.ID}},
 	} {
-		root := policy.Root()
-		reader := &caller{Grant: run.KeyGrant("own_x", "key_00000000000000aa", "k", []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &policy.Spec{Forbid: []policy.Rule{c.forbid}}}}), limits: noLimits{}}
+		reader := readerOf(t, x.env, policy.Spec{Forbid: []policy.Rule{c.forbid}})
 		out, ok := x.api.eventsFor(reader, "sessionEvents").serves(data)
 		var e event.Event
 		if ok == c.unread || ok && json.Unmarshal(out, &e) != nil {
@@ -191,8 +187,7 @@ func TestWhoSetALabelIsToldAsTheyAreRead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			root := policy.Root()
-			reader := &caller{Grant: run.KeyGrant("own_x", "key_00000000000000aa", "k", []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &policy.Spec{Forbid: []policy.Rule{c.forbid}}}}), limits: noLimits{}}
+			reader := readerOf(t, x.env, policy.Spec{Forbid: []policy.Rule{c.forbid}})
 			out, ok := x.api.eventsFor(reader, "streamEvents").serves(data)
 			var e event.Event
 			if ok != c.read || ok && json.Unmarshal(out, &e) != nil {

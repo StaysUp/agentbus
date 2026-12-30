@@ -59,13 +59,13 @@ func everyAsk() []Ask {
 	var out []Ask
 	for _, o := range on {
 		for action := range Actions() {
-			out = append(out, Ask{Action: action, On: o})
+			out = append(out, Ask{Action: action, On: o, Made: own})
 		}
 		for _, l := range Levels() {
-			out = append(out, Ask{Action: l.String(), On: o})
+			out = append(out, Ask{Action: l.String(), On: o, Made: own})
 		}
 		for _, l := range useLevels {
-			out = append(out, Ask{Action: Use, Level: l, On: o})
+			out = append(out, Ask{Action: Use, Level: l, On: o, Made: own})
 		}
 	}
 	return out

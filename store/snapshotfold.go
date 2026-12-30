@@ -139,6 +139,7 @@ type sessionFold struct {
 	turnOrigin                           atSeq[string]            // the first turn.started's
 	createdOrigin                        atSeq[*event.Origin]
 	owners                               atSeq[[]string] // the first session.created's
+	opener                               atSeq[string]   // the same one's key_id
 	firstText, createdTitle, rename      atSeq[string]
 	archived                             atSeq[[2]int64] // archived flag, time
 	// continues: AgentBus made the session (a session.created that names
@@ -216,6 +217,7 @@ func (f *fold) merge(g *fold) *fold {
 		x.turnOrigin.earlier(y.turnOrigin)
 		x.createdOrigin.earlier(y.createdOrigin)
 		x.owners.earlier(y.owners)
+		x.opener.earlier(y.opener)
 		x.firstText.earlier(y.firstText)
 		x.createdTitle.later(y.createdTitle)
 		x.rename.later(y.rename)
@@ -364,7 +366,7 @@ func (f *fold) snapshot(store string) Snapshot {
 		if y.createdOrigin.v != nil {
 			x.OpenedBy = y.createdOrigin.v.Session
 		}
-		x.OwnerKeys = y.owners.v
+		x.OwnerKeys, x.OpenerKey = y.owners.v, y.opener.v
 		if x.Origin == nil && y.createdOrigin.v != nil {
 			o := *y.createdOrigin.v
 			x.Origin = &o
@@ -651,18 +653,21 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		return nil, err
 	}
 	// The keys the session belongs to, as its first session.created says
-	// (SessionOpening reads the same one): empty before 0.7.6.
-	if err := each(`SELECT session, COALESCE(json_extract(data, '$.owners'), '[]'), MIN(seq) FROM events
+	// (SessionOpening reads the same one): empty before 0.7.6. And the key that
+	// opened it.
+	if err := each(`SELECT session, COALESCE(json_extract(data, '$.owners'), '[]'), COALESCE(json_extract(data, '$.key_id'), ''), MIN(seq) FROM events
 		WHERE `+inRange+` AND kind = 'session.created' GROUP BY session`, func(rows *sql.Rows) error {
 		var id, keys string
 		var v atSeq[[]string]
-		if err := rows.Scan(&id, &keys, &v.seq); err != nil {
+		var opener atSeq[string]
+		if err := rows.Scan(&id, &keys, &opener.v, &v.seq); err != nil {
 			return err
 		}
+		opener.seq = v.seq
 		if json.Unmarshal([]byte(keys), &v.v) != nil {
 			v.v = nil
 		}
-		f.session(id).owners = v
+		f.session(id).owners, f.session(id).opener = v, opener
 		return nil
 	}); err != nil {
 		return nil, err

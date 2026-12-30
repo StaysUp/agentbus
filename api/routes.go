@@ -63,6 +63,10 @@ type route struct {
 	// TestEveryRouteAsksItsSession refuse one that does not, or that names a
 	// way its handler does not take.
 	in inSession
+	// open says why a route is of no agent, session or automation, whose maker the
+	// door or the handler asks (sight.go): each other route has one in res or a
+	// session in in. A row that says neither is refused (checkOpen).
+	open string
 	// perCall marks a transport: a route that carries calls of their own,
 	// such as the tool server's tools or a machine action's kinds. Its level
 	// is the least, read, what the door asks; the handler decides each call
@@ -683,7 +687,7 @@ var routes = slices.Concat([]route{
 			"A turn that names it afterwards is refused with 403, \"was removed; pick another\", and one in a session of it says to start a new session. No body is read.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No such agent."), storeFailed},
 		serve:   (*API).removeSaved},
-	{method: "GET", path: "/api/v0/tools", op: "listTools", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/tools", op: "listTools", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Tools",
 		summary: "List tools",
 		doc: "The tools control serves to agents, in a stable order: the built-in ones first, then the person's own. " +
@@ -692,7 +696,7 @@ var routes = slices.Concat([]route{
 			"object and what it runs) is read from GET /api/v0/tools/{id}.",
 		replies: []reply{ok(200, ToolList{}, "The tools."), badRequest},
 		serve:   plain((*API).listTools)},
-	{method: "POST", path: "/api/v0/tools", op: "addTool", level: policy.Permissions, in: inNone,
+	{method: "POST", path: "/api/v0/tools", op: "addTool", level: policy.Permissions, in: inNone, open: openShared,
 		tag:     "Tools",
 		summary: "Add a tool",
 		doc: "Add a custom tool in the stored format. A tool whose run kind is api names an AgentBus route by method and path; " +
@@ -702,7 +706,7 @@ var routes = slices.Concat([]route{
 		body:    NewTool{},
 		replies: []reply{ok(201, toolreg.Tool{}, "Added."), badRequest, fail(409, "A tool of that name already exists, an integration has the name, or there are too many."), storeFailed},
 		serve:   plain((*API).createTool)},
-	{method: "GET", path: "/api/v0/tools/{id}", op: "getTool", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/tools/{id}", op: "getTool", level: policy.Read, in: inNone, open: openShared,
 		idDoc:   "A tool's name.",
 		tag:     "Tools",
 		summary: "Get a tool",
@@ -710,7 +714,7 @@ var routes = slices.Concat([]route{
 			"what it runs and where it runs. A tool carries no effect. The list (GET /api/v0/tools) carries facts only; this is where a tool's whole definition is read.",
 		replies: []reply{ok(200, toolreg.Tool{}, "The tool."), badRequest, fail(404, "No such tool.")},
 		serve:   (*API).getTool},
-	{method: "DELETE", path: "/api/v0/tools/{id}", op: "removeTool", level: policy.Permissions, in: inNone,
+	{method: "DELETE", path: "/api/v0/tools/{id}", op: "removeTool", level: policy.Permissions, in: inNone, open: openShared,
 		idDoc:   "A tool's name. Another shape gets 404.",
 		tag:     "Tools",
 		summary: "Remove a tool",
@@ -718,7 +722,7 @@ var routes = slices.Concat([]route{
 			"A removed built-in can be re-added as a custom tool. No body is read.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No such tool."), storeFailed},
 		serve:   (*API).removeTool},
-	{method: "GET", path: "/api/v0/harnesses", op: "listHarnesses", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/harnesses", op: "listHarnesses", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Machines",
 		summary: "List harnesses",
 		doc: "The harnesses an agent can run on: whether a runner finds each, its version, whether it is logged in there (yes, no, ineligible or unknown), " +
@@ -728,7 +732,7 @@ var routes = slices.Concat([]route{
 			"Just after a runner starts, the answer waits for its first report, up to 15 seconds.",
 		replies: []reply{ok(200, HarnessList{}, "The harnesses."), badRequest, storeFailed},
 		serve:   plain((*API).listHarnesses)},
-	{method: "GET", path: "/api/v0/runners", op: "listRunners", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/runners", op: "listRunners", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Machines",
 		summary: "List runners",
 		doc: "The runners control knows, one per machine, for a person: each one's name, id, role, labels (its runner's -labels and those set through the API, PUT /api/v0/runners/{id}/labels/{label}; labels_set lists the latter), whether it is online, " +
@@ -758,7 +762,7 @@ var routes = slices.Concat([]route{
 			"No token is in the answer. No body is read.",
 		replies: []reply{ok(200, RunnerList{}, "The runners."), badRequest, storeFailed},
 		serve:   plain((*API).listRunners)},
-	{method: "GET", path: "/api/v0/runners/{id}", op: "getRunner", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/runners/{id}", op: "getRunner", level: policy.Read, in: inNone, open: openShared,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Get a runner",
@@ -767,7 +771,7 @@ var routes = slices.Concat([]route{
 			"A connector of a build before 0.5 whose machine a runner reports is not listed, and is 404 here too. No token is in the answer. No body is read.",
 		replies: []reply{ok(200, RunnerInfo{}, "The runner."), badRequest, fail(404, "No machine by that id."), storeFailed},
 		serve:   (*API).getRunner},
-	{method: "POST", path: "/api/v0/runners/codes", op: "newJoinCode", action: "approveMachine", level: policy.Permissions, in: inNone,
+	{method: "POST", path: "/api/v0/runners/codes", op: "newJoinCode", action: "approveMachine", level: policy.Permissions, in: inNone, open: openShared,
 		tag:     "Machines",
 		summary: "Make a join code",
 		doc: "Make a code that lets one machine join by itself, with nobody approving it while it waits. " +
@@ -780,7 +784,7 @@ var routes = slices.Concat([]route{
 		body: JoinCodeRequest{}, bodyOpt: true,
 		replies: []reply{ok(200, JoinCode{}, "The new code."), badRequest, fail(404, "Control knows no machine by that id."), storeFailed},
 		serve:   plain((*API).newJoinCode)},
-	{method: "POST", path: "/api/v0/runners/pending/{id}/approve", op: "approveMachine", level: policy.Permissions, in: inNone,
+	{method: "POST", path: "/api/v0/runners/pending/{id}/approve", op: "approveMachine", level: policy.Permissions, in: inNone, open: openShared,
 		idDoc:   "A waiting machine's id (lgn_ and 16 hex digits), from pending in GET /api/v0/runners. Another shape gets 404.",
 		tag:     "Machines",
 		summary: "Approve a machine",
@@ -792,7 +796,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{{status: 204, doc: "Approved.", empty: true}, badRequest, fail(404, "No machine waits by that id."),
 			fail(409, "It was approved or refused already, or waited longer than 15 minutes."), storeFailed},
 		serve: (*API).approveMachine},
-	{method: "POST", path: "/api/v0/runners/pending/{id}/refuse", op: "refuseMachine", level: policy.Permissions, in: inNone,
+	{method: "POST", path: "/api/v0/runners/pending/{id}/refuse", op: "refuseMachine", level: policy.Permissions, in: inNone, open: openShared,
 		idDoc:   "A waiting machine's id (lgn_ and 16 hex digits), from pending in GET /api/v0/runners. Another shape gets 404.",
 		tag:     "Machines",
 		summary: "Refuse a machine",
@@ -800,7 +804,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{{status: 204, doc: "Refused.", empty: true}, badRequest, fail(404, "No machine waits by that id."),
 			fail(409, "It was approved or refused already, or waited longer than 15 minutes."), storeFailed},
 		serve: (*API).refuseMachine},
-	{method: "POST", path: "/api/v0/runners/{id}/remove", op: "removeRunner", level: policy.Permissions, in: inNone,
+	{method: "POST", path: "/api/v0/runners/{id}/remove", op: "removeRunner", level: policy.Permissions, in: inNone, open: openShared,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Remove a runner",
@@ -810,7 +814,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No machine by that id."),
 			fail(409, "It is online."), storeFailed},
 		serve: (*API).removeRunner},
-	{method: "PUT", path: "/api/v0/runners/{id}/turns-at-once", op: "setTurnsAtOnce", level: policy.Permissions, in: inNone,
+	{method: "PUT", path: "/api/v0/runners/{id}/turns-at-once", op: "setTurnsAtOnce", level: policy.Permissions, in: inNone, open: openShared,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Set turns at once",
@@ -821,7 +825,7 @@ var routes = slices.Concat([]route{
 		body:    TurnsAtOnce{},
 		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its new capacity."), badRequest, fail(404, "No machine by that id."), storeFailed},
 		serve:   (*API).setTurnsAtOnce},
-	{method: "PUT", path: "/api/v0/runners/{id}/labels/{label}", op: "setMachineLabel", level: policy.Permissions, in: inNone,
+	{method: "PUT", path: "/api/v0/runners/{id}/labels/{label}", op: "setMachineLabel", level: policy.Permissions, in: inNone, open: openShared,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Set a machine label",
@@ -833,7 +837,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its labels."), badRequest, fail(404, "No machine by that id."),
 			fail(409, "The machine holds 64 labels set through the API."), storeFailed},
 		serve: (*API).setMachineLabel},
-	{method: "DELETE", path: "/api/v0/runners/{id}/labels/{label}", op: "removeMachineLabel", level: policy.Permissions, in: inNone,
+	{method: "DELETE", path: "/api/v0/runners/{id}/labels/{label}", op: "removeMachineLabel", level: policy.Permissions, in: inNone, open: openShared,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Remove a machine label",
@@ -842,7 +846,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its labels."), badRequest,
 			fail(404, "No machine by that id, or no such label set on it through the API."), storeFailed},
 		serve: (*API).removeMachineLabel},
-	{method: "GET", path: "/api/v0/folders", op: "listFolders", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/folders", op: "listFolders", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Machines",
 		summary: "List folders",
 		doc: "The folders the runners hold, each by its name and its reference: a first turn names one as folder or folder_ref, with on for the machine when two match, and runs on that machine. " +
@@ -853,7 +857,7 @@ var routes = slices.Concat([]route{
 			"A copy a release before 0.7.7 made is never listed. No body is read.",
 		replies: []reply{ok(200, FolderList{}, "The folders."), badRequest, storeFailed},
 		serve:   plain((*API).listFolders)},
-	{method: "POST", path: "/api/v0/machine-actions", op: "startMachineAction", level: policy.Read, in: inNone, perCall: true,
+	{method: "POST", path: "/api/v0/machine-actions", op: "startMachineAction", level: policy.Read, in: inNone, open: openCarries, perCall: true,
 		tag:     "Machines",
 		summary: "Ask a machine to act",
 		doc:     machineActionsDoc(),
@@ -863,7 +867,7 @@ var routes = slices.Concat([]route{
 			fail(404, "This service keeps no queue."), fail(409, "idempotency_key already asked for another action, or on another machine."),
 			tooMany, fail(503, "The machine named, or every machine, is offline."), storeFailed},
 		serve: plain((*API).startMachineAction)},
-	{method: "GET", path: "/api/v0/machine-actions/{id}", op: "getMachineAction", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/machine-actions/{id}", op: "getMachineAction", level: policy.Read, in: inNone, open: openShared,
 		idDoc:   "A machine action's id (job_ and 16 hex digits), from the 202 of POST /api/v0/machine-actions, or of POST /api/v0/workspaces or POST /api/v0/sessions with a typed folder. Another shape gets 404.",
 		tag:     "Machines",
 		summary: "Get a machine action",
@@ -873,7 +877,7 @@ var routes = slices.Concat([]route{
 			"A turn token may read an action only when its own workspace works in that machine's folders as they are; any other is 404 to it. No body is read.",
 		replies: []reply{ok(200, MachineAction{}, "The action."), fail(404, "No such machine action."), storeFailed},
 		serve:   (*API).machineAction},
-	{method: "GET", path: "/api/v0/folders/{id}/home-files", op: "folderHomeFiles", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/folders/{id}/home-files", op: "folderHomeFiles", level: policy.Read, in: inNone, open: openShared,
 		idDoc:   "A folder's reference (fld_ and 16 hex digits), from GET /api/v0/folders. Another shape gets 404.",
 		tag:     "Machines",
 		summary: "List the usual config files",
@@ -912,7 +916,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(201, Written{}, "Stored."), badRequest, noSession, storeFailed},
 		serve:   plain((*API).writeEvent)},
 
-	{method: "POST", path: "/api/v0/mcp", op: "mcp", level: policy.Read, in: inNone, perCall: true,
+	{method: "POST", path: "/api/v0/mcp", op: "mcp", level: policy.Read, in: inNone, open: openCarries, perCall: true,
 		tag:     "Service",
 		summary: "Call the API as tools",
 		doc: "AgentBus as a tool server, over the Model Context Protocol: stateless Streamable HTTP, one JSON-RPC message per POST, answered as JSON. An assistant connects with an API key, as Authorization: Bearer; a turn's harness is connected with the turn's own token.\n\n" +
@@ -926,19 +930,19 @@ var routes = slices.Concat([]route{
 		body:    map[string]any{},
 		replies: []reply{{status: 200, doc: "The JSON-RPC answer.", raw: true}, {status: 202, doc: "A notification or a response, taken.", empty: true}, badRequest},
 		serve:   plain((*API).mcp)},
-	{method: "GET", path: "/api/v0/version", op: "getVersion", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/version", op: "getVersion", level: policy.Read, in: inNone, open: openNothing,
 		tag:     "Service",
 		summary: "Get the version",
 		doc:     "Which build of AgentBus this service is: the values agentbus version prints. No body is read.",
 		replies: []reply{ok(200, Version{}, "The version."), badRequest},
 		serve:   plain((*API).version)},
-	{method: "GET", path: "/api/v0/openapi.json", op: "openapi", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/openapi.json", op: "openapi", level: policy.Read, in: inNone, open: openNothing,
 		tag:     "Service",
 		summary: "Get this description",
 		doc:     "This description. The runner protocol's is at /api/v0/runner/openapi.json.",
 		replies: []reply{ok(200, map[string]any{}, "This document.")},
 		public:  true},
-	{method: "POST", path: SignInPath, op: "signIn", level: policy.Permissions, in: inNone,
+	{method: "POST", path: SignInPath, op: "signIn", level: policy.Permissions, in: inNone, open: openNothing,
 		tag:     "Service",
 		summary: "Sign in with a code",
 		doc: "Trade a one-time sign-in code for a sign-in: how the cockpit that agentbus up serves signs in. " +
@@ -955,7 +959,7 @@ var routes = slices.Concat([]route{
 			fail(http.StatusUnsupportedMediaType, "The body is not application/json."),
 			fail(http.StatusServiceUnavailable, "Sign-in is not available here, or the sign-in could not be made.")},
 		public: true},
-	{method: "POST", path: SignInCodesPath, op: "newSignInCode", level: policy.Permissions, in: inNone,
+	{method: "POST", path: SignInCodesPath, op: "newSignInCode", level: policy.Permissions, in: inNone, open: openNothing,
 		tag:     "Service",
 		summary: "Make a sign-in code",
 		doc: "Make a new one-time sign-in code for the cockpit, with no restart: what agentbus open calls. " +
@@ -1127,7 +1131,7 @@ func plannedRefused() string {
 // served are the built-ins this binary carries; adding one is
 // POST /api/v0/agents with from, and one of the caller's own goes there as file.
 var packageRoutes = []route{
-	{method: "GET", path: "/api/v0/packages", op: "listPackages", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/packages", op: "listPackages", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Packages",
 		summary: "List packages",
 		doc: "The packages control serves, by kind and then name: facts only, with the first line of each description as summary, and needs, what it needs to work: a secret, something a runner must have, each with how to get it and whether it is met now, and for an agent the policy lines its role needs. They can be read before anything is added, and an unmet one stops no add. The whole package is read from GET /api/v0/packages/{kind}/{id}.\n\n" +
@@ -1139,7 +1143,7 @@ var packageRoutes = []route{
 		replies:   []reply{ok(200, PackageList{}, "The packages."), badRequest},
 		wrappable: true,
 		serve:     plain((*API).listPackages)},
-	{method: "GET", path: "/api/v0/packages/{kind}/{id}", op: "getPackage", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/packages/{kind}/{id}", op: "getPackage", level: policy.Read, in: inNone, open: openShared,
 		idDoc:   "The package's name, such as founder.",
 		tag:     "Packages",
 		summary: "Get a package",
@@ -1147,7 +1151,7 @@ var packageRoutes = []route{
 			"kind is the singular word, agent, while the registry repository's folder is plural: agents/founder.yaml is GET /api/v0/packages/agent/founder.",
 		replies: []reply{ok(200, packages.Package{}, "The package."), badRequest, fail(404, "No such package.")},
 		serve:   (*API).getPackage},
-	{method: "POST", path: "/api/v0/packages/check", op: "checkPackage", level: policy.Read, in: inNone,
+	{method: "POST", path: "/api/v0/packages/check", op: "checkPackage", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Packages",
 		summary: "Check a package",
 		doc: "Check a package, sent as the body in YAML or JSON, as a file of the registry repository holds it. Nothing is stored. " +

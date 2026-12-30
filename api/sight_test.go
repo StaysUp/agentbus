@@ -1,0 +1,438 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/packages/packagestest"
+	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/queue"
+)
+
+// person is a key below the first, with an agent, a session of a turn on it, and an
+// automation with a run, each with words of its own.
+type person struct {
+	key                             MadeKey
+	agentName, autoName, word       string
+	agent                           ids.AgentID
+	session, turn, workspace        string
+	run, runTurn, runSession, onRow string
+}
+
+// words are what tells of p's things in an answer. Its agent's id is on the agent's
+// key too, which lines alone hide.
+func (p person) words() []string {
+	return []string{p.agentName, p.autoName, p.word, p.session, p.turn, p.run, p.runTurn, p.runSession, p.onRow}
+}
+
+type sightEnv struct {
+	*autoEnv
+	alice, bob person
+}
+
+func newSightEnv(t *testing.T) *sightEnv {
+	t.Helper()
+	x := &sightEnv{autoEnv: newAutoEnv(t)}
+	// The first key's own lines, as agentbus up writes them: they share nothing.
+	x.lines(t, x.keyID(t), policy.Root())
+	x.alice, x.bob = x.person(t, "alice", "Painter", "quokka"), x.person(t, "bob", "Mason", "axolotl")
+	return x
+}
+
+// lines gives key id these lines, as the root.
+func (x *sightEnv) lines(t *testing.T, id string, spec policy.Spec) KeyView {
+	t.Helper()
+	var k KeyView
+	if _, raw := with(t, x.env, token, "GET", "/api/v0/keys/"+id, ""); json.Unmarshal([]byte(raw), &k) != nil {
+		t.Fatal(raw)
+	}
+	b, _ := json.Marshal(spec)
+	code, raw := with(t, x.env, token, "PATCH", "/api/v0/keys/"+id, fmt.Sprintf(`{"version":%d,"policy":%s}`, k.Version, b))
+	if k = (KeyView{}); code != http.StatusOK || json.Unmarshal([]byte(raw), &k) != nil {
+		t.Fatalf("lines: %d %s", code, raw)
+	}
+	return k
+}
+
+func (x *sightEnv) person(t *testing.T, name, agent, word string) person {
+	t.Helper()
+	p := person{key: keyWith(t, x.env, token, name, ""), agentName: agent, autoName: name + "_scan", word: word}
+	p.agent = x.agentBy(t, p.key.Key, agent)
+	st := x.turnBy(t, p.key.Key, `{"agent":"`+agent+`","prompt":"`+word+`"}`)
+	p.session, p.turn = st.Session, st.Turn
+	p.workspace = x.workspaceOf(t, p.session)
+	file := strings.NewReplacer("gap_scan", p.autoName, "[Scout, Steward]", "["+agent+"]", "Scout", agent, "Steward", agent, "Daily gap scan", word).Replace(gapScan)
+	x.added(t, p.key.Key, file, nil)
+	p.run = x.run(t, p.key.Key, p.autoName, `{}`)
+	step := x.theTurn(t, p.run, "scan")
+	p.runTurn, p.runSession = step.Turn, step.Session
+	code, on, raw := x.register(t, p.key.Key, `{"event":"turn.completed","filter":{"session":"`+p.session+`"},"session":"`+p.runSession+`"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("on: %d %s", code, raw)
+	}
+	p.onRow = on.ID
+	return p
+}
+
+func (x *sightEnv) agentBy(t *testing.T, bearer, name string) ids.AgentID {
+	t.Helper()
+	code, raw := with(t, x.env, bearer, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"`+name+`","harness":"claude","access":"subscription","mode":"direct"}`))
+	var a SavedAgent
+	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &a) != nil {
+		t.Fatalf("save an agent: %d %s", code, raw)
+	}
+	return a.ID
+}
+
+func (x *sightEnv) turnBy(t *testing.T, bearer, body string) Started {
+	t.Helper()
+	code, raw := with(t, x.env, bearer, "POST", "/api/v0/turns", body)
+	var st Started
+	if code != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil {
+		t.Fatalf("a turn: %d %s", code, raw)
+	}
+	return st
+}
+
+// Every route of the table, asked by Bob: of Alice's thing it answers what it answers
+// of a thing that is not there, to the letter, and a list holds none of her words. The
+// same holds for the turn of Bob's agent. So a route added to the table is asked too.
+func TestNoRouteTellsOfAnothersThings(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	a := x.alice
+	asked, listed := 0, 0
+	for who, bearer := range map[string]string{"bob": x.bob.key.Key, "bob's agent": "tok_" + x.bob.turn} {
+		for _, rt := range routes {
+			if rt.public || rt.self || rt.op == "streamEvents" { // a stream does not end: TestTheStreamTellsNothingOfAnothers
+				continue
+			}
+			id, none := "", ""
+			switch {
+			case rt.at == atRun:
+				id, none = a.run, "ar_0000000000000000"
+			case rt.in == inPath:
+				id, none = a.session, "0000000000000000"
+			case rt.in == inTurn:
+				id, none = a.turn, "t_0000000000000000"
+			case rt.in == inWorkspace:
+				id, none = a.workspace, "ws_0000000000000000"
+			case rt.op == "removeOn":
+				id, none = a.onRow, "on_0000000000000000"
+			case rt.res == policy.Agent && strings.Contains(rt.path, "{id}"):
+				id, none = string(a.agent), "a_0000000000000000"
+			case rt.res == policy.Automation && strings.Contains(rt.path, "{id}"):
+				id, none = a.autoName, "nobody_scan"
+			}
+			body := ""
+			if rt.method != http.MethodGet {
+				body = `{}`
+			}
+			if rt.op == "updateSession" {
+				body = `{"title":"mine now"}`
+			}
+			if id == "" {
+				_, raw := with(t, x.env, bearer, rt.method, pathOf(rt, "x"), body)
+				listed++
+				for _, w := range a.words() {
+					if w != "" && strings.Contains(raw, w) {
+						t.Errorf("%s: %s %s tells of %q: %.300s", who, rt.method, rt.path, w, raw)
+					}
+				}
+				if rt.open != openKey && strings.Contains(raw, string(a.agent)) {
+					t.Errorf("%s: %s %s names Alice's agent: %.300s", who, rt.method, rt.path, raw)
+				}
+				continue
+			}
+			asked++
+			code, raw := with(t, x.env, bearer, rt.method, pathOf(rt, id), body)
+			noCode, noRaw := with(t, x.env, bearer, rt.method, pathOf(rt, none), body)
+			if code != noCode || raw != noRaw || code != http.StatusNotFound {
+				t.Errorf("%s: %s %s of Alice's: %d %.200s\nof none: %d %.200s", who, rt.method, rt.path, code, raw, noCode, noRaw)
+			}
+		}
+	}
+	if asked < 50 || listed < 60 {
+		t.Fatalf("%d asked, %d listed: the table changed under this test", asked, listed)
+	}
+	// All of it is there still, and the first key sees it.
+	for _, path := range []string{"/api/v0/sessions/" + a.session, "/api/v0/agents/" + string(a.agent), "/api/v0/automations/" + a.autoName, "/api/v0/automations/runs/" + a.run, "/api/v0/turns/" + a.turn} {
+		for _, bearer := range []string{token, a.key.Key} {
+			if code, raw := with(t, x.env, bearer, "GET", path, ""); code != http.StatusOK || strings.Contains(raw, "mine now") {
+				t.Errorf("GET %s: %d %s", path, code, raw)
+			}
+		}
+	}
+}
+
+// What a body or a query names is held alike: Alice's agent, by its name and by its id,
+// her session, her workspace and her automation are answered as ones that are not there.
+func TestABodyThatNamesAnothersThing(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	a, b := x.alice, x.bob
+	bodies := []struct{ method, path, body string }{
+		{"POST", "/api/v0/turns", `{"agent":"AGENT","prompt":"hi"}`},
+		{"POST", "/api/v0/turns", `{"agent":"NAME","prompt":"hi"}`},
+		{"POST", "/api/v0/turns", `{"session":"SESSION","prompt":"hi"}`},
+		{"POST", "/api/v0/turns", `{"session":"SESSION","agent":"Mason","prompt":"hi"}`},
+		{"POST", "/api/v0/turns", `{"session":"SESSION","command":"ls"}`},
+		{"POST", "/api/v0/sessions", `{"agent":"NAME"}`},
+		{"POST", "/api/v0/sessions", `{"agent":"AGENT"}`},
+		{"POST", "/api/v0/sessions", `{"agent":"Mason","workspace":"PLACE"}`},
+		{"POST", "/api/v0/workspaces", `{"mode":"direct","folders_of":{"workspace":"PLACE"}}`},
+		{"POST", "/api/v0/workspaces", `{"agent":"AGENT","folder_ref":"fld_0000000000000000","machine":"con_0000000000000000"}`},
+		{"POST", "/api/v0/events", `{"kind":"x.p.n","session":"SESSION"}`},
+		{"POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"SESSION"},"session":"` + b.session + `"}`},
+		{"POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"` + b.session + `"},"session":"SESSION"}`},
+		{"POST", "/api/v0/ons", `{"every":"1h","key":"bob","turn":{"session":"SESSION","prompt":"hi"}}`},
+		{"POST", "/api/v0/ons", `{"every":"1h","key":"bob","turn":{"agent":"NAME","prompt":"hi"}}`},
+		{"GET", "/api/v0/turns?session=SESSION", ""},
+		{"GET", "/api/v0/ons?session=SESSION", ""},
+		{"GET", "/api/v0/automations/runs?automation=AUTO", ""},
+		{"GET", "/api/v0/turns/" + b.turn + "/tools?session=SESSION", ""},
+	}
+	hers := strings.NewReplacer("AGENT", string(a.agent), "NAME", a.agentName, "SESSION", a.session, "PLACE", a.workspace, "AUTO", a.autoName)
+	nobodys := strings.NewReplacer("AGENT", "a_0000000000000000", "NAME", "Nobody", "SESSION", "0000000000000000", "PLACE", "ws_0000000000000000", "AUTO", "nobody_scan")
+	back := strings.NewReplacer(string(a.agent), "a_0000000000000000", a.agentName, "Nobody", a.session, "0000000000000000")
+	before := x.list(t)
+	for _, c := range bodies {
+		for who, bearer := range map[string]string{"bob": b.key.Key, "bob's agent": "tok_" + b.turn} {
+			code, raw := with(t, x.env, bearer, c.method, hers.Replace(c.path), hers.Replace(c.body))
+			noCode, noRaw := with(t, x.env, bearer, c.method, nobodys.Replace(c.path), nobodys.Replace(c.body))
+			// An answer may quote what was sent.
+			if code != noCode || back.Replace(raw) != noRaw || c.method == "POST" && code < 300 {
+				t.Errorf("%s: %s %s %s: %d %s\nof none: %d %s", who, c.method, c.path, c.body, code, raw, noCode, noRaw)
+			}
+		}
+	}
+	if after := x.list(t); len(after) != len(before) {
+		t.Errorf("%d ons, were %d", len(after), len(before))
+	}
+	// A key used by Alice hands Bob nothing of hers.
+	const sent = `{"agent":"NAME","prompt":"hi","idempotency_key":"k1"}`
+	x.turnBy(t, a.key.Key, hers.Replace(sent))
+	if code, raw := with(t, x.env, b.key.Key, "POST", "/api/v0/turns", hers.Replace(sent)); code != http.StatusConflict || strings.Contains(raw, "t_") {
+		t.Errorf("her idempotency key: %d %s", code, raw)
+	}
+}
+
+// The stream sends Bob every event of his own and none of Alice's, though both are
+// written while it is open.
+func TestTheStreamTellsNothingOfAnothers(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	seen := func(p person, bearer string) string {
+		kind := event.Kind("x.end." + p.key.Name) // the last one, in a session of its own
+		if _, _, err := x.store.Append(event.Event{ID: queue.NewID("evt_"), Kind: kind, Session: p.session, Time: x.at}); err != nil {
+			t.Fatal(err)
+		}
+		return streamUntil(t, x.env, bearer, string(kind))
+	}
+	alice, root := seen(x.alice, x.alice.key.Key), seen(x.alice, token)
+	bob := seen(x.bob, x.bob.key.Key)
+	for _, w := range x.alice.words() {
+		if strings.Contains(bob, w) {
+			t.Errorf("Bob's stream holds %q", w)
+		}
+		if w != x.alice.word && w != x.alice.agentName && (!strings.Contains(alice, w) || !strings.Contains(root, w)) {
+			t.Errorf("Alice's or the first key's stream lacks %q", w)
+		}
+	}
+	for _, w := range []string{x.bob.session, x.bob.turn, x.bob.run} {
+		if !strings.Contains(bob, w) {
+			t.Errorf("Bob's stream lacks his own %q", w)
+		}
+	}
+}
+
+// Sharing is a line with an on, on the key that made the thing, for the actions it
+// names. One with no on, or on another key, shares nothing; and a line below refuses.
+func TestAKeySharesByALine(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	team := keyWith(t, x.env, token, "team a", "")
+	ann, ben := keyWith(t, x.env, team.Key, "ann", ""), keyWith(t, x.env, team.Key, "ben", "")
+	shared := string(x.agentBy(t, team.Key, "Shared"))
+	x.agentBy(t, ann.Key, "Private")
+	sess := x.turnBy(t, team.Key, `{"agent":"Shared","prompt":"plan"}`)
+	reads := func(who MadeKey) int {
+		code, _ := with(t, x.env, who.Key, "GET", "/api/v0/agents/"+shared, "")
+		return code
+	}
+	names := func(who MadeKey) (out []string) {
+		var l AgentList
+		if _, raw := with(t, x.env, who.Key, "GET", "/api/v0/agents", ""); json.Unmarshal([]byte(raw), &l) != nil {
+			t.Fatal(raw)
+		}
+		for _, ag := range l.Agents {
+			out = append(out, ag.Name)
+		}
+		return out
+	}
+	if reads(ann) != http.StatusNotFound || len(names(ben)) != 0 {
+		t.Errorf("before a line: %d, %v", reads(ann), names(ben))
+	}
+	// Levels alone share nothing.
+	x.lines(t, team.ID, policy.Root())
+	if reads(ann) != http.StatusNotFound {
+		t.Errorf("a line with no on shares: %d", reads(ann))
+	}
+	// On a key that did not make it, neither.
+	mine := policy.Root()
+	mine.Allow = append(mine.Allow, policy.Rule{Action: "read", On: "Agent::**"})
+	x.lines(t, ben.ID, mine)
+	if reads(ben) != http.StatusNotFound {
+		t.Errorf("Ben's own line shows it to him: %d", reads(ben))
+	}
+	lines := policy.Root()
+	lines.Allow = append(lines.Allow, policy.Rule{Action: "read", On: "Agent::**"}, policy.Rule{Action: "startTurn", On: "Agent::**"}, policy.Rule{Action: "read", On: "Session::*"})
+	x.lines(t, team.ID, lines)
+	for who, want := range map[*MadeKey][]string{&ann: {"Shared", "Private"}, &ben: {"Shared"}, &x.bob.key: {"Mason"}} {
+		if got := names(*who); !slices.Equal(got, want) {
+			t.Errorf("%s lists %v, want %v", who.Name, got, want)
+		}
+	}
+	// Both ask it, and each sees its own session alone, and the team's to read.
+	mineOf := map[string]string{}
+	for _, who := range []MadeKey{ann, ben} {
+		mineOf[who.Name] = x.turnBy(t, who.Key, `{"agent":"Shared","prompt":"hi"}`).Session
+		if code, raw := with(t, x.env, who.Key, "GET", "/api/v0/sessions/"+sess.Session, ""); code != http.StatusOK {
+			t.Errorf("%s reads the team's session: %d %s", who.Name, code, raw)
+		}
+		// It is there for them, so an act on it is a refusal, and not an absence.
+		if code, raw := with(t, x.env, who.Key, "POST", "/api/v0/turns/"+sess.Turn+"/stop", ""); code != http.StatusForbidden || !strings.Contains(raw, `"action":"stopTurn"`) {
+			t.Errorf("%s stops the team's turn: %d %s", who.Name, code, raw)
+		}
+		if code, raw := with(t, x.env, who.Key, "DELETE", "/api/v0/agents/"+shared, ""); code != http.StatusForbidden {
+			t.Errorf("%s removes the team's agent: %d %s", who.Name, code, raw)
+		}
+	}
+	if code, _ := with(t, x.env, ben.Key, "GET", "/api/v0/sessions/"+mineOf["ann"], ""); code != http.StatusNotFound {
+		t.Errorf("Ben reads Ann's session with the shared agent: %d", code)
+	}
+	if code, _ := with(t, x.env, team.Key, "GET", "/api/v0/sessions/"+mineOf["ann"], ""); code != http.StatusOK {
+		t.Errorf("the team's key does not see below it: %d", code)
+	}
+	x.lines(t, ann.ID, policy.Spec{Forbid: []policy.Rule{{Action: "read", On: "Agent::Shared"}}})
+	if reads(ann) != http.StatusForbidden {
+		t.Errorf("a line that refuses, on a shared agent: %d", reads(ann))
+	}
+}
+
+// Whose a thing is when its key is in the middle, has ended, or was never recorded.
+func TestWhoseAThingIs(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	mid := keyWith(t, x.env, x.alice.key.Key, "mid", "")
+	x.agentBy(t, mid.Key, "Deep")
+	low := x.turnBy(t, mid.Key, `{"agent":"Deep","prompt":"hi"}`).Session
+	record := func(id string, e event.Event) {
+		e.ID, e.Session, e.Workspace = "sc_"+id, id, "ws_"+id
+		if e.Kind = event.SessionCreated; true {
+			if _, err := x.store.AppendOnce(e); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	record("s_nokey", event.Event{})
+	record("s_firstturn", event.Event{})
+	if _, _, err := x.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: x.alice.agent, AgentBox: "asker", Folder: "/f", Session: "s_firstturn", Prompt: "hi"}, queue.Links{KeyID: x.alice.key.ID}); err != nil {
+		t.Fatal(err)
+	}
+	sees := func(bearer, session string) bool {
+		code, _ := with(t, x.env, bearer, "GET", "/api/v0/sessions/"+session, "")
+		_, list := with(t, x.env, bearer, "GET", "/api/v0/sessions", "")
+		if (code == http.StatusOK) != strings.Contains(list, `"id":"`+session+`"`) {
+			t.Errorf("%s: alone %d, and the list says otherwise", session, code)
+		}
+		return code == http.StatusOK
+	}
+	check := func(when string, bearer, session string, want bool) {
+		t.Helper()
+		if got := sees(bearer, session); got != want {
+			t.Errorf("%s: seen %v, want %v", when, got, want)
+		}
+	}
+	check("a key in the middle, from above", x.alice.key.Key, low, true)
+	check("from a key beside", x.bob.key.Key, low, false)
+	check("the agent's own key above it", mid.Key, low, true)
+	check("the key below does not see up", mid.Key, x.alice.session, false)
+	check("no key recorded, the first key", token, "s_nokey", true)
+	check("no key recorded, another", x.alice.key.Key, "s_nokey", false)
+	check("the first turn's key", x.alice.key.Key, "s_firstturn", true)
+	check("beside the first turn's key", x.bob.key.Key, "s_firstturn", false)
+	if code, raw := with(t, x.env, token, "DELETE", "/api/v0/keys/"+mid.ID, ""); code != http.StatusNoContent {
+		t.Fatalf("revoke: %d %s", code, raw)
+	}
+	check("made by a key that ended, from above", x.alice.key.Key, low, true)
+	check("made by a key that ended, beside", x.bob.key.Key, low, false)
+}
+
+// A workspace on a folder is held by its sessions: Bob opens none in the one Alice works
+// in by its id, and reads it not.
+func TestAnothersWorkspaceIsNotThere(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	ref, machine := x.folderRef(t, t.TempDir())
+	ws := x.makeWorkspace(t, ref, machine, false)
+	open := func(bearer, agent, in string) (int, string) {
+		return with(t, x.env, bearer, "POST", "/api/v0/sessions", `{"agent":"`+agent+`","workspace":"`+in+`"}`)
+	}
+	if code, raw := open(x.alice.key.Key, "Painter", ws); code != http.StatusCreated {
+		t.Fatalf("Alice opens one: %d %s", code, raw)
+	}
+	code, raw := open(x.bob.key.Key, "Mason", ws)
+	if noCode, none := open(x.bob.key.Key, "Mason", "ws_0000000000000000"); code != http.StatusNotFound || code != noCode || raw != none {
+		t.Errorf("Bob opens one there: %d %s, of none: %d %s", code, raw, noCode, none)
+	}
+	if _, raw := with(t, x.env, x.bob.key.Key, "GET", "/api/v0/workspaces", ""); strings.Contains(raw, ws) {
+		t.Errorf("Bob lists it: %s", raw)
+	}
+}
+
+// A timer asks as its key sees when it is due: once a session is shared no more, it
+// starts no turn there.
+func TestATimerLosesASessionNoLongerShared(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	shared := x.turnBy(t, token, `{"agent":"Writer","prompt":"hi"}`).Session
+	share := policy.Root()
+	share.Allow = append(share.Allow, policy.Rule{Action: "startTurn", On: "Agent::Writer"})
+	agentAlone := share.Clone()
+	share.Allow = append(share.Allow, policy.Rule{Action: "write", On: "Session::" + shared}, policy.Rule{Action: "read", On: "Session::" + shared})
+	x.lines(t, x.keyID(t), share)
+	on := x.made(t, x.bob.key.Key, `{"every":"1h","key":"bob","turn":{"session":"`+shared+`","prompt":"again"}}`).ID
+	if n := x.after(t, time.Hour); n != 1 || len(x.turns(t, on)) != 1 {
+		t.Fatalf("while it is shared: %d turns", n)
+	}
+	// The turns there end, so none holds the next one back.
+	for _, turn := range x.openTurns(t) {
+		if j := turnJob(t, x.env, turn); j.Session == shared {
+			if _, err := x.q.Cancel(queue.DefaultTeam, j.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if n := x.after(t, time.Hour); n != 1 {
+		t.Fatalf("while it is shared, again: %d turns", n)
+	}
+	for _, j := range x.turns(t, on) {
+		if j.State == queue.Queued {
+			if _, err := x.q.Cancel(queue.DefaultTeam, j.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	x.lines(t, x.keyID(t), agentAlone)
+	if n := x.after(t, time.Hour); n != 0 || len(x.turns(t, on)) != 2 {
+		t.Errorf("once it is not: %d turns", n)
+	}
+}

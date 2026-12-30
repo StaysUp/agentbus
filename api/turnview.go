@@ -249,6 +249,14 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 	// Each turn is asked of the caller's policy in its session: one it may
 	// not read is left out (the door asked the session query's, when sent).
 	c := callerOf(r)
+	in := make([]string, len(out.Turns))
+	for i, t := range out.Turns {
+		in[i] = t.Session
+	}
+	if err := c.know(in); err != nil {
+		a.internal(w)
+		return
+	}
 	kept := out.Turns[:0]
 	for _, t := range out.Turns {
 		if c.keepsIn("listTurns", t.Session) {

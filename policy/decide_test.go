@@ -5,6 +5,9 @@ import (
 	"testing"
 )
 
+// own is a thing the asker made: no sight is asked.
+var own = &Made{Own: true}
+
 func spec(allow, forbid []Rule) *Spec { return &Spec{Allow: allow, Forbid: forbid} }
 
 func TestDecide(t *testing.T) {
@@ -103,6 +106,7 @@ func TestDecide(t *testing.T) {
 		{"it stops another session's turn", copyKey, Ask{Action: "stopTurn", On: "Session::s"}, true, "key_root allow write"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			c.ask.Made = own // the lines alone: sight is TestSight's
 			d := Decide(c.chain, c.ask)
 			if d.Allow != c.allow {
 				t.Fatalf("allow %v, want %v (rule %q)", d.Allow, c.allow, d.Rule)
@@ -190,6 +194,7 @@ func TestTheWalks(t *testing.T) {
 		{"C", "his yes", "root", Ask{Action: "startTurn", On: "Agent::Poster"}, true, "key_root allow write"},
 		{"C", "the Poster posts", "P", Ask{Action: Use, Level: Send, On: "Integration::browseros"}, true, "key_P allow use on Integration::browseros"},
 	} {
+		c.ask.Made = own // each walk's things are in sight of the key that asks
 		if d := Decide(chain(c.walk, c.key), c.ask); d.Allow != c.allow || d.Rule != c.rule {
 			t.Errorf("walk %s, %s: %v %q, want %v %q", c.walk, c.step, d.Allow, d.Rule, c.allow, c.rule)
 		}

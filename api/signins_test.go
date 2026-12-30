@@ -138,10 +138,10 @@ func TestEndingASignInClosesItsStream(t *testing.T) {
 	t.Cleanup(func() { resp.Body.Close() })
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(nil, 1<<20)
-	if _, _, err := e.store.Append(event.Event{ID: "evt_before", Kind: "x.before", Time: time.Now().UTC()}); err != nil {
+	if _, _, err := e.store.Append(event.Event{ID: "evt_before", Kind: event.RunnerGone, Time: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	for !strings.Contains(sc.Text(), "x.before") {
+	for !strings.Contains(sc.Text(), "evt_before") {
 		if !sc.Scan() {
 			t.Fatalf("the stream closed before the sign-in ended: %v", sc.Err())
 		}
@@ -149,11 +149,11 @@ func TestEndingASignInClosesItsStream(t *testing.T) {
 	if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+held.ID+"/signins/"+signIn, ""); code != http.StatusNoContent {
 		t.Fatalf("end the sign-in: %d %s", code, raw)
 	}
-	if _, _, err := e.store.Append(event.Event{ID: "evt_after", Kind: "x.after", Time: time.Now().UTC()}); err != nil {
+	if _, _, err := e.store.Append(event.Event{ID: "evt_after", Kind: event.RunnerGone, Time: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	for sc.Scan() {
-		if strings.Contains(sc.Text(), "x.after") {
+		if strings.Contains(sc.Text(), "evt_after") {
 			t.Fatalf("the ended sign-in's open stream went on: %s", sc.Text())
 		}
 	}

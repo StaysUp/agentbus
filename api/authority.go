@@ -68,6 +68,9 @@ type callerKey struct{}
 type caller struct {
 	run.Grant
 	limits limits
+	// sight is what the request has read of who made things (sight.go). Without it
+	// a caller that is no root sees no one's.
+	sight *sight
 	// step, for the caller of a step of an automation's run (reactor.go).
 	step *stepOf
 	// from is what causes what the caller makes, beside its turn: the run of a step,
@@ -167,9 +170,23 @@ func (c *caller) decide(a *API, w http.ResponseWriter, action, on string) bool {
 }
 
 func (c *caller) decideAsk(a *API, w http.ResponseWriter, ask policy.Ask) bool {
+	return c.decideOr(a, w, ask, notThere(ask))
+}
+
+// decideNew is decide of a thing c is making, which is no other key's yet.
+func (c *caller) decideNew(a *API, w http.ResponseWriter, action, on string) bool {
+	return c.decideAsk(a, w, policy.Ask{Action: action, On: on, Made: own})
+}
+
+// decideOr is decideAsk, with what is answered when c does not see the thing.
+func (c *caller) decideOr(a *API, w http.ResponseWriter, ask policy.Ask, missing string) bool {
 	d := c.Decide(ask)
+	if c.failed() != nil {
+		a.internal(w)
+		return false
+	}
 	if !d.Allow {
-		a.refuse(w, c, ask, d)
+		a.refuseOr(w, c, ask, d, missing)
 	}
 	return d.Allow
 }
@@ -209,9 +226,32 @@ const (
 // the chain. It records the same as an action.refused event, a refused read too,
 // but for one like it within a minute (refusalCounts). The line is the policy's own words and the object a name the route
 // checked: neither quotes a header, and no secret is in either.
+//
+// A thing the caller does not see (d.Hidden) is answered 404, in the words of one that
+// is not there, so the answer tells nobody of a thing their key hides. It is recorded
+// the same.
 func (a *API) refuse(w http.ResponseWriter, c *caller, ask policy.Ask, d policy.Decision) {
+	a.refuseOr(w, c, ask, d, notThere(ask))
+}
+
+func (a *API) refuseOr(w http.ResponseWriter, c *caller, ask policy.Ask, d policy.Decision, missing string) {
 	a.recordRefusal(c, ask, d, "")
+	if d.Hidden {
+		writeError(w, http.StatusNotFound, missing)
+		return
+	}
 	writeJSON(w, http.StatusForbidden, a.refusalOf(c, ask, d))
+}
+
+// notThere is what a route answers for a thing of ask's type that is not there.
+func notThere(ask policy.Ask) string {
+	switch typ, _, _ := strings.Cut(ask.On, "::"); typ {
+	case policy.Agent:
+		return noAgent
+	case policy.Automation:
+		return noAutomation
+	}
+	return noSuchSession
 }
 
 // refusalOf is the body of refuse's answer.
@@ -440,9 +480,9 @@ func (l agentLimits) home(a *API, w http.ResponseWriter) (ids.WorkspaceID, bool)
 // and an agent's for any other.
 func (a *API) callerFor(g run.Grant) *caller {
 	if g.KeyID != "" {
-		return &caller{Grant: g, limits: noLimits{}}
+		return &caller{Grant: g, limits: noLimits{}, sight: a.newSight()}
 	}
-	return &caller{Grant: g, limits: agentLimits{a: a, g: g}}
+	return &caller{Grant: g, limits: agentLimits{a: a, g: g}, sight: a.newSight()}
 }
 
 // allow is the one door: it asks policy.Decide whether r's grant may do rt's
@@ -466,13 +506,41 @@ func (a *API) allow(w http.ResponseWriter, r *http.Request, rt *route, id string
 		return nil, false
 	case rt.always:
 	case rt.in == inWorkspace:
-		if !a.decideWorkspace(w, c, rt.op, ids.WorkspaceID(id)) {
+		if !a.decideWorkspace(w, c, rt.op, ids.WorkspaceID(id), noWorkspace) {
 			return nil, false
 		}
-	case !c.decideAsk(a, w, ask):
+	case !c.decideOr(a, w, ask, rt.missing(ask)):
 		return nil, false
 	}
 	return r.WithContext(context.WithValue(r.Context(), callerKey{}, c)), true
+}
+
+// missing is what rt answers when the thing its path names is not there.
+func (rt *route) missing(ask policy.Ask) string {
+	switch rt.at {
+	case atTurn, atJob:
+		return noTurn
+	case atRun:
+		return noRun
+	}
+	return notThere(ask)
+}
+
+// ofAsker are the reads of a turn that hold what that turn did and nothing of the
+// session's others: what a turn may read of the turn that asked it. A call's context is
+// none, since it holds the turns before.
+var ofAsker = map[string]bool{"getTurn": true, "turnCalls": true, "turnTools": true, "turnRecord": true}
+
+// askedBy says turn id of session is the turn that asked for c's own.
+func (a *API) askedBy(c *caller, id, session string) (bool, error) {
+	if c.Turn == "" || a.cfg.Queue == nil {
+		return false, nil
+	}
+	j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, c.Turn)
+	if errors.Is(err, queue.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil && id == j.Links.AskedBy() && session == j.Links.AskedIn(), err
 }
 
 // grantOwner is the owner id every grant names: the record's one owner.
@@ -528,6 +596,16 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 		if err != nil || s == "" {
 			return failed(err)
 		}
+		// The turn that asked for this one is this one's to read, with no line
+		// that shares it. Its lines still decide.
+		if ofAsker[rt.op] {
+			switch asked, err := a.askedBy(c, id, s); {
+			case err != nil:
+				return failed(err)
+			case asked:
+				ask.Made = own
+			}
+		}
 		return in(s)
 	case atJob:
 		if a.cfg.Queue == nil {
@@ -550,7 +628,7 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 		// One that is not there is asked as every automation's, and its handler
 		// answers 404.
 		if ask.On = policy.Every(policy.Automation); found {
-			ask.On = policy.Named(policy.Automation, name)
+			ask.On, ask.Made = policy.Named(policy.Automation, name), c.madeRun(id)
 		}
 		return ask, true
 	case atSessionQuery:
@@ -603,11 +681,12 @@ func (a *API) keyNames(id string) (on, also string, err error) {
 }
 
 // decideWorkspace asks policy.Decide whether c may do action on workspace ws:
-// it holds its sessions' work (its changes, its applies), so each of them is
-// asked, and one that refuses refuses it. A workspace of no session is no
-// typed object: only a line with no on matches it. One read of the record
-// names them.
-func (a *API) decideWorkspace(w http.ResponseWriter, c *caller, action string, ws ids.WorkspaceID) bool {
+// it holds its sessions' work (its changes, its applies), so each of them c sees is
+// asked, and one that refuses refuses it. Every session that works in a folder as it is
+// shares its workspace, whoever's it is: one c sees none of is not there for it, in the words missing. A
+// workspace of no session is no typed object: only a line with no on matches it. One
+// read of the record names them.
+func (a *API) decideWorkspace(w http.ResponseWriter, c *caller, action string, ws ids.WorkspaceID, missing string) bool {
 	sessions, err := a.cfg.Store.SessionsIn(ws)
 	if err != nil {
 		a.internal(w)
@@ -616,12 +695,65 @@ func (a *API) decideWorkspace(w http.ResponseWriter, c *caller, action string, w
 	if len(sessions) == 0 {
 		return c.decideIn(a, w, action, "")
 	}
-	for _, s := range sessions {
+	seen, err := c.seenIn(sessions)
+	if err != nil {
+		a.internal(w)
+		return false
+	}
+	if len(seen) == 0 {
+		return c.decideOr(a, w, policy.Ask{Action: action, On: inSessionOn(sessions[0])}, missing)
+	}
+	for _, s := range seen {
 		if !c.decideIn(a, w, action, s) {
 			return false
 		}
 	}
 	return true
+}
+
+// seesWorkspace says c sees workspace ws: a session of it, or that it has none. It is
+// for a session that names one to work in.
+func (a *API) seesWorkspace(c *caller, ws ids.WorkspaceID) (bool, error) {
+	if policy.SeesAll(c.Chain) {
+		return true, nil
+	}
+	sessions, err := a.cfg.Store.SessionsIn(ws)
+	if err != nil || len(sessions) == 0 {
+		return err == nil, err
+	}
+	seen, err := c.seenIn(sessions)
+	return len(seen) > 0, err
+}
+
+// seenIn is those of sessions, the ones of a workspace, that c sees.
+func (c *caller) seenIn(sessions []string) (seen []string, err error) {
+	if err = c.know(sessions); err != nil {
+		return nil, err
+	}
+	for _, s := range sessions {
+		if c.sees(inSessionOn(s)) {
+			seen = append(seen, s)
+		}
+	}
+	return seen, nil
+}
+
+// keepsWorkspace says a list or an event of a workspace of sessions is kept: as
+// decideWorkspace decides one.
+func (c *caller) keepsWorkspace(action string, sessions []string) bool {
+	if len(sessions) == 0 {
+		return c.keepsIn(action, "")
+	}
+	seen, err := c.seenIn(sessions)
+	if err != nil {
+		return false
+	}
+	for _, s := range seen {
+		if !c.keepsIn(action, s) {
+			return false
+		}
+	}
+	return len(seen) > 0
 }
 
 // agentResource is saved agent id as a line names it: Agent::<name>. One

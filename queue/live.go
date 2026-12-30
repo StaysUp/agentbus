@@ -38,6 +38,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 )
 
@@ -285,10 +286,31 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 	if name == "" {
 		name = string(spec.AgentID)
 	}
-	if d := policy.Decide(chain, policy.Ask{Action: "startTurn", On: policy.Named(policy.Agent, name)}); !d.Allow {
+	made, err := q.agentMade(team, string(spec.AgentID))
+	if err != nil {
+		return "", err
+	}
+	if d := policy.Decide(chain, policy.Ask{Action: "startTurn", On: policy.Named(policy.Agent, name), Made: made}); !d.Allow {
 		return "the policy refuses startTurn: " + d.Line(), nil
 	}
 	return "", nil
+}
+
+// agentMade is who made agent id: the key that made its own, which sees it and shares
+// it, as do its own key and those above. nil for one that has no row.
+func (q *Queue) agentMade(team, id string) (*policy.Made, error) {
+	key, err := keyOfAgent(q.rd, Spec{AgentID: ids.AgentID(id)})
+	if errors.Is(err, ErrNoAgentKey) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	t, err := q.KeyTree(team)
+	if err != nil {
+		return nil, err
+	}
+	return &policy.Made{By: t.By(key), Of: t.Up(key)}, nil
 }
 
 // specOfColumn is a key's own lines as its policy column holds them, written

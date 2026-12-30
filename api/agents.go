@@ -256,7 +256,7 @@ func (a *API) otherHarness(p packages.Package, filled packages.Filled, asked str
 // agent; the caller's policy decides it here on the agent's name. lines are its
 // key's own; with none, the key keeps every line of its maker.
 func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Fields, from *event.PackageRef, lines policy.Spec) {
-	if !callerOf(r).decide(a, w, "createAgent", policy.Named(policy.Agent, strings.TrimSpace(f.Name))) {
+	if !callerOf(r).decideNew(a, w, "createAgent", policy.Named(policy.Agent, strings.TrimSpace(f.Name))) {
 		return
 	}
 	ag, err := a.agentsAs(r).CreateFrom(f, from, lines)
@@ -337,7 +337,7 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 			writeError(w, http.StatusBadRequest, agents.NoPattern)
 			return
 		}
-		if !callerOf(r).decide(a, w, "updateAgent", policy.Named(policy.Agent, name)) {
+		if !callerOf(r).decideNew(a, w, "updateAgent", policy.Named(policy.Agent, name)) {
 			return
 		}
 	}

@@ -180,7 +180,7 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 		if a.agentKeyFirst(w, r, &body) {
 			return
 		}
-		if !a.agentMode(w, &body) {
+		if !a.agentMode(w, callerOf(r), &body) {
 			return
 		}
 	}
@@ -342,7 +342,7 @@ func (a *API) getWorkspace(w http.ResponseWriter, _ *http.Request, id string) {
 	case err != nil:
 		a.internal(w)
 	case !found:
-		writeError(w, http.StatusNotFound, "no such workspace")
+		writeError(w, http.StatusNotFound, noWorkspace)
 	case check == "":
 		writeJSON(w, http.StatusOK, ws)
 	case refused == queue.AwaitsGone:
@@ -382,7 +382,7 @@ func (a *API) requireSession(w http.ResponseWriter, session string) (ids.Workspa
 		return "", false
 	}
 	if !found {
-		writeError(w, http.StatusNotFound, "no such session")
+		writeError(w, http.StatusNotFound, noSuchSession)
 		return "", false
 	}
 	return ws, true
@@ -435,18 +435,18 @@ func (a *API) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		kept := make([]store.Workspace, 0, len(ws))
-	each:
+		var all []string
+		for _, in := range sessions {
+			all = append(all, in...)
+		}
+		if err := c.know(all); err != nil {
+			a.internal(w)
+			return
+		}
 		for _, x := range ws {
-			in := sessions[ids.WorkspaceID(x.ID)]
-			for _, s := range in {
-				if !c.keepsIn("listWorkspaces", s) {
-					continue each
-				}
+			if c.keepsWorkspace("listWorkspaces", sessions[ids.WorkspaceID(x.ID)]) {
+				kept = append(kept, x)
 			}
-			if len(in) == 0 && !c.keepsIn("listWorkspaces", "") {
-				continue
-			}
-			kept = append(kept, x)
 		}
 		ws = kept
 	}
@@ -550,13 +550,13 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 		// what was sent, so a retry finds its session once the agent has
 		// another name.
 		var msg string
-		if body.Agent, msg = a.namedAgentID(body.Agent); msg != "" {
+		if body.Agent, msg = a.namedAgentID(callerOf(r), body.Agent); msg != "" {
 			writeError(w, http.StatusBadRequest, msg)
 			return false
 		}
 		named = false
 		var err error
-		if own, err = a.resolveAgent(body.Agent); err != nil {
+		if own, err = a.resolveAgent(callerOf(r), body.Agent); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return false
 		}
@@ -768,7 +768,7 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			owner := ids.SessionID(id)
 			plan.workspace, plan.scratch = scratchPlace(owner, scratchOn), owner
 			return event.Event{ID: "sc_" + id, Kind: event.SessionCreated, Time: a.cfg.Now().UTC(), Session: id, Workspace: id, Machine: scratchOn, ScratchOwn: body.Scratch == ScratchOwn,
-				Title: title, Origin: from, Owners: owners}, true
+				Title: title, Origin: from, Owners: owners, KeyID: ownKey(c)}, true
 		}
 		// A workspace still being made (its folder is being checked)
 		// takes the session: its turns wait for the workspace
@@ -777,6 +777,9 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 		ws, scratch, _, refused, ok, err := a.place(wsID)
 		if scratch != "" && body.Workspace != nil {
 			ok = false // a scratch is no workspace to name
+		}
+		if ok && err == nil && body.Workspace != nil {
+			ok, err = a.seesWorkspace(c, wsID)
 		}
 		if fromFolder {
 			ws, ok, err = plan.workspace, true, nil // as planned, written or not
@@ -790,7 +793,7 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			return event.Event{}, false
 		}
 		if !ok {
-			writeError(w, http.StatusNotFound, "no such workspace")
+			writeError(w, http.StatusNotFound, noWorkspace)
 			return event.Event{}, false
 		}
 		if refused != "" {
@@ -823,7 +826,7 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			}
 		}
 		return event.Event{ID: "sc_" + id, Kind: event.SessionCreated, Time: a.cfg.Now().UTC(),
-			Session: id, Workspace: ws.ID, Title: title, Origin: from, Owners: owners}, true
+			Session: id, Workspace: ws.ID, Title: title, Origin: from, Owners: owners, KeyID: ownKey(c)}, true
 	}
 	found := false
 	if body.IdempotencyKey != "" {
@@ -833,7 +836,8 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			a.internal(w)
 			return false
 		}
-		if found && hitHash != hash {
+		// Another key's session is not handed back to one that does not see it.
+		if found && (hitHash != hash || !c.sees(inSessionOn(made))) {
 			writeError(w, http.StatusConflict, sessionConflict)
 			return false
 		}

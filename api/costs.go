@@ -166,6 +166,14 @@ func (a *API) costs(w http.ResponseWriter, r *http.Request) {
 	}
 	c := callerOf(r)
 	reads := costReads(c)
+	in := slices.Clone(lost)
+	for _, t := range turns {
+		in = append(in, t.Session)
+	}
+	if err := c.know(in); err != nil {
+		a.internal(w)
+		return
+	}
 	row, err := a.costRows(c, by)
 	if err != nil {
 		a.internal(w)

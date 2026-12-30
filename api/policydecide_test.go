@@ -333,6 +333,7 @@ func TestEveryRouteIsDecided(t *testing.T) {
 	t.Parallel()
 	x := newSessionRuleEnv(t)
 	none := keyWith(t, x.env, token, "none", `"policy":{"allow":[]}`)
+	x.automationOf(t, "am_1", "shared")
 	n := 0
 	for _, rt := range routes {
 		if rt.public || rt.self {
@@ -347,6 +348,12 @@ func TestEveryRouteIsDecided(t *testing.T) {
 			id = x.t1
 		case inWorkspace:
 			id = x.ws1
+		}
+		switch { // one the first key shares: another is not there, whatever the lines
+		case rt.res == policy.Agent:
+			id = "claude"
+		case rt.res == policy.Automation && rt.at != atRun:
+			id = "shared"
 		}
 		code, raw := with(t, x.env, none.Key, rt.method, pathOf(rt, id), "")
 		if rt.always && rt.op != "endSignIn" {

@@ -160,7 +160,7 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 	}
 	// Of an event itself, and of a turn's origin, the walker reads these alone. A
 	// by has its one rule, by its type (isBy, TestWhoDidItIsToldAsTheyAreRead).
-	for ty, want := range map[reflect.Type]string{reflect.TypeFor[event.Event](): "Owners JobSession", reflect.TypeFor[event.Origin](): "Title"} {
+	for ty, want := range map[reflect.Type]string{reflect.TypeFor[event.Event](): "KeyID Owners JobSession", reflect.TypeFor[event.Origin](): "Title"} {
 		var got []string
 		for i := range ty.NumField() {
 			if f := ty.Field(i); f.Tag.Get("names") != "" {
@@ -239,6 +239,15 @@ func (x *autoEnv) adder(t *testing.T) Started {
 	return x.session(t, "Adder")
 }
 
+// shares has the agent of turn w share all its key makes with the keys below it.
+func (x *autoEnv) shares(t *testing.T, w Started) {
+	t.Helper()
+	key := turnJob(t, x.env, w.Turn).Spec.AgentKey
+	if code, raw := with(t, x.env, token, "PATCH", "/api/v0/keys/"+key, `{"version":1,"policy":`+sharesAllJSON()+`}`); code != http.StatusOK {
+		t.Fatalf("share: %d %s", code, raw)
+	}
+}
+
 // byKinds are the kinds of events of ons and automations that say who did it.
 var byKinds = []event.Kind{event.OnRegistered, event.AutomationAdded, event.AutomationRunEnded, event.AutomationRemoved}
 
@@ -252,7 +261,8 @@ func TestWhoDidItIsLeftOutAndTheEventStays(t *testing.T) {
 	w := x.adder(t)
 	lines, _ := json.Marshal(policy.Spec{Forbid: []policy.Rule{{Action: "permissions"}, {Action: "applyWorkspace"}}})
 	copyKey := madeWith(t, x, string(lines))
-	private := madeWith(t, x, `{"forbid":[{"action":"read","on":"Session::`+w.Session+`"}]}`)
+	x.shares(t, w)
+	private := makeKeyWith(t, x, "tok_"+w.Turn, `{"forbid":[{"action":"read","on":"Session::`+w.Session+`"}]}`).Key
 	for _, c := range []struct{ name, maker, reader, hides string }{
 		{"a person, to an agent with the Builder's lines", token, copyKey, "key_"},
 		{"a turn, to one that may not read its session", "tok_" + w.Turn, private, w.Session},
@@ -311,12 +321,13 @@ func TestAnOnDoesNotSayWhoMadeIt(t *testing.T) {
 		}
 		return raw
 	}
-	private := madeWith(t, x, `{"forbid":[{"action":"read","on":"Session::`+w.Session+`"}]}`)
+	x.shares(t, w)
+	private := makeKeyWith(t, x, "tok_"+w.Turn, `{"forbid":[{"action":"read","on":"Session::`+w.Session+`"}]}`).Key
 	if got := list(private); strings.Contains(got, w.Session) || strings.Contains(got, w.Turn) || strings.Contains(got, `"by"`) {
 		t.Errorf("it names its maker: %s", got)
 	}
 	for _, lines := range []string{`{}`, `{"allow":[{"action":"listOns"},{"action":"getAutomation"}]}`} {
-		if got := list(madeWith(t, x, lines)); !strings.Contains(got, w.Session) || !strings.Contains(got, w.Turn) {
+		if got := list(makeKeyWith(t, x, "tok_"+w.Turn, lines).Key); !strings.Contains(got, w.Session) || !strings.Contains(got, w.Turn) {
 			t.Errorf("with %s: %s", lines, got)
 		}
 	}
@@ -328,9 +339,12 @@ func TestAnOnDoesNotSayWhoMadeIt(t *testing.T) {
 func TestAKeyIsNamedToWhoMayReadIt(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
-	const noKeys = `"policy":{"forbid":[{"action":"getKey"}]}`
-	owner, starter := keyWith(t, x.env, token, "owner", noKeys), keyWith(t, x.env, token, "starter", noKeys)
-	blind, reader := madeWith(t, x, `{"forbid":[{"action":"getKey"}]}`), madeWith(t, x, `{"forbid":[{"action":"removeOn"}]}`)
+	// The two readers are above both, so they see what these make, and the owner shares
+	// its automation with the starter.
+	reader := madeWith(t, x, `{"forbid":[{"action":"removeOn"}]}`)
+	blind := makeKeyWith(t, x, reader, `{"forbid":[{"action":"getKey"}]}`).Key
+	owner := keyWith(t, x.env, blind, "owner", `"policy":`+sharesAllJSON())
+	starter := keyWith(t, x.env, owner.Key, "starter", "")
 	x.added(t, owner.Key, startedBy(gapScan, hourly+"\n  call: {}"), nil)
 	x.goes(t, time.Hour)
 	due, called := x.nRuns(t, "gap_scan", 1)[0].ID, x.run(t, starter.Key, "gap_scan", `{}`)
@@ -409,6 +423,14 @@ func TestARunBelowOneThatMayNotBeRead(t *testing.T) {
 		t.Errorf("the lowest run: %d %s", code, raw)
 	}
 	x.holdsNoOther(t)
+}
+
+// agentOf saves an agent named name, made by bearer's key.
+func (x *autoEnv) agentOf(t *testing.T, bearer, name string) {
+	t.Helper()
+	if code, raw := with(t, x.env, bearer, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"`+name+`","harness":"claude","access":"subscription","mode":"direct"}`)); code != http.StatusCreated {
+		t.Fatalf("save an agent: %d %s", code, raw)
+	}
 }
 
 // facts is the one automation of name as bearer's list has it.
@@ -542,7 +564,10 @@ func TestTheLastSkipNamesNoUnreadTurn(t *testing.T) {
 func TestATurnsOriginSaysTheTitle(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
-	w := x.session(t, "Writer")
+	// Above the agent whose turn starts the run, so it sees what the run makes.
+	blind := madeWith(t, x, `{"forbid":[{"action":"getAutomation","on":"Automation::gap_scan"}]}`)
+	x.agentOf(t, blind, "Starter")
+	w := x.session(t, "Starter")
 	x.finish(t, turnJob(t, x.env, w.Turn), "ready", "")
 	x.loop(t)
 	x.added(t, token, gapScan, nil)
@@ -559,7 +584,6 @@ func TestATurnsOriginSaysTheTitle(t *testing.T) {
 		t.Fatal(raw)
 	}
 	x.added(t, token, strings.Replace(gapScan, "title: ", "title: Another ", 1), nil)
-	blind := madeWith(t, x, `{"forbid":[{"action":"getAutomation","on":"Automation::gap_scan"}]}`)
 	var title string
 	for _, l := range strings.Split(gapScan, "\n") {
 		if s, ok := strings.CutPrefix(l, "title: "); ok {
@@ -690,7 +714,7 @@ func TestAnAutomationNamedLikeAnID(t *testing.T) {
 func TestAReasonThatNamesAnAgentIsWholeOrNot(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
-	own := makeKeyAs(t, x.env, token, "my own laptop")
+	own := keyWith(t, x.env, token, "my own laptop", `"policy":`+sharesAllJSON()) // with the readers, below it
 	x.add(t, strings.ReplaceAll(gapScan, "Scout", "PrivateScout"))
 	run := x.run(t, own.Key, "gap_scan", `{}`)
 	const agent = `{"action":"getAgent","on":"Agent::PrivateScout"}`
@@ -698,14 +722,14 @@ func TestAReasonThatNamesAnAgentIsWholeOrNot(t *testing.T) {
 		`{"forbid":[{"action":"removeOn"}]}`:                                       true,
 		`{"forbid":[{"action":"getKey","on":"Key::my own laptop"},` + agent + `]}`: false,
 	} {
-		for at, text := range x.errorsOf(t, madeWith(t, x, lines), "gap_scan", run) {
+		for at, text := range x.errorsOf(t, makeKeyWith(t, x, own.Key, lines).Key, "gap_scan", run) {
 			if strings.Contains(text, `agent "PrivateScout" is not a saved agent`) != sees || !sees && text != "it was refused; your key may not read the details" {
 				t.Errorf("%s, sees %v: %q", at, sees, text)
 			}
 		}
 	}
 	// Who may not read the automation is told none of it, by either.
-	blind := madeWith(t, x, `{"forbid":[{"action":"getAutomation","on":"Automation::gap_scan"}]}`)
+	blind := makeKeyWith(t, x, own.Key, `{"forbid":[{"action":"getAutomation","on":"Automation::gap_scan"}]}`).Key
 	code, raw := with(t, x.env, blind, "GET", "/api/v0/automations/runs/"+run, "")
 	_, runs := with(t, x.env, blind, "GET", "/api/v0/automations/runs", "")
 	if code != http.StatusOK || strings.Contains(raw+runs, "PrivateScout") || strings.Count(raw+runs, "it was refused; ") != 3 {
@@ -755,10 +779,13 @@ func TestContentOfAnErrorIsUnchanged(t *testing.T) {
 func TestAReasonIsForItsStarterAndTheKeysReaders(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
-	to := x.session(t, "Writer")
+	// The two readers are above both starters, so they see their runs.
+	reader := madeWith(t, x, `{"forbid":[{"action":"removeOn"}]}`)
+	blind := makeKeyWith(t, x, reader, `{"forbid":[{"action":"getKey"}]}`).Key
+	x.agentOf(t, blind, "Starter")
+	to := x.session(t, "Starter")
 	w := turnJob(t, x.env, to.Turn)
-	own := keyWith(t, x.env, token, "own", `"policy":{"forbid":[{"action":"getKey"}]}`)
-	blind, reader := madeWith(t, x, `{"forbid":[{"action":"getKey"}]}`), madeWith(t, x, `{"forbid":[{"action":"removeOn"}]}`)
+	own := keyWith(t, x.env, blind, "own", `"policy":{"forbid":[{"action":"getKey"}]}`)
 	const scout = `{"action":"startTurn","on":"Agent::Scout"}`
 	narrow := func(id, version, lines string) {
 		if code, raw := with(t, x.env, token, "PATCH", "/api/v0/keys/"+id, `{"version":`+version+`,"policy":{"forbid":[`+lines+`]}}`); code != http.StatusOK {
@@ -1019,9 +1046,7 @@ func TestEveryViewIsAskedOfItsReader(t *testing.T) {
 
 	// Such an answer with one more field, tagged: gone for who may not read what it
 	// names, that of an embedded struct too.
-	root, spec := policy.Root(), policy.Spec{Forbid: []policy.Rule{{Action: "read", On: "Session::" + to.Session}}}
-	private := &caller{limits: noLimits{}}
-	private.Chain = []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &spec}}
+	private := readerOf(t, x.env, policy.Spec{Forbid: []policy.Rule{{Action: "read", On: "Session::" + to.Session}}})
 	all := &caller{limits: noLimits{}}
 	all.Chain = private.Chain[:1]
 	type more struct {
@@ -1104,6 +1129,9 @@ func TestAnEndedStartSaysSo(t *testing.T) {
 	want := func(name string, ends ...string) {
 		t.Helper()
 		for _, bearer := range []string{token, noOns} {
+			if bearer == noOns && (name == "keyless" || name == "below") {
+				continue // another key's: it is not there for it
+			}
 			var one AutomationView
 			_, raw := with(t, x.env, bearer, "GET", "/api/v0/automations/"+name, "")
 			if json.Unmarshal([]byte(raw), &one) != nil {

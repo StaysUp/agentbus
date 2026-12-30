@@ -1,0 +1,72 @@
+package policy
+
+import (
+	"slices"
+	"strings"
+)
+
+// Sight: a key sees what it and the keys below it made, and nothing else, unless the
+// key that made a thing names it in an allow line. Decide asks it before any line, of
+// the types of thing that are held, so it takes sight away and gives no right that a
+// line refuses.
+//
+// A line tells a share from a right by its on. With one, on the key that made the
+// thing, it shows the thing to every key below that key, for the actions it names. On
+// any other key it narrows, as every line does. A line with no on, and no list at all,
+// share nothing: they say what a key may do with what it sees.
+
+// Made is who made the thing an Ask is about.
+type Made struct {
+	// By is the key that made it: its lines alone share it. "" shares it with nobody.
+	By string
+	// Of are the keys it belongs to, each with every key above it. Each sees it.
+	Of []string
+	// Own says no key is asked: the asker's own session or a thing it is making, or a
+	// thing that is no key's.
+	Own bool
+}
+
+// held are the types of object whose maker is asked.
+var held = map[string]bool{Agent: true, Session: true, Automation: true}
+
+// Held says on names one thing of a type whose maker Decide asks: not every one of
+// the type, nor one with no name yet.
+func Held(on string) bool {
+	typ, name, _ := strings.Cut(on, "::") // a real name, taken as it is
+	return held[typ] && name != "" && name != "*"
+}
+
+// SeesAll says the acting key of chain is a root, which sees every thing.
+func SeesAll(chain []Link) bool { return len(chain) == 1 }
+
+// unseen is why chain does not see the thing of ask, as a refusal; ok is true when it
+// does. A thing that is there only for other actions is no secret, so its refusal is
+// not Hidden. An ask that does not say who made its thing is refused.
+func unseen(chain []Link, ask Ask, level Level) (d Decision, ok bool) {
+	if !Held(ask.On) || SeesAll(chain) {
+		return d, true
+	}
+	d = Decision{Hidden: true, Rule: "another key made it and does not share it, or it is not there"}
+	m := ask.Made
+	if m == nil {
+		return d, false
+	}
+	if m.Own || slices.Contains(m.Of, chain[len(chain)-1].Key) {
+		return Decision{}, true
+	}
+	for _, k := range chain[:len(chain)-1] {
+		if k.Key != m.By || k.Spec == nil {
+			continue
+		}
+		for _, r := range k.Spec.Allow {
+			switch {
+			case r.On == "":
+			case r.allows(ask, level):
+				return Decision{}, true
+			case r.onMatches(ask):
+				d = Decision{Rule: k.Key + " made it, and shares it for other actions", Key: k.Key}
+			}
+		}
+	}
+	return d, false
+}

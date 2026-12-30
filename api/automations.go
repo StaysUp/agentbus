@@ -262,7 +262,7 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, bad.Error())
 		return
 	}
-	if !c.decide(a, w, "addAutomation", policy.Named(policy.Automation, p.Package)) {
+	if !c.decideNew(a, w, "addAutomation", policy.Named(policy.Automation, p.Package)) {
 		return
 	}
 	var own ownStart
@@ -385,7 +385,7 @@ func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
 		f := &out.Automations[i]
 		f.OwnStarts = startsOf(see, kept[i], ons[idOf[i]])
 		// One removed and added again has run by its name, and not since.
-		if run, ran := last[f.Name]; ran && run.Start.Automation.ID == idOf[i] {
+		if run, ran := last[f.Name]; ran && run.Start.Automation.ID == idOf[i] && c.keepsRun(run.Start.Automation) {
 			facts := runFacts(run.Start, run.End)
 			f.LastRun = &facts
 		}

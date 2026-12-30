@@ -487,7 +487,8 @@ func (a *API) runAutomation(w http.ResponseWriter, r *http.Request, name string)
 	e.RequestHash = requestHash("automation run", m.ID, string(of.Inputs))
 	// made answers the run the caller's key started before.
 	made := func(run, hash string) {
-		if hash != e.RequestHash {
+		seen := !c.Decide(policy.Ask{Action: "getRun", On: policy.Named(policy.Automation, name), Made: c.madeRun(run)}).Hidden
+		if hash != e.RequestHash || !seen {
 			writeError(w, http.StatusConflict, runKeyUsed)
 			return
 		}
@@ -584,10 +585,13 @@ func (a *API) listRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, c := r.URL.Query().Get("automation"), callerOf(r)
-	reads := func(name string) bool { return c.keeps("getRun", policy.Named(policy.Automation, name)) }
-	out := RunList{Runs: []RunFacts{}, RunsHidden: name != "" && !reads(name)}
+	out := RunList{Runs: []RunFacts{}}
+	if name != "" {
+		// One the caller does not see has no runs for it, as one that is not there.
+		out.RunsHidden = !c.decideNamed(policy.Ask{Action: "getRun", On: policy.Named(policy.Automation, name)}).Allow
+	}
 	if !out.RunsHidden {
-		runs, more, err := a.cfg.Store.RunPage(name, before, limit, reads)
+		runs, more, err := a.cfg.Store.RunPage(name, before, limit, c.keepsRun)
 		if err != nil {
 			a.internal(w)
 			return

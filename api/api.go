@@ -13,6 +13,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -692,8 +693,8 @@ type Session struct {
 // queue. A closed session is never resumable. Archived sessions are left out
 // unless showArchived, which only changes what the page shows. A page may hold fewer than limit once archived sessions are left
 // out; NextBefore still steps to the next page.
-func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot, error) {
-	snap, err := a.cfg.Store.Sessions(at, before, limit)
+func (a *API) snapshot(at, before int64, limit int, showArchived bool, keep func([]store.Session) ([]store.Session, error)) (Snapshot, error) {
+	snap, err := a.cfg.Store.Sessions(at, before, limit, keep)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -798,20 +799,20 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	showArchived := r.URL.Query().Get("archived") == "true"
-	snap, err := a.snapshot(at, before, limit, showArchived)
+	// Each session is asked of the caller's policy (listSessions on it), before the
+	// page is cut, so a page is full of what the caller may see.
+	c := callerOf(r)
+	snap, err := a.snapshot(at, before, limit, showArchived, func(all []store.Session) ([]store.Session, error) {
+		if err := c.knowRows(all); err != nil {
+			return nil, err
+		}
+		return slices.DeleteFunc(all, func(s store.Session) bool { return !c.keepsIn("listSessions", s.ID) }), c.failed()
+	})
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	// Each session is asked of the caller's policy (listSessions on it). A page
-	// may hold fewer than limit; NextBefore still steps to the next.
-	c, kept := callerOf(r), snap.Sessions[:0]
-	for _, s := range snap.Sessions {
-		if c.keepsIn("listSessions", s.ID) {
-			kept = append(kept, s)
-		}
-	}
-	snap.Sessions = kept
+	kept := snap.Sessions
 	origins, rows := make([]**event.Origin, len(kept)), make([]*Session, len(kept))
 	for i := range kept {
 		origins[i], rows[i] = &kept[i].Origin, &kept[i]
@@ -935,6 +936,9 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 				return // the stream ends; the cockpit reconnects with its cursor
 			}
 			if len(recs) > 0 && !live() {
+				return
+			}
+			if events.know(recs) != nil {
 				return
 			}
 			for _, rec := range recs {
@@ -1129,7 +1133,7 @@ func checkActions(table []route, kinds []machineKind) error {
 			}
 			continue
 		}
-		if msg := checkIn(rt); msg != "" {
+		if msg := cmp.Or(checkIn(rt), checkOpen(rt)); msg != "" {
 			return fmt.Errorf("api: %s %s %s", rt.method, rt.path, msg)
 		}
 		if !rt.level.Known() {

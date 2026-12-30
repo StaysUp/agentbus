@@ -32,7 +32,7 @@ type eventReader struct {
 	c *caller
 	// action is the route's own, asked of each event's session.
 	action string
-	// all: the caller holds everything, on every machine, so nothing is asked
+	// all: the caller is the root and holds everything, on every machine, so nothing is asked
 	// per event.
 	all bool
 	// sessions are the answers for each session, and keys the names of keys
@@ -50,7 +50,7 @@ type eventReader struct {
 
 // eventsFor is c's reads of the events a route serves; action is the route's.
 func (a *API) eventsFor(c *caller, action string) *eventReader {
-	return &eventReader{a: a, c: c, action: action, all: policy.Everything(c.Chain) && c.InFolder, sessions: map[string]bool{}, keys: map[string]string{}, turns: map[string]string{}, runs: map[string]string{}, sent: map[string]any{}}
+	return &eventReader{a: a, c: c, action: action, all: policy.SeesAll(c.Chain) && policy.Everything(c.Chain) && c.InFolder, sessions: map[string]bool{}, keys: map[string]string{}, turns: map[string]string{}, runs: map[string]string{}, sent: map[string]any{}}
 }
 
 // serves is the event data holds as the caller is sent it, ok false when it may
@@ -361,7 +361,11 @@ func byOn(r *eventReader, e *event.Event) bool {
 
 func byAutomation(action string) eventGuard {
 	return func(r *eventReader, e *event.Event) bool {
-		return e.Automation != nil && r.may(action, policy.Named(policy.Automation, e.Automation.Name)) && r.shows(e, "getTurn")
+		if e.Automation == nil {
+			return false
+		}
+		ask := policy.Ask{Action: action, On: policy.Named(policy.Automation, e.Automation.Name), Made: r.c.madeBy(e.Automation)}
+		return r.c.Decide(ask).Allow && r.shows(e, "getTurn")
 	}
 }
 
@@ -383,7 +387,7 @@ func (r *eventReader) run(id string) bool {
 		name, _, err := r.a.automationOfRun(id)
 		return name, err
 	})
-	return name != "" && r.may("getRun", policy.Named(policy.Automation, name))
+	return name != "" && r.c.Decide(policy.Ask{Action: "getRun", On: policy.Named(policy.Automation, name), Made: r.c.madeRun(id)}).Allow
 }
 
 // turn says the caller may do action in the session of turn id.
@@ -400,7 +404,7 @@ func (r *eventReader) automation(name string) bool {
 // agentCalled says the caller reads the agent a text names, by its name in any
 // letters or by its id.
 func (r *eventReader) agentCalled(name string) bool {
-	id, why := r.a.namedAgentID(ids.AgentID(name))
+	id, why := r.a.namedAgentID(r.c, ids.AgentID(name))
 	if why != "" {
 		return r.may("getAgent", policy.Named(policy.Agent, name))
 	}
@@ -415,11 +419,11 @@ func (a *API) seenBy(c *caller) *eventReader { return a.eventsFor(c, "getSession
 // agentNamed is the saved agent name names, by its name or its id; seen is false
 // when there is none, and alike when the caller may not read it.
 func (r *eventReader) agentNamed(name string) (id ids.AgentID, seen bool) {
-	id, why := r.a.namedAgentID(ids.AgentID(name))
+	id, why := r.a.namedAgentID(r.c, ids.AgentID(name))
 	if why != "" {
 		return "", false
 	}
-	if _, err := r.a.resolveAgent(id); err != nil {
+	if _, err := r.a.resolveAgent(r.c, id); err != nil {
 		return "", false
 	}
 	return id, r.agentCalled(name)
@@ -486,19 +490,14 @@ func (r *eventReader) agent(id ids.AgentID) bool {
 	return r.may("getAgent", policy.Named(policy.Agent, name))
 }
 
-// workspace says the caller may do action in every session of ws
+// workspace says the caller may do action in every session of ws it sees
 // (decideWorkspace).
 func (r *eventReader) workspace(action, ws string) bool {
 	in, err := r.a.cfg.Store.SessionsIn(ids.WorkspaceID(ws))
 	if err != nil {
 		return false
 	}
-	for _, s := range in {
-		if !r.c.keepsIn(action, s) {
-			return false
-		}
-	}
-	return len(in) > 0 || r.c.keepsIn(action, "")
+	return r.c.keepsWorkspace(action, in)
 }
 
 // object says the caller reads the object a refusal names, by its type; one that

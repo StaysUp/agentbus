@@ -77,7 +77,7 @@ func (a *API) writeEvent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !known {
-			writeError(w, http.StatusNotFound, "no such session")
+			writeError(w, http.StatusNotFound, noSuchSession)
 			return
 		}
 	}

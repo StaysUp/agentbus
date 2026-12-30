@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -155,7 +156,7 @@ func (e *mineEnv) mine(t *testing.T, bearer string) map[string]bool {
 // script's below it, a sign-in's of either from before 0.7.7, a revoked key's
 // below it; never an agent's turn's, an agent's key's, or a key's beside it.
 // An older session is the key's that asked for its first turn, and one with
-// neither the first key's.
+// neither the first key's. One of a key beside it is not listed; the first key shares its own.
 func TestSessionMine(t *testing.T) {
 	t.Parallel()
 	e := newMineEnv(t)
@@ -192,10 +193,9 @@ func TestSessionMine(t *testing.T) {
 	e.session(t, "s_revoked", []string{gone}, nil)
 
 	want := map[string]map[string]bool{
-		aliceToken: {"s_own": true, "s_script": true, "s_agent_turn": false, "s_agent_key": false, "s_beside": false,
+		aliceToken: {"s_own": true, "s_script": true, "s_agent_turn": false, "s_agent_key": false,
 			"s_signin": true, "s_signin_older": true, "s_older": true, "s_neither": false, "s_revoked": true},
-		bobToken: {"s_own": false, "s_script": false, "s_agent_turn": false, "s_agent_key": false, "s_beside": true,
-			"s_signin": false, "s_signin_older": false, "s_older": false, "s_neither": false, "s_revoked": false},
+		bobToken: {"s_beside": true, "s_neither": false},
 		// The first key is above every key: an agent's key and its turn's
 		// sessions are still no one's, and one from before keys is its own.
 		token: {"s_own": true, "s_script": true, "s_agent_turn": false, "s_agent_key": false, "s_beside": true,
@@ -203,10 +203,8 @@ func TestSessionMine(t *testing.T) {
 	}
 	for _, who := range []string{aliceToken, bobToken, token} {
 		got := e.mine(t, who)
-		for id, w := range want[who] {
-			if m, ok := got[id]; !ok || m != w {
-				t.Errorf("%s reads %s: mine %v (listed %v), want %v", who[:7], id, m, ok, w)
-			}
+		if !maps.Equal(got, want[who]) {
+			t.Errorf("%s reads mine as %v, want %v", who[:7], got, want[who])
 		}
 	}
 }

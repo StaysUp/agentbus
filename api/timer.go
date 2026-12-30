@@ -337,7 +337,7 @@ func (a *API) timerCaller(w http.ResponseWriter, id string, maker queue.Maker) (
 		a.internal(w)
 		return nil, "", false
 	}
-	c = &caller{Grant: run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain), limits: noLimits{}}
+	c = &caller{Grant: run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain), limits: noLimits{}, sight: a.newSight()}
 	if maker.Turn != "" {
 		j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, maker.Turn)
 		if err != nil {
@@ -358,11 +358,15 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest)
 		writeError(w, status, msg)
 		return agents.Agent{}, false
 	}
-	id, msg := a.namedAgentID(body.Agent)
+	id, msg := a.namedAgentID(c, body.Agent)
 	if msg != "" {
 		return no(http.StatusBadRequest, msg)
 	}
 	if body.Session != "" {
+		// A due turn passes no route, so its session is asked here.
+		if !c.decidesSight(a, w, body.Session) {
+			return agents.Agent{}, false
+		}
 		bound, found, err := a.cfg.Store.SessionAgent(ids.SessionID(body.Session))
 		switch {
 		case err != nil:
@@ -378,7 +382,7 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest)
 			id = bound
 		}
 	}
-	if ag, ok = a.turnAgent(w, id, ids.SessionID(body.Session), queue.Asked{}); !ok {
+	if ag, ok = a.turnAgent(w, c, id, ids.SessionID(body.Session), queue.Asked{}); !ok {
 		return ag, false
 	}
 	if h, known := harness.Get(ag.Harness); known && h.Info().NoModel {
@@ -399,7 +403,7 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest)
 			return ag, false
 		}
 		if !found {
-			return no(http.StatusNotFound, "no such session")
+			return no(http.StatusNotFound, noSuchSession)
 		}
 	}
 	made, held := c.limits.(timerLimits)
@@ -408,7 +412,7 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest)
 	}
 	switch {
 	case body.Session != "":
-		why, err := a.toldRefusal(c.Grant, made.g, body.Session)
+		why, err := a.toldRefusal(c, made.g, body.Session)
 		if err != nil {
 			a.internal(w)
 			return ag, false
