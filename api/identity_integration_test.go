@@ -25,7 +25,7 @@ func TestPersonAskAndReviewEventIdentity(t *testing.T) {
 	// root's copy, which exists (copyWorkspace).
 	save := func(name, harness string) string {
 		t.Helper()
-		return string(saveWorker(t, e, fmt.Sprintf(`{"name":%q,"harness":%q,"access":"subscription","mode":"direct"}`, name, harness)).ID)
+		return string(saveWorker(t, e, fmt.Sprintf(`{"name":%q,"harness":%q,"access":"subscription","mode":"direct","home":"person"}`, name, harness)).ID)
 	}
 	caller, worker, reviewer := save("caller", "claude"), save("worker", "claude"), save("reviewer", "codex")
 	root := e.firstTurn(t, t.TempDir(), caller, "root")

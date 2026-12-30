@@ -26,7 +26,9 @@ func askModeEnv(t *testing.T) (e *env, dir string, lead, worker SavedAgent) {
 	e, dir = askEnv(t)
 	withAgents(t, e)
 	lead = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
-	worker = saveCopyAgent(t, e, `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)
+	// In the person's setup: the shell that stands in for its tool takes no
+	// --settings before its script, which a boxed turn in a home of its own gets.
+	worker = saveCopyAgent(t, e, `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy","home":"person"}`)
 	return e, dir, lead, worker
 }
 

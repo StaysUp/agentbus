@@ -216,7 +216,7 @@ func TestTurnToken(t *testing.T) {
 	withAgents(t, e)
 	// Its turn works in a scratch, in a box, and the key it acts with changes no
 	// permissions and reaches no session named other.
-	held := saveWorker(t, e, `{"name":"Held","harness":"claude","access":"subscription","mode":"direct","policy":{"forbid":[{"action":"permissions"},{"action":"applyWorkspace"},{"action":"read","on":"Session::other"},{"action":"write","on":"Session::other"}]}}`)
+	held := saveWorker(t, e, `{"name":"Held","harness":"claude","access":"subscription","mode":"direct","home":"person","policy":{"forbid":[{"action":"permissions"},{"action":"applyWorkspace"},{"action":"read","on":"Session::other"},{"action":"write","on":"Session::other"}]}}`)
 	s := startTurn(t, e, fmt.Sprintf(`{"agent":%q,"prompt":"the first needle"}`, held.ID))
 	vars := childVars(t, dir, 0)
 	tok, url := toolsOf(t, filepath.Join(dir, "tools-0"))
