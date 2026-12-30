@@ -1,6 +1,6 @@
 package: reviewer
 kind: agent
-version: 6
+version: 7
 title: Reviewer
 description: |
   Reads a change made by another agent and reports what is wrong with it.
@@ -26,6 +26,7 @@ needs:
       - action: write
         on: "Integration::*"
       - action: permissions
+        except: [box]
       - action: startTurn
 spec:
   name: Reviewer

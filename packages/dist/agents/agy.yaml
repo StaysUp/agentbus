@@ -8,6 +8,7 @@ needs:
   policy:
     forbid:
       - action: permissions
+        except: [box]
   runner:
     - os: linux
       short: Connect a Linux machine

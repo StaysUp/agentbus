@@ -43,6 +43,41 @@ func TestShippedAgentsAreDirect(t *testing.T) {
 	}
 }
 
+// Every agent AgentBus ships may run without the box, and nothing else that is
+// filed under permissions: no key, no agent, no secret, no machine. The word
+// box in its lines opens that one action, on any object a line can name.
+func TestShippedAgentsMayRunWithoutTheBoxAndChangeNoPermission(t *testing.T) {
+	s, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var on []string
+	for _, typ := range policy.ResourceTypes {
+		on = append(on, policy.New(typ), policy.Every(typ), policy.Named(typ, "x"))
+	}
+	for _, p := range s.List(KindAgent) {
+		lines := p.Lines()
+		if !decide(lines, policy.BoxAsk()) {
+			t.Errorf("%s: its key does not let it run without the box", p.Package)
+		}
+		asked := 0
+		for action, level := range policy.Actions() {
+			if level != policy.Permissions || action == policy.BoxAsk().Action {
+				continue
+			}
+			asked++
+			for _, o := range append([]string{""}, on...) {
+				if decide(lines, policy.Ask{Action: action, On: o}) {
+					t.Errorf("%s: its key allows %s on %q", p.Package, action, o)
+				}
+			}
+		}
+		if asked < 30 {
+			t.Fatalf("asked %d actions of permissions, want them all", asked)
+		}
+	}
+}
+
 // The builder hands its work over by a push and a pull request through the
 // GitHub integration, and its lines allow that and nothing wider: no write
 // through any other integration, no send (an issue, a comment) and no delete

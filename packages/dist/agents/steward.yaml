@@ -1,6 +1,6 @@
 package: steward
 kind: agent
-version: 2
+version: 3
 title: PR and issue Steward
 description: |
   Goes over a repository's open pull requests and issues, and files new issues.
@@ -16,8 +16,8 @@ description: |
   nothing, and its reply holds what it would have written.
 
   It reads what strangers wrote, so know this limit too: its key closes the
-  ways out through AgentBus, not the shell of the program it runs on, and the
-  box an agent runs in leaves the network open.
+  ways out through AgentBus, not the shell of the program it runs on. Run it on
+  a machine that holds none of your keys.
 inputs:
   type: object
   properties:
@@ -34,6 +34,8 @@ needs:
         on: "Integration::github"
       - action: send
         on: "Integration::github"
+      - action: box
+        on: "Box::none"
 spec:
   name: Steward
   description: |
