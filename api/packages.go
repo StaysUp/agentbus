@@ -106,19 +106,18 @@ func (a *API) checkPackage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body could not be read")
 		return
 	}
+	// Outside whileRuns, which holds the queue's one writer.
+	p, err := packages.Parse(data)
+	if err == nil {
+		if bad := checkToolPackage(a.routes, p); bad != nil {
+			err = bad
+		} else if bad := checkAutomation(a.routes, a.stepTools(callerOf(r)), p); bad != nil {
+			err = bad
+		}
+	}
 	// It stores nothing, but as every call but a GET it answers only a
 	// caller whose key is still live once the call is in.
-	var p packages.Package
-	live := a.whileRuns(r, func() error {
-		if p, err = packages.Parse(data); err == nil {
-			if bad := checkToolPackage(a.routes, p); bad != nil {
-				err = bad
-			} else if bad := checkAutomation(a.routes, a.stepTools(callerOf(r)), p); bad != nil {
-				err = bad
-			}
-		}
-		return nil
-	})
+	live := a.whileRuns(r, func() error { return nil })
 	if a.writeKeyEnded(w, r, live) {
 		return
 	}
