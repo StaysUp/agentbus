@@ -512,6 +512,9 @@ func find(s string, h how, known ...string) spans {
 				sp.add(loc[0]+m[4], loc[0]+m[5])
 				continue
 			}
+			if authParam(text, loc[0]+m[4], loc[0]+m[5]) {
+				continue // Bearer error="invalid_token", Basic realm="api"
+			}
 			if schemeProse(w) {
 				// The value itself is prose (authentication, tokens, etc.):
 				// left as it is, unless a credential follows it on the same
@@ -721,6 +724,19 @@ func isAllDigits(w string) bool {
 		}
 	}
 	return true
+}
+
+// authParam says the value after a scheme, s[i:j], is the name of an
+// auth-param of a challenge (RFC 7235, 6750): small letters, digits, _ or -,
+// then "=" and a quoted string, as in Bearer error="invalid_token" or Basic
+// realm="api". A credential of base64 ends with "=" only as padding, which
+// no quote follows.
+func authParam(s string, i, j int) bool {
+	name, ok := strings.CutSuffix(s[i:j], "=")
+	if !ok || name == "" || j >= len(s) || s[j] != '"' {
+		return false
+	}
+	return strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_-") == ""
 }
 
 // schemeProse says w is one of the scheme's own prose words (schemeWords) in

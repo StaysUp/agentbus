@@ -852,3 +852,23 @@ func TestSchemeWordsByCaller(t *testing.T) {
 		}
 	}
 }
+
+// A challenge's parameters after the scheme stay in ErrorText: a small-letter
+// name, "=" and a quoted string (RFC 6750's 401 answer). A credential that
+// ends in "=" is base64's padding, and no quote follows it.
+func TestSchemeKeepsAChallengesParameters(t *testing.T) {
+	for _, s := range []string{
+		`WWW-Authenticate: Bearer error="invalid_token", error_description="The access token expired"`,
+		`Basic realm="api", charset="UTF-8"`,
+		`Bearer scope="read write"`,
+	} {
+		if got := ErrorText(s); got != s {
+			t.Errorf("ErrorText(%q) = %q", s, got)
+		}
+	}
+	for _, s := range []string{"Basic dXNlcjpwYXNzd29yZA==", "Bearer abcdefgh= more", `Bearer FAKEtoken0123="x"`} {
+		if got := ErrorText(s); !strings.Contains(got, Marker) {
+			t.Errorf("ErrorText(%q) = %q", s, got)
+		}
+	}
+}
