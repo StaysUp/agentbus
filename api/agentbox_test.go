@@ -150,5 +150,78 @@ func TestAnAgentsBox(t *testing.T) {
 	if resp, _ := do(t, e.req(t, "DELETE", path, nil)); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("remove: %d", resp.StatusCode)
 	}
-	send("POST", agents, `,"mode":"direct","box":"none","policy":{"forbid":[{"action":"permissions"}]}`, http.StatusCreated, "none", "forbid permissions")
+	send("POST", agents, `,"mode":"direct","box":"none","policy":{"forbid":[{"action":"permissions"}]}`, http.StatusCreated, "none", `forbid permissions. Add "except": ["box"] to that line`)
+}
+
+// A line that takes the box's word away from agents that run without it: their
+// next turns will end failed, so the reply to the change says which, and the
+// cure. The line may be on the agent's own key or on one above it. An agent in
+// the box is not named, nor one the caller may not read.
+func TestAKeysChangeSaysWhoseTurnsItStops(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	above := makeKeyAs(t, e, token, "above")
+	made := func(name, more string) SavedAgent {
+		t.Helper()
+		code, raw := with(t, e, above.Key, "POST", "/api/v0/agents", `{"name":"`+name+`","harness":"claude","access":"subscription","mode":"direct"`+more+`}`)
+		var ag SavedAgent
+		if code != http.StatusCreated || json.Unmarshal([]byte(raw), &ag) != nil {
+			t.Fatalf("%s: %d %s", name, code, raw)
+		}
+		return ag
+	}
+	lead := made("Lead", "")
+	made("Boxed", `,"box":""`)
+	version := map[string]int{}
+	change := func(id, policy string) string {
+		t.Helper()
+		version[id]++
+		code, raw := with(t, e, token, "PATCH", "/api/v0/keys/"+id, fmt.Sprintf(`{"version":%d,"policy":%s}`, version[id], policy))
+		var k KeyView
+		if code != http.StatusOK || json.Unmarshal([]byte(raw), &k) != nil {
+			t.Fatalf("change %s: %d %s", id, code, raw)
+		}
+		return strings.Join(k.Warnings, "; ")
+	}
+	const permissions, but = `{"forbid":[{"action":"permissions"}]}`, `{"forbid":[{"action":"permissions","except":["box"]}]}`
+	const says = `box: the turns of Lead run without the box, and will end failed under this key: forbid permissions. Add "except": ["box"] to that line`
+	for _, id := range []string{lead.KeyID, above.ID} {
+		if got := change(id, permissions); got != says {
+			t.Errorf("%s: %q, want %q", id, got, says)
+		}
+		if got := change(id, but); got != "" {
+			t.Errorf("%s, box left out: %q, want no warning", id, got)
+		}
+	}
+	// Many are not all named.
+	change(above.ID, `{}`)
+	for i := range 6 {
+		made(fmt.Sprintf("More %d", i), "")
+	}
+	if got := change(above.ID, permissions); !strings.Contains(got, "the turns of Lead, More 0, More 1, More 2, More 3 and 2 more run") {
+		t.Errorf("many: %q", got)
+	}
+}
+
+// A caller that may not read an agent is not told its name.
+func TestAKeysChangeNamesNoAgentUnread(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Hidden","harness":"claude","access":"subscription","mode":"direct"}`)
+	blind := keyWith(t, e, token, "blind", `"policy":{"forbid":[{"action":"read","on":"Agent::**"}]}`)
+	code, raw := with(t, e, blind.Key, "POST", "/api/v0/agents", `{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("%d %s", code, raw)
+	}
+	// Its own agent it may change, and not read by name.
+	var ag SavedAgent
+	if json.Unmarshal([]byte(raw), &ag) != nil || ag.KeyID == "" || lead.KeyID == "" {
+		t.Fatal(raw)
+	}
+	code, raw = with(t, e, blind.Key, "PATCH", "/api/v0/keys/"+ag.KeyID, `{"version":1,"policy":{"forbid":[{"action":"permissions"}]}}`)
+	if code != http.StatusOK || strings.Contains(raw, "Below") || strings.Contains(raw, "Hidden") || !strings.Contains(raw, "the turns of 1 agent run without the box") {
+		t.Errorf("%d %s", code, raw)
+	}
 }

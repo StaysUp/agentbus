@@ -193,6 +193,11 @@ func (s *service) startBuiltin(c config, server, enroll string) error {
 		build = buildOf(c.self) + runnerOptions(c)
 	}
 	rc := c.builtinConfig(root, server, enroll, build)
+	if s.saved != nil && c.logf != nil {
+		if say := boxSay(s.saved.List()); say != "" {
+			c.logf("%s", say)
+		}
+	}
 	s.startWallSay(c.logf)
 	if !c.spawn {
 		in, err := start(rc)

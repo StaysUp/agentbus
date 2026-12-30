@@ -21,7 +21,7 @@ import (
 // home ("" sends none), and answers its id.
 func newAgent(t *testing.T, x *xproc, name, mode, home string) string {
 	t.Helper()
-	body := map[string]any{"name": name, "harness": "claude", "access": "subscription", "mode": mode}
+	body := map[string]any{"name": name, "harness": "claude", "access": "subscription", "mode": mode, "box": ""}
 	if home != "" {
 		body["home"] = home
 	}

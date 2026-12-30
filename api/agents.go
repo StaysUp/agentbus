@@ -299,9 +299,52 @@ func (a *API) boxWarnings(ag agents.Agent) []string {
 		return nil // its key ended: every turn is refused, and says so
 	}
 	if d := policy.Decide(chain, policy.BoxAsk()); !d.Allow {
-		return []string{"box: its key does not allow Box::none, so a turn of it that asks for no box, in the folder as it is or with no folder, will end failed: " + d.Rule}
+		return []string{"box: its key does not allow Box::none, so its turns with no box will end failed: " + d.Rule + ". " + policy.BoxCure(d.Line())}
 	}
 	return nil
+}
+
+// turnsStopped says, for the reply to a change of key id's policy, which agents run
+// without the box and may not under the policy it has now: their next turns end
+// failed (queue/box.go). It names those c may read, and counts the rest.
+func (a *API) turnsStopped(c *caller, id string) []string {
+	if a.cfg.Agents == nil {
+		return nil
+	}
+	var names []string
+	unread, line := 0, ""
+	for _, ag := range a.cfg.Agents.List() {
+		if ag.Box == "" {
+			continue
+		}
+		chain, err := a.cfg.Keys.Chain(queue.DefaultTeam, ag.KeyID)
+		if err != nil {
+			continue // its key ended: it takes no turn
+		}
+		d := policy.Decide(chain, policy.BoxAsk())
+		if d.Allow || d.Key != id {
+			continue
+		}
+		line = d.Line()
+		if c.keeps("listAgents", agentNamed(ag)) {
+			names = append(names, ag.Name)
+		} else {
+			unread++
+		}
+	}
+	const most = 5
+	who := strings.Join(names[:min(len(names), most)], ", ")
+	switch more := len(names) - min(len(names), most) + unread; {
+	case line == "":
+		return nil
+	case who == "" && more == 1:
+		who = "1 agent"
+	case who == "":
+		who = strconv.Itoa(more) + " agents"
+	case more > 0:
+		who += " and " + strconv.Itoa(more) + " more"
+	}
+	return []string{"box: the turns of " + who + " run without the box, and will end failed under this key: " + line + ". " + policy.BoxCure(line)}
 }
 
 // newAgentKeys are the JSON names of NewAgent's fields.

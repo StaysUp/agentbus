@@ -43,7 +43,7 @@ func NoBox(kind string, spec Spec) bool {
 // Fixed wording.
 const (
 	scratchBoxedAgent = "this session's scratch runs everything in the box: it was asked for with scratch: own, and its first agent ran in the box. " +
-		"This agent asks to run with no box (box: none). Put the agent back in the box, or ask it with scratch: own, for an empty scratch where it may run with no box"
+		"This agent runs with no box (box: none). Ask it with scratch: own, for an empty scratch of its own"
 	scratchBoxedOther = "this session's scratch runs everything in the box (it was asked for with scratch: own), and this work runs with no box. " +
 		"Send a command again with run_command, which runs it in the box, or ask for the work with scratch: own, which gives it a scratch of its own"
 )
@@ -163,8 +163,7 @@ func decideBox(j Job, chain []policy.Link) policy.Decision {
 func refuseBox(tx *sql.Tx, a Attempt, j Job, d policy.Decision, now time.Time) error {
 	const line = "a line of its policy" // in place of one too long to name
 	why := event.Named(d.Line(), line, func(line string) string {
-		return "the agent asks to run with no box (box: " + policy.BoxNone + "), and its key does not allow it: " + line +
-			". Change the key's policy, or take the box setting off the agent"
+		return "the agent runs with no box (box: " + policy.BoxNone + "), and its key does not allow it: " + line + ". " + policy.BoxCure(d.Line())
 	})
 	if isCommand(j.Spec) {
 		why = event.Named(d.Line(), line, func(line string) string {

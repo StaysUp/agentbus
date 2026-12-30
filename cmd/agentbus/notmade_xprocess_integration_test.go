@@ -177,8 +177,8 @@ func TestXProcTerminalSessionTakesNoBoxedTurn(t *testing.T) {
 	f := x.folders()[0]
 	agents := map[string]string{}
 	for _, body := range []map[string]any{
-		{"home": "person", "mode": "direct", "name": "BoxedClaude", "harness": "claude", "access": "subscription"},
-		{"home": "person", "mode": "direct", "name": "BoxedOpenCode", "harness": "opencode", "access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"},
+		{"home": "person", "mode": "direct", "box": "", "name": "BoxedClaude", "harness": "claude", "access": "subscription"},
+		{"home": "person", "mode": "direct", "box": "", "name": "BoxedOpenCode", "harness": "opencode", "access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"},
 	} {
 		code, raw := x.post("/api/v0/agents", body)
 		var a struct{ ID, Box string }
