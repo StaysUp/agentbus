@@ -160,7 +160,6 @@ func TestOtherTurnWhoseSignInRanOutShowsTheVendorsLine(t *testing.T) {
 		name string
 		req  Request
 	}{
-		{"no box, own login", Request{OwnLogin: true}},
 		{"boxed, a key", Request{Boxed: true, Access: "api", StandIn: "abs_standin"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

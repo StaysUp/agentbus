@@ -28,8 +28,9 @@ func (codex) Info() Info {
 		// login in $CODEX_HOME/auth.json by default, never the Keychain
 		// unless the person set cli_auth_credentials_store (slice 3,
 		// 2026-12-02), and renews it itself while in use.
-		LoginCommand: "codex login",
-		OwnSandbox:   true,
+		LoginCommand:  "codex login",
+		SignInExpired: "Your authentication token has expired",
+		OwnSandbox:    true,
 		// Off on every turn, in every mode (Args): its own subagents (his
 		// call, 2026-12-02: AgentBus is how agents ask agents), and the
 		// person's ChatGPT apps and plugins.

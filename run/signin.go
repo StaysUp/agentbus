@@ -60,7 +60,7 @@ func (e *Engine) runnerName() string {
 //     agent's home made from 0.7.8 on): the box let the tool read that
 //     login but never write it (on purpose), so it could not save a
 //     renewed one. Running the tool once outside the box often renews it;
-//   - any other turn (no wall, or on a key): the vendor's line.
+//   - any other turn (on a key): the vendor's line.
 //
 // No sentence says the login is good: that is not known. machine is the
 // runner's name on control, "" when it does not know it.
@@ -79,6 +79,13 @@ func signInRanOut(info harness.Info, line, machine string, walled, ownLogin, hom
 			return info.Label + " could not renew its login from inside the box: a box never writes your own login. Run `" + info.Name +
 				"` once in a terminal on " + machine + ", then send again."
 		})
+	default:
+		command := info.LoginCommand
+		if command == "" {
+			command = info.Name
+		}
+		return event.Named(machine, UnnamedMachine, func(machine string) string {
+			return info.Label + "'s login ran out on " + machine + ". Run `" + command + "` there, then send again."
+		})
 	}
-	return ""
 }
