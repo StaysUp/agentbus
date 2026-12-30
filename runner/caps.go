@@ -426,10 +426,11 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 			b.Capabilities = c
 		}
 		var rep jobs.RunnerBeatReply
-		var stale jobs.StaleReport
+		var stale refusal
 		status, err := callErr(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/heartbeat", r.token, b, &rep, &stale)
 		switch {
 		case err == nil && status == http.StatusOK:
+			r.controlFits()
 			r.setInterval(rep.ProbeMS)
 			r.ctlProto.Store(int32(rep.Protocol))
 			r.ask = false
@@ -460,7 +461,9 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 			// Sent again with the next beat: the take loop's, once control
 			// answers a take again (loop), if no loop beats before.
 			r.ask = full
-			r.cfg.Logf("runner.report_failed status=%d", status)
+			if err != nil || status/100 == 2 || r.olderControl(ctx, status, "", stale.Error) == nil {
+				r.cfg.Logf("runner.report_failed status=%d", status)
+			}
 			// Control's status stands whenever it answered, even with a body
 			// that could not be read: a refusal is one. Only a 2xx whose body
 			// could not be read reads as no answer, to be sent again. A clean

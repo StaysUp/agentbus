@@ -1154,9 +1154,30 @@ type TakeRequest struct {
 	Lane queue.Lane `json:"lane"`
 }
 
-// protocolWhy refuses a runner of another protocol version.
-var protocolWhy = "this runner speaks another runner protocol than control (" + strconv.Itoa(ProtocolVersion) +
-	"): run the same agentbus release on both"
+// protocolWhy refuses a runner of another protocol version. A newer runner
+// reads the protocol out of it (ControlProtocol), so its words never change:
+// they are the same in every release since 0.6.0.
+var protocolWhy = protocolBefore + strconv.Itoa(ProtocolVersion) + protocolAfter
+
+const (
+	protocolBefore = "this runner speaks another runner protocol than control ("
+	protocolAfter  = "): run the same agentbus release on both"
+)
+
+// ControlProtocol is the runner protocol control speaks, read from why, the
+// error it refused a call with. ok is false when that is no refusal of the
+// caller's protocol.
+func ControlProtocol(why string) (protocol int, ok bool) {
+	n, ok := strings.CutPrefix(why, protocolBefore)
+	if !ok {
+		return 0, false
+	}
+	if n, ok = strings.CutSuffix(n, protocolAfter); !ok {
+		return 0, false
+	}
+	p, err := strconv.Atoi(n)
+	return p, err == nil && p > 0
+}
 
 // TakenWork is the answer to a take that found work: a job, its attempt and
 // how long its lease lasts.

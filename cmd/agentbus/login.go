@@ -28,6 +28,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -158,8 +159,14 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 	ctx, cancel := d.signals(context.Background())
 	defer cancel()
 	var started jobs.LoginStarted
-	status, err := loginCall(ctx, d.http, "POST", target+"/api/v0/runner/login", "",
+	status, why, err := loginCall(ctx, d.http, "POST", target+"/api/v0/runner/login", "",
 		jobs.EnrollRequest{Name: name, Labels: labels, Protocol: jobs.ProtocolVersion, Capabilities: caps}, &started)
+	if err == nil && status == http.StatusBadRequest {
+		if old := runner.OldControlOf(ctx, d.http, target, status, "", why, build(debug.ReadBuildInfo()).Version); old != nil {
+			fmt.Fprintf(stderr, "agentbus join: %s. Then run agentbus join again\n", old)
+			return 1
+		}
+	}
 	switch {
 	case err != nil:
 		fmt.Fprintf(stderr, "agentbus join: %s could not be reached\n", target)
@@ -195,12 +202,12 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 			// ends the command at once.
 			cancel()
 			wctx, wcancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_, _ = loginCall(wctx, d.http, "DELETE", target+"/api/v0/runner/login", started.Token, nil, nil)
+			_, _, _ = loginCall(wctx, d.http, "DELETE", target+"/api/v0/runner/login", started.Token, nil, nil)
 			wcancel()
 			return 1
 		case <-time.After(poll):
 		}
-		status, err := loginCall(ctx, d.http, "GET", target+"/api/v0/runner/login", started.Token, nil, &st)
+		status, _, err := loginCall(ctx, d.http, "GET", target+"/api/v0/runner/login", started.Token, nil, &st)
 		if err != nil || status != http.StatusOK {
 			// Control may be restarting: keep asking until the sign-in expires.
 			if clock.Now().After(started.Expires) {
@@ -270,7 +277,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 
 // loginCall sends one request of agentbus login, with a token when tok is
 // not empty, and reads a JSON answer into out on a 2xx.
-func loginCall(ctx context.Context, c *http.Client, method, u, tok string, body, out any) (int, error) {
+func loginCall(ctx context.Context, c *http.Client, method, u, tok string, body, out any) (status int, why string, err error) {
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -278,7 +285,7 @@ func loginCall(ctx context.Context, c *http.Client, method, u, tok string, body,
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, rd)
 	if err != nil {
-		return 0, errors.New("bad address")
+		return 0, "", errors.New("bad address")
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -288,16 +295,19 @@ func loginCall(ctx context.Context, c *http.Client, method, u, tok string, body,
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return 0, errors.New("no answer")
+		return 0, "", errors.New("no answer")
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode/100 == 2 && out != nil {
-		if json.Unmarshal(b, out) != nil {
-			return 0, errors.New("not JSON")
-		}
+	if resp.StatusCode/100 != 2 {
+		var no jobs.JobError
+		_ = json.Unmarshal(b, &no)
+		return resp.StatusCode, no.Error, nil
 	}
-	return resp.StatusCode, nil
+	if out != nil && json.Unmarshal(b, out) != nil {
+		return 0, "", errors.New("not JSON")
+	}
+	return resp.StatusCode, "", nil
 }
 
 // lockLogin holds the runner's folder's login lock until the answer is called.

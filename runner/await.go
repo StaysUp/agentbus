@@ -60,8 +60,8 @@ package runner
 // no work. A control before 0.7.2 marks
 // nothing, so its 2xx alone tell the runner it is here, and each of its
 // refusals counts as a call that does not get through; a release runner
-// refuses such a control at its start (refuseControl, on its 2xx), so only a
-// source build meets one.
+// starts no work on such a control (oldcontrol.go), so only a source build
+// meets one.
 
 import (
 	"context"
