@@ -658,23 +658,35 @@ is JSON, a label hides to the end of the string it stands in, or the value of
 the field it names, so the rest of a list stays. A string that ends with the
 label, and a field's name that holds one with more after it, hide all that
 follows.
-Error text alone hides more, as it decides nothing else:
+Error text alone hides more, as it decides nothing else. Where the text says
+a secret comes next, what comes next is hidden, and nothing about its look
+saves it:
 
-- After `Bearer` or `Basic`, any value but a word of letters under 8, a
-  challenge's parameter (`error="invalid_token"`), the scheme's own words
-  (`authentication`, `token` and the like) and the words diagnostics put
-  there: `required`, `missing`, `invalid`, `expected`, `expired`,
-  `unsupported`, `supported`, `rejected`, `refused`, `disabled`, `enabled`,
-  `denied`, `failed`, `realm`, `challenge`, `scheme` and `header`. Any other
-  word of 8 letters or more is hidden there; after a lowercase `basic`, a word
-  of letters under 16 stays.
-- The value after a flag in a printed list of quoted arguments, such as
+- After `Bearer` or `Basic`, the next word, up to white space or a quote, is
+  hidden unless it is, whole and as written, a word of a fixed list, in small
+  letters or with a capital first: `required` `missing` `invalid` `expected`
+  `expired` `unsupported` `supported` `rejected` `refused` `disabled`
+  `enabled` `denied` `failed` `malformed` `empty` `allowed` `accepted`
+  `needed` `present` `absent` `realm` `challenge` `scheme` `schemes` `header`
+  `headers` `prefix` `type` `format` `value` `auth` `authentication`
+  `authorization` `authorisation` `access` `bearer` `basic` `credential`
+  `credentials` `token` `tokens` `login` `is` `was` `are` `were` `be` `been`
+  `not` `no` `and` `or` `with` `without` `for` `of` `in` `on` `to` `from` `by`
+  `the` `a` `an` `as` `only` `must` `should` `may` `has` `have` `had`; or a
+  challenge's parameter and `=`: `realm=` `charset=` `domain=` `nonce=`
+  `opaque=` `stale=` `algorithm=` `qop=` `userhash=` `scope=` `error=`
+  `error_description=` `error_uri=` `resource_metadata=`. After a word of the
+  list, the word after it is read the same way, once. So `Basic
+  authentication failed` stays, and `a basic requirement` becomes `a basic
+  [hidden]`.
+- After a secret flag in a printed list of quoted arguments, such as
   `["--token", "..."]` or `[b'--token', b'...']`, in any of the quotes
-  printers write. A value that looks like another option (dashes and
-  small-letter words, such as `--verbose`) is taken for one and stays.
+  printers write, a quoted argument and the rest of the text are hidden,
+  whatever that argument is, another flag too: `one of '--token',
+  '--password' is required` loses what follows `'--token', `.
 - In a run's error output, a terminal's colour and control codes are taken out
-  before it is read. Where one stood inside a key or against it, the key counts
-  with no word border, so a code cannot keep it whole.
+  before it is read. Each place one stood is read both as nothing and as a
+  space, and what either reading hides is hidden, for every rule above.
 
 Ordinary ids, hashes and blockchain addresses are left as they are.
 
