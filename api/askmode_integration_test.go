@@ -141,7 +141,7 @@ func TestAskOfAnAgentWithAnUnknownModeMakesNothing(t *testing.T) {
 	odd := `{"id":"a_0123456789abcdef","name":"Odd","harness":"claude","access":"subscription","mode":"wide"}`
 	lead := `{"id":"a_1123456789abcdef","name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`
 	for id, data := range map[string]string{"a_0123456789abcdef": odd, "a_1123456789abcdef": lead} {
-		if _, err := e.q.AddAgent(id, []byte(data), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
+		if _, err := e.q.AddAgent(id, []byte(data), policy.Spec{}, agentrow.Change{Keys: []string{id}}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

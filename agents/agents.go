@@ -152,7 +152,7 @@ func PackageNoMode(pkg string) string {
 }
 
 // BadBox is why a box is refused: a word that names none.
-const BadBox = "box must be none or asker, or left out for the box"
+const BadBox = "box must be none or asker, or \"\" for the box, which goes in 0.7.9"
 
 // validMode says m names a mode.
 func validMode(m string) bool {
@@ -252,8 +252,8 @@ func NameWhy(name string) string {
 type Backend interface {
 	Agents() ([]agentrow.Row, error)
 	// AddAgent makes the agent and its key, with its own lines, and answers the
-	// key's id.
-	AddAgent(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change) (key string, err error)
+	// key's id. fit, when not nil, gives the data in place of data, in that write.
+	AddAgent(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change, fit agentrow.Fit[policy.Link]) (key string, err error)
 	// SetAgent replaces the agent's data. Its key stays as it is.
 	SetAgent(id string, data json.RawMessage, c agentrow.Change) error
 	// RemoveAgent removes the agent and ends its key.
@@ -414,14 +414,15 @@ func (s *Store) Named(name string) (Agent, bool) {
 func (s *Store) Create(f Fields) (Agent, error) { return Editor{s: s}.Create(f) }
 
 // Create is Store.Create, its change made by e's caller.
-func (e Editor) Create(f Fields) (Agent, error) { return e.CreateFrom(f, nil, policy.Spec{}) }
+func (e Editor) Create(f Fields) (Agent, error) { return e.CreateFrom(f, nil, policy.Spec{}, nil) }
 
 // CreateFrom is Create of an agent made from the package from: the agent
 // keeps from, and the change's settings.changed event names it. f is the
 // whole agent, filled from the package by the caller; nil from is one made
 // without. lines are its key's own policy, held to the caller's key's
-// (*policy.Gap); an empty one narrows nothing.
-func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) (Agent, error) {
+// (*policy.Gap); an empty one narrows nothing. box, when not nil, says the agent's box
+// by its new key's chain, in the write that makes both.
+func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec, box func(chain []policy.Link) string) (Agent, error) {
 	s := e.s
 	if f.Mode != settings.ModeDirect {
 		return Agent{}, &Invalid{BadMode}
@@ -469,7 +470,14 @@ func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) 
 			return Agent{}, err
 		}
 	}
-	if a.KeyID, err = s.b.AddAgent(string(a.ID), data, lines, c); err != nil {
+	var fit agentrow.Fit[policy.Link]
+	if box != nil {
+		fit = func(chain []policy.Link) (json.RawMessage, error) {
+			a.Box = box(chain)
+			return json.Marshal(a)
+		}
+	}
+	if a.KeyID, err = s.b.AddAgent(string(a.ID), data, lines, c, fit); err != nil {
 		return Agent{}, fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
 	s.list = append(append([]Agent(nil), s.list...), a)

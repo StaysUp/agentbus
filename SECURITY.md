@@ -37,8 +37,8 @@ exceptions are under [Known limits](#known-limits).
 
 ## What AgentBus does not protect
 
-- **Anything on its machine, from an agent with no box** (`box: none`), as every
-  new agent is. It has no wall. It acts as you there.
+- **Anything on its machine, from an agent with no box** (`box: none`), as new
+  agents are unless they [still get it](#what-the-wall-holds). It has no wall. It acts as you there.
 - **Control, from an agent on control's own machine.** AgentBus is designed for
   control on a machine where no agent runs. `agentbus up` puts both on one
   machine, and that is your responsibility. The wall hides control's data folder

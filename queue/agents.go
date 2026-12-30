@@ -98,8 +98,8 @@ func (q *Queue) Agents() ([]agentrow.Row, error) {
 // AddAgent makes an agent and its key in one transaction, with their events
 // due, and answers the key's id. The key is made by the caller's acting key
 // (actingKey), and spec is its own lines, held to that key's as any new key's are
-// (policyUnder, *policy.Gap).
-func (q *Queue) AddAgent(id string, data json.RawMessage, spec policy.Spec, c agentrow.Change) (key string, err error) {
+// (policyUnder, *policy.Gap). fit, when not nil, gives the agent's data in place of data.
+func (q *Queue) AddAgent(id string, data json.RawMessage, spec policy.Spec, c agentrow.Change, fit agentrow.Fit[policy.Link]) (key string, err error) {
 	now := q.now()
 	err = q.tx(func(tx *sql.Tx) error {
 		by, err := askerOf(c.Asker)
@@ -115,6 +115,15 @@ func (q *Queue) AddAgent(id string, data json.RawMessage, spec policy.Spec, c ag
 		}
 		if key, err = agentKeyTx(tx, id, maker, spec, c.By, now); err != nil {
 			return err
+		}
+		if fit != nil {
+			chain, err := chainOf(tx, DefaultTeam, key)
+			if err != nil {
+				return err
+			}
+			if data, err = fit(chain); err != nil {
+				return err
+			}
 		}
 		if err := putAgentTx(tx, id, data, agentrow.Saved, key, now); err != nil {
 			return err

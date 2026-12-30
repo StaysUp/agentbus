@@ -353,7 +353,7 @@ func TestAnAgentsKeyTakesItsLines(t *testing.T) {
 	q, _ := open(t)
 	reader := madeKey(t, q, "reader", testRoot(t, q).ID, policy.Spec{Allow: lines("read", "createAgent")})
 	add := func(id string, spec policy.Spec) error {
-		_, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), spec, agentrow.Change{Asker: byRef(reader.ID), Keys: []string{id}})
+		_, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), spec, agentrow.Change{Asker: byRef(reader.ID), Keys: []string{id}}, nil)
 		return err
 	}
 	var gap *policy.Gap
@@ -453,7 +453,7 @@ func TestMadeBelow(t *testing.T) {
 	a := madeKey(t, q, "a", root.ID, policy.Spec{})
 	b := madeKey(t, q, "b", a.ID, policy.Spec{})
 	other := madeKey(t, q, "other", root.ID, policy.Spec{})
-	if _, err := q.AddAgent("a_below", json.RawMessage(`{"id":"a_below"}`), policy.Spec{}, agentrow.Change{Asker: byRef(b.ID), Keys: []string{"a_below"}}); err != nil {
+	if _, err := q.AddAgent("a_below", json.RawMessage(`{"id":"a_below"}`), policy.Spec{}, agentrow.Change{Asker: byRef(b.ID), Keys: []string{"a_below"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	turn := func(agent, folder string) Job {

@@ -67,6 +67,27 @@ func TestANewAgentHasNoBox(t *testing.T) {
 	}
 }
 
+// The refusal of a box nobody knows says what to send for each, and each does that.
+func TestABoxNobodyKnowsIsToldTheWords(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	make := func(box string) (int, string) {
+		return with(t, e, token, "POST", "/api/v0/agents", `{"name":"B`+box+`","harness":"claude","access":"subscription","mode":"direct","box":"`+box+`"}`)
+	}
+	code, raw := make("wall")
+	var no struct{ Error string }
+	if json.Unmarshal([]byte(raw), &no) != nil || code != http.StatusBadRequest || no.Error != `box must be none or asker, or "" for the box, which goes in 0.7.9` {
+		t.Fatalf("%d %s", code, raw)
+	}
+	for word, want := range map[string]string{"none": "none", "asker": "asker", "": "the box"} {
+		var ag SavedAgent
+		if code, raw := make(word); code != http.StatusCreated || json.Unmarshal([]byte(raw), &ag) != nil || theBox(ag) != want {
+			t.Errorf("%q: %d %s, want %s", word, code, raw, want)
+		}
+	}
+}
+
 // An agent saved before has no word of the box, and that is the box: an edit
 // that says nothing of it changes nothing.
 func TestAnAgentSavedBeforeKeepsItsBox(t *testing.T) {
@@ -185,7 +206,7 @@ func TestAKeysChangeSaysWhoseTurnsItStops(t *testing.T) {
 		return strings.Join(k.Warnings, "; ")
 	}
 	const permissions, but = `{"forbid":[{"action":"permissions"}]}`, `{"forbid":[{"action":"permissions","except":["box"]}]}`
-	const says = `box: the turns of Lead run without the box, and will end failed under this key: forbid permissions. Add "except": ["box"] to that line`
+	const says = `box: the turns of Lead with no box will end failed under this key: forbid permissions. Add "except": ["box"] to that line`
 	for _, id := range []string{lead.KeyID, above.ID} {
 		if got := change(id, permissions); got != says {
 			t.Errorf("%s: %q, want %q", id, got, says)
@@ -194,12 +215,21 @@ func TestAKeysChangeSaysWhoseTurnsItStops(t *testing.T) {
 			t.Errorf("%s, box left out: %q, want no warning", id, got)
 		}
 	}
-	// Many are not all named.
+	// One that runs as its asker does is named too: only its turns with no box end.
 	change(above.ID, `{}`)
+	asks := made("Asks", `,"box":"asker"`)
+	if got := change(asks.KeyID, permissions); got != strings.Replace(says, "Lead", "Asks", 1) {
+		t.Errorf("box asker: %q", got)
+	}
+	change(asks.KeyID, but)
+	if resp, _ := do(t, e.req(t, "DELETE", "/api/v0/agents/"+string(asks.ID), nil)); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("remove: %d", resp.StatusCode)
+	}
+	// Many are not all named.
 	for i := range 6 {
 		made(fmt.Sprintf("More %d", i), "")
 	}
-	if got := change(above.ID, permissions); !strings.Contains(got, "the turns of Lead, More 0, More 1, More 2, More 3 and 2 more run") {
+	if got := change(above.ID, permissions); !strings.Contains(got, "the turns of Lead, More 0, More 1, More 2, More 3 and 2 more with no box will end failed") {
 		t.Errorf("many: %q", got)
 	}
 }
@@ -221,7 +251,7 @@ func TestAKeysChangeNamesNoAgentUnread(t *testing.T) {
 		t.Fatal(raw)
 	}
 	code, raw = with(t, e, blind.Key, "PATCH", "/api/v0/keys/"+ag.KeyID, `{"version":1,"policy":{"forbid":[{"action":"permissions"}]}}`)
-	if code != http.StatusOK || strings.Contains(raw, "Below") || strings.Contains(raw, "Hidden") || !strings.Contains(raw, "the turns of 1 agent run without the box") {
+	if code != http.StatusOK || strings.Contains(raw, "Below") || strings.Contains(raw, "Hidden") || !strings.Contains(raw, "the turns of 1 agent with no box will end failed") {
 		t.Errorf("%d %s", code, raw)
 	}
 }

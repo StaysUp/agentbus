@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -217,15 +216,24 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 		return
 	}
 	why := boxSaid(f.Box)
+	var decide func([]policy.Link) string
 	if f.Box == nil {
-		box, kept, err := a.newBox(callerOf(r), lines)
+		in, err := a.madeInBox(callerOf(r))
 		if err != nil {
 			a.internal(w)
 			return
 		}
-		f.Box, why = &box, kept
+		if in {
+			why = []string{"box: this agent has the box, as the turn that made it runs in the box. " + boxGoes}
+		} else {
+			// Decided as it is saved, by the key it gets.
+			decide = func(chain []policy.Link) (box string) {
+				box, why = newBox(chain)
+				return box
+			}
+		}
 	}
-	ag, err := a.agentsAs(r).CreateFrom(f, from, lines)
+	ag, err := a.agentsAs(r).CreateFrom(f, from, lines, decide)
 	var gap *policy.Gap
 	if errors.As(err, &gap) {
 		a.refuse(w, callerOf(r), policy.Ask{Action: "createAgent", On: policy.Named(policy.Agent, strings.TrimSpace(f.Name))}, policy.Decision{Rule: gap.Error()})
@@ -251,37 +259,27 @@ func boxSaid(box *string) []string {
 	return []string{"box: " + boxGoes}
 }
 
-// newBox is the box of a new agent c makes with lines on its key, when the body
-// says nothing of one: none, but the box in two cases, with why for the reply. A
-// turn in the box makes agents that have it, or it would leave its box by making
-// one. And under a key that does not allow running without it, each turn of the
-// agent would only end failed (queue/box.go).
-func (a *API) newBox(c *caller, lines policy.Spec) (box string, why []string, err error) {
-	if c.Turn != "" && a.cfg.Queue != nil {
-		j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, c.Turn)
-		if err != nil && !errors.Is(err, queue.ErrNotFound) {
-			return "", nil, err
-		}
-		if err != nil || !queue.NoBox(j.Kind, j.Spec) {
-			return "", []string{"box: this agent has the box, as the turn that made it runs in the box. " + boxGoes}, nil
-		}
+// madeInBox says a turn in the box asks. An agent it makes has the box too, or the
+// turn would leave its box by making one.
+func (a *API) madeInBox(c *caller) (bool, error) {
+	if c.Turn == "" || a.cfg.Queue == nil {
+		return false, nil
 	}
-	chain := c.Chain
-	if a.cfg.Keys != nil {
-		// The maker's key as it is now, as the agent's turns will read it. One that
-		// has ended makes no agent: the save says so.
-		now, err := a.cfg.Keys.Chain(queue.DefaultTeam, c.Acts)
-		switch {
-		case err == nil:
-			chain = now
-		case !errors.Is(err, queue.ErrTreeRevoked) && !errors.Is(err, queue.ErrNotFound):
-			return "", nil, err
-		}
+	j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, c.Turn)
+	if errors.Is(err, queue.ErrNotFound) {
+		return true, nil
 	}
-	if d := policy.Decide(append(slices.Clone(chain), policy.Link{Spec: &lines}), policy.BoxAsk()); !d.Allow {
-		return "", []string{"box: this agent has the box, as its key does not allow running without it: " + d.Line() + ". " + boxGoes}, nil
+	return err == nil && !queue.NoBox(j.Kind, j.Spec), err
+}
+
+// newBox is the box of a new agent whose body says nothing of one, by its new key's
+// chain, with why for the reply when it has the box: under a key that does not allow
+// running without it, each turn would only end failed (queue/box.go).
+func newBox(chain []policy.Link) (box string, why []string) {
+	if d := policy.Decide(chain, policy.BoxAsk()); !d.Allow {
+		return "", []string{"box: this agent has the box, as its key does not allow running without it: " + d.Line() + ". " + boxGoes}
 	}
-	return policy.BoxNone, nil, nil
+	return policy.BoxNone, nil
 }
 
 // boxWarnings says, for the reply to a write of ag, why its box: none does not
@@ -305,7 +303,7 @@ func (a *API) boxWarnings(ag agents.Agent) []string {
 }
 
 // turnsStopped says, for the reply to a change of key id's policy, which agents run
-// without the box and may not under the policy it has now: their next turns end
+// without the box, or do when their asker does, and may not under the policy it has now: their next turns end
 // failed (queue/box.go). It names those c may read, and counts the rest.
 func (a *API) turnsStopped(c *caller, id string) []string {
 	if a.cfg.Agents == nil {
@@ -344,7 +342,7 @@ func (a *API) turnsStopped(c *caller, id string) []string {
 	case more > 0:
 		who += " and " + strconv.Itoa(more) + " more"
 	}
-	return []string{"box: the turns of " + who + " run without the box, and will end failed under this key: " + line + ". " + policy.BoxCure(line)}
+	return []string{"box: the turns of " + who + " with no box will end failed under this key: " + line + ". " + policy.BoxCure(line)}
 }
 
 // newAgentKeys are the JSON names of NewAgent's fields.

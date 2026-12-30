@@ -62,7 +62,7 @@ func newMineEnv(t *testing.T) *mineEnv {
 		t.Fatal(err)
 	}
 	by := queue.PersonBy(queue.Cause{}, e.alice, "alice", "")
-	if e.agent, err = q.AddAgent("helper", json.RawMessage(`{"id":"helper"}`), policy.Spec{}, agentrow.Change{Asker: by, Keys: []string{"helper"}}); err != nil {
+	if e.agent, err = q.AddAgent("helper", json.RawMessage(`{"id":"helper"}`), policy.Spec{}, agentrow.Change{Asker: by, Keys: []string{"helper"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if e.api, err = New(Config{Store: st, Keys: keys, Port: "1", BaseURL: "http://127.0.0.1:1", Queue: q}); err != nil {
