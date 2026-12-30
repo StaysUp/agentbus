@@ -230,6 +230,29 @@ func spaceEscape(e string) byte {
 	return 0
 }
 
+// separatorEscape says e writes one of the separators a rule reads straight
+// after a name, = or :: %3D or %3A in a URL, \u003D or \u003A in a JSON
+// string, the case of the hex digits either way. Its last letter is a word
+// letter, so a shape or a name's rule sees no word boundary where it ends,
+// and a secret it reads in stays plain. The second reading of a text writes
+// the escape as the separator it means, and the boundary is back.
+func separatorEscape(e string) bool {
+	var hex string
+	switch {
+	case len(e) == 3 && e[0] == '%':
+		hex = e[1:]
+	case len(e) == 6 && e[0] == '\\' && e[1] == 'u':
+		hex = e[2:]
+	default:
+		return false
+	}
+	n, err := strconv.ParseUint(strings.ToUpper(hex), 16, 32)
+	if err != nil {
+		return false
+	}
+	return n == '=' || n == ':'
+}
+
 // readings is the ways a rule reads s, n of them: as it is, and, where s
 // holds one, with every escape that writes white space as that white space
 // (spaceEscape), made as long as the escape with spaces, so a part found
@@ -257,6 +280,18 @@ func readings(s string) (texts [2]string, n int) {
 				spaced = []byte(s)
 			}
 			spaced[i] = c
+			for k := i + 1; k < i+len(e); k++ {
+				spaced[k] = ' '
+			}
+		} else if separatorEscape(e) {
+			// The separator starts the boundary a shape or a name's rule
+			// expects, so it is written at its own place and the rest of
+			// the escape padded, the way a white space escape is.
+			if spaced == nil {
+				spaced = []byte(s)
+			}
+			n, _ := strconv.ParseUint(strings.ToUpper(e[len(e)-2:]), 16, 32)
+			spaced[i] = byte(n)
 			for k := i + 1; k < i+len(e); k++ {
 				spaced[k] = ' '
 			}

@@ -439,8 +439,10 @@ func TestHidesAKeyAfterAnEscapedLineBreak(t *testing.T) {
 
 // JSON writes the same line break as \u000a, and a space as \u0020 or a
 // non-breaking \u00a0; Go's %q writes a form feed as \f. Every escape that
-// writes a space is read, and one that does not (\u201c, %2F, %3D) is not, so
-// ordinary text keeps its shape. Made up.
+// writes a space is read, and every other escape that does not (\u201c, %2F)
+// is not, so ordinary text keeps its shape. A separator written as an escape
+// (%3D, %3A, \u003d, \u003a) is read too, as that separator: it starts the
+// boundary a rule expects. Made up.
 func TestHidesAKeyAfterAnyEscapedSpace(t *testing.T) {
 	for _, key := range []string{
 		"ghp_FAKEfake0123456789FAKEfake0123",
@@ -464,6 +466,39 @@ func TestHidesAKeyAfterAnyEscapedSpace(t *testing.T) {
 		`{"detail":"key \u201cexpired\u201d, try again"}`,
 		"GET https://example.com/a%2Fb?t=1%3D2 failed",
 		`{"detail":"read \u000a3 lines"}`,
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed:\n in  %q\n got %q", s, got)
+		}
+	}
+}
+
+// A key written after a separator that is itself an escape is hidden where
+// the separator starts the boundary a shape or a name's rule expects: = as
+// %3D or \u003D, : as %3A or \u003A, the case of the hex digits either way.
+// A separator with nothing secret after it keeps its shape. Made up.
+func TestHidesAKeyAfterAnEscapedSeparator(t *testing.T) {
+	for _, key := range []string{
+		"ghp_FAKEfake0123456789FAKEfake0123",
+		"sk_live_FAKEfake0123456789",
+		"AKIAFAKEFAKEFAKE1234",
+	} {
+		for _, in := range []string{
+			"body=x%3D" + key,
+			"body=x%3d" + key,
+			`{"b":"x\u003d` + key + `"}`,
+			`{"b":"x\u003D` + key + `"}`,
+			"token%3A" + key + " done",
+		} {
+			if got := String(in); strings.Contains(got, key) || !strings.Contains(got, Marker) {
+				t.Errorf("String(%q) = %q, want the key hidden", in, got)
+			}
+		}
+	}
+	for _, s := range []string{
+		"GET https://example.com/a%2Fb?t=1%3D2 failed",
+		`{"a":"b\u003ac"}`,
+		`{"a":"b\u003a" + 2}`,
 	} {
 		if got := String(s); got != s {
 			t.Errorf("changed:\n in  %q\n got %q", s, got)
