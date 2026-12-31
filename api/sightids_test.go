@@ -9,7 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/agentrow"
+	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -17,13 +20,42 @@ import (
 
 // The findings of the second review of sight at 729311c7, each as it was found.
 
-// An agent may be named as another's id reads. Whose it is, is asked by its own id.
+// agentFrom080 is agentBy of a name that 0.8.0 took and no agent is given now: it is
+// stored so, and the agents are read again, as by a control that starts.
+func (x *sightEnv) agentFrom080(t *testing.T, bearer, name string) ids.AgentID {
+	t.Helper()
+	id := x.agentBy(t, bearer, "Before "+name)
+	x.nameAs080(t, id, name)
+	return id
+}
+
+// nameAs080 gives agent id a name as 0.8.0 stored it.
+func (x *env) nameAs080(t *testing.T, id ids.AgentID, name string) {
+	t.Helper()
+	ag, err := x.api.cfg.Agents.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag.Name = name
+	data, err := json.Marshal(ag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.q.SetAgent(string(id), data, agentrow.Change{Keys: []string{string(id) + ".name"}}); err != nil {
+		t.Fatal(err)
+	}
+	if x.api.cfg.Agents, err = agents.Open(x.q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(x.store.Owner())}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An agent of 0.8.0 may be named as another's id reads. Whose it is, is asked by its own id.
 func TestAnAgentNamedAsAnothersIDIsItsMakers(t *testing.T) {
 	t.Parallel()
 	x := newSightEnv(t)
 	a, b := x.alice, x.bob
-	hers := string(x.agentBy(t, a.key.Key, string(b.agent)))
-	his := string(x.agentBy(t, b.key.Key, string(a.agent)))
+	hers := string(x.agentFrom080(t, a.key.Key, string(b.agent)))
+	his := string(x.agentFrom080(t, b.key.Key, string(a.agent)))
 	if _, list := with(t, x.env, b.key.Key, "GET", "/api/v0/agents", ""); strings.Contains(list, hers) || !strings.Contains(list, his) {
 		t.Errorf("Bob lists: %s", list)
 	}

@@ -114,7 +114,7 @@ const HomeFixed = "home is set when the agent is created and cannot be changed: 
 
 // Fields are what a person sets on an agent: everything but its id and times.
 type Fields struct {
-	Name string `json:"name" doc:"1 to 100 bytes, unique among the agents, ignoring case."`
+	Name string `json:"name" doc:"1 to 100 bytes, unique among the agents, ignoring case. Not of the shape of an agent's id (a_ and 16 hex digits)."`
 	// Description is a pointer so an update that leaves it out keeps it.
 	Description *string `json:"description,omitempty" doc:"The agent's role, at most 16384 bytes (16 KiB) of text: a first line that says what it is for, a blank line, then the role text. A claude or codex turn is told it whole; lists show the first line. Optional. On an update, absent keeps the agent's description and an empty string clears it."`
 	Harness     string  `json:"harness" doc:"The program that runs the agent's loop. A harness that is only planned is refused as not available yet. On a create the package gives it, and another than the package's is refused with 400."`
@@ -426,6 +426,9 @@ func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) 
 	if len(s.list) >= MaxAgents {
 		return Agent{}, ErrFull
 	}
+	if why := idName(f.Name); why != "" {
+		return Agent{}, &Invalid{why}
+	}
 	if why := s.nameTaken(f.Name, ""); why != "" {
 		return Agent{}, &Invalid{why}
 	}
@@ -480,6 +483,9 @@ func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
 	i := s.index(id)
 	if i < 0 {
 		return Agent{}, ErrNotFound
+	}
+	if why := idName(f.Name); why != "" && !strings.EqualFold(f.Name, s.list[i].Name) {
+		return Agent{}, &Invalid{why}
 	}
 	if why := s.nameTaken(f.Name, id); why != "" {
 		return Agent{}, &Invalid{why}
@@ -581,6 +587,20 @@ func commandName(name string) string {
 		return ""
 	}
 	return "name " + strconv.Quote(name) + " is a command's: a turn that names it runs a command line, never an agent. Pick another"
+}
+
+// madeID is the shape of the ids CreateFrom makes, in any letters, as names are found.
+var madeID = regexp.MustCompile(`(?i)^a_[0-9a-f]{16}$`)
+
+// idName is why name cannot be a new one of an agent, or "": where an agent is named, an id
+// is read first, so an agent called as another's id could not be reached by its name. It
+// goes by the shape alone, and so tells nobody which ids there are. An agent that had such
+// a name before 0.8.1 keeps it. A policy's line may hold an id, so NameWhy allows one.
+func idName(name string) string {
+	if !madeID.MatchString(name) {
+		return ""
+	}
+	return "name must not have the shape of an agent's id, a_ and 16 hex digits. Pick another"
 }
 
 // Lookup is the agent a request names, found by resolve. When resolve finds

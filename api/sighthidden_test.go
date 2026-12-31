@@ -94,7 +94,7 @@ func TestAnIDIsNeverReadAsAName(t *testing.T) {
 	s := x.turnBy(t, token, `{"agent":"`+secret+`","prompt":"hi"}`).Session
 	x.made(t, token, `{"every":"1h","key":"`+root+`","turn":{"session":"`+s+`","agent":"`+secret+`","prompt":"ping"}}`)
 	x.lines(t, root, allowing(policy.Rule{Action: "read", On: "Session::" + s}))
-	decoy := x.agentBy(t, bob, secret)
+	decoy := x.agentFrom080(t, bob, secret)
 	if _, raw := with(t, x.env, bob, "GET", "/api/v0/ons", ""); !strings.Contains(raw, `"ping"`) || strings.Contains(raw, secret) {
 		t.Errorf("Bob, with an agent of that name: %s", raw)
 	}
@@ -248,5 +248,42 @@ func TestFoldersThatCannotBeAskedAreAnError(t *testing.T) {
 	}
 	if slices.ContainsFunc(list, func(v RunnerInfo) bool { return v.ID != "" }) {
 		t.Errorf("a row came with the error: %+v", list)
+	}
+}
+
+// The findings of the fourth review, at a40d1369.
+
+// No agent is given a name that reads as an id, and the refusal is the same whether there
+// is such an agent, was one, or never was.
+func TestNoNewNameReadsAsAnID(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	gone := x.agentBy(t, x.alice.key.Key, "Gone")
+	if code, raw := with(t, x.env, x.alice.key.Key, "DELETE", "/api/v0/agents/"+string(gone), ""); code != http.StatusNoContent {
+		t.Fatalf("%d %s", code, raw)
+	}
+	bob := x.bob.key.Key
+	fields := `"harness":"claude","access":"subscription","mode":"direct"}`
+	answers := map[string]bool{}
+	for _, name := range []string{string(x.alice.agent), string(gone), "a_0000000000000000", strings.ToUpper(string(x.alice.agent)), " a_0000000000000000 "} {
+		for _, c := range [][3]string{{"POST", "/api/v0/agents", packagestest.Agent(`{"name":"` + name + `",` + fields)}, {"PUT", "/api/v0/agents/" + string(x.bob.agent), `{"name":"` + name + `",` + fields}} {
+			code, raw := with(t, x.env, bob, c[0], c[1], c[2])
+			if answers[raw] = true; code != http.StatusBadRequest || !strings.Contains(raw, "shape of an agent's id") {
+				t.Errorf("%s of %q: %d %s", c[0], name, code, raw)
+			}
+		}
+	}
+	if len(answers) != 1 {
+		t.Errorf("the refusals differ: %v", answers)
+	}
+	// A line may hold an id, as before.
+	keyWith(t, x.env, bob, "by id", `"policy":{"forbid":[{"action":"read","on":"Agent::a_0000000000000000"}]}`)
+	// One of 0.8.0 is reached by its id, keeps its name through a change, and may lose it.
+	old := string(x.agentFrom080(t, bob, string(x.alice.agent)))
+	x.turnBy(t, bob, `{"agent":"`+old+`","prompt":"hi"}`)
+	for _, name := range []string{string(x.alice.agent), "Plain"} {
+		if code, raw := with(t, x.env, bob, "PUT", "/api/v0/agents/"+old, `{"name":"`+name+`",`+fields); code != http.StatusOK {
+			t.Errorf("a change of it, named %s: %d %s", name, code, raw)
+		}
 	}
 }

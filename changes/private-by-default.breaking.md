@@ -21,5 +21,9 @@
 - **Sessions from 0.8.0 and before** are shared by the key that opened them, as
   the record shows it. Where the record cannot show which of a session's keys
   opened it, no line shares it. Its own keys, and those above them, still see it.
+- **An agent's name may no longer look like an agent's id**, `a_` and 16 hex
+  digits. Making or renaming one so is refused. An agent that already has such a
+  name keeps it and works. Name it by its own id in requests, automations and
+  timers, or rename it.
 - The root key sees everything, so a person who signs in with it sees what they
   saw before.
