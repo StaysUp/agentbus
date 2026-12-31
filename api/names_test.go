@@ -76,6 +76,7 @@ var notNamed = map[string]string{
 	"SavedAgent.Why":         "words of a machine, for who may list them (needsNow)",
 	"SavedAgent.NeedsNote":   "words of the agent's own package",
 	"SavedAgent.Warnings":    "lines of keys, each asked before (linesNaming)",
+	"MachineRefusal":         "a machine, and words of it, for who may list them (cannotRunOn)",
 	"Owner":                  "the record's one owner",
 	"PackageRef":             "the agent's own package",
 	"Rule":                   "a line of the agent's own key, as it was sent",

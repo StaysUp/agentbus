@@ -755,7 +755,7 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			if a.folderRefused(w, own) {
 				return event.Event{}, false
 			}
-			p, ok := a.folderPlace(w, r, c, body)
+			p, ok := a.folderPlace(w, r, c, own, body)
 			if !ok {
 				return event.Event{}, false
 			}
@@ -871,7 +871,7 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 	}
 	if !found {
 		e, ok := resolve()
-		if !ok {
+		if !ok || !a.mayOpenOn(w, c, own, plan.workspace, plan.scratch) {
 			return false
 		}
 		e.IdempotencyKey, e.RequestHash = body.IdempotencyKey, hash
@@ -1019,8 +1019,8 @@ func (a *API) folderDirectWorkspace(w http.ResponseWriter, c *caller, p sessionP
 // folder.check machine action checks one, under the request's key: until it
 // is registered this answers 202 with the check, and the same request sent
 // again finds it. Only a turn that works in the folder as it is types a folder
-// (agentLimits.machines). false once it has answered.
-func (a *API) folderPlace(w http.ResponseWriter, r *http.Request, c *caller, body SessionRequest) (sessionPlace, bool) {
+// (agentLimits.machines), and ag must be able to run there. false once it has answered.
+func (a *API) folderPlace(w http.ResponseWriter, r *http.Request, c *caller, ag agents.Agent, body SessionRequest) (sessionPlace, bool) {
 	if body.Folder == "" {
 		machine := body.Machine
 		if machine == "" {
@@ -1045,6 +1045,11 @@ func (a *API) folderPlace(w http.ResponseWriter, r *http.Request, c *caller, bod
 		return sessionPlace{}, false
 	} else if !reach.home(machine) {
 		writeError(w, http.StatusForbidden, agentPathRefused)
+		return sessionPlace{}, false
+	}
+	// openSession asks it of every place. Here it is asked before the machine
+	// is made to check and register the folder.
+	if !a.mayOpenOn(w, c, ag, store.Workspace{Mode: store.ModeDirect, Machine: machine}, "") {
 		return sessionPlace{}, false
 	}
 	job, ok := a.checkFolders(w, r, queue.FolderRequest{Machine: machine, Paths: []string{body.Folder}, Key: "session." + body.IdempotencyKey})

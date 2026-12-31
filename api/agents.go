@@ -50,6 +50,7 @@ type SavedAgent struct {
 	Ready       bool              `json:"ready" doc:"Its key, and every key above it, still works, and one machine seen in the last minute has all of from.needs, and the agent's own harness; a harness that is not its own is not counted. For an agent with no from.needs, whose turns are held to none: some machine has each name its package in this release needs. True for an agent made from no package, or from one that needs nothing. It does not say whether the harness is signed in: GET /api/v0/harnesses does."`
 	Why         string            `json:"why,omitempty" doc:"When not ready: why, in the words a turn on it is refused with when its key has ended, else the need that is not met, with how to meet it, in the package's own words."`
 	NeedsNote   string            `json:"needs_note,omitempty" doc:"For an agent made from an older version of its package, when the package now needs a system or a version of something and the agent is not held to it: what it needs now, and how to be held to it. One sentence or two of at most 300 bytes for a person. Absent otherwise."`
+	CannotRunOn []MachineRefusal  `json:"cannot_run_on,omitempty" doc:"Each machine that lacks something of from.needs, with why: a turn or a new session of the agent there is refused with 409. A machine that has not said yet what it has is not in it: a turn there waits. Absent when there is none, for an agent with no from.needs, and when your key may not list the machines (listRunners)."`
 	Created     time.Time         `json:"created"`
 	Updated     time.Time         `json:"updated"`
 	Warnings    []string          `json:"warnings,omitempty" doc:"On the reply to a create: what in its key's policy matches nothing now. On the reply to a rename: the policy lines that name the agent by its old name, and so match nothing now."`
@@ -100,7 +101,7 @@ func (a *API) saved(c *caller, ag agents.Agent, found func() (machinesNow, error
 	if ended, err := a.agentKeyEnded(ag.KeyID, known); err == nil && ended != nil {
 		why = a.endedWhy(c, ended) + keyEndedSo
 	}
-	return SavedAgent{Viewed: viewOf(ag.ID), Ready: why == "", Why: why, NeedsNote: note, ID: ag.ID, Name: ag.Name, Description: ag.Description, Owner: ag.Owner, Harness: ag.Harness, Access: ag.Access, Model: ag.Model,
+	return SavedAgent{Viewed: viewOf(ag.ID), Ready: why == "", Why: why, NeedsNote: note, CannotRunOn: cannotRunOn(c, ag, found), ID: ag.ID, Name: ag.Name, Description: ag.Description, Owner: ag.Owner, Harness: ag.Harness, Access: ag.Access, Model: ag.Model,
 		KeyEnv: ag.KeyEnv, KeyID: ag.KeyID, From: ag.From, Mode: ag.Mode, Home: ag.Home, Login: ag.Login, Memory: ag.Memory, Created: ag.Created, Updated: ag.Updated}
 }
 
