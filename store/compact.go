@@ -1377,6 +1377,8 @@ func compareCalls(old, nw *sql.DB, rm map[string]bool) (diff, error) {
 		return c, true, err
 	}
 	oldL, newL := newLists(old), newLists(nw)
+	oldPiece := func(h string) ([]byte, error) { return pieceBytes(old, h) }
+	newPiece := func(h string) ([]byte, error) { return pieceBytes(nw, h) }
 	o, oOK, err := next(or)
 	if err != nil {
 		return d, fmt.Errorf("store: read calls: %w", err)
@@ -1409,8 +1411,8 @@ func compareCalls(old, nw *sql.DB, rm map[string]bool) (diff, error) {
 			if o.session != n.session || o.vendor != n.vendor || o.time != n.time || o.size != n.size {
 				d.fail("call %s differs in its fields", o.exchange)
 			}
-			ot, oerr := readTop(old, o.top, o.topList)
-			nt, nerr := readTop(nw, n.top, n.topList)
+			ot, oerr := readTop(old, oldPiece, o.top, o.topList)
+			nt, nerr := readTop(nw, newPiece, n.top, n.topList)
 			ol, olerr := oldL.pieces(o.list)
 			nl, nlerr := newL.pieces(n.list)
 			oerr, nerr = errors.Join(oerr, olerr), errors.Join(nerr, nlerr)
@@ -1557,6 +1559,7 @@ type heldPiece struct {
 func flawsOf(db *sql.DB) (flaws []PieceFlaw, named, held int, err error) {
 	pieces := map[string]*heldPiece{}
 	for _, t := range []string{"pieces", "sent_pieces"} {
+		as := map[string]string{"pieces": "held", "sent_pieces": "0"}[t] // waiting pieces are plain
 		var exists int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, t).Scan(&exists); err != nil {
 			return nil, 0, 0, fmt.Errorf("store: read pieces: %w", err)
@@ -1567,8 +1570,9 @@ func flawsOf(db *sql.DB) (flaws []PieceFlaw, named, held int, err error) {
 		if err := eachRow(db, func(r *sql.Rows) error {
 			var h string
 			var b []byte
-			var size int
-			if err := r.Scan(&h, &b, &size); err != nil {
+			var f form
+			var size int64
+			if err := r.Scan(&h, &f, &size, &b); err != nil {
 				return err
 			}
 			hp := pieces[h]
@@ -1577,10 +1581,10 @@ func flawsOf(db *sql.DB) (flaws []PieceFlaw, named, held int, err error) {
 				pieces[h] = hp
 			}
 			var flaw string
-			if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != h {
+			if raw, err := unpack(f, size, b); err != nil {
+				flaw = fmt.Sprintf("its %d bytes cannot be read", size)
+			} else if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != h {
 				flaw = "its bytes hash to " + hex.EncodeToString(sum[:])
-			} else if size != len(b) {
-				flaw = fmt.Sprintf("it says %d bytes and holds %d", size, len(b))
 			}
 			if t == "pieces" {
 				hp.inPieces = true
@@ -1596,7 +1600,7 @@ func flawsOf(db *sql.DB) (flaws []PieceFlaw, named, held int, err error) {
 				flaws = append(flaws, PieceFlaw{Owner: "a row of " + t, Piece: h, Kind: flaw})
 			}
 			return nil
-		}, `SELECT hash, bytes, size FROM `+t); err != nil {
+		}, `SELECT hash, `+as+`, size, bytes FROM `+t); err != nil {
 			return nil, 0, 0, fmt.Errorf("store: read pieces: %w", err)
 		}
 	}

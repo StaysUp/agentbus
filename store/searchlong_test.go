@@ -52,7 +52,7 @@ func buildLongStore(b *testing.B, path string) {
 	keep := func(v any) string {
 		j := rawJSON(v)
 		h := body.Piece{JSON: j}.Hash()
-		must(s.keepPieces(tx, []newPiece{{h, j}}, 0))
+		must(s.keepPieces(tx, []newPiece{{hash: h, bytes: j}}, 0))
 		return h
 	}
 	var window []pieceRef

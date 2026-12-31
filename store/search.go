@@ -35,6 +35,7 @@ package store
 // behind) has no seq and no turn, so it is not searched.
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -271,10 +272,22 @@ func (r *searchReply) at(item int) ([]byte, error) {
 	return r.items[item], nil
 }
 
+// pieceBytesSQL reads a kept piece, for scanPiece.
+const pieceBytesSQL = `SELECT held, size, bytes FROM pieces WHERE hash = ?`
+
+func scanPiece(r *sql.Row) ([]byte, error) {
+	var f form
+	var size int64
+	var b []byte
+	if err := r.Scan(&f, &size, &b); err != nil {
+		return nil, err
+	}
+	return unpack(f, size, b)
+}
+
 // pieceBytes reads a kept piece.
-func pieceBytes(q querier, hash string) (b []byte, err error) {
-	err = q.QueryRow(`SELECT bytes FROM pieces WHERE hash = ?`, hash).Scan(&b)
-	return b, err
+func pieceBytes(q querier, hash string) ([]byte, error) {
+	return scanPiece(q.QueryRow(pieceBytesSQL, hash))
 }
 
 // splitReply is a kept reply's items when it is a list (a codex reply's

@@ -24,9 +24,10 @@ import (
 
 const callsSchema = `
 CREATE TABLE IF NOT EXISTS pieces (
-	hash    TEXT    PRIMARY KEY,
+	hash    TEXT    PRIMARY KEY, -- of the raw bytes
+	held    INTEGER NOT NULL,    -- how bytes holds them (held.go)
+	size    INTEGER NOT NULL,    -- of the raw bytes
 	bytes   BLOB    NOT NULL,
-	size    INTEGER NOT NULL,
 	created INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS calls (
@@ -53,7 +54,8 @@ CREATE TABLE IF NOT EXISTS piece_aliases (
 -- holds only what a call or reply names. Keeping the call or reply writes
 -- the content into pieces itself (KeepCall, KeepReply), and control then
 -- forgets the waiting rows it used (ForgetSent): a transport copy is read
--- once and not kept (2026-12-14: 1.8 GB of pieces were such copies).
+-- once and not kept (2026-12-14: 1.8 GB of pieces were such copies). They
+-- are kept as they came: they stay for moments, and are not worth compressing.
 CREATE TABLE IF NOT EXISTS sent_pieces (
 	hash    TEXT    PRIMARY KEY,
 	bytes   BLOB    NOT NULL,
@@ -93,18 +95,19 @@ func (s *Store) KeepCall(c body.Call) error {
 	keep := make([]newPiece, 0, len(c.Pieces)+len(tops))
 	for i, p := range c.Pieces {
 		refs[i] = pieceRef{Hash: p.Hash(), Kind: p.Kind, Label: p.Label}
-		keep = append(keep, newPiece{refs[i].Hash, p.JSON})
+		keep = append(keep, newPiece{hash: refs[i].Hash, bytes: p.JSON})
 	}
 	topRefs := make([]topRef, len(tops))
 	for i, p := range tops {
 		topRefs[i] = topRef{at: p.At, hash: p.Hash()}
-		keep = append(keep, newPiece{topRefs[i].hash, p.JSON})
+		keep = append(keep, newPiece{hash: topRefs[i].hash, bytes: p.JSON})
 	}
 	form, err := formOf(skeleton, topRefs, refs)
 	if err != nil {
 		return err
 	}
 	now := c.Time.UnixNano()
+	s.packNew(keep)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -137,6 +140,33 @@ func (s *Store) KeepCall(c body.Call) error {
 type newPiece struct {
 	hash  string
 	bytes []byte
+	// packed is bytes as pieces holds them, once packNew has made it.
+	packed []byte
+	held   form
+}
+
+// packNew packs the pieces of ps the record does not hold, before the write
+// lock is taken, so no other writer waits for it. It is only work done ahead:
+// keepPieces decides what is written, and packs what this passed over.
+func (s *Store) packNew(ps []newPiece) {
+	hashes := make([]string, len(ps))
+	for i, p := range ps {
+		hashes[i] = p.hash
+	}
+	list, err := lacked(s.r, "pieces", hashes)
+	if err != nil {
+		return // keepPieces reads the same, and says what is wrong
+	}
+	missing := make(map[string]bool, len(list))
+	for _, h := range list {
+		missing[h] = true
+	}
+	for i := range ps {
+		if p := &ps[i]; missing[p.hash] {
+			delete(missing, p.hash)
+			p.held, p.packed = pack(p.bytes)
+		}
+	}
 }
 
 // keepPieces writes the pieces of ps the record does not hold. A sweep
@@ -169,7 +199,10 @@ func (s *Store) keepPieces(tx *sql.Tx, ps []newPiece, created int64) error {
 
 // putPiece writes a piece the record does not hold.
 func putPiece(x execer, p newPiece, created int64) error {
-	_, err := x.Exec(`INSERT INTO pieces(hash, bytes, size, created) VALUES(?, ?, ?, ?)`, p.hash, p.bytes, len(p.bytes), created)
+	if p.packed == nil {
+		p.held, p.packed = pack(p.bytes)
+	}
+	_, err := x.Exec(`INSERT INTO pieces(hash, held, size, bytes, created) VALUES(?, ?, ?, ?, ?)`, p.hash, p.held, len(p.bytes), p.packed, created)
 	return err
 }
 
@@ -183,6 +216,8 @@ func (s *Store) KeepReply(r body.Reply) error {
 	r.Stop = redact.Known.Hide(r.Stop)
 	p := body.Piece{Kind: body.Message, Label: "assistant", JSON: r.Message}
 	h := p.Hash()
+	keep := []newPiece{{hash: h, bytes: r.Message}}
+	s.packNew(keep)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -194,7 +229,7 @@ func (s *Store) KeepReply(r body.Reply) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	now := r.Time.UnixNano()
-	if err := s.keepPieces(tx, []newPiece{{h, r.Message}}, now); err != nil {
+	if err := s.keepPieces(tx, keep, now); err != nil {
 		return fmt.Errorf("store: write a piece: %w", err)
 	}
 	if _, err := tx.Exec(`INSERT INTO replies(exchange, hash, status, stop, time) VALUES(?, ?, ?, ?, ?)
@@ -302,13 +337,18 @@ func (s *Store) ForgetSent(hashes []string) error {
 // under (KeepPiece), from pieces or, waiting for its call, sent_pieces. found
 // is false when neither holds a piece of that hash.
 func (s *Store) PieceBytes(hash string) (b []byte, found bool, err error) {
+	var f form
+	var size int64
 	err = s.r.QueryRow(`WITH k(h) AS (SELECT COALESCE((SELECT kept FROM piece_aliases WHERE sent = ?), ?))
-		SELECT bytes FROM pieces WHERE hash = (SELECT h FROM k)
-		UNION ALL SELECT bytes FROM sent_pieces WHERE hash = (SELECT h FROM k) LIMIT 1`, hash, hash).Scan(&b)
+		SELECT held, size, bytes FROM pieces WHERE hash = (SELECT h FROM k)
+		UNION ALL SELECT 0, size, bytes FROM sent_pieces WHERE hash = (SELECT h FROM k) LIMIT 1`, hash, hash).Scan(&f, &size, &b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
 	if err != nil {
+		return nil, false, fmt.Errorf("store: read a piece: %w", err)
+	}
+	if b, err = unpack(f, size, b); err != nil {
 		return nil, false, fmt.Errorf("store: read a piece: %w", err)
 	}
 	return b, true, nil
@@ -316,9 +356,13 @@ func (s *Store) PieceBytes(hash string) (b []byte, found bool, err error) {
 
 // Reply reads a call's kept reply. found is false when none is kept.
 func (s *Store) Reply(exchange string) (r body.Reply, found bool, err error) {
+	return readReply(s.r, exchange)
+}
+
+func readReply(q querier, exchange string) (r body.Reply, found bool, err error) {
 	var h string
 	var t int64
-	err = s.r.QueryRow(`SELECT hash, status, stop, time FROM replies WHERE exchange = ?`, exchange).
+	err = q.QueryRow(`SELECT hash, status, stop, time FROM replies WHERE exchange = ?`, exchange).
 		Scan(&h, &r.Status, &r.Stop, &t)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, false, nil
@@ -326,7 +370,7 @@ func (s *Store) Reply(exchange string) (r body.Reply, found bool, err error) {
 	if err != nil {
 		return r, false, fmt.Errorf("store: read a reply: %w", err)
 	}
-	b, err := pieceBytes(s.r, h)
+	b, err := pieceBytes(q, h)
 	if err != nil {
 		return r, false, fmt.Errorf("store: read a piece: %w", err)
 	}
@@ -361,10 +405,25 @@ type Piece struct {
 
 // CallContext reads a stored call. found is false when no request body is
 // stored for exchange. With full false, the pieces carry no JSON.
+//
+// It reads in one transaction, with one statement for the pieces: a call is
+// hundreds of small reads, and taking the file's locks and preparing the
+// statement for each took longer than reading them.
 func (s *Store) CallContext(exchange string, full bool) (c CallContext, found bool, err error) {
+	q, err := s.r.Begin()
+	if err != nil {
+		return c, false, fmt.Errorf("store: read a call: %w", err)
+	}
+	defer func() { _ = q.Rollback() }()
+	st, err := q.Prepare(pieceBytesSQL)
+	if err != nil {
+		return c, false, fmt.Errorf("store: read a call: %w", err)
+	}
+	defer st.Close()
+	piece := func(hash string) ([]byte, error) { return scanPiece(st.QueryRow(hash)) }
 	var t int64
 	var top, topList, list []byte
-	err = s.r.QueryRow(`SELECT session, vendor, time, size, top, top_list, list FROM calls WHERE exchange = ?`, exchange).
+	err = q.QueryRow(`SELECT session, vendor, time, size, top, top_list, list FROM calls WHERE exchange = ?`, exchange).
 		Scan(&c.Session, &c.Vendor, &t, &c.Size, &top, &topList, &list)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, false, nil
@@ -372,17 +431,13 @@ func (s *Store) CallContext(exchange string, full bool) (c CallContext, found bo
 	if err != nil {
 		return c, false, fmt.Errorf("store: read a call: %w", err)
 	}
-	refs, err := newLists(s.r).pieces(list)
+	refs, err := newLists(q).pieces(list)
 	if err != nil {
 		return c, false, err
 	}
 	c.Exchange, c.Time = exchange, time.Unix(0, t).UTC()
-	if c.Request, err = readTop(s.r, top, topList); err != nil {
+	if c.Request, err = readTop(q, piece, top, topList); err != nil {
 		return c, false, err
-	}
-	q := `SELECT size, NULL FROM pieces WHERE hash = ?`
-	if full {
-		q = `SELECT size, bytes FROM pieces WHERE hash = ?`
 	}
 	type got struct {
 		size int
@@ -393,7 +448,14 @@ func (s *Store) CallContext(exchange string, full bool) (c CallContext, found bo
 	for i, r := range refs {
 		g, ok := seen[r.Hash]
 		if !ok {
-			if err := s.r.QueryRow(q, r.Hash).Scan(&g.size, &g.data); err != nil {
+			var err error
+			if full {
+				g.data, err = piece(r.Hash)
+				g.size = len(g.data)
+			} else {
+				err = q.QueryRow(`SELECT size FROM pieces WHERE hash = ?`, r.Hash).Scan(&g.size)
+			}
+			if err != nil {
 				return c, false, fmt.Errorf("store: read a piece: %w", err)
 			}
 			seen[r.Hash] = g
@@ -401,7 +463,7 @@ func (s *Store) CallContext(exchange string, full bool) (c CallContext, found bo
 		c.Pieces[i] = Piece{Kind: r.Kind, Label: r.Label, Hash: r.Hash, Size: g.size,
 			ApproxTokens: body.ApproxTokens(g.size), JSON: g.data}
 	}
-	rep, ok, err := s.Reply(exchange)
+	rep, ok, err := readReply(q, exchange)
 	if err != nil {
 		return c, false, err
 	}

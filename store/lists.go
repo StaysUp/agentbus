@@ -293,8 +293,9 @@ func readTopList(q querier, list []byte) ([]topRef, error) {
 	return out, nil
 }
 
-// readTop is a call's whole top: its skeleton with its pieces put back.
-func readTop(q querier, top, topList []byte) (json.RawMessage, error) {
+// readTop is a call's whole top: its skeleton with its pieces, which piece
+// reads, put back.
+func readTop(q querier, piece func(hash string) ([]byte, error), top, topList []byte) (json.RawMessage, error) {
 	skeleton, err := readRun(q, top)
 	if err != nil {
 		return nil, err
@@ -309,7 +310,7 @@ func readTop(q querier, top, topList []byte) (json.RawMessage, error) {
 	for i, r := range refs {
 		b, ok := seen[r.hash]
 		if !ok {
-			if b, err = pieceBytes(q, r.hash); err != nil {
+			if b, err = piece(r.hash); err != nil {
 				return nil, fmt.Errorf("store: read a piece: %w", err)
 			}
 			seen[r.hash] = b

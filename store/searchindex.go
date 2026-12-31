@@ -251,13 +251,18 @@ func (s *Store) indexBatch(calls, replies int64) (more bool, err error) {
 		}
 		seen[hash] = true
 		var id int64
+		var f form
+		var n int64
 		var b []byte
-		err := s.r.QueryRow(`SELECT p.rowid, p.bytes FROM pieces p WHERE p.hash = ?
-			AND NOT EXISTS (SELECT 1 FROM search_indexed i WHERE i.piece = p.rowid)`, hash).Scan(&id, &b)
+		err := s.r.QueryRow(`SELECT p.rowid, p.held, p.size, p.bytes FROM pieces p WHERE p.hash = ?
+			AND NOT EXISTS (SELECT 1 FROM search_indexed i WHERE i.piece = p.rowid)`, hash).Scan(&id, &f, &n, &b)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		if b, err = unpack(f, n, b); err != nil {
 			return err
 		}
 		size += len(b)

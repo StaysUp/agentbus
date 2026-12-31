@@ -92,7 +92,7 @@ func buildRecord(t *testing.T, path string, turns int) {
 	for i := range 5 {
 		b := []byte(fmt.Sprintf(`{"manifest":%d,"pad":%q}`, i, strings.Repeat("m", 2000)))
 		h := sha256.Sum256(b)
-		if err := putPiece(db, newPiece{fmt.Sprintf("%x", h), b}, 1); err != nil {
+		if err := putPiece(db, newPiece{hash: fmt.Sprintf("%x", h), bytes: b}, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -628,7 +628,7 @@ func largeTopsRecord(t *testing.T, path string, sizes ...int) int {
 		var els []string
 		for v := range 300 {
 			n := sizes[v%len(sizes)]
-			fill := strings.Repeat(fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprint(c, v)))), n/64+1)[:n]
+			fill := noise(c*300+v, n)
 			els = append(els, fmt.Sprintf(`{"name":"t%d-%d","description":%q}`, c, v, fill))
 			values++
 		}
