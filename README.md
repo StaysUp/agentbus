@@ -297,7 +297,7 @@ Copy mode does no work on a folder: make a new one from **Packages**.
 
 **From before 0.7.6:** install 0.7.6 first, with its own install script, and run its upgrade program,
 `upgrade076`, on your data folder. This release refuses an older folder and changes nothing in it.
-The [release notes](release-notes/v0.7.6.md) have each step, and how to go back.
+The [release notes](release-notes/v0.7.6.md) have each step.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/v0.7.6/install.sh | AGENTBUS_VERSION=0.7.6 sh

@@ -11,8 +11,8 @@
 //
 // This program writes the new record beside the old one, checks every row of it
 // against the old one, and only then puts it in place with a rename. The old record
-// is never changed: it stays beside the new one as events.db.before-0.8.0, and is
-// the way back. It refuses while agentbus runs, and without room on the disk. A
+// is never changed: it stays beside the new one as events.db.before-0.8.0,
+// for the person to remove. It refuses while agentbus runs, and without room on the disk. A
 // stop at any point leaves the old record in place, and a second run starts again.
 //
 // Nothing else in AgentBus knows the older shape.

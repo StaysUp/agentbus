@@ -14,10 +14,6 @@
   runs. A key or a package that names `box` still loads. That line matches
   nothing, and `except: ["box"]` skips nothing. A new line that names it is saved
   with a warning. Nothing else a key allows or forbids changes.
-- **If you go back to 0.7.8, look at your agents' box and your keys.** An agent you made or
-  changed on 0.8 has no box setting, and 0.7.8 runs it in the box. Set
-  `"box": "none"` on it there to run it as before. A key's line that names `box`
-  counts again there: `forbid box` stops the agents under it that have no box.
 - **Agents can now change AgentBus's own files** on their machine, also those that
   never had the box. With control there, that is its keys, its settings and its
   record. 0.7.8 told the file tools of an agent that reads your own setup to stay
