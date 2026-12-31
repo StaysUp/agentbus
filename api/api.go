@@ -913,9 +913,9 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	// Each event is asked of the caller's policy as the stream sends it
 	// (eventReader): one it may not read is left out, so a line that forbids a
 	// session holds for the stream's whole life, a session made after it opened
-	// too. The key is read again for each page it sends and at each ping, never
-	// for each event: a stream is one request that never ends, so a key's end or
-	// change has to reach it here.
+	// too. The key, or the turn's token, is read again for each page it sends and at
+	// each ping, never for each event: a stream is one request that never ends, so
+	// the end of either, or a key's change, has to reach it here.
 	c := callerOf(r)
 	events := a.eventsFor(c, "streamEvents")
 	live := func() bool {
@@ -978,10 +978,15 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 
 // keyAgain is c, a stream's caller, as its key is now: c itself when nothing
 // changed, one with the new lines when they did, and false when the key, or one
-// above it, has ended, or its lines let it open this stream no more. A turn is
-// not asked: it keeps the lines it started with, and its token ends with it.
+// above it, has ended, or its lines let it open this stream no more. A turn's
+// token is asked as the door asks it: false once the turn has ended. The turn
+// keeps the lines it started with, so it is c itself until then.
 func (a *API) keyAgain(r *http.Request, c *caller) (*caller, bool) {
-	if c.Turn != "" || c.KeyID == "" {
+	if c.Turn != "" {
+		_, ok := a.authorized(r)
+		return c, ok
+	}
+	if c.KeyID == "" {
 		return c, true
 	}
 	g, ok := a.authorized(r)
