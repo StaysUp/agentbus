@@ -209,6 +209,8 @@ var controlAllowed = []string{
 	"settings/files.go readFile os.Lstat",
 	"settings/files.go readFile os.ReadFile",
 	"store/store.go Open os.OpenFile",
+	// The record's own file: whether there is one, before its shape is read.
+	"store/shape.go checkShape os.Stat",
 	// The record's size: its file and write-ahead log.
 	"store/size.go Store.Size os.Stat",
 	// None for the stores (stores, below): each works only through the

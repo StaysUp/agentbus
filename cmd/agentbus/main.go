@@ -677,6 +677,15 @@ func start(c config) (*service, error) {
 	if err := checkOrigin(c.origin); err != nil {
 		return nil, err
 	}
+	// Before anything is written: this service's record, and that of the
+	// runner up starts, which would refuse on its own, each second.
+	records := []string{c.home}
+	if c.mode == modeUp && c.runnerRoot != "" {
+		records = append(records, stateOf(c.runnerRoot))
+	}
+	if err := recordsUpgraded(records...); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(c.home, 0o700); err != nil {
 		return nil, fmt.Errorf("data folder %s could not be made: %w", c.home, err)
 	}

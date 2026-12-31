@@ -25,6 +25,7 @@ package body
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 )
 
 // TopInline is the size, in bytes, under which a value of the top stays in
@@ -68,6 +69,35 @@ func SplitTop(top []byte) (skeleton []byte, pieces []TopPiece) {
 	}
 	s.out = append(s.out, top[s.cur:]...)
 	return s.out, s.pieces
+}
+
+// CutFields takes the values of obj's own fields named names, those of min
+// bytes or more, out of it: SplitTop's skeleton and pieces, by name and not by
+// size alone. obj that is not one valid JSON object, or has none, comes back
+// unchanged with no pieces. JoinTop puts them back.
+func CutFields(obj []byte, min int, names ...string) (skeleton []byte, pieces []TopPiece) {
+	i := skipSpace(obj, 0)
+	if i >= len(obj) || obj[i] != '{' || !json.Valid(obj) {
+		return obj, nil
+	}
+	s := splitter{b: obj}
+	for k := skipSpace(obj, i+1); obj[k] == '"'; {
+		e := scanValue(obj, k)
+		name := string(obj[k+1 : e-1])
+		v := skipSpace(obj, skipSpace(obj, e)+1)
+		e = scanValue(obj, v)
+		if e-v >= min && slices.Contains(names, name) {
+			s.piece(v, e)
+		}
+		k = skipSpace(obj, e)
+		if obj[k] == ',' {
+			k = skipSpace(obj, k+1)
+		}
+	}
+	if len(s.pieces) == 0 {
+		return obj, nil
+	}
+	return append(s.out, obj[s.cur:]...), s.pieces
 }
 
 type splitter struct {
