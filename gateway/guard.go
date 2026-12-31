@@ -32,6 +32,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
@@ -376,6 +377,8 @@ type guardBody struct {
 	ended    sync.Once
 
 	sniffed bool
+	rest    []byte // of the last frame read, the events not yet handled (nextEvent)
+	restErr error  // what reading that frame ended with
 	out     bytes.Buffer
 	err     error
 
@@ -440,6 +443,7 @@ func (b *guardBody) Read(p []byte) (int, error) {
 func (b *guardBody) step() {
 	if !b.sniffed {
 		b.sniffed = true
+		b.passByteOrderMark()
 		// A JSON object is an unstreamed reply; anything else is a stream.
 		// codex's replies can come without a Content-Type (2026-11-05).
 		// Byte by byte: a stream may send a short first frame and then
@@ -462,7 +466,7 @@ func (b *guardBody) step() {
 			return
 		}
 	}
-	frame, err := readFrame(b.br)
+	frame, err := b.nextEvent()
 	if err == errTooLarge {
 		// A frame cut at the bound is not a reply: it is neither forwarded nor
 		// parsed. The call ends here with the size error instead.
@@ -483,6 +487,20 @@ func (b *guardBody) step() {
 	}
 }
 
+// passByteOrderMark hands on the byte order mark a reply can open with. The
+// agent's client passes over it there and nowhere else, so the guard does
+// the same: no event it reads after this has one passed over.
+func (b *guardBody) passByteOrderMark() {
+	const mark = adapter.ByteOrderMark
+	for n := 1; n <= len(mark); n++ { // byte by byte, as firstByte reads
+		if p, _ := b.br.Peek(n); string(p) != mark[:n] {
+			return
+		}
+	}
+	_, _ = b.br.Discard(len(mark))
+	b.out.WriteString(mark)
+}
+
 // firstByte is the reply's first byte that is not white space, or 0.
 func (b *guardBody) firstByte() byte {
 	for n := 1; ; n++ {
@@ -496,8 +514,8 @@ func (b *guardBody) firstByte() byte {
 	}
 }
 
-// maxFrame bounds one SSE frame, at the same 64 MiB the adapters' stream
-// scanners allow a line: a vendor line that never ends is cut at the bound
+// maxFrame bounds one SSE frame, at the 64 MiB a whole reply is read up to
+// (maxDecoded): a vendor line that never ends is cut at the bound
 // instead of growing in memory for as long as the stream lasts (443).
 const maxFrame = maxDecoded
 
@@ -507,6 +525,28 @@ const maxFrame = maxDecoded
 // would hold every frame after it, and grow with the stream's whole life
 // (443). Past the bound the call fails and the held data is dropped.
 const maxRetained = maxDecoded
+
+// nextEvent gives the reply's next event, as bytes up to and including its
+// blank line. readFrame cuts the stream at blank lines that end in LF; where
+// some lines end in a bare CR, what it cut can hold several events, and the
+// agent's client reads each. So each is given alone, and none passes unread.
+// The error a frame was read with comes with its last event.
+func (b *guardBody) nextEvent() ([]byte, error) {
+	if len(b.rest) == 0 {
+		b.rest, b.restErr = readFrame(b.br)
+		if b.restErr == errTooLarge {
+			f := b.rest
+			b.rest = nil
+			return f, errTooLarge
+		}
+	}
+	var one []byte
+	one, b.rest = adapter.CutStreamEvent(b.rest)
+	if len(b.rest) > 0 {
+		return one, nil
+	}
+	return one, b.restErr
+}
 
 // readFrame reads one SSE frame, up to and including its blank line. A frame
 // past maxFrame is cut at the bound and returns errTooLarge.
@@ -538,18 +578,8 @@ func readFrame(br *bufio.Reader) ([]byte, error) {
 
 // frameData is the JSON of a frame's data lines, and the frame's event name.
 func frameData(f []byte) (data []byte, ev string) {
-	for _, line := range bytes.Split(f, []byte("\n")) {
-		line = bytes.TrimRight(line, "\r")
-		if d, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-			if data != nil {
-				data = append(data, '\n')
-			}
-			data = append(data, bytes.TrimPrefix(d, []byte(" "))...)
-		} else if e, ok := bytes.CutPrefix(line, []byte("event:")); ok {
-			ev = string(bytes.TrimSpace(e))
-		}
-	}
-	return data, ev
+	e := adapter.ReadStreamEvent(f)
+	return e.Data, e.Name
 }
 
 func (b *guardBody) frame(f []byte) {

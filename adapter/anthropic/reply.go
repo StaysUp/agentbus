@@ -1,7 +1,6 @@
 package anthropic
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -10,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/body"
 )
 
@@ -75,15 +75,9 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 	blocks := map[int]*streamBlock{}
 	var stop string
 	stopped := false
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 64*1024), maxLine)
-	for sc.Scan() {
+	for se := range adapter.StreamEvents(data) {
 		if stopped {
 			break
-		}
-		line, ok := strings.CutPrefix(sc.Text(), "data:")
-		if !ok {
-			continue
 		}
 		var ev struct {
 			Type  string          `json:"type"`
@@ -91,7 +85,7 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 			Block json.RawMessage `json:"content_block"`
 			Delta json.RawMessage `json:"delta"`
 		}
-		if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &ev); err != nil {
+		if err := json.Unmarshal(se.Data, &ev); err != nil {
 			return nil, "", errors.New("anthropic reply: a stream event is not JSON")
 		}
 		switch ev.Type {
@@ -118,7 +112,7 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 					StopReason string `json:"stop_reason"`
 				} `json:"delta"`
 			}
-			_ = json.Unmarshal([]byte(strings.TrimSpace(line)), &d)
+			_ = json.Unmarshal(se.Data, &d)
 			if d.Delta.StopReason != "" {
 				stop = d.Delta.StopReason
 			}
@@ -127,9 +121,6 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 		case "error":
 			return nil, "", errors.New("anthropic reply: the stream reported an error")
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, "", errors.New("anthropic reply: the stream could not be read")
 	}
 	if !stopped {
 		return nil, "", errors.New("anthropic reply: the stream ended before message_stop")
@@ -154,9 +145,6 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 	content.WriteByte(']')
 	return assistant(content.Bytes()), stop, nil
 }
-
-// maxLine is the longest stream line read, as in readStream.
-const maxLine = 64 * 1024 * 1024
 
 // grownFields are the string fields a delta appends to, by delta type.
 var grownFields = map[string]string{

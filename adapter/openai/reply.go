@@ -9,7 +9,6 @@ package openai
 // input, encrypted reasoning included.
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/body"
 )
 
@@ -49,15 +49,8 @@ func (Adapter) Build(status int, contentType string, data []byte) (json.RawMessa
 
 func buildStream(data []byte) (json.RawMessage, string, error) {
 	done := map[int]json.RawMessage{}
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 64*1024), 64*1024*1024)
-	for sc.Scan() {
-		line, ok := strings.CutPrefix(sc.Text(), "data:")
-		if !ok {
-			continue
-		}
-		line = strings.TrimSpace(line)
-		if line == "" || line == "[DONE]" {
+	for se := range adapter.StreamEvents(data) {
+		if adapter.StreamDone(se.Data) {
 			continue
 		}
 		var ev struct {
@@ -66,7 +59,7 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 			Item        json.RawMessage `json:"item"`
 			OutputIndex int             `json:"output_index"`
 		}
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+		if err := json.Unmarshal(se.Data, &ev); err != nil {
 			return nil, "", errors.New("openai reply: a stream event is not JSON")
 		}
 		switch ev.Type {
@@ -83,9 +76,6 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 			}
 			return completed(r, done)
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, "", errors.New("openai reply: the stream could not be read")
 	}
 	return nil, "", errors.New("openai reply: the stream ended before response.completed")
 }
