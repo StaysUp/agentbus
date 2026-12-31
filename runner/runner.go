@@ -207,6 +207,7 @@ type Runner struct {
 	down    retry   // the take loops' wait while control does not answer
 	old     saidOld // whether control is older than this runner (oldcontrol.go)
 	started bool    // past its start: Enroll answered it
+	sweeps  single  // the sweep of ended turns' processes (sweepEnded)
 	// entries are the outbox entries' locks and paces, by attempt
 	// (entryOf).
 	entriesMu sync.Mutex

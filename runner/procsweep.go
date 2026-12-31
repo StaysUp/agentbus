@@ -24,6 +24,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/staysup/agentbus/jobs"
@@ -54,7 +55,16 @@ func (r *Runner) sweepLoop(ctx context.Context) {
 // nothing. A turn this runner runs now is never swept, whatever control says:
 // a job taken again after control answered is this runner's again. A control
 // that does not know the route (older than 0.6.16) sweeps nothing.
+//
+// One sweep runs at a time: two would load the same saved trees, and one could
+// save again a tree the other had ended. The next reads what runs once it is
+// its turn, so it never asks for what the one before stopped.
 func (r *Runner) sweepEnded(ctx context.Context) verdict {
+	leave, ok := r.sweeps.enter(ctx)
+	if !ok {
+		return noAnswer
+	}
+	defer leave()
 	ps, _ := proctag.List() // none readable: the saved trees still count
 	saved := r.savedTrees()
 	// The turns some process still runs for (run.LiveTurns), the same
@@ -119,6 +129,27 @@ func (r *Runner) sweepEnded(ctx context.Context) verdict {
 // false when control did not say which turns ended.
 func (r *Runner) sweepBefore(ctx context.Context, at *attempt) bool {
 	return at.await(ctx, forSetup, r.sweepEnded) == awaitHeard
+}
+
+// single lets one in at a time. Unlike a mutex's, its wait ends with ctx, so a
+// turn that waits for a sweep can still be stopped. The zero value is ready.
+type single struct {
+	once sync.Once
+	slot chan struct{}
+}
+
+// enter waits for the one inside to leave, or for ctx, and then says false.
+func (s *single) enter(ctx context.Context) (leave func(), ok bool) {
+	s.once.Do(func() { s.slot = make(chan struct{}, 1) })
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	select {
+	case s.slot <- struct{}{}:
+		return func() { <-s.slot }, true
+	case <-ctx.Done():
+		return nil, false
+	}
 }
 
 // runsAny says whether this runner runs p's turn, or a turn p runs inside, now.
