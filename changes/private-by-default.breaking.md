@@ -1,9 +1,12 @@
 - **A key no longer sees what another key made.** Before 0.8.1 a key that might
   read, read everything. Now it sees and acts on what it and the keys below it
-  made, and on nothing else. What stops working until you share it:
-  - **Your agents no longer see or ask each other, also when you have one key.**
-    Each agent has a key of its own. An agent that asks another needs a line,
-    on the key that made both, that names the other.
+  made, and on nothing else. **With one key nothing changes for you**, and your
+  agents still see, ask, review and stop each other: an agent also sees the
+  agents, sessions and automations made by the key that made it. What stops
+  working until you share it:
+  - An agent no longer sees what another agent made by itself: a session that
+    one opened, or an agent it made. Nor does it see what a key above its maker
+    made.
   - On a control with several keys, a person's key no longer lists, reads,
     sends to or stops the agents, sessions, turns, events, costs, workspaces
     and automations of another key. By name or id they are answered as things

@@ -400,8 +400,11 @@ Your root key sees all of them. To share, name the thing on the key that made it
 - Every key below this one now sees Codex and may ask it, and may not change it.
 - The first five lines keep what the key could do. A list is all a key may do, so
   a key that had none loses the rest without them. The reply warns you.
-- An agent has a key too, below the one that made it. So your agents see each
-  other only once you name them like this.
+- An agent has a key too, below the one that made it. Your agents need no such
+  line to see each other: an agent also sees the agents, sessions and automations
+  that the key that made it made itself. Its own lines decide what it does with
+  them. It does not see what another agent made by itself, nor what a key above
+  its maker made.
 - `read` on `Session::*` shares every session the key opened, to read. Nobody
   sends to one, runs a command in it or opens another beside it with that alone.
   Share `startTurn` too to let the keys below send, and `runShell` to let them

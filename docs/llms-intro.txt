@@ -176,9 +176,9 @@ A label says what a machine has that its runner cannot see, such as `gpu`: set o
 
 ## Policy and refusals
 
-A key holds allow and forbid lines, and never more than the key that made it. `/api/v0/keys/me` shows
-yours. Inside a turn: you act with your agent's key as it was when the turn started, whoever asked. No
-call waits for a person: it runs or is refused at once.
+A key holds allow and forbid lines, never more than its maker's: `/api/v0/keys/me` shows yours. A turn
+acts with its agent's key as at its start, whoever asked. You see what that key and those below it made,
+and what its maker made itself, as other agents. No call waits for a person: it runs or is refused.
 
 A refused call is an error that starts with its status, such as `HTTP 403 Forbidden`, then `{"error":"..."}`.
 

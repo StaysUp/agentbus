@@ -77,9 +77,24 @@ key's agents, sessions and automations are not listed. By their id they are
 answered as ones that are not there (404), so an answer does not tell that one
 exists, nor what it is called: no refusal, warning or dry run names it. This
 holds for reading, sending, stopping, searching and the event stream alike,
-through the API and through an agent's tools. The root key sees everything. An
-agent sees itself and its own sessions. It does not see the other agents of the
-key that made it, until that key names them.
+through the API and through an agent's tools. The root key sees everything.
+
+**An agent also sees what the key that made it made itself:** that key's agents,
+sessions and automations. So the agents of one key read, ask, review and stop
+each other, as far as their own lines let them. This is for an agent's key alone,
+and it reaches one step:
+
+- It does not see what another agent of that key made: a session that agent
+  opened, or an agent it made.
+- It does not see what a key above its maker made. A person's or a team's key
+  sees nothing of the key above it either.
+- So your agents and another person's never see each other.
+- It reads, and does not send, to a session of that key: a turn sends only into
+  its own session and those of its agent's key. It asks the agent instead.
+- It holds for every agent, one made before 0.8.1 too. Who made it is kept with
+  its key.
+- When the maker's key is revoked, its agents' keys end with it and they take no
+  new turn. One that still finishes sees what it saw.
 
 Two answers do say that something is there. An agent's or an automation's name
 is its own on the whole control, so making one with a name that is taken is
