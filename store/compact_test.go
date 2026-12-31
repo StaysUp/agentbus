@@ -29,10 +29,9 @@ func bigTop(n int) string {
 	return fmt.Sprintf(`{"model":"claude-x","max_tokens":%d,"tools":[%s],"metadata":{"note":%q}}`, 1000+n, strings.Join(tools, ","), strings.Repeat("n", 300))
 }
 
-// buildRecord makes a record at path as an older build left it: calls kept
-// split and calls whose top is whole (top_pieces NULL), transport copies in
-// pieces that no call names, replies, an alias, a waiting piece, a plan
-// reading and a filled search index. Turns t0..t{turns-1} of session s.
+// buildRecord makes a record at path with calls, pieces and a run that no
+// call names, replies, an alias, a waiting piece, a plan reading and a filled
+// search index. Turns t0..t{turns-1} of session s.
 func buildRecord(t *testing.T, path string, turns int) {
 	t.Helper()
 	st, err := Open(path)
@@ -81,22 +80,19 @@ func buildRecord(t *testing.T, path string, turns int) {
 	}
 	st.Close()
 
-	// What an older build left: half the calls with a whole top, and
-	// transport copies no call names; an alias, whose kept piece waits.
+	// Pieces and a run no call names; an alias, whose kept piece waits.
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	for i := 0; i < turns; i += 2 {
-		if _, err := db.Exec(`UPDATE calls SET top = ?, top_pieces = NULL WHERE exchange = ?`, bigTop(i), fmt.Sprintf("x-t%d", i)); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := db.Exec(`INSERT INTO call_runs(hash, held, size, bytes) VALUES(unhex(?), 0, 3, CAST('run' AS BLOB))`, fmt.Sprintf("%x", sha256.Sum256([]byte("run")))); err != nil {
+		t.Fatal(err)
 	}
 	for i := range 5 {
 		b := []byte(fmt.Sprintf(`{"manifest":%d,"pad":%q}`, i, strings.Repeat("m", 2000)))
 		h := sha256.Sum256(b)
-		if _, err := db.Exec(`INSERT INTO pieces(hash, bytes, size, created) VALUES(?, ?, ?, 1)`, fmt.Sprintf("%x", h), b, len(b)); err != nil {
+		if err := putPiece(db, newPiece{fmt.Sprintf("%x", h), b}, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -148,8 +144,8 @@ func failed(rep VerifyReport) []string {
 	return out
 }
 
-// Control's record: the whole tops are split, the transport copies and the
-// search index are left out, the check passes, and the old file's bytes are
+// Control's record: the pieces and the run nothing names, and the search
+// index, are left out, the check passes, and the old file's bytes are
 // as they were. The new file opens as a store and reads every call as the
 // old one did; its feeder fills the index again.
 func TestCompactControl(t *testing.T) {
@@ -170,12 +166,8 @@ func TestCompactControl(t *testing.T) {
 	if est.Bytes < newInfo.Size() || est.Bytes >= oldInfo.Size() {
 		t.Fatalf("estimate %+v; want at least the new file's %d and under the old file's %d", est, newInfo.Size(), oldInfo.Size())
 	}
-	if res.Split != 3 || res.TopPieces != 0 {
-		// The whole tops' pieces are those the split calls already keep.
-		t.Fatalf("split %d calls, %d new pieces; want 3 and 0", res.Split, res.TopPieces)
-	}
 	if res.PiecesBefore-res.PiecesAfter != 5 {
-		t.Fatalf("pieces %d -> %d; want the 5 transport copies left out", res.PiecesBefore, res.PiecesAfter)
+		t.Fatalf("pieces %d -> %d; want the 5 nothing names left out", res.PiecesBefore, res.PiecesAfter)
 	}
 	if strings.Join(res.LeftOut, ",") == "" || !strings.Contains(strings.Join(res.LeftOut, ","), "search_indexed") {
 		t.Fatalf("left out %v; want the search index", res.LeftOut)
@@ -196,9 +188,13 @@ func TestCompactControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	var whole int
-	if err := st.r.QueryRow(`SELECT COUNT(*) FROM calls WHERE top_pieces IS NULL`).Scan(&whole); err != nil || whole != 0 {
-		t.Fatalf("%d calls keep a whole top, %v", whole, err)
+	was, err := OpenReadOnly(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer was.Close()
+	if o, n := count(t, was, `SELECT COUNT(*) FROM call_runs`), count(t, st, `SELECT COUNT(*) FROM call_runs`); o-n != 1 {
+		t.Fatalf("runs %d -> %d; want the one no call names left out", o, n)
 	}
 	if b, ok, err := st.PieceBytes("sent-hash"); err != nil || !ok || string(b) != `{"waiting":true}` {
 		t.Fatalf("the alias's waiting piece: %q %v %v", b, ok, err)
@@ -296,8 +292,10 @@ func TestVerifyCatchesEachMismatch(t *testing.T) {
 		{name: "deleted event", from: built, change: `DELETE FROM events WHERE seq = 3`, want: "events"},
 		{name: "missing piece", from: built, change: `DELETE FROM pieces WHERE hash = (SELECT hash FROM replies LIMIT 1)`, want: "pieces"},
 		{name: "changed piece", from: built, change: `UPDATE pieces SET bytes = CAST('{"x":1}' AS BLOB) WHERE hash = (SELECT hash FROM replies LIMIT 1)`, want: "pieces"},
-		{name: "changed top", from: built, change: `UPDATE calls SET top = replace(top, 'claude-x', 'claude-y') WHERE exchange = 'x-t0'`, want: "calls"},
-		{name: "changed piece list", from: built, change: `UPDATE calls SET pieces = '[]' WHERE exchange = 'x-t2'`, want: "calls"},
+		{name: "changed top", from: built, change: `UPDATE calls SET top = (SELECT top FROM calls WHERE exchange = 'x-t1') WHERE exchange = 'x-t0'`, want: "calls"},
+		{name: "changed piece list", from: built, change: `UPDATE calls SET list = x'00' WHERE exchange = 'x-t2'`, want: "calls"},
+		{name: "changed run", from: built, change: `UPDATE call_runs SET bytes = zeroblob(length(bytes)) WHERE hash = (SELECT substr(list, 2, 32) FROM calls WHERE exchange = 'x-t2')`, want: "pieces"},
+		{name: "missing run", from: built, change: `DELETE FROM call_runs WHERE hash = (SELECT substr(list, 2, 32) FROM calls WHERE exchange = 'x-t2')`, want: "calls"},
 		{name: "changed reply", from: built, change: `UPDATE replies SET stop = 'max_tokens' WHERE exchange = 'x-t2'`, want: "table replies"},
 		{name: "changed meta", from: built, change: `UPDATE meta SET value = 'st_other' WHERE key = 'store'`, want: "table meta"},
 		{name: "removed turn no check confirmed", from: runnerBuilt, confirm: fakeConfirm{}, want: "events"},
@@ -617,20 +615,14 @@ func TestVerifyFailsACopiedSearchIndex(t *testing.T) {
 	}
 }
 
-// wholeTopsRecord builds, at path, a record of 8 calls with whole tops of
-// 300 values each, of the sizes given in turn, and answers how many values.
-func wholeTopsRecord(t *testing.T, path string, sizes ...int) int {
+// largeTopsRecord builds, at path, a record of 8 calls whose tops hold 300
+// values each, of the sizes given in turn, and answers how many values.
+func largeTopsRecord(t *testing.T, path string, sizes ...int) int {
 	t.Helper()
 	st, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.Close()
-	db, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
 	values := 0
 	for c := range 8 {
 		var els []string
@@ -641,12 +633,12 @@ func wholeTopsRecord(t *testing.T, path string, sizes ...int) int {
 			values++
 		}
 		top := `{"model":"m","tools":[` + strings.Join(els, ",") + `]}`
-		if _, err := db.Exec(`INSERT INTO calls(exchange, session, vendor, time, size, top, pieces, top_pieces) VALUES(?, 's', 'anthropic', 1, ?, ?, '[]', NULL)`,
-			fmt.Sprintf("x-%d", c), len(top), top); err != nil {
+		if err := st.KeepCall(body.Call{Exchange: fmt.Sprintf("x-%d", c), Session: "s", Vendor: "anthropic", Time: time.Unix(0, 1), Size: len(top),
+			Request: body.Request{Top: json.RawMessage(top)}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return values
@@ -659,7 +651,7 @@ func TestEstimateHint(t *testing.T) {
 	for _, sizes := range [][]int{{2100}, {1500, 2700}, {150, 3900}, {200, 300, 500}, {3980, 1400}} {
 		dir := t.TempDir()
 		old, fresh := filepath.Join(dir, "events.db"), filepath.Join(dir, "events.new.db")
-		wholeTopsRecord(t, old, sizes...)
+		largeTopsRecord(t, old, sizes...)
 		est, err := EstimateCompact(old)
 		if err != nil {
 			t.Fatal(err)
@@ -702,7 +694,7 @@ func fakeDisk(t *testing.T, path string, capacity, floor int64) *Room {
 func TestCompactStopsAtTheFloor(t *testing.T) {
 	dir := t.TempDir()
 	old, fresh := filepath.Join(dir, "events.db"), filepath.Join(dir, "events.new.db")
-	wholeTopsRecord(t, old, 2100)
+	largeTopsRecord(t, old, 2100)
 	before := fileHash(t, old)
 	const floor = 64 << 20
 	capacity := int64(floor + 3<<20) // 3 MB above the floor; the copy takes about 10

@@ -2,7 +2,7 @@ package store
 
 // Model calls' request bodies, split into pieces. Each piece is kept once in
 // pieces, under the SHA-256 of its bytes; a call keeps its other top-level
-// fields and the ordered list of its pieces' hashes. A session sends the same
+// fields and the ordered list of its pieces' hashes, in runs (lists.go). A session sends the same
 // system prompt and tools on every call, and each call repeats the
 // conversation so far, so most of a call's pieces are already stored.
 //
@@ -12,10 +12,7 @@ package store
 // that turn, and replaying the turn needs it exactly.
 
 import (
-	"crypto/sha256"
 	"database/sql"
-	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,9 +35,9 @@ CREATE TABLE IF NOT EXISTS calls (
 	vendor   TEXT    NOT NULL,
 	time     INTEGER NOT NULL,
 	size     INTEGER NOT NULL,
-	top      TEXT    NOT NULL,
-	pieces   TEXT    NOT NULL,
-	top_pieces BLOB
+	top      BLOB    NOT NULL, -- the skeleton of the request's top fields: a run
+	top_list BLOB    NOT NULL, -- the pieces of the top, in runs
+	list     BLOB    NOT NULL  -- the pieces of the call, in runs
 );
 CREATE INDEX IF NOT EXISTS calls_session ON calls(session, time);
 -- A piece a runner sent whose bytes changed when control hid its own
@@ -72,73 +69,6 @@ CREATE TABLE IF NOT EXISTS replies (
 );
 `
 
-// addTopPieces adds calls.top_pieces to a store from before it, once. A row
-// from before keeps it NULL: its top is whole, and reads as it did.
-const addTopPieces = `ALTER TABLE calls ADD COLUMN top_pieces BLOB`
-
-// addTopPiecesColumn runs addTopPieces when calls lacks the column.
-func addTopPiecesColumn(tx *sql.Tx) error {
-	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('calls') WHERE name = 'top_pieces'`).Scan(&n); err != nil {
-		return err
-	}
-	if n > 0 {
-		return nil
-	}
-	_, err := tx.Exec(addTopPieces)
-	return err
-}
-
-// encodeTopPieces is calls.top_pieces: for each piece of the top
-// (body.SplitTop), in order, its placeholder's offset in the skeleton as
-// the gap from the previous one's (a uvarint), then its 32-byte SHA-256.
-// Nil when the top has no pieces, so its row holds NULL.
-func encodeTopPieces(ps []body.TopPiece) []byte {
-	if len(ps) == 0 {
-		return nil
-	}
-	out := make([]byte, 0, len(ps)*34)
-	prev := 0
-	for _, p := range ps {
-		out = binary.AppendUvarint(out, uint64(p.At-prev))
-		prev = p.At
-		h := sha256.Sum256(p.JSON)
-		out = append(out, h[:]...)
-	}
-	return out
-}
-
-// topRef is one piece of a call's top, read from calls.top_pieces.
-type topRef struct {
-	at   int
-	hash string
-}
-
-// errTopPieces means a row's top_pieces is not what encodeTopPieces writes.
-var errTopPieces = errors.New("store: a call's top pieces are not readable")
-
-func decodeTopPieces(b []byte) ([]topRef, error) {
-	var out []topRef
-	at := 0
-	for len(b) > 0 {
-		gap, n := binary.Uvarint(b)
-		if n <= 0 || gap > uint64(1<<40) || len(b) < n+sha256.Size {
-			return nil, errTopPieces
-		}
-		at += int(gap)
-		out = append(out, topRef{at: at, hash: hex.EncodeToString(b[n : n+sha256.Size])})
-		b = b[n+sha256.Size:]
-	}
-	return out, nil
-}
-
-// pieceRef is one entry of a call's piece list.
-type pieceRef struct {
-	Hash  string `json:"h"`
-	Kind  string `json:"k"`
-	Label string `json:"l,omitempty"`
-}
-
 // KeepCall stores a call's top-level fields and piece list, and each piece
 // not stored yet. A second call with the same exchange is ignored.
 //
@@ -148,9 +78,9 @@ type pieceRef struct {
 // conversation, whose tool output can quote one. A piece is named by its
 // bytes as kept.
 //
-// The top's large values are kept as pieces too (body.SplitTop): the row
-// holds its skeleton in top and the pieces' offsets and hashes in
-// top_pieces, and CallContext joins them back.
+// The top's large values are kept as pieces too (body.SplitTop). The row
+// names its skeleton and both lists by their runs (lists.go), and
+// CallContext joins them back.
 func (s *Store) KeepCall(c body.Call) error {
 	c.Pieces = append([]body.Piece(nil), c.Pieces...)
 	for i := range c.Pieces {
@@ -160,13 +90,21 @@ func (s *Store) KeepCall(c body.Call) error {
 	c.Top, _ = redact.Known.HideJSON(c.Top, nil)
 	skeleton, tops := body.SplitTop(c.Top)
 	refs := make([]pieceRef, len(c.Pieces))
+	keep := make([]newPiece, 0, len(c.Pieces)+len(tops))
 	for i, p := range c.Pieces {
 		refs[i] = pieceRef{Hash: p.Hash(), Kind: p.Kind, Label: p.Label}
+		keep = append(keep, newPiece{refs[i].Hash, p.JSON})
 	}
-	list, err := json.Marshal(refs)
+	topRefs := make([]topRef, len(tops))
+	for i, p := range tops {
+		topRefs[i] = topRef{at: p.At, hash: p.Hash()}
+		keep = append(keep, newPiece{topRefs[i].hash, p.JSON})
+	}
+	form, err := formOf(skeleton, topRefs, refs)
 	if err != nil {
-		return fmt.Errorf("store: encode a call's pieces: %w", err)
+		return err
 	}
+	now := c.Time.UnixNano()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -177,33 +115,15 @@ func (s *Store) KeepCall(c body.Call) error {
 		return fmt.Errorf("store: write a call: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	ins, err := tx.Prepare(`INSERT INTO pieces(hash, bytes, size, created) VALUES(?, ?, ?, ?)
-		ON CONFLICT(hash) DO NOTHING`)
-	if err != nil {
-		return fmt.Errorf("store: write a call: %w", err)
+	if err := s.keepPieces(tx, keep, now); err != nil {
+		return fmt.Errorf("store: write a piece: %w", err)
 	}
-	defer ins.Close()
-	now := c.Time.UnixNano()
-	for i, p := range c.Pieces {
-		if _, err := ins.Exec(refs[i].Hash, []byte(p.JSON), len(p.JSON), now); err != nil {
-			return fmt.Errorf("store: write a piece: %w", err)
-		}
+	if err := s.keepRuns(tx, form.runs); err != nil {
+		return fmt.Errorf("store: write a call's list: %w", err)
 	}
-	for _, p := range tops {
-		if _, err := ins.Exec(p.Hash(), p.JSON, len(p.JSON), now); err != nil {
-			return fmt.Errorf("store: write a piece: %w", err)
-		}
-	}
-	// A sweep running now keeps every piece this call names.
-	for _, r := range refs {
-		s.noteNamed(r.Hash)
-	}
-	for _, p := range tops {
-		s.noteNamed(p.Hash())
-	}
-	if _, err := tx.Exec(`INSERT INTO calls(exchange, session, vendor, time, size, top, pieces, top_pieces)
+	if _, err := tx.Exec(`INSERT INTO calls(exchange, session, vendor, time, size, top, top_list, list)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(exchange) DO NOTHING`,
-		c.Exchange, c.Session, c.Vendor, now, c.Size, string(skeleton), string(list), encodeTopPieces(tops)); err != nil {
+		c.Exchange, c.Session, c.Vendor, now, c.Size, form.top, form.topList, form.list); err != nil {
 		return fmt.Errorf("store: write a call: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -211,6 +131,46 @@ func (s *Store) KeepCall(c body.Call) error {
 	}
 	s.wakeIndex()
 	return nil
+}
+
+// newPiece is a piece a call or reply names, to keep when it is not held.
+type newPiece struct {
+	hash  string
+	bytes []byte
+}
+
+// keepPieces writes the pieces of ps the record does not hold. A sweep
+// running now keeps every one of them. Called with s.mu held.
+func (s *Store) keepPieces(tx *sql.Tx, ps []newPiece, created int64) error {
+	hashes := make([]string, len(ps))
+	for i, p := range ps {
+		hashes[i] = p.hash
+		s.noteNamed(p.hash)
+	}
+	list, err := lacked(tx, "pieces", hashes)
+	if err != nil {
+		return err
+	}
+	missing := make(map[string]bool, len(list))
+	for _, h := range list {
+		missing[h] = true
+	}
+	for _, p := range ps {
+		if !missing[p.hash] {
+			continue
+		}
+		delete(missing, p.hash)
+		if err := putPiece(tx, p, created); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// putPiece writes a piece the record does not hold.
+func putPiece(x execer, p newPiece, created int64) error {
+	_, err := x.Exec(`INSERT INTO pieces(hash, bytes, size, created) VALUES(?, ?, ?, ?)`, p.hash, p.bytes, len(p.bytes), created)
+	return err
 }
 
 // KeepReply stores a call's rebuilt reply: the message as one piece, and the
@@ -234,11 +194,9 @@ func (s *Store) KeepReply(r body.Reply) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	now := r.Time.UnixNano()
-	if _, err := tx.Exec(`INSERT INTO pieces(hash, bytes, size, created) VALUES(?, ?, ?, ?)
-		ON CONFLICT(hash) DO NOTHING`, h, []byte(r.Message), len(r.Message), now); err != nil {
+	if err := s.keepPieces(tx, []newPiece{{h, r.Message}}, now); err != nil {
 		return fmt.Errorf("store: write a piece: %w", err)
 	}
-	s.noteNamed(h)
 	if _, err := tx.Exec(`INSERT INTO replies(exchange, hash, status, stop, time) VALUES(?, ?, ?, ?, ?)
 		ON CONFLICT(exchange) DO NOTHING`, r.Exchange, h, r.Status, r.Stop, now); err != nil {
 		return fmt.Errorf("store: write a reply: %w", err)
@@ -368,8 +326,8 @@ func (s *Store) Reply(exchange string) (r body.Reply, found bool, err error) {
 	if err != nil {
 		return r, false, fmt.Errorf("store: read a reply: %w", err)
 	}
-	var b []byte
-	if err := s.r.QueryRow(`SELECT bytes FROM pieces WHERE hash = ?`, h).Scan(&b); err != nil {
+	b, err := pieceBytes(s.r, h)
+	if err != nil {
 		return r, false, fmt.Errorf("store: read a piece: %w", err)
 	}
 	r.Exchange, r.Time, r.Message = exchange, time.Unix(0, t).UTC(), json.RawMessage(b)
@@ -405,22 +363,21 @@ type Piece struct {
 // stored for exchange. With full false, the pieces carry no JSON.
 func (s *Store) CallContext(exchange string, full bool) (c CallContext, found bool, err error) {
 	var t int64
-	var top, list string
-	var topPieces []byte
-	err = s.r.QueryRow(`SELECT session, vendor, time, size, top, pieces, top_pieces FROM calls WHERE exchange = ?`, exchange).
-		Scan(&c.Session, &c.Vendor, &t, &c.Size, &top, &list, &topPieces)
+	var top, topList, list []byte
+	err = s.r.QueryRow(`SELECT session, vendor, time, size, top, top_list, list FROM calls WHERE exchange = ?`, exchange).
+		Scan(&c.Session, &c.Vendor, &t, &c.Size, &top, &topList, &list)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, false, nil
 	}
 	if err != nil {
 		return c, false, fmt.Errorf("store: read a call: %w", err)
 	}
-	var refs []pieceRef
-	if err := json.Unmarshal([]byte(list), &refs); err != nil {
-		return c, false, fmt.Errorf("store: read a call's pieces: %w", err)
+	refs, err := newLists(s.r).pieces(list)
+	if err != nil {
+		return c, false, err
 	}
 	c.Exchange, c.Time = exchange, time.Unix(0, t).UTC()
-	if c.Request, err = s.joinTop([]byte(top), topPieces); err != nil {
+	if c.Request, err = readTop(s.r, top, topList); err != nil {
 		return c, false, err
 	}
 	q := `SELECT size, NULL FROM pieces WHERE hash = ?`
@@ -457,37 +414,6 @@ func (s *Store) CallContext(exchange string, full bool) (c CallContext, found bo
 		c.Reply, c.StopReason = &p, rep.Stop
 	}
 	return c, true, nil
-}
-
-// joinTop is a call's whole top: its skeleton with the pieces top_pieces
-// names put back. A row from before top_pieces, or whose top had no large
-// value, holds NULL there, and its top is whole already.
-func (s *Store) joinTop(skeleton, topPieces []byte) (json.RawMessage, error) {
-	if len(topPieces) == 0 {
-		return json.RawMessage(skeleton), nil
-	}
-	refs, err := decodeTopPieces(topPieces)
-	if err != nil {
-		return nil, err
-	}
-	at := make([]int, len(refs))
-	got := make([][]byte, len(refs))
-	seen := map[string][]byte{}
-	for i, r := range refs {
-		b, ok := seen[r.hash]
-		if !ok {
-			if err := s.r.QueryRow(`SELECT bytes FROM pieces WHERE hash = ?`, r.hash).Scan(&b); err != nil {
-				return nil, fmt.Errorf("store: read a piece: %w", err)
-			}
-			seen[r.hash] = b
-		}
-		at[i], got[i] = r.at, b
-	}
-	top, err := body.JoinTop(skeleton, at, got)
-	if err != nil {
-		return nil, fmt.Errorf("store: read a call's top: %w", err)
-	}
-	return top, nil
 }
 
 // InTurn says the model call exchange is one of the turn's, in session: an
@@ -556,20 +482,21 @@ var (
 // ErrNoCall, ErrNoPiece or ErrNoReply when there is none, and count, the
 // request's number of pieces, whenever the call is found.
 func (s *Store) CallPiece(exchange string, n int, reply bool) (p Piece, count int, err error) {
-	var list string
-	err = s.r.QueryRow(`SELECT pieces FROM calls WHERE exchange = ?`, exchange).Scan(&list)
+	var list []byte
+	err = s.r.QueryRow(`SELECT list FROM calls WHERE exchange = ?`, exchange).Scan(&list)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, 0, ErrNoCall
 	}
 	if err != nil {
 		return p, 0, fmt.Errorf("store: read a call: %w", err)
 	}
-	var refs []pieceRef
-	if err := json.Unmarshal([]byte(list), &refs); err != nil {
-		return p, 0, fmt.Errorf("store: read a call's pieces: %w", err)
+	if reply {
+		n = -1 // the count alone
 	}
-	count = len(refs)
-	var ref pieceRef
+	ref, count, ok, err := newLists(s.r).piece(list, n)
+	if err != nil {
+		return p, count, err
+	}
 	switch {
 	case reply:
 		var h string
@@ -581,13 +508,11 @@ func (s *Store) CallPiece(exchange string, n int, reply bool) (p Piece, count in
 			return p, count, fmt.Errorf("store: read a reply: %w", err)
 		}
 		ref = pieceRef{Hash: h, Kind: body.Message, Label: "assistant"}
-	case n < 0 || n >= len(refs):
+	case !ok:
 		return p, count, ErrNoPiece
-	default:
-		ref = refs[n]
 	}
-	var b []byte
-	if err := s.r.QueryRow(`SELECT bytes FROM pieces WHERE hash = ?`, ref.Hash).Scan(&b); err != nil {
+	b, err := pieceBytes(s.r, ref.Hash)
+	if err != nil {
 		return p, count, fmt.Errorf("store: read a piece: %w", err)
 	}
 	if b == nil {

@@ -376,7 +376,7 @@ func TestSearchIndexHoldsSearchedPiecesOnly(t *testing.T) {
 	}
 	old := []byte(`{"vendor":"anthropic","pieces":[],"note":"needle in an older manifest"}`)
 	s.mu.Lock()
-	_, err := s.w.Exec(`INSERT INTO pieces(hash, bytes, size, created) VALUES(?, ?, ?, 0)`, body.Piece{JSON: old}.Hash(), old, len(old))
+	err := putPiece(s.w, newPiece{body.Piece{JSON: old}.Hash(), old}, 0)
 	s.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)

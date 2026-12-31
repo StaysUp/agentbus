@@ -270,25 +270,21 @@ func (s *Store) indexBatch(calls, replies int64) (more bool, err error) {
 		}
 		return 1<<63 - 1
 	}
-	rows, err := s.r.Query(`SELECT rowid, pieces FROM calls WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?`,
+	rows, err := s.r.Query(`SELECT rowid, list FROM calls WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?`,
 		mark.call, upTo(calls), searchIndexBatch)
 	if err != nil {
 		return false, fmt.Errorf("store: search index: %w", err)
 	}
 	type call struct {
 		id   int64
-		refs []pieceRef
+		list []byte
 	}
 	var cs []call
 	for rows.Next() {
 		var c call
-		var list string
-		if err := rows.Scan(&c.id, &list); err != nil {
+		if err := rows.Scan(&c.id, &c.list); err != nil {
 			rows.Close()
 			return false, fmt.Errorf("store: search index: %w", err)
-		}
-		if json.Unmarshal([]byte(list), &c.refs) != nil {
-			c.refs = nil // a list this build cannot read: Search reads none of it either
 		}
 		cs = append(cs, c)
 	}
@@ -297,11 +293,16 @@ func (s *Store) indexBatch(calls, replies int64) (more bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("store: search index: %w", err)
 	}
+	ls := newLists(s.r)
 	for _, c := range cs {
 		if size >= searchIndexBatchBytes {
 			break
 		}
-		for _, r := range c.refs {
+		refs, err := ls.pieces(c.list)
+		if err != nil && !unreadable(err) {
+			return false, fmt.Errorf("store: search index: %w", err)
+		}
+		for _, r := range refs { // none of a list that cannot be read: Search reads none of it either
 			if !searchedRef(r) {
 				continue
 			}

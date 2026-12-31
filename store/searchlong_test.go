@@ -47,15 +47,12 @@ func buildLongStore(b *testing.B, path string) {
 	r := rand.New(rand.NewPCG(7, 82))
 	tx, err := s.w.Begin()
 	must(err)
-	piece, err := tx.Prepare(`INSERT INTO pieces(hash, bytes, size, created) VALUES(?, ?, ?, 0) ON CONFLICT DO NOTHING`)
-	must(err)
 	event, err := tx.Prepare(`INSERT INTO events(session, turn, kind, time, client, data) VALUES('s_long', ?, ?, 0, '', ?)`)
 	must(err)
 	keep := func(v any) string {
 		j := rawJSON(v)
 		h := body.Piece{JSON: j}.Hash()
-		_, err := piece.Exec(h, []byte(j), len(j))
-		must(err)
+		must(s.keepPieces(tx, []newPiece{{h, j}}, 0))
 		return h
 	}
 	var window []pieceRef
@@ -80,12 +77,9 @@ func buildLongStore(b *testing.B, path string) {
 		if len(window) > longWindow {
 			window = window[len(window)-longWindow:]
 		}
-		list, err := json.Marshal(window)
-		must(err)
 		text := benchText(r, 800)
 		reply := keep(map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": text}}})
-		_, err = tx.Exec(`INSERT INTO calls(exchange, session, vendor, time, size, top, pieces) VALUES(?, 's_long', 'anthropic', ?, 0, '{}', ?)`, x, i, string(list))
-		must(err)
+		must(putCall(s, tx, x, "s_long", int64(i), `{}`, window))
 		_, err = tx.Exec(`INSERT INTO replies(exchange, hash, status, stop, time) VALUES(?, ?, 200, '', ?)`, x, reply, i)
 		must(err)
 		window = append(window, pieceRef{Kind: body.Message, Label: "assistant", Hash: reply})
@@ -95,8 +89,7 @@ func buildLongStore(b *testing.B, path string) {
 		for k := range 10 {
 			others = append(others, pieceRef{Kind: body.Message, Label: "user", Hash: keep(map[string]any{"role": "user", "content": fmt.Sprint("elsewhere ", i, " ", k)})})
 		}
-		_, err = tx.Exec(`INSERT INTO calls(exchange, session, vendor, time, size, top, pieces) VALUES(?, 's_other', 'anthropic', ?, 0, '{}', ?)`, "o"+x, i, string(rawJSON(others)))
-		must(err)
+		must(putCall(s, tx, "o"+x, "s_other", int64(i), `{}`, others))
 		_, err = tx.Exec(`INSERT INTO events(session, turn, kind, time, client, data) VALUES('s_other', 't_other', 'model.requested', 0, '', ?)`, string(rawJSON(map[string]any{"exchange": "o" + x})))
 		must(err)
 		_, err = event.Exec(t, "model.requested", string(rawJSON(map[string]any{"exchange": x})))

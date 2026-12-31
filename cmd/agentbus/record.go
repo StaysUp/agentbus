@@ -603,8 +603,8 @@ func buildAndCheck(p recordPaths, out io.Writer, env recordEnv, before int64, ru
 	took := clock.Since(began)
 	after := sizeOf(p.fresh)
 	fmt.Fprintf(out, "wrote: %s, %s in %s\n", p.fresh, gb(after), took.Round(time.Millisecond))
-	fmt.Fprintf(out, "  calls split: %d, new top pieces: %d; pieces %d -> %d; left out: %v\n",
-		res.Split, res.TopPieces, res.PiecesBefore, res.PiecesAfter, res.LeftOut)
+	fmt.Fprintf(out, "  pieces %d -> %d; left out: %v\n",
+		res.PiecesBefore, res.PiecesAfter, res.LeftOut)
 	if res.SeqFloor != 0 {
 		fmt.Fprintf(out, "  the newest events were left out; the next seq stays after %d\n", res.SeqFloor)
 	}
