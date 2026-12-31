@@ -1079,7 +1079,7 @@ func HomeCommand(info Info, home string, args []string) []string {
 // itself. The shell the line is pasted in may find neither the program (2026-12-31,
 // agy in ~/.local/bin) nor what it starts (npm's codex starts node), so the line
 // names the program where lookPath finds it, else by its name, and sets PATH to
-// path, the runner's own. One too long to report is left out. Each word is quoted for a POSIX shell where
+// path, the runner's own, unless the line would then be too long to report. Each word is quoted for a POSIX shell where
 // it needs to be. "" for a harness with no HomeLogin.
 func HomeLoginLine(info Info, home string, lookPath func(string) (string, error), path string) string {
 	unset, set := homeLoginVars(info, home)
@@ -1094,25 +1094,26 @@ func HomeLoginLine(info Info, home string, lookPath func(string) (string, error)
 		k, v, _ := strings.Cut(kv, "=")
 		words = append(words, k+"="+shellWord(v))
 	}
-	if path != "" && len(path) <= maxLinePath && !strings.ContainsAny(path, "\x00\r\n") {
-		words = append(words, "PATH="+shellWord(path))
-	}
 	program := info.Name
 	if bin, ok := find(info, lookPath); ok {
 		if abs, err := filepath.Abs(bin); err == nil {
 			program = abs
 		}
 	}
-	words = append(words, shellWord(program))
+	run := []string{shellWord(program)}
 	for _, a := range HomeCommand(info, home, info.HomeLogin.Login) {
-		words = append(words, shellWord(a))
+		run = append(run, shellWord(a))
 	}
-	return strings.Join(words, " ")
+	if path != "" && !strings.ContainsAny(path, "\x00\r\n") {
+		if line := strings.Join(slices.Concat(words, []string{"PATH=" + shellWord(path)}, run), " "); len(line) <= MaxLoginLine {
+			return line
+		}
+	}
+	return strings.Join(append(words, run...), " ")
 }
 
-// maxLinePath is the longest PATH a login line carries: control takes a line of at
-// most 8 KiB (queue.HomeLogin).
-const maxLinePath = 4096
+// MaxLoginLine is the longest login line control takes from a runner, in bytes.
+const MaxLoginLine = 8192
 
 // homeLoginVars is what a command of info on the login in the agent home
 // home does to its environment, from HomeLoginPins: unset, the variables

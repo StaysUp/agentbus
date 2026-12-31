@@ -56,7 +56,7 @@ func checkLogins(ls []HomeLogin) string {
 		if l.Login != harness.LoginYes && l.Login != harness.LoginNo && l.Login != harness.LoginUnknown {
 			return "a logins row's login is yes, no or unknown"
 		}
-		if (l.Home != "" && !strings.HasPrefix(l.Home, "/")) || len(l.Home) > 4096 || len(l.Line) > 8192 ||
+		if (l.Home != "" && !strings.HasPrefix(l.Home, "/")) || len(l.Home) > 4096 || len(l.Line) > harness.MaxLoginLine ||
 			strings.ContainsAny(l.Home+l.Line, "\x00\n\r") {
 			return "a logins row's home is a full path and its line one line"
 		}

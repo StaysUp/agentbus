@@ -201,6 +201,9 @@ func TestHomeLoginLine(t *testing.T) {
 		// Found, it is named by its path, after the PATH it runs with, and nothing else
 		// changes. A PATH that cannot be in a line is left out.
 		at := HomeLoginLine(c.info, c.home, func(name string) (string, error) { return "/my tools/" + name, nil }, "/my tools:/bin")
+		if most := HomeLoginLine(c.info, c.home, nil, strings.Repeat("/x:", 1700)); !strings.Contains(most, " PATH=/x:/x:") || len(most) > MaxLoginLine {
+			t.Errorf("%s: a PATH of 5,100 bytes fits, and the line of %d bytes lacks it or is too long", c.info.Name, len(most))
+		}
 		if long := HomeLoginLine(c.info, c.home, nil, strings.Repeat("/x:", 3000)); long != got {
 			t.Errorf("%s: a long PATH is in the line, %d bytes", c.info.Name, len(long))
 		}
