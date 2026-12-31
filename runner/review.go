@@ -68,13 +68,15 @@ func (at *attempt) releaseReview() {
 // A stale attempt or an expired stop wait can outlive its lease. Hand
 // cleanup to the turn's completion without delaying the runner's shutdown.
 // The callback logs any failure without touching the finished attempt.
-func (at *attempt) releaseReviewAfter(done <-chan struct{}) {
+// It returns true only when cleanup has passed to the background.
+func (at *attempt) releaseReviewAfter(done <-chan struct{}) bool {
 	if at.reviewRelease == nil {
-		return
+		return false
 	}
 	select {
 	case <-done:
 		at.releaseReview()
+		return false
 	default:
 		release := at.reviewRelease
 		at.reviewRelease = nil
@@ -82,6 +84,7 @@ func (at *attempt) releaseReviewAfter(done <-chan struct{}) {
 			<-done
 			_ = release()
 		}()
+		return true
 	}
 }
 

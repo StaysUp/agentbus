@@ -1,12 +1,14 @@
 package run
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/store"
 )
 
 // A checkout may even point a project config at a file outside the checkout.
@@ -192,9 +194,63 @@ func TestReviewCommandLimit(t *testing.T) {
 
 func TestReviewRequiresCheckout(t *testing.T) {
 	t.Parallel()
-	for _, req := range []Request{{Review: &Review{}, Scratch: "a"}, {Review: &Review{Dir: "/dir", Source: "/repo", Commit: "abc"}}} {
-		if _, err := (&Engine{}).Start(req); err == nil {
-			t.Error("started without a checkout and its own scratch")
+	for _, req := range []Request{
+		{Prompt: "review", Harness: "agy", Scratch: "a", Review: &Review{}},
+		{Prompt: "review", Harness: "agy", Review: &Review{Dir: "/dir", Source: "/repo", Commit: strings.Repeat("a", 40)}},
+	} {
+		_, err := (&Engine{}).Start(req)
+		if r, ok := err.(*Refusal); !ok || r.Status != http.StatusConflict || r.Msg != "a review needs its own scratch and a verified checkout" {
+			t.Errorf("wrong refusal for missing checkout or scratch: %v", err)
+		}
+	}
+}
+
+// Stop at the wire, after the engine has chosen how to continue and
+// before it creates a home, writes a record or starts a process.
+type reviewHistory struct {
+	prior       store.Continuation
+	transcripts int
+}
+
+func (h *reviewHistory) Continuation(string) (store.Continuation, error) { return h.prior, nil }
+func (*reviewHistory) UsedReplay(string) (bool, error)                   { return false, nil }
+func (h *reviewHistory) Transcript(string) ([]store.TranscriptTurn, error) {
+	h.transcripts++
+	return []store.TranscriptTurn{{Prompt: "previous work"}}, nil
+}
+
+func TestReviewContinuity(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		harness                    string
+		lastReview, review, replay bool
+	}{
+		{"agy", false, false, false},
+		{"agy", false, true, false},
+		{"agy", true, true, false},
+		{"agy", true, false, false},
+		{"claude", false, true, true},
+		{"codex", true, true, true},
+		{"opencode", true, false, true},
+	} {
+		history := &reviewHistory{prior: store.Continuation{Known: true, Ran: true, Harness: c.harness, Folder: "/scratch", ResumeID: "conv-1", RanSinceResume: c.lastReview, Access: harness.API}}
+		stop := refuse(http.StatusNotFound, "stopped at the wire")
+		e := &Engine{cfg: Config{History: history, Logf: t.Logf, Wire: func(string, string, Access) (Launch, error) { return Launch{}, stop }}}
+		replayed := false
+		if c.replay {
+			e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) {
+				replayed = true
+				return ReplayPlan{Turn: "t_previous"}, nil
+			}
+		}
+		req := Request{Harness: c.harness, Session: "s1", Scratch: "s1", Made: true, Prompt: "next", Access: harness.API, StandIn: "stand-in"}
+		if c.review {
+			req.Review = &Review{Dir: "/checkout", Source: "/source", Commit: strings.Repeat("a", 40), Scratch: "/scratch"}
+		}
+		_, err := e.Start(req)
+		wantText := !c.replay && (c.lastReview || c.review)
+		if err != stop || replayed != c.replay || (history.transcripts == 1) != wantText {
+			t.Errorf("%+v: replay %t, transcripts %d, error %v", c, replayed, history.transcripts, err)
 		}
 	}
 }

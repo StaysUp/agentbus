@@ -801,7 +801,9 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	// gets the earlier turns as text instead.
 	// Nor does it hold a turn that ran no model since (RanSinceResume): the
 	// turn gets the earlier turns as text too, where that one is shown.
-	if continuity == ByResume && c.ResumeID != "" && (c.ResumeStale || c.RanSinceResume) {
+	// A review always starts in a fresh temporary home. The converse,
+	// a resume held by a past review's deleted home, is in RanSinceResume.
+	if continuity == ByResume && c.ResumeID != "" && (c.ResumeStale || c.RanSinceResume || req.Review != nil) {
 		head := transcriptHead
 		switch {
 		case lost:
@@ -1446,6 +1448,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			box.Read = []string{toolsDir.path()}
 		}
 		if err := reviewbox.Wrap(cmd, box); err != nil {
+			if errors.Is(err, reviewbox.ErrUnsupportedInstall) {
+				return nil, refuse(http.StatusConflict, reviewbox.UnsupportedInstallMessage)
+			}
 			return nil, refuse(http.StatusConflict, "this runner cannot isolate a review. Check Linux, bubblewrap and the runner's paths")
 		}
 	}

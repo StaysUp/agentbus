@@ -20,6 +20,12 @@ type Spec struct {
 	Protected       []string
 }
 
+// UnsupportedInstallMessage is the fixed refusal a runner can return to control.
+const UnsupportedInstallMessage = "a review needs a standalone CLI or a system install with its runtime and packages, including system Node for npm"
+
+// ErrUnsupportedInstall means the CLI would need files outside the review.
+var ErrUnsupportedInstall = errors.New(UnsupportedInstallMessage)
+
 var errLayout = errors.New("the review cannot be isolated with these folders")
 
 // Wrap changes a prepared harness command in place, keeping its pipes, turn
@@ -119,22 +125,27 @@ func wrap(cmd *exec.Cmd, s Spec, box string) error {
 			}
 		}
 	}
-	inSystem, targetInSystem := false, false
+	if err := checkInstall(cmd, binary); err != nil {
+		return err
+	}
 	for _, path := range system {
 		for _, dir := range dirs {
 			if overlaps(path, dir) {
 				return errLayout
 			}
 		}
-		targetInSystem = targetInSystem || holds(path, binary)
-		inSystem = inSystem || holds(path, cmd.Path)
 		args = append(args, "--ro-bind-try", path, path)
 	}
 	// A user's CLI can be a symlink outside the system paths. Give it its
 	// executable under the same name, never its install folder or home.
-	if !inSystem {
+	inSystem, targetInSystem := systemPath(cmd.Path), systemPath(binary)
+	switch {
+	case !inSystem && targetInSystem:
+		// Keep package-relative imports working through a private bin link.
+		args = append(args, "--symlink", binary, cmd.Path)
+	case !inSystem:
 		args = append(args, "--ro-bind", binary, cmd.Path)
-	} else if !targetInSystem {
+	case !targetInSystem:
 		args = append(args, "--ro-bind", binary, binary)
 	}
 	for i, dir := range dirs {
@@ -155,4 +166,68 @@ func wrap(cmd *exec.Cmd, s Spec, box string) error {
 	}
 	cmd.Env = env
 	return nil
+}
+
+// A script needs its interpreter inside the review. In particular, npm's
+// launcher also imports files relative to the installed package. Never
+// mount a user's PATH or package tree to make a launcher work.
+func checkInstall(cmd *exec.Cmd, binary string) error {
+	f, err := os.Open(binary)
+	if err != nil {
+		return ErrUnsupportedInstall
+	}
+	defer f.Close()
+	var header [256]byte // Linux shebang limit.
+	n, err := f.Read(header[:])
+	if err != nil {
+		return ErrUnsupportedInstall
+	}
+	line, _, _ := strings.Cut(string(header[:n]), "\n")
+	if !strings.HasPrefix(line, "#!") {
+		return nil
+	}
+	args := strings.Fields(line[2:])
+	if len(args) == 0 || !systemTool(args[0]) {
+		return ErrUnsupportedInstall
+	}
+	if strings.Contains(binary, "/node_modules/") && !systemPath(binary) {
+		return ErrUnsupportedInstall
+	}
+	if filepath.Base(args[0]) != "env" {
+		return nil
+	}
+	if len(args) != 2 || filepath.Base(args[1]) != args[1] {
+		return ErrUnsupportedInstall
+	}
+	for _, kv := range cmd.Env {
+		if path, ok := strings.CutPrefix(kv, "PATH="); ok {
+			for _, dir := range filepath.SplitList(path) {
+				if systemTool(filepath.Join(dir, args[1])) {
+					return nil
+				}
+			}
+		}
+	}
+	return ErrUnsupportedInstall
+}
+
+func systemPath(path string) bool {
+	for _, root := range system {
+		if holds(root, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func systemTool(path string) bool {
+	if !systemPath(path) || filepath.Clean(path) != path {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil || !systemPath(real) {
+		return false
+	}
+	_, err = exec.LookPath(real)
+	return err == nil
 }

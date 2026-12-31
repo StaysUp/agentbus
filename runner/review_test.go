@@ -37,7 +37,7 @@ func TestReviewStoppedFinish(t *testing.T) {
 			res := queue.Result{Error: "stopped", ErrorOf: mustJSON(event.ErrorOf{Author: event.ErrorTurn})}
 			f := at.turnFinish(res, c.cancel, c.shutdown, c.timeout, false)
 			got, err := queue.ReadResult(f.Result)
-			if err != nil || got.Error != "stopped" || got.ReviewCleanupFailed != failed || string(got.ErrorOf) != string(res.ErrorOf) ||
+			if err != nil || got.Error != "stopped" || got.ReviewCleanupDeferred || got.ReviewCleanupFailed != failed || string(got.ErrorOf) != string(res.ErrorOf) ||
 				f.Status != c.status || f.Reason != c.reason || got.TimedOut != c.timeout {
 				t.Errorf("finish %+v, result %s", c, f.Result)
 			}
@@ -85,20 +85,45 @@ func TestReviewSetupRelease(t *testing.T) {
 
 func TestReviewReleaseAfterTurn(t *testing.T) {
 	t.Parallel()
-	done, released := make(chan struct{}), make(chan struct{})
-	at := &attempt{reviewRelease: func() error {
-		select {
-		case <-done:
-		default:
-			t.Error("removed a live checkout")
+	for _, cause := range []error{nil, checkout.ErrCleanup} {
+		done, released := make(chan struct{}), make(chan struct{})
+		at := &attempt{reviewRelease: func() error {
+			select {
+			case <-done:
+			default:
+				t.Error("removed a live checkout")
+			}
+			close(released)
+			return cause
+		}}
+		result := at.unendedResult("s", done)
+		at.releaseReview()
+		close(done)
+		testwait.Recv2(t, "release after the turn", released)
+		got, err := queue.ReadResult(mustJSON(result))
+		if err != nil || !got.ReviewCleanupDeferred || got.ReviewCleanupFailed || got.Session != "s" || got.Error != "the turn was stopped and had not ended in time" {
+			t.Errorf("deferred removal: %+v, %v", got, err)
 		}
-		close(released)
-		return nil
-	}}
-	at.releaseReviewAfter(done)
-	at.releaseReview()
+	}
+}
+
+func TestReviewImmediateCleanupAtStop(t *testing.T) {
+	t.Parallel()
+	done := make(chan struct{})
+	if got := (&attempt{}).unendedResult("s", done); got.ReviewCleanupDeferred || got.ReviewCleanupFailed {
+		t.Error("a turn without a checkout reported cleanup")
+	}
+	// The turn can finish between the stop wait expiring and release.
 	close(done)
-	testwait.Recv2(t, "release after the turn", released)
+	for _, cause := range []error{nil, checkout.ErrCleanup} {
+		calls := 0
+		at := &attempt{reviewRelease: func() error { calls++; return cause }}
+		got := at.unendedResult("s", done)
+		at.releaseReview()
+		if calls != 1 || got.ReviewCleanupDeferred || got.ReviewCleanupFailed != (cause != nil) {
+			t.Errorf("immediate removal: %d calls, %+v", calls, got)
+		}
+	}
 }
 
 func TestReviewSetupFailure(t *testing.T) {

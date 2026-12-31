@@ -21,6 +21,9 @@ type Result struct {
 	// ReviewCleanupFailed is reported separately so the original error
 	// and its author survive a subsequent failure to remove the checkout.
 	ReviewCleanupFailed bool `json:"review_cleanup_failed,omitempty"`
+	// ReviewCleanupDeferred means the turn was still running when the
+	// runner handed cleanup to the background. The result is final.
+	ReviewCleanupDeferred bool `json:"review_cleanup_deferred,omitempty"`
 	// ErrorOf is who wrote Error, as the record's error_of. Absent, as from an
 	// older runner: AgentBus.
 	ErrorOf    json.RawMessage `json:"error_of,omitempty"`

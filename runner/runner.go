@@ -1918,8 +1918,7 @@ wait:
 			// says so; the turn ends on its own.
 			agentEnded()
 			at.event("turn.unended", map[string]any{"turn": turn.ID})
-			at.releaseReviewAfter(turn.Done())
-			res := queue.Result{Session: turn.Session, Error: "the turn was stopped and had not ended in time", ReviewCleanupFailed: at.reviewCleanupFailed}
+			res := at.unendedResult(turn.Session, turn.Done())
 			f := queue.Finish{Status: queue.Failed, Reason: ReasonRunnerStopped, Result: mustJSON(res)}
 			if cancelled && !shutdown {
 				f = queue.Finish{Status: queue.Cancelled, Result: mustJSON(res)}
@@ -1962,6 +1961,13 @@ wait:
 	}
 	at.event("turn.ended", map[string]any{"state": res.State, "exit_code": end.ExitCode})
 	at.finish(ctx, at.turnFinish(res, cancelled, shutdown, timedOut, noModel))
+}
+
+// unendedResult reports only what the runner knows when its stop wait expires.
+func (at *attempt) unendedResult(session string, done <-chan struct{}) queue.Result {
+	deferred := at.releaseReviewAfter(done)
+	return queue.Result{Session: session, Error: "the turn was stopped and had not ended in time",
+		ReviewCleanupFailed: at.reviewCleanupFailed, ReviewCleanupDeferred: deferred}
 }
 
 func (at *attempt) turnFinish(res queue.Result, cancelled, shutdown, timedOut, noModel bool) queue.Finish {

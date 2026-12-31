@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -48,8 +49,9 @@ func TestXProcReviewCommit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "file"), []byte("dirty"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	x := startServerEnv(t, nil, "codex")
+	x := startServerEnv(t, nil, "codex", "agy")
 	x.setModelKey("openai", "sk-fake-openai-0123456789abcdef")
+	x.setModelKey("gemini", "AIzaFakeKeyForTheTest0123456789abcdef")
 	x.setAgentEnv("ABTEST_FAKE_REVIEW="+repo, "REVIEW_PRIVATE=not-for-the-agent")
 	x.addRunner("one", repo)
 	agent := agentOf(t, x, map[string]any{"name": "Reader", "harness": "codex", "access": "api", "home": "agent", "description": "Find mistakes."})
@@ -152,6 +154,51 @@ func TestXProcReviewCommit(t *testing.T) {
 		t.Fatal("source changed")
 	}
 	gitRun(t, repo, "diff-index", "--cached", "--quiet", b, "--")
+
+	// Agy keeps a conversation in its home. A review gets a new home
+	// even on the same agent in the same session. Once back in ordinary
+	// scratch, only another ordinary turn can resume that conversation.
+	agy := agyOnKey(t, x)
+	session := ""
+	for _, step := range []struct{ prompt, commit, want string }{
+		{"ordinary first", "", ""},
+		{"first review", a, "transcript"},
+		{"next review", b, "transcript"},
+		{"ordinary again", "", "transcript"},
+		{"ordinary resume", "", "resume"},
+	} {
+		body := map[string]any{"agent": agy, "prompt": step.prompt}
+		if session != "" {
+			body["session"] = session
+		} else {
+			body["scratch"] = "own"
+			body["on"] = "one"
+		}
+		if step.commit != "" {
+			body["repository"] = ref
+			body["commit"] = step.commit
+		}
+		code, st := x.startTurnX(body)
+		if code != 202 || st.Turn == "" || st.Session == "" || session != "" && st.Session != session {
+			t.Fatalf("agy %s: submission status %d", step.prompt, code)
+		}
+		session = st.Session
+		if state, why := waitEndedState(t, x, st.Turn); state != queue.TurnCompleted {
+			t.Fatalf("agy %s: %s %s", step.prompt, state, why)
+		}
+		found := false
+		for _, e := range x.sessionEvents(session) {
+			if e.Turn == st.Turn && e.Kind == event.TurnStarted {
+				found = true
+				if e.Continuity != step.want || e.Commit != step.commit {
+					t.Fatalf("agy %s: continuity %q, want %q; commit %q", step.prompt, e.Continuity, step.want, e.Commit)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("missing agy turn")
+		}
+	}
 }
 
 // The real child proves what its view allows before reporting readiness.

@@ -280,8 +280,20 @@ func fakeAgent() {
 	// back into the arguments, the prompt last (fakeReadArgs).
 	fakeArgv, fakeFiles = slices.Clone(os.Args[1:]), argFiles(os.Args[1:])
 	os.Args = append([]string{os.Args[0]}, fakeReadArgs(os.Args[1:])...)
-	if repo := os.Getenv("ABTEST_FAKE_REVIEW"); repo != "" && os.Getenv("AGENTBUS_TEST_DIR") != "" {
-		fakeReview(repo, os.Getenv("AGENTBUS_TEST_DIR"))
+	if repo := os.Getenv("ABTEST_FAKE_REVIEW"); repo != "" {
+		if filepath.Base(os.Args[0]) == "agy" {
+			// A vendor resume is useful only in the home that holds it.
+			prompt := os.Args[len(os.Args)-1]
+			if slices.Contains(os.Args, "--conversation") != (prompt == "--print=ordinary resume") {
+				fmt.Fprintln(os.Stderr, "unexpected agy conversation selection")
+				os.Exit(1)
+			}
+			fmt.Println(`{"conversation_id":"review-conv","status":"SUCCESS"}`)
+			os.Exit(0)
+		}
+		if scratch := os.Getenv("AGENTBUS_TEST_DIR"); scratch != "" {
+			fakeReview(repo, scratch)
+		}
 	}
 	// First, so a test that sees the report knows SIGTERM is already ignored.
 	if os.Getenv("ABTEST_FAKE_IGNORE_TERM") == "1" {

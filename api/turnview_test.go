@@ -37,8 +37,33 @@ func TestReviewStoppedView(t *testing.T) {
 		for _, state := range []string{queue.TurnWorking, queue.TurnCanceled, queue.TurnFailed} {
 			record := store.Turn{State: state, Error: c.record, ErrorOf: by}
 			got := (&API{}).view(record, &j)
-			if got.State != queue.TurnState(c.state) || got.Error != c.want || got.ErrorOf != by || got.ReviewCleanupFailed != c.cleanup {
+			if got.State != queue.TurnState(c.state) || got.Error != c.want || got.ErrorOf != by || got.ReviewCleanupDeferred || got.ReviewCleanupFailed != c.cleanup {
 				t.Errorf("%s to %s: state %q error %q, want %q", state, c.state, got.State, got.Error, c.want)
+			}
+		}
+	}
+}
+
+func TestReviewDeferredCleanupView(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const stopped = "the turn was stopped and had not ended in time"
+	raw, err := json.Marshal(queue.Result{Error: stopped, ReviewCleanupDeferred: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{queue.Cancelled, queue.Failed} {
+		j := queue.Job{Kind: queue.KindTurn, State: state, Ended: &now, Result: raw, Spec: queue.Spec{Commit: strings.Repeat("a", 40)}}
+		for _, msg := range []string{"", strings.Repeat("x", event.ErrorLineMax)} {
+			record := store.Turn{State: queue.TurnWorking, Error: msg}
+			want := stopped
+			if msg != "" {
+				record.ErrorOf = &event.ErrorOf{Author: event.ErrorTurn}
+				want = msg
+			}
+			got := (&API{}).view(record, &j)
+			if got.State != queue.TurnState(state) || got.Error != want || got.ErrorOf != record.ErrorOf || !got.ReviewCleanupDeferred || got.ReviewCleanupFailed {
+				t.Errorf("deferred removal on %s: state %q error %q, deferred %v failed %v", state, got.State, got.Error, got.ReviewCleanupDeferred, got.ReviewCleanupFailed)
 			}
 		}
 	}

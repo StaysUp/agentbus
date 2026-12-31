@@ -25,7 +25,8 @@ import (
 // Turn is one turn: what the record says of it, and what its job adds.
 type Turn struct {
 	store.Turn
-	ReviewCleanupFailed bool `json:"review_cleanup_failed,omitempty" doc:"The runner could not remove the review checkout after the turn. This also reports a cleanup failure when the turn already had an error."`
+	ReviewCleanupFailed   bool `json:"review_cleanup_failed,omitempty" doc:"The runner could not remove the review checkout after the turn. This also reports a cleanup failure when the turn already had an error."`
+	ReviewCleanupDeferred bool `json:"review_cleanup_deferred,omitempty" doc:"The runner stopped waiting for the turn to end and deferred removal of the review checkout. This result cannot confirm removal. A later cleanup failure is logged on the runner only."`
 	// Prompt and Reply are the whole text, served only by GET /api/v0/turns/{id}
 	// (the single turn), read from the record at request time. The turn list
 	// leaves them empty: it carries facts only.
@@ -127,6 +128,7 @@ func (a *API) view(t store.Turn, j *queue.Job) Turn {
 			res, _ := queue.ReadResult(j.Result)
 			v.Error = firstNonEmpty(v.Error, firstNonEmpty(res.Error, res.Refused))
 			v.ReviewCleanupFailed = res.ReviewCleanupFailed
+			v.ReviewCleanupDeferred = res.ReviewCleanupDeferred
 			if v.ReviewCleanupFailed {
 				const suffix = ". Review cleanup failed"
 				switch {
