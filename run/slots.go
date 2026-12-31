@@ -51,27 +51,63 @@ func (rs *runs) take(session string) (int, string) {
 // process tree. joined hears of each process in a session of its own the tree
 // takes in, and file says where the tree is saved; either may be nil.
 func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string, joined func(pid int), file func(root int, start int64) *treeFile) (int, string, *liveTurn) {
+	// The session slot was already taken by take() before start runs, so no
+	// other turn can start in this session while the child launches. Only the
+	// stopping check and WaitGroup accounting need the lock here;
+	// startCmd() (fork/exec of the agent binary) runs outside rs.mu so one
+	// slow launch does not serialize every session's starts and stops.
 	rs.mu.Lock()
-	defer rs.mu.Unlock()
 	if rs.stopping {
+		rs.mu.Unlock()
 		return http.StatusServiceUnavailable, "the service is stopping", nil
 	}
+	rs.wg.Add(1) // account for this in-flight startup so StopAll cannot return before it lands
+	rs.mu.Unlock()
+
 	if err := startCmd(); err != nil {
+		// Balance the Add above: no child exists, and Engine.start will store
+		// run.ended via closeHoldWhy before releasing its own WaitGroup count
+		// on the refusal path.
+		rs.wg.Done()
 		var ne *netjail.Error
 		if errors.As(err, &ne) {
 			return http.StatusInternalServerError, event.Named(ne.Error(), "the agent's network could not be closed off on this machine", func(why string) string { return why }), nil
 		}
 		return http.StatusInternalServerError, "the agent could not be started", nil
 	}
+
+	tree := newProcTree(cmd.Process.Pid, joined, file)
+
+	rs.mu.Lock()
+	if rs.stopping {
+		rs.mu.Unlock()
+		// Shutdown began while we were launching. The child is running but
+		// not yet tracked, so StopAll's signal() never saw it. End it through
+		// its ending (the only allowed way to signal a tree) and balance the
+		// startup's WaitGroup count.
+		lt := &liveTurn{session: session, turn: turn, done: make(chan struct{}), why: map[string]bool{}}
+		lt.end = newEnding(tree, turn, "session="+session+" turn="+turn, rs.grace, rs.logf, lt.done)
+		lt.end.begin(endShutdown)
+		// Complete cleanup before releasing shutdown: reap the child, mark it
+		// exited, and finish the ending so the process tree is fully
+		// terminated. Engine.start calls rs.wg.Done() after closeHoldWhy
+		// stores run.ended, so StopAll cannot return before record cleanup.
+		cmd.Wait()
+		lt.exit()
+		lt.end.finish()
+		return http.StatusServiceUnavailable, "the service is stopping", nil
+	}
+
 	if rs.live == nil {
 		rs.live = map[*exec.Cmd]*liveTurn{}
 		rs.byTurn = map[string]*liveTurn{}
 	}
 	lt := &liveTurn{session: session, turn: turn, done: make(chan struct{}), why: map[string]bool{}}
-	lt.end = newEnding(newProcTree(cmd.Process.Pid, joined, file), turn, "session="+session+" turn="+turn, rs.grace, rs.logf, lt.done)
+	lt.end = newEnding(tree, turn, "session="+session+" turn="+turn, rs.grace, rs.logf, lt.done)
 	rs.live[cmd] = lt
 	rs.byTurn[turn] = lt
-	rs.wg.Add(1)
+	rs.mu.Unlock()
+
 	return 0, "", lt
 }
 

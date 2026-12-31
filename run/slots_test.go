@@ -2,14 +2,85 @@ package run
 
 import (
 	"net/http"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
+
+// Stop during a launch: StopAll() must wait until run.ended is stored
+// before releasing the startup WaitGroup count. start() is called with a
+// blocking startCmd, and stopping is set while the child is launching.
+// start() must return without hanging, and the startup count must be held
+// (one Done remains for the caller to release after storing run.ended).
+func TestStopDuringLaunch(t *testing.T) {
+	var rs runs
+	if code, _ := rs.take("s1"); code != 0 {
+		t.Fatalf("take: %d", code)
+	}
+	defer rs.release(nil, "s1")
+
+	launched := make(chan struct{})
+	proceed := make(chan struct{})
+
+	startCmd := func() error {
+		close(launched)
+		<-proceed
+		return nil
+	}
+
+	// Pre-start a real command so cmd.Process is set when start() reaches
+	// newProcTree on the shutdown path. The command keeps running until
+	// start()'s shutdown path kills it via its ending tree. Setsid makes it
+	// its own process group leader so tree.signal() can reach it.
+	cmd := exec.Command("sleep", "999999")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start cmd: %v", err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil || !cmd.ProcessState.Exited() {
+			_ = cmd.Process.Kill()
+		}
+	})
+
+	result := make(chan struct{})
+	go func() {
+		rs.start(cmd, startCmd, "s1", "t1", nil, nil)
+		close(result)
+	}()
+
+	testwait.Recv(t, "startCmd to launch", launched)
+
+	// Trigger shutdown during launch
+	rs.mu.Lock()
+	rs.stopping = true
+	rs.mu.Unlock()
+	close(proceed)
+
+	// start() must return without hanging
+	testwait.Recv(t, "start() to return", result)
+
+	// The startup count is still held (Engine.start releases it after
+	// storing run.ended). Calling Done() once must not panic.
+	rs.wg.Done()
+
+	// After our Done, the counter must be zero: another Done panics.
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("wg counter was not zero after Done - startup count leaked")
+			}
+		}()
+		rs.wg.Done()
+	}()
+}
 
 // A session runs one turn at a time. The engine counts nothing else: how many
 // turns run at once is control's to count, by lane (queue/lanes.go), so a

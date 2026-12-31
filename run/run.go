@@ -1894,6 +1894,16 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		pipes.closeReaders()
 		closeStdin()
 		closeHoldWhy(msg)
+		// Transfer ownership of the startup WaitGroup count to the caller:
+		// start() returns a non-nil lt only on the shutdown-during-launch
+		// path, where start() deliberately did NOT call wg.Done() so that
+		// StopAll() cannot return before closeHoldWhy() stores run.ended.
+		// On every other refusal path (startCmd failure), start() already
+		// balanced wg.Add()/wg.Done() itself and returns lt == nil, so the
+		// caller must not call Done() again.
+		if lt != nil {
+			e.runs.wg.Done()
+		}
 		return nil, refuse(code, msg)
 	}
 	// The harness's own end of its turn on its stdout starts the done grace:
