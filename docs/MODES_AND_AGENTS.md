@@ -152,6 +152,11 @@ answer says what is missing and how to get it. When a machine has it but is
 offline, the turn waits, and its `wait_why` says so. It also waits when the
 machine loses the tool after you asked. Needs never end a turn.
 
+A new session on a machine that lacks something is refused in the same words.
+The agent's `cannot_run_on` (`GET /api/v0/agents/{id}`) lists each such machine
+and why, so you can pick another first. The cockpit's New session offers only
+machines the agent can run on.
+
 The package list shows whether each need is met now, and `runner_why` says what
 no one machine has. You can make the agent before anything is there: it shows
 `ready: false`, and `why` says how to get it. An agent whose package lists no

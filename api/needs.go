@@ -8,6 +8,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/store"
 )
 
 // PackageNeeds is what a package needs, each with whether it is met now.
@@ -138,7 +140,7 @@ func (a *API) needsOfAgent(ag agents.Agent) (list []needs.RunnerNeed, note strin
 	return list, note
 }
 
-// needsWhy is why no machine can run the turn c asked for, when that is what err
+// needsWhy is why no machine can run the turn c asked for, or the session c opens, when that is what err
 // says and c may read the agent: with the agent and the machine named when c may
 // list the machines too. "" for err's own words, which are for anybody. An answer
 // that goes into the record has those: others read it there.
@@ -151,6 +153,49 @@ func (a *API) needsWhy(c *caller, err error) string {
 		return unmet.Unnamed()
 	}
 	return unmet.Named()
+}
+
+// MachineRefusal is a machine an agent cannot run on, and why.
+type MachineRefusal struct {
+	Machine string `json:"machine" doc:"The machine's id, as GET /api/v0/runners lists it."`
+	Why     string `json:"why" doc:"What the machine lacks and what to do, in the words a turn or a new session there is refused with: one or two sentences of at most 300 bytes for a person."`
+}
+
+// cannotRunOn is each machine ag cannot run on, for c to read, who may read ag. A
+// key that may not list the machines is told none.
+func cannotRunOn(c *caller, ag agents.Agent, found func() (machinesNow, error)) (out []MachineRefusal) {
+	if ag.From == nil || len(ag.From.Needs) == 0 || !seesMachines(c) {
+		return nil
+	}
+	on, err := found()
+	if err != nil {
+		return nil // why says that they could not be read (needsNow)
+	}
+	for _, no := range queue.MachineRefusals(AgentSpec(ag), ag.From, on.all, on.now) {
+		out = append(out, MachineRefusal{Machine: no.Machine(), Why: no.Named()})
+	}
+	return out
+}
+
+// mayOpenOn asks queue.PlaceRefusal of a session of ag in the place w, or in the
+// scratch of owner: a session opens on no machine that its turns would be refused
+// on. false once it has answered why not, as a turn there is (answerQueued).
+func (a *API) mayOpenOn(w http.ResponseWriter, c *caller, ag agents.Agent, at store.Workspace, owner ids.SessionID) bool {
+	if a.cfg.Queue == nil {
+		return true
+	}
+	spec := AgentSpec(ag)
+	placeOn(&spec, at, owner)
+	err := a.cfg.Queue.PlaceRefusal(queue.DefaultTeam, spec, ag.From)
+	if err == nil {
+		return true
+	}
+	if why, code := queue.Refused(err); why != "" {
+		writeError(w, code, firstNonEmpty(a.needsWhy(c, err), why))
+	} else {
+		a.internal(w)
+	}
+	return false
 }
 
 // seesAgent says c may read the saved agent id, by either read, so an answer about
@@ -182,10 +227,10 @@ func turnNeeds(p packages.Package) (list []needs.RunnerNeed, known bool) {
 	return queue.NeedsOf(p.Needs.Runner, name), true
 }
 
-// machinesNow are the runners seen within queue.RunnerFresh of now.
+// machinesNow are the runners seen within queue.RunnerFresh of now, and all of them.
 type machinesNow struct {
-	rows []queue.Runner
-	now  time.Time
+	rows, all []queue.Runner
+	now       time.Time
 }
 
 func (m machinesNow) place(list []needs.RunnerNeed) queue.Placement {
@@ -233,7 +278,7 @@ func (a *API) onRunners() func() (machinesNow, error) {
 			return m, nil
 		}
 		all, err := a.cfg.Queue.Runners(queue.DefaultTeam)
-		m.rows = queue.Connected(all, m.now)
+		m.rows, m.all = queue.Connected(all, m.now), all
 		return m, err
 	})
 }

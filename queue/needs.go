@@ -5,10 +5,11 @@ package queue
 // made from (from.needs in its row); every other agent has none.
 //
 // One rule, Runner.Has read by needs.Unmet, and PlaceTurn over the machines a
-// turn may run on, decides four things, so none can say another thing than the
+// turn may run on, decides five things, so none can say another thing than the
 // rest: which runner takes the turn, whether the turn is refused as it is asked
-// for, why one that waits does, and whether the API shows a need as met
-// (TestOneRulePlacesATurn).
+// for, and a session as it is opened (PlaceRefusal), why one that waits does,
+// whether the API shows a need as met (TestOneRulePlacesATurn), and which
+// machines it says an agent cannot run on (MachineRefusals).
 //
 // Prior art: Nomad's version constraint and Kubernetes' node affinity place
 // work by what a node says of itself, and leave it waiting when none fits. We
@@ -391,7 +392,7 @@ func (p Placement) waitWhy(named bool) string {
 	return p.none("Waits: no machine has "+needs.What(p.lacks)+", which its agent needs. ", short)
 }
 
-// NeedsError: a turn somebody asks for that no machine it may run on can run,
+// NeedsError: a turn somebody asks for, or a session they open, that no machine it may run on can run,
 // by what its agent's package needs.
 type NeedsError struct {
 	name    string // the agent's
@@ -402,6 +403,14 @@ type NeedsError struct {
 
 // Agent is the agent's id, for whether the caller may read it.
 func (e *NeedsError) Agent() ids.AgentID { return e.place.Agent }
+
+// Machine is the id of the one machine it is about, "" when it is about them all.
+func (e *NeedsError) Machine() string {
+	if e.place.on == nil {
+		return ""
+	}
+	return e.place.on.MachineID()
+}
 
 // Error names no agent, no package and no machine, and says nothing of what a
 // machine has but that the need is not met: it is for a caller who may not read
@@ -512,12 +521,71 @@ func (q *Queue) needsRefusal(tx reader, team, turn string) error {
 	if err != nil {
 		return err
 	}
-	p := n.placed(tied[turn], all, q.now())
+	if no := n.refused(tied[turn], all, q.now()); no != nil {
+		return no
+	}
+	return nil
+}
+
+// refused is why n's turn runs on none of the machines it may run on, nil when
+// one can or may yet.
+func (n needy) refused(tied string, all []Runner, now time.Time) *NeedsError {
+	p := n.placed(tied, all, now)
 	if !p.Refuse {
 		return nil
 	}
 	thing, goos := thingOf(p.lacks)
 	return &NeedsError{name: n.name, pkg: n.pkg, implied: goos == "" && thing.How == "", place: p}
+}
+
+// needyAs is a turn that is no job: turn says its agent and its harness, and from
+// what the agent was made from. ok is false when it needs nothing.
+func needyAs(turn Spec, from *event.PackageRef) (n needy, ok bool) {
+	if from == nil || len(from.Needs) == 0 {
+		return needy{}, false
+	}
+	return needy{agent: string(turn.AgentID), name: turn.AgentName, pkg: from.Package, file: from.Source == "file",
+		list: NeedsOf(from.Needs, turn.Harness)}, true
+}
+
+// PlaceRefusal is the *NeedsError that turn, of an agent made from from, would be
+// refused with where it names its place, before there is such a turn. It is nil for
+// a place on no machine yet: the machine that takes its first turn has what it needs.
+func (q *Queue) PlaceRefusal(team string, turn Spec, from *event.PackageRef) error {
+	n, ok := needyAs(turn, from)
+	if !ok {
+		return nil
+	}
+	var tied string
+	if err := q.rd.QueryRow(`SELECT COALESCE(`+workMachine("?1", "?2", "?3")+`, '')`, team, string(turn.Workspace), turn.Machine).Scan(&tied); err != nil {
+		return fmt.Errorf("queue: read a place's machine: %w", err)
+	}
+	if tied == "" {
+		return nil
+	}
+	all, err := runnersOf(q.rd, team)
+	if err != nil {
+		return err
+	}
+	if no := n.refused(tied, all, q.now()); no != nil {
+		return no
+	}
+	return nil
+}
+
+// MachineRefusals is why turn, of an agent made from from, cannot run on each
+// machine of all that it cannot run on: what it would be refused with there.
+func MachineRefusals(turn Spec, from *event.PackageRef, all []Runner, now time.Time) (out []*NeedsError) {
+	n, ok := needyAs(turn, from)
+	if !ok {
+		return nil
+	}
+	for _, r := range machineRows(all) {
+		if no := n.refused(r.MachineID(), all, now); no != nil {
+			out = append(out, no)
+		}
+	}
+	return out
 }
 
 // Placements is where each of turns whose agent has needs may run, by turn id,
