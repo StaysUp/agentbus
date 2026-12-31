@@ -1,7 +1,9 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -248,5 +250,56 @@ func TestAnAgentWhoseMakerEnded(t *testing.T) {
 	}
 	if code, raw := with(t, x.env, token, "POST", "/api/v0/turns", `{"agent":"`+x.easelID+`","prompt":"hi"}`); code/100 != 4 {
 		t.Errorf("a new turn of it: %d %s", code, raw)
+	}
+}
+
+// A timer that names no session, whose every turn opens one, is seen by the agents of its
+// key as any thing that key made, in the list and in the stream. It
+// is not theirs to remove. An agent of another, and one a step further, is not told of it.
+func TestAnAgentSeesItsMakersTimersOfNoSession(t *testing.T) {
+	t.Parallel()
+	x := newMakerEnv(t)
+	timer := func(bearer, agent string) string {
+		var me KeyView
+		if _, raw := with(t, x.env, bearer, "GET", "/api/v0/keys/me", ""); json.Unmarshal([]byte(raw), &me) != nil {
+			t.Fatal(raw)
+		}
+		return x.made(t, bearer, `{"every":"1h","key":"`+me.ID+`","turn":{"agent":"`+agent+`","prompt":"look"}}`).ID
+	}
+	child := keyWith(t, x.env, x.alice.key.Key, "alices ci", "")
+	x.agentBy(t, child.Key, "Ci s")
+	timers := map[string]string{"root": timer(token, "Rook"), "alice": timer(x.alice.key.Key, "Painter"), "easel": timer("tok_"+x.easel.Turn, "Sketch"), "ci": timer(child.Key, "Ci s"), "bob": timer(x.bob.key.Key, "Mason")}
+	tellDue(t, x.env)
+	for _, a := range []struct{ who, bearer, session, sees, removes string }{
+		{"the root's Rook", "tok_" + x.rook.Turn, x.rook.Session, "root", ""},
+		{"alice's Easel", "tok_" + x.easel.Turn, x.easel.Session, "alice easel", "easel"},
+		{"alice's Painter", "tok_" + x.painter.Turn, x.painter.Session, "alice", ""},
+		{"Easel's Sketch", "tok_" + x.sketch.Turn, x.sketch.Session, "easel", ""},
+		{"alice's own key", child.Key, "", "ci", "ci"},
+		{"bob's Mason", "tok_" + x.mason.Turn, x.mason.Session, "bob", ""},
+	} {
+		_, list := with(t, x.env, a.bearer, "GET", "/api/v0/ons", "")
+		stream := ""
+		if a.session != "" {
+			end := "x.end.t" + a.session
+			if _, _, err := x.store.Append(event.Event{ID: end, Kind: event.Kind(end), Session: a.session, Time: x.at}); err != nil {
+				t.Fatal(err)
+			}
+			stream = streamUntil(t, x.env, a.bearer, end)
+		}
+		_, none := with(t, x.env, a.bearer, "DELETE", "/api/v0/ons/on_0000000000000000", "")
+		for of, id := range timers {
+			sees := slices.Contains(strings.Fields(a.sees), of)
+			if strings.Contains(list, id) != sees || a.session != "" && strings.Contains(stream, id) != sees {
+				t.Errorf("%s, %s's timer: listed %v, in the stream %v, want %v", a.who, of, strings.Contains(list, id), strings.Contains(stream, id), sees)
+			}
+			if slices.Contains(strings.Fields(a.removes), of) {
+				continue
+			}
+			code, raw := with(t, x.env, a.bearer, "DELETE", "/api/v0/ons/"+id, "")
+			if want := map[bool]int{true: http.StatusForbidden, false: http.StatusNotFound}[sees]; code != want || !sees && raw != none {
+				t.Errorf("%s removes %s's timer: %d %s, want %d", a.who, of, code, raw, want)
+			}
+		}
 	}
 }

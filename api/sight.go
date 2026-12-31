@@ -358,8 +358,8 @@ func (c *caller) addedAs(id ids.AutomationID) string {
 	return ""
 }
 
-// ownsKey says key is c's own or one below it: whose thing of no other maker is c's to
-// see, such as a timer that names no session.
+// ownsKey says key is c's own, one below it, or the one that made c's agent: whose thing
+// of no other maker is c's to see, such as a timer that names no session.
 func (c *caller) ownsKey(key string) bool {
 	if policy.SeesAll(c.Chain) {
 		return true
@@ -379,7 +379,7 @@ func (c *caller) ownsKey(key string) bool {
 		c.sight.fail(err)
 		return false
 	}
-	return slices.Contains(m.Of, mine)
+	return slices.Contains(m.Of, mine) || slices.Contains(m.Agents, mine)
 }
 
 // keepsRun says a list keeps the run whose start is of.

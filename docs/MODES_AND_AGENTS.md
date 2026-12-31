@@ -411,8 +411,8 @@ automations. Your root key sees all of them. To share, name the thing on the key
   run commands there.
 - A key is shared as an agent is, with `getKey` on `Key::ci`. That shows its name
   and its lines. Reading a key is at `permissions`, so `read` does not share it.
-- A timer that names no session cannot be shared: only its key, and those above
-  it, see it.
+- A timer that names no session cannot be shared: only its key, the agents that
+  key made, and the keys above it see it.
 - `forbid startTurn` on a session holds where another key shares it. In a key's
   own sessions it does nothing: name the agent there.
 - On a key that did not make the thing, such a line only narrows.
