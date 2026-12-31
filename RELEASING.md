@@ -42,10 +42,12 @@ release, though it never sees a token.
    Lima VM `agentbus-dev` as the other machine. It installs the build of a dry run of `main`
    (see Dry run below), so nothing is built on a laptop. Download the run's `release` artifact,
    and set `AGENTBUS_VERSION` to the version its tarballs name (`agentbus_VERSION_linux_arm64.tar.gz`).
-   Not beside a gate on this machine:
+   The tarballs are in the artifact's own `release` folder. Run it in a checkout of the commit the
+   dry run built, so the `install.sh` it checks is that commit's too: without `AGENTBUS_INSTALL_SH`
+   it takes the one on GitHub's `main`. Not beside a gate on this machine:
    ```sh
    gh run download RUN_ID -R staysup/agentbus -n release -D /tmp/agentbus-dry
-   AGENTBUS_RELEASE_URL=file:///tmp/agentbus-dry AGENTBUS_VERSION=VERSION sh tools/launch-check.sh --remote-runner
+   AGENTBUS_INSTALL_SH=install.sh AGENTBUS_RELEASE_URL=file:///tmp/agentbus-dry/release AGENTBUS_VERSION=VERSION sh tools/launch-check.sh --remote-runner
    ```
 4. **Push `main`, then tag it and push the tag.** The tag must be on `main`, and a plain
    `vX.Y.Z`. The workflow refuses a prerelease such as `v0.7.0-rc.1`, because the newest release
@@ -69,6 +71,8 @@ release, though it never sees a token.
    ```
    `--remote-runner` also joins the VM to the check's control and runs a turn there, with the
    release installed in the VM too. It starts the VM only if it is stopped, and then stops it.
+   `--brew` updates your Homebrew, trusts the formula (`brew trust`, which Homebrew 7 asks for) and
+   installs it, or upgrades the one you have. Both stay.
 
 The notes live in a file, not in the tag's message, because a file is reviewed with the code,
 and git drops tag-message lines that start with `#`, which Markdown headings need.

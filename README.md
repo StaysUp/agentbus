@@ -268,7 +268,8 @@ Read the notes below first. Then install again the way you installed, and restar
 `agentbus up`:
 
 - **Install script:** run the same `curl ... | sh` line. It replaces the binary.
-- **Homebrew:** `brew upgrade staysup/tap/agentbus`.
+- **Homebrew:** `brew upgrade staysup/tap/agentbus`. If Homebrew says the tap is
+  untrusted, run `brew trust --formula staysup/tap/agentbus` once first.
 
 **To 0.8 from 0.7.8, upgrade the record once.** Stop AgentBus, install 0.8, then
 run `upgrade080 ~/.local/share/agentbus ~/.local/share/agentbus-runner` (or your

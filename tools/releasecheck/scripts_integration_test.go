@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -417,4 +418,36 @@ func TestChangelogJoin(t *testing.T) {
 			t.Errorf("join: %v\n%s", err, out)
 		}
 	})
+}
+
+// RELEASING.md's live check installs what a dry run built: its command names the
+// folder of the run's artifact that holds the tarballs, and the checkout's own
+// install.sh, never main's.
+func TestReleasingsLiveCheckNamesTheDryRunsFiles(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "RELEASING.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(b)
+	m := regexp.MustCompile(`gh run download RUN_ID \S+ \S+ -n release -D (\S+)\n\s*(.*launch-check\.sh --remote-runner)\n`).FindStringSubmatch(doc)
+	if m == nil {
+		t.Fatal("RELEASING.md has no download of the release artifact followed by the live check")
+	}
+	artifact, check := m[1], m[2]
+	url := regexp.MustCompile(`AGENTBUS_RELEASE_URL=file://(\S+)`).FindStringSubmatch(check)
+	if url == nil {
+		t.Fatalf("no AGENTBUS_RELEASE_URL in %q", check)
+	}
+	// The artifact is the folder release-files.sh makes.
+	dist, notes := fakeRelease(t, checksums)
+	out := filepath.Join(t.TempDir(), "out")
+	if o, err := run(t, ".", script(t, "release-files.sh"), dist, notes, out); err != nil {
+		t.Fatalf("%v\n%s", err, o)
+	}
+	if _, err := os.Stat(filepath.Join(strings.Replace(url[1], artifact, out, 1), "checksums.txt")); err != nil {
+		t.Errorf("the live check installs from %s, where the artifact has no checksums.txt", url[1])
+	}
+	if !strings.Contains(check, "AGENTBUS_INSTALL_SH=install.sh ") {
+		t.Errorf("the live check runs main's install.sh: %q", check)
+	}
 }
