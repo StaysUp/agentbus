@@ -109,6 +109,8 @@ func TestAKeyIsSharedByALine(t *testing.T) {
 	x := newSightEnv(t)
 	a, b := x.alice.key, x.bob.key
 	below := keyWith(t, x.env, a.Key, "below", "")
+	// Bob's key has a line of its own. Carol's has none, as a new key does.
+	carol := keyWith(t, x.env, token, "carol", "")
 	for _, c := range []struct {
 		name string
 		rule policy.Rule
@@ -124,6 +126,17 @@ func TestAKeyIsSharedByALine(t *testing.T) {
 		x.lines(t, x.keyID(t), allowing(c.rule))
 		if got := keysListed(t, x.env, b.Key); got[a.ID] != c.sees || got[below.ID] || !got[b.ID] {
 			t.Errorf("%s: Bob lists %v", c.name, got)
+		}
+		if got := keysListed(t, x.env, carol.Key); got[a.ID] != c.sees {
+			t.Errorf("%s: Carol lists %v", c.name, got)
+		}
+		// What is listed opens, by its id.
+		for who, bearer := range map[string]string{"Bob": b.Key, "Carol": carol.Key} {
+			for _, path := range []string{"", "/made"} {
+				if code, raw := with(t, x.env, bearer, "GET", "/api/v0/keys/"+a.ID+path, ""); (code == http.StatusOK) != c.sees {
+					t.Errorf("%s: %s: GET /keys/{id}%s: %d %s", c.name, who, path, code, raw)
+				}
+			}
 		}
 	}
 	// Shared to be read, it is not Bob's to change or to end.
