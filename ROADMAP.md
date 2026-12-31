@@ -33,9 +33,9 @@ One release, when it is solid. There is no 0.7.9: what was planned for it ships 
 - **Each key sees only its own work** and that of the keys below it, unless a policy line shares more.
   So two people can work on one control without mixing.
 
-Smaller releases follow when they are needed, with fixes and polish. The first is planned:
+Smaller releases follow when they are needed, with fixes and polish. One is planned:
 
-- **0.8.1, a spend limit on a key,** checked when a turn starts.
+- **0.8.2, a spend limit on a key,** checked when a turn starts.
 
 ## Then
 
