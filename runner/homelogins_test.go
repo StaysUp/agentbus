@@ -100,6 +100,18 @@ func TestWantedHomesAreMade(t *testing.T) {
 		t.Error("a tool installed later got no home")
 	}
 
+	// An agent moved to another tool gets that tool's folder in the home it has.
+	moved := filepath.Join(root, "work", "homes", "agents", coder)
+	if err := os.WriteFile(filepath.Join(moved, ".codex", "kept"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := harness.Get("agy")
+	r.wantHomes(1, []queue.WantedHome{{Agent: coder, Harness: "agy"}})
+	r.makeHomes()
+	if !isThere(filepath.Join(moved, info.Info().ConfigDir)) || !isThere(filepath.Join(moved, ".codex", "kept")) {
+		t.Error("an agent moved to agy has no folder of agy, or lost what its home held")
+	}
+
 	if f, _ := r.removeWork(context.Background(), tried(r, removeJob(9, queue.Removal{Agent: coder}))); f.Status != queue.Finished || there(coder) {
 		t.Fatalf("the removal ended %+v", f)
 	}

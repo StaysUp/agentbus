@@ -51,8 +51,8 @@ func (r *Runner) homesMark() *int64 {
 	return &mark
 }
 
-// makeHomes makes each wanted home that is not here yet, where its tool is
-// installed, so a person can log it in before the agent's first turn. It is
+// makeHomes makes each wanted home that is not here yet, or that has no folder of
+// its agent's tool, where that tool is installed, so a person can log it in before the agent's first turn. It is
 // asked again before every probe, so a tool installed later gets its homes. It
 // makes none past queue.MaxHomeLogins, all a report can carry: such an agent's
 // first turn makes its own. The caller holds homesMu.
@@ -71,14 +71,24 @@ func (r *Runner) makeHomes() {
 		if !ok || h.Info().HomeLogin == nil || r.goneAgents[w.Agent] {
 			continue
 		}
-		if _, there := r.cfg.Engine.AgentHome(w.Agent); there || n >= queue.MaxHomeLogins || !harness.Installed(h.Info(), r.cfg.LookPath) {
+		home, there := r.cfg.Engine.AgentHome(w.Agent)
+		if there {
+			// An agent moved to another tool keeps its home, which has no
+			// folder of the new tool yet.
+			if _, err := os.Lstat(filepath.Join(home, h.Info().ConfigDir)); err == nil {
+				continue
+			}
+		}
+		if !there && n >= queue.MaxHomeLogins || !harness.Installed(h.Info(), r.cfg.LookPath) {
 			continue
 		}
 		if why := r.cfg.Engine.MakeAgentHome(w.Agent, h.Info()); why != "" {
 			r.cfg.Logf("runner.home_not_made agent=%s why=%q", w.Agent, why)
 			continue
 		}
-		n++
+		if !there {
+			n++
+		}
 	}
 }
 
