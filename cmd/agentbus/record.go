@@ -217,7 +217,9 @@ func runRecordWith(args []string, home, state string, stdout, stderr io.Writer, 
 	}
 	env.floor = floor
 	p := pathsOf(home, state, *runnerFile)
-	if args[0] == "compact" {
+	if err = recordsUpgraded(filepath.Dir(p.record)); err != nil {
+		// Said below: nothing is locked or written.
+	} else if args[0] == "compact" {
 		err = compactRecord(p, stdout, env)
 	} else {
 		err = swapRecord(p, stdout, env)

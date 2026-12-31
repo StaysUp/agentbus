@@ -265,6 +265,12 @@ Read the notes below first. Then install again the way you installed, and restar
 - **Install script:** run the same `curl ... | sh` line. It replaces the binary.
 - **Homebrew:** `brew upgrade staysup/tap/agentbus`.
 
+**To 0.8 from 0.7.8, upgrade the record once.** Stop AgentBus, install 0.8, then
+run `upgrade080 ~/.local/share/agentbus ~/.local/share/agentbus-runner` (or your
+`AGENTBUS_HOME` and `AGENTBUS_RUNNER_HOME`) and start again. On a machine with a
+runner only, name the runner's folder alone. The program comes with 0.8. The old
+record stays beside the new one.
+
 Your sessions and settings stay as they are. If you run runners on other
 machines, upgrade them too: control gives no work to a runner older than 0.7.7,
 and the machine's row says so.

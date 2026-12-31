@@ -154,6 +154,10 @@ CREATE TABLE IF NOT EXISTS owner (
 );
 `
 
+// recordSchema is everything a record has but its search index, which the
+// feeder makes (searchindex.go).
+var recordSchema = schema + callsSchema + listsSchema + consumerSchema + planSchema
+
 // Store is one events file. It is safe for concurrent use.
 type Store struct {
 	w     *sql.DB  // the one writer
@@ -238,6 +242,11 @@ var ErrInUse = errors.New("store: another agentbus service is using this data fo
 // path+".lock", next to the file, held until Close. A second Open of the same
 // store, from this process or another, fails with ErrInUse.
 func Open(path string) (*Store, error) {
+	// Before the lock's file is made: a record of another shape is refused with
+	// nothing written.
+	if err := CheckShape(path); err != nil {
+		return nil, err
+	}
 	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("store: open the lock file: %w", err)
@@ -279,6 +288,9 @@ func Open(path string) (*Store, error) {
 // every write fails. For tools that read a record, such as
 // tools/budgetcheck.
 func OpenReadOnly(path string) (*Store, error) {
+	if err := CheckShape(path); err != nil {
+		return nil, err
+	}
 	q := url.Values{}
 	q.Add("mode", "ro")
 	q.Add("_pragma", "busy_timeout(5000)")
@@ -296,6 +308,13 @@ func OpenReadOnly(path string) (*Store, error) {
 }
 
 func openLocked(path string) (*Store, error) {
+	isNew, err := checkShape(path)
+	if err == nil && isNew {
+		err = markNew(path)
+	}
+	if err != nil {
+		return nil, err
+	}
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")
@@ -350,19 +369,7 @@ func (s *Store) init() error {
 		return fmt.Errorf("store: init: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(schema); err != nil {
-		return fmt.Errorf("store: create tables: %w", err)
-	}
-	if _, err := tx.Exec(callsSchema); err != nil {
-		return fmt.Errorf("store: create tables: %w", err)
-	}
-	if _, err := tx.Exec(listsSchema); err != nil {
-		return fmt.Errorf("store: create tables: %w", err)
-	}
-	if _, err := tx.Exec(consumerSchema); err != nil {
-		return fmt.Errorf("store: create tables: %w", err)
-	}
-	if _, err := tx.Exec(planSchema); err != nil {
+	if _, err := tx.Exec(recordSchema); err != nil {
 		return fmt.Errorf("store: create tables: %w", err)
 	}
 	step("schema")

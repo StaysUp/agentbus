@@ -57,7 +57,8 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
 ### klauspost/compress v1.20.5
 
 - What: decodes zstd request and reply bodies so the gateway can read them (`gateway/gateway.go`,
-  `decode`). codex-cli sends its requests zstd-compressed. Only `zstd` is used, which brings in
+  `decode`). codex-cli sends its requests zstd-compressed. The record keeps pieces and the
+  large fields of events compressed with it (`store/held.go`). Only `zstd` is used, which brings in
   `fse`, `huff0`, `zstd/internal/xxhash` and `internal/*`. 0.7.1 takes v1.20.5, which fixes a
   panic on crafted zstd input (GO-2026-6865, GHSA-fpmh-frq8-7rj8).
 - Source: https://github.com/klauspost/compress

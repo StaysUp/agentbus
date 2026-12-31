@@ -37,11 +37,29 @@ builds:
       # agentbus version prints these (cmd/agentbus/version.go). A source
       # build keeps version "dev" and reads its commit from Go's build info.
       - -s -w -X main.version={{ .Version }} -X main.commit={{ .FullCommit }}
+  # The one-time upgrade of a record from before 0.8.0, beside agentbus and from
+  # the same commit. agentbus names it when it refuses such a record.
+  - id: upgrade080
+    main: ./tools/upgrade080
+    binary: upgrade080
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
 
 archives:
   - id: agentbus
     ids:
       - agentbus
+      - upgrade080
     formats:
       - tar.gz
     # agentbus_0.1.0_darwin_arm64.tar.gz; install.sh builds the same name.
@@ -81,7 +99,7 @@ brews:
     description: Cross-vendor middleware framework for coding agents
     license: FSL-1.1-ALv2
     install: |
-      bin.install "agentbus"
+      bin.install "agentbus", "upgrade080"
     test: |
       assert_match "usage: agentbus up", shell_output("#{bin}/agentbus 2>&1", 2)
       assert_match version.to_s, shell_output("#{bin}/agentbus version")

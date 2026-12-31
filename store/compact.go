@@ -96,6 +96,10 @@ func openFrozen(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("store: %s is not a record: %w", path, err)
 	}
+	if err := shapeOf(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return db, nil
 }
 
