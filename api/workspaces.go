@@ -248,7 +248,7 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 			return event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: a.cfg.Now().UTC(),
 				Workspace: id, FolderRef: ref, Machine: conn, Sandbox: &sandbox, Mode: store.ModeDirect, Origin: maker}, true
 		},
-		func(wsID string) { a.replyWorkspace(w, wsID) })
+		func(wsID string) { a.replyWorkspace(w, r, wsID) })
 }
 
 // machineOfRef is the machine whose report holds the folder ref, when exactly
@@ -336,7 +336,7 @@ func withMaker(parts []string, o *event.Origin) []string {
 // getWorkspace serves GET /api/v0/workspaces/{id}. A workspace still being
 // made is 404, as before it is made, but says so and names its folder check,
 // the state to wait on; one whose check was refused says why.
-func (a *API) getWorkspace(w http.ResponseWriter, _ *http.Request, id string) {
+func (a *API) getWorkspace(w http.ResponseWriter, r *http.Request, id string) {
 	ws, check, refused, found, err := a.workspaceOrPending(ids.WorkspaceID(id))
 	switch {
 	case err != nil:
@@ -344,7 +344,7 @@ func (a *API) getWorkspace(w http.ResponseWriter, _ *http.Request, id string) {
 	case !found:
 		writeError(w, http.StatusNotFound, noWorkspace)
 	case check == "":
-		writeJSON(w, http.StatusOK, ws)
+		a.writeShown(w, callerOf(r), http.StatusOK, &Workspace{Workspace: ws}, "getWorkspace")
 	case refused == queue.AwaitsGone:
 		writeError(w, http.StatusNotFound, refused)
 	case refused != "":
@@ -412,9 +412,16 @@ func decodeOptional[T any](w http.ResponseWriter, r *http.Request, refusal strin
 	return body, true
 }
 
+// Workspace is a workspace as the API sends it. Each answer that holds one is written by
+// writeShown, a create's and a retry's too, so one the caller does not see is in none.
+type Workspace struct {
+	store.Workspace
+	Viewed viewed `json:"-"`
+}
+
 // WorkspacesPage is a page of workspaces.
 type WorkspacesPage struct {
-	Workspaces []store.Workspace `json:"workspaces" doc:"The workspaces the caller's key may read, newest first."`
+	Workspaces []Workspace `json:"workspaces" doc:"The workspaces the caller's key may read, newest first."`
 }
 
 // listWorkspaces serves GET /api/v0/workspaces: the workspaces the caller's
@@ -427,30 +434,30 @@ func (a *API) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 	}
 	// Each workspace is asked of the caller's policy, on every session of it
 	// (read for the whole list at once).
-	{
-		c := callerOf(r)
-		sessions, err := a.cfg.Store.WorkspaceSessions()
-		if err != nil {
-			a.internal(w)
-			return
-		}
-		kept := make([]store.Workspace, 0, len(ws))
-		var all []string
-		for _, in := range sessions {
-			all = append(all, in...)
-		}
-		if err := c.know(all); err != nil {
-			a.internal(w)
-			return
-		}
-		for _, x := range ws {
-			if c.keepsWorkspace("listWorkspaces", sessions[ids.WorkspaceID(x.ID)]) {
-				kept = append(kept, x)
-			}
-		}
-		ws = kept
+	c := callerOf(r)
+	see := a.seenBy(c)
+	sessions, err := a.cfg.Store.WorkspaceSessions()
+	if err != nil {
+		a.internal(w)
+		return
 	}
-	writeJSON(w, http.StatusOK, WorkspacesPage{Workspaces: ws})
+	see.inside = make(map[string][]string, len(ws))
+	var all []string
+	for _, x := range ws {
+		see.inside[x.ID] = sessions[ids.WorkspaceID(x.ID)]
+		all = append(all, see.inside[x.ID]...)
+	}
+	if err := c.know(all); err != nil {
+		a.internal(w)
+		return
+	}
+	out := WorkspacesPage{Workspaces: make([]Workspace, 0, len(ws))}
+	for _, x := range ws {
+		if v := (Workspace{Workspace: x}); c.keepsWorkspace("listWorkspaces", see.inside[x.ID]) && see.shows(&v, "listWorkspaces") {
+			out.Workspaces = append(out.Workspaces, v)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // createSession serves POST /api/v0/sessions.

@@ -485,7 +485,7 @@ var routes = slices.Concat([]route{
 			"With idempotency_key a retry returns the same workspace (201) once made, the same check (202) while it runs, or its refusal (400), and makes nothing new.\n\n" +
 			"Send folders_of instead of a folder to make a new workspace of another workspace's folder (your own turn's by default). With agent, the workspace takes that saved agent's mode; start_agent sends both. An agent of any mode but direct is refused with 409, and a command with 410.",
 		body: WorkspaceRequest{},
-		replies: createReplies(ok(201, store.Workspace{}, "The workspace."), ok(202, MachineAction{}, "The check of the typed folder (kind folder.check), queued: the workspace is made once it registers it."),
+		replies: createReplies(ok(201, Workspace{}, "The workspace."), ok(202, MachineAction{}, "The check of the typed folder (kind folder.check), queued: the workspace is made once it registers it."),
 			jobKeyEnded, fail(404, "This service keeps no queue, or no such machine."), tooMany,
 			fail(503, "The service is stopping, or a typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")),
 		serve: plain((*API).createWorkspace)},
@@ -501,7 +501,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "A workspace id (ws_ and 16 hex digits), as POST /api/v0/workspaces named it. Another shape gets 404.",
 		doc: "One workspace: its folder, folder reference, machine, mode and when it was created. What was applied or discarded of one that was a copy, made before 0.7.7, is in its sessions' events. " +
 			"A workspace POST /api/v0/workspaces named while its typed folder is checked is 404 until the check makes it, and the 404 says it is still being made and names that check, the folder.check machine action to wait on; if the check is refused, the 404 says why.",
-		replies: []reply{ok(200, store.Workspace{}, "The workspace."), fail(404, "No such workspace. One still being made says so and names its folder check (GET /api/v0/machine-actions/{id}); one whose check was refused says why."), storeFailed},
+		replies: []reply{ok(200, Workspace{}, "The workspace."), fail(404, "No such workspace. One still being made says so and names its folder check (GET /api/v0/machine-actions/{id}); one whose check was refused says why."), storeFailed},
 		at:      atWorkspace,
 		serve:   (*API).getWorkspace},
 	{method: "POST", path: "/api/v0/sessions", op: "createSession", level: policy.Write, in: inBody, fresh: true, res: policy.Session,

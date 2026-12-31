@@ -346,6 +346,7 @@ type StoppedRun struct {
 
 // RunFacts is one run as the list sends it.
 type RunFacts struct {
+	Viewed     viewed     `json:"-"`
 	ID         string     `json:"id"`
 	Automation string     `json:"automation" doc:"The automation's name."`
 	Version    int        `json:"version"`

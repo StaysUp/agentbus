@@ -724,6 +724,12 @@ func (c *caller) seenIn(sessions []string) (seen []string, err error) {
 	return seen, nil
 }
 
+// seesWorkspace says c sees the workspace of sessions: one of them, or that it has none.
+func (c *caller) seesWorkspace(sessions []string) bool {
+	seen, err := c.seenIn(sessions)
+	return err == nil && (len(sessions) == 0 || len(seen) > 0)
+}
+
 // keepsWorkspace says a list or an event of a workspace of sessions is kept: as
 // decideWorkspace decides one.
 func (c *caller) keepsWorkspace(action string, sessions []string) bool {

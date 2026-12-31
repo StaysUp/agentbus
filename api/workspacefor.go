@@ -128,7 +128,7 @@ func (a *API) agentKeyFirst(w http.ResponseWriter, r *http.Request, body *Worksp
 	if key == "" {
 		return false
 	}
-	if a.workspaceByKey(w, key, body.sentHash) {
+	if a.workspaceByKey(w, r, key, body.sentHash) {
 		return true
 	}
 	if a.cfg.Queue == nil {
@@ -148,7 +148,7 @@ func (a *API) agentKeyFirst(w http.ResponseWriter, r *http.Request, body *Worksp
 		writeError(w, http.StatusConflict, workspaceConflict)
 		return true
 	}
-	a.answerCheck(w, job, key)
+	a.answerCheck(w, r, job, key)
 	return true
 }
 

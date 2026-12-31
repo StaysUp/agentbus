@@ -148,9 +148,6 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		k.Step = &who.step.StepAsk
 	}
 	if job, found, err := a.cfg.Queue.TurnOfKey(queue.DefaultTeam, k); err != nil || found {
-		if err == nil && !who.sees(who.session(turnSession(job))) {
-			err = queue.ErrKeyConflict
-		}
 		a.answerQueued(w, r, job, false, err)
 		return
 	}
@@ -392,6 +389,11 @@ func (a *API) turnMayRun(w http.ResponseWriter, spec queue.Spec, session ids.Ses
 
 // answerQueued answers a turn's job write: its refusal, or the turn.
 func (a *API) answerQueued(w http.ResponseWriter, r *http.Request, job queue.Job, created bool, err error) {
+	// A key of the request's made it before: another's turn, which the caller does not
+	// see, is refused as a key used for something else.
+	if c := callerOf(r); err == nil && !created && !c.sees(c.session(turnSession(job))) {
+		err = queue.ErrKeyConflict
+	}
 	if why, code := queue.Refused(err); why != "" {
 		writeError(w, code, firstNonEmpty(a.needsWhy(callerOf(r), err), why))
 		return

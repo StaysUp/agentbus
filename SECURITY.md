@@ -111,6 +111,9 @@ asked again each time it delivers.
 that made it, after it is removed and when another takes its name. Who made a
 thing is found by its id. Only a line names an agent or an automation by name.
 
+**An idempotency key hands over nothing hidden.** One that another key used for a
+thing you do not see is refused (409), as one used for another request is.
+
 The table shows what each may do by default, with a key nobody narrowed. A turn
 works in a folder of yours, or in a scratch when its session has no folder.
 

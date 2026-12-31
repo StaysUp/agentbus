@@ -1,11 +1,14 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/queue"
 )
 
 // The findings of the second review of sight at 729311c7, each as it was found.
@@ -76,6 +79,84 @@ func TestACommandInASharedSessionIsAskedAsOne(t *testing.T) {
 	// In its own a key runs one with no line on it.
 	if code, raw := with(t, x.env, x.bob.key.Key, "POST", "/api/v0/turns", `{"session":"`+x.bob.session+`","command":"ls"}`); code != http.StatusAccepted {
 		t.Errorf("in its own: %d %s", code, raw)
+	}
+}
+
+// the caller does not see, and its key to who may read that.
+func TestAMachinesRowIsTheSameFromEachRoute(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	code, raw := with(t, x.env, x.alice.key.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"AtHome","harness":"codex","access":"subscription","mode":"direct","home":"agent"}`))
+	var ag SavedAgent
+	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &ag) != nil {
+		t.Fatalf("%d %s", code, raw)
+	}
+	const m = "con_00000000000000aa"
+	if _, err := x.q.RegisterRunner(queue.DefaultTeam, "box", nil, queue.HashToken("tok-box"), &queue.Capabilities{Machine: m,
+		Logins: []queue.HomeLogin{{Agent: ag.ID, Harness: "codex", Home: "/homes/quokka", Login: "no", Line: "CODEX_HOME=/homes/quokka codex login"}}}); err != nil {
+		t.Fatal(err)
+	}
+	for who, sees := range map[string]bool{x.bob.key.Key: false, x.alice.key.Key: true, token: true} {
+		for _, c := range [][3]string{{"PUT", "/turns-at-once", `{"turns_at_once":4}`}, {"PUT", "/labels/gpu", ""}, {"DELETE", "/labels/gpu", ""}, {"GET", "", ""}} {
+			code, raw := with(t, x.env, who, c[0], "/api/v0/runners/"+m+c[1], c[2])
+			if code != http.StatusOK || strings.Contains(raw, "quokka") != sees || strings.Contains(raw, string(ag.ID)) != sees {
+				t.Errorf("%s %s: %d, sees it %v: %s", c[0], c[1], code, sees, raw)
+			}
+			var row RunnerInfo
+			if json.Unmarshal([]byte(raw), &row) != nil || row.Capacity != row.Delegated.AtOnce {
+				t.Errorf("%s %s: at once %d of %d", c[0], c[1], row.Delegated.AtOnce, row.Capacity)
+			}
+		}
+	}
+}
+
+// A timer in a shared session does not name an agent that is not shared.
+func TestATimerNamesNoAgentItsReaderMayNotRead(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	root := x.keyID(t)
+	secret := x.agentBy(t, token, "SecretAgent")
+	s := x.turnBy(t, token, `{"agent":"SecretAgent","prompt":"hi"}`).Session
+	for _, agent := range []string{"SecretAgent", string(secret)} { // as it was sent
+		x.made(t, token, `{"every":"1h","key":"`+root+`","turn":{"session":"`+s+`","agent":"`+agent+`","prompt":"ping"}}`)
+	}
+	session := policy.Rule{Action: "read", On: "Session::" + s}
+	for _, shared := range []bool{false, true} {
+		lines := allowing(session)
+		if shared {
+			lines = allowing(session, policy.Rule{Action: "read", On: "Agent::SecretAgent"})
+		}
+		x.lines(t, root, lines)
+		_, raw := with(t, x.env, x.bob.key.Key, "GET", "/api/v0/ons", "")
+		if !strings.Contains(raw, `"ping"`) || strings.Contains(raw, "SecretAgent") != shared || strings.Contains(raw, string(secret)) != shared {
+			t.Errorf("shared %v: %s", shared, raw)
+		}
+	}
+}
+
+// An idempotency key hands back what it made to who may see that, and to nobody else.
+func TestAnIdempotencyKeyHandsOverNoHiddenWorkspace(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	ref, machine := x.folderRef(t, t.TempDir())
+	body := `{"folder_ref":"` + ref + `","machine":"` + machine + `","mode":"direct","idempotency_key":"ws_k1"}`
+	var ws struct {
+		ID string `json:"workspace"`
+	}
+	code, raw := with(t, x.env, x.alice.key.Key, "POST", "/api/v0/workspaces", body)
+	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &ws) != nil {
+		t.Fatalf("%d %s", code, raw)
+	}
+	if code, raw := with(t, x.env, x.alice.key.Key, "POST", "/api/v0/sessions", `{"agent":"Painter","workspace":"`+ws.ID+`"}`); code != http.StatusCreated {
+		t.Fatalf("%d %s", code, raw)
+	}
+	if code, raw := with(t, x.env, x.bob.key.Key, "POST", "/api/v0/workspaces", body); code != http.StatusConflict || strings.Contains(raw, ws.ID) {
+		t.Errorf("Bob, with her key: %d %s", code, raw)
+	}
+	for _, bearer := range []string{x.alice.key.Key, token} {
+		if code, raw := with(t, x.env, bearer, "POST", "/api/v0/workspaces", body); code != http.StatusCreated || !strings.Contains(raw, ws.ID) {
+			t.Errorf("a retry by who sees it: %d %s", code, raw)
+		}
 	}
 }
 

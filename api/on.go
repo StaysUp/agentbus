@@ -63,6 +63,7 @@ type OnWatches struct {
 
 // OnView is a registered on, as the API shows it. The queue's job id stays out.
 type OnView struct {
+	Viewed     viewed     `json:"-"`
 	ID         string     `json:"id" doc:"The on's id (on_...), to remove it with DELETE /api/v0/ons/{id}."`
 	Event      string     `json:"event" doc:"The event it reacts to: turn.completed, timer for a timer, or command.ended for a command an agent handed to AgentBus through POST /api/v0/commands before that route was removed."`
 	Filter     *OnWatches `json:"filter,omitempty" doc:"For an on over a session: the session whose turns it watches. For one that starts an automation by an event: which turns. It stays until it is removed."`

@@ -581,19 +581,18 @@ func notAllowed(w http.ResponseWriter, allow string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	encodeJSON(w, status, v, false)
-}
-
-// answers sees each answer, and whether its reader was asked (writeShown). It is
-// the tests': they hold every view to that.
-var answers = func(v any, asked bool) {}
-
-func encodeJSON(w http.ResponseWriter, status int, v any, asked bool) {
-	answers(v, asked)
+	if name := unasked(reflect.ValueOf(v)); name != "" {
+		unaskedView(name)
+		status, v = http.StatusInternalServerError, Error{Error: "this answer was not checked for who reads it, so it is not sent"}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
+
+// unaskedView hears of a view that was not sent as nothing asked for its reader (viewed).
+// It is a fault of the code: the tests' fails the package.
+var unaskedView = func(view string) {}
 
 // writeError answers with fixed wording. The text never quotes the request.
 func writeError(w http.ResponseWriter, status int, msg string) {

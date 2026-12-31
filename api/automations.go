@@ -63,6 +63,7 @@ type PlanNeed struct {
 
 // AutomationFacts is one automation as the list sends it.
 type AutomationFacts struct {
+	Viewed  viewed                     `json:"-"`
 	Name    string                     `json:"name" doc:"Its name, unique."`
 	Version int                        `json:"version" doc:"Its file's version."`
 	Title   string                     `json:"title"`
@@ -159,6 +160,7 @@ type AutomationList struct {
 
 // AutomationView is one automation, whole.
 type AutomationView struct {
+	Viewed viewed           `json:"-"`
 	ID     ids.AutomationID `json:"id" doc:"Its id (am_ and 16 hex digits). One removed and added again has another."`
 	Digest string           `json:"digest" doc:"The SHA-256 of package, in hex: each run names the file it runs by it."`
 	Added  time.Time        `json:"added"`

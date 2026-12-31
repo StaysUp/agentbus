@@ -31,7 +31,8 @@ type AgentList struct {
 // its key is set is answered by GET /api/v0/subscriptions (api_keys for a
 // stored key, env_keys for an openrouter agent's key_env), not carried here.
 type SavedAgent struct {
-	ID          ids.AgentID       `json:"id" doc:"The agent's id. A session's first turn names it in agent, and the session's turns all run on it."`
+	Viewed      viewed            `json:"-"`
+	ID          ids.AgentID       `json:"id" names:"agent,seen" doc:"The agent's id. A session's first turn names it in agent, and the session's turns all run on it."`
 	Name        string            `json:"name" doc:"What the person calls it, such as Claude Code · sonnet. Unique, ignoring case."`
 	Description string            `json:"description,omitempty" doc:"The agent's role: a first line that says what it is for, then, after a blank line, the role text, at most 16 KiB. A claude or codex turn is told it whole, in the instructions it gets; opencode and agy turns get no instructions. Absent when none was given."`
 	Owner       event.Owner       `json:"owner" doc:"Whose authority and subscription the agent uses: today the person who owns this record (kind person, and the id events carry in for)."`
@@ -114,7 +115,7 @@ func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {
 			out = append(out, a.saved(c, ag, found))
 		}
 	}
-	writeJSON(w, http.StatusOK, AgentList{out})
+	a.writeShown(w, c, http.StatusOK, &AgentList{out}, "listAgents")
 }
 
 func (a *API) getSaved(w http.ResponseWriter, r *http.Request, id string) {
@@ -130,7 +131,8 @@ func (a *API) getSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAgent)
 		return
 	}
-	writeJSON(w, http.StatusOK, a.saved(callerOf(r), ag, a.onRunners()))
+	out := a.saved(callerOf(r), ag, a.onRunners())
+	a.writeShown(w, callerOf(r), http.StatusOK, &out, "getAgent")
 }
 
 func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
@@ -277,7 +279,7 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 	out := a.saved(callerOf(r), ag, a.onRunners())
 	out.Policy = &lines
 	out.Warnings = lines.Warnings(a.existsFor(callerOf(r)))
-	writeJSON(w, http.StatusCreated, out)
+	a.writeShown(w, callerOf(r), http.StatusCreated, &out, "createAgent")
 }
 
 // newAgentKeys are the JSON names of NewAgent's fields.
@@ -372,7 +374,7 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 	if renamed {
 		out.Warnings = a.linesNaming(callerOf(r), old.Name)
 	}
-	writeJSON(w, http.StatusOK, out)
+	a.writeShown(w, callerOf(r), http.StatusOK, &out, "updateAgent")
 }
 
 // linesNaming says, for the reply to a rename, which lines name an agent by

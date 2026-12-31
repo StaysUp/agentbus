@@ -11,18 +11,99 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/queue"
 )
 
 // named reads f's tag: the kind of what it names, the field that names it when f
 // itself does not, and whether f alone is left out for who may not read that. The
-// kind reason is of why something failed, whose Kept is beside it.
+// kind reason is of why something failed, whose Kept is beside it. seen is of what the
+// view itself is about: its route asked the caller's lines of it, for the act it is, and
+// here only whether the caller sees it is asked.
 func named(f reflect.StructField) (kind, by string, leave bool) {
 	kind, opt, _ := strings.Cut(f.Tag.Get("names"), ",")
 	kind, by, _ = strings.Cut(kind, ":")
 	return kind, by, opt == "leave"
+}
+
+// viewed is on each view that may hold what another key made, as the field Viewed. shows
+// alone sets it, once the view's caller has been asked of all it names, and no answer
+// goes out with a view that lacks it (encodeJSON). So a route that forgets to ask
+// answers nothing, instead of too much.
+type viewed struct{ asked bool }
+
+var viewedType = reflect.TypeFor[viewed]()
+
+// views says, by type, whether a value of it can hold a view, or an any that might.
+var views sync.Map
+
+func holdsView(ty reflect.Type) bool {
+	has, ok := views.Load(ty)
+	if !ok {
+		has = typeHas(ty, func(ty reflect.Type) bool { return ty == viewedType || ty.Kind() == reflect.Interface }, map[reflect.Type]bool{})
+		views.Store(ty, has)
+	}
+	return has.(bool)
+}
+
+// typeHas says ty, or a type a value of it holds, is one.
+func typeHas(ty reflect.Type, is func(reflect.Type) bool, seen map[reflect.Type]bool) bool {
+	if is(ty) {
+		return true
+	}
+	if seen[ty] {
+		return false
+	}
+	seen[ty] = true
+	switch ty.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+		return typeHas(ty.Elem(), is, seen)
+	case reflect.Struct:
+		for i := range ty.NumField() {
+			if typeHas(ty.Field(i).Type, is, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// unasked is the type of the first view in v, in an any too, whose caller was not asked,
+// "" for none.
+func unasked(v reflect.Value) string {
+	if !v.IsValid() || !holdsView(v.Type()) {
+		return ""
+	}
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		return unasked(v.Elem())
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			if name := unasked(v.Index(i)); name != "" {
+				return name
+			}
+		}
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			if name := unasked(it.Value()); name != "" {
+				return name
+			}
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if v.Type().Field(i).Type == viewedType {
+				if !v.Field(i).Field(0).Bool() {
+					return v.Type().Name()
+				}
+			} else if name := unasked(v.Field(i)); name != "" {
+				return name
+			}
+		}
+	}
+	return ""
 }
 
 // shows says the caller may be told v, a pointer to a struct: it may read each
@@ -31,7 +112,7 @@ func named(f reflect.StructField) (kind, by string, leave bool) {
 // (reason); r.sent says which, by its path from v. A session or a turn is asked by action, which reads
 // the like of v in that session.
 func (r *eventReader) shows(v any, action string) bool {
-	return r.all || r.walk(reflect.ValueOf(v), action, "")
+	return r.walk(reflect.ValueOf(v), action, "")
 }
 
 func (r *eventReader) walk(v reflect.Value, action, at string) bool {
@@ -52,21 +133,26 @@ func (r *eventReader) walk(v reflect.Value, action, at string) bool {
 	default:
 		return true
 	}
+	stamp := reflect.Value{}
 	for i := range v.NumField() {
 		f := v.Type().Field(i)
+		if f.Type == viewedType {
+			stamp = v.Field(i)
+			continue
+		}
 		if !f.IsExported() && !f.Anonymous { // the fields of an embedded one are sent
 			continue
 		}
 		in := v.Field(i)
 		if isBy(f) { // who did it, by its one rule
-			if !in.IsNil() && !r.readsBy(in.Interface().(*event.By)) {
+			if !in.IsNil() && !r.all && !r.readsBy(in.Interface().(*event.By)) {
 				in.SetZero()
 				r.sent[at+jsonName(f)] = nil
 			}
 			continue
 		}
 		kind, by, leave := named(f)
-		reads := func(x reflect.Value) bool { return x.Len() == 0 || r.names(kind, x.String(), action) }
+		reads := func(x reflect.Value) bool { return r.all || r.reads(f, x, action) }
 		ok := true
 		switch {
 		case kind == "" && f.Anonymous:
@@ -75,13 +161,7 @@ func (r *eventReader) walk(v reflect.Value, action, at string) bool {
 			ok = r.walk(in, action, at+jsonName(f)+".")
 		case kind == "reason":
 			in.SetString(r.reason(in.String(), v.FieldByName("Kept").Interface().(kept)))
-		case in.Kind() == reflect.Pointer: // named by a field of its own
-			ok = in.IsNil() || reads(in.Elem().FieldByName(by))
-		case by != "":
-			ok = in.Len() == 0 || reads(v.FieldByName(by))
-		case in.Kind() != reflect.Slice:
-			ok = reads(in)
-		case leave:
+		case in.Kind() == reflect.Slice && leave:
 			kept := reflect.MakeSlice(in.Type(), 0, in.Len())
 			for i := range in.Len() {
 				if reads(in.Index(i)) {
@@ -94,6 +174,12 @@ func (r *eventReader) walk(v reflect.Value, action, at string) bool {
 				r.sent[at+jsonName(f)] = nil
 			}
 			in.Set(kept)
+		case in.Kind() == reflect.Pointer: // named by a field of its own
+			ok = in.IsNil() || reads(in)
+		case by != "":
+			ok = in.Len() == 0 || reads(v.FieldByName(by))
+		case in.Kind() != reflect.Slice:
+			ok = reads(in)
 		default:
 			for i := 0; ok && i < in.Len(); i++ {
 				ok = reads(in.Index(i))
@@ -108,7 +194,59 @@ func (r *eventReader) walk(v reflect.Value, action, at string) bool {
 		in.SetZero()
 		r.sent[at+jsonName(f)] = nil
 	}
+	if stamp.IsValid() {
+		stamp.Set(reflect.ValueOf(viewed{asked: true}))
+	}
 	return true
+}
+
+// reads says the caller reads what x, the value of field f or one of its list, names: by
+// a name, by an id, whose type says so, or, of a struct, by its field that f's tag says.
+func (r *eventReader) reads(f reflect.StructField, x reflect.Value, action string) bool {
+	kind, by, _ := named(f)
+	if x.Kind() == reflect.Pointer {
+		x = x.Elem()
+	}
+	if x.Kind() == reflect.Struct {
+		if folder, ok := x.Interface().(queue.RunnerFolder); ok {
+			return r.folder(folder.Machine, folder.Ref)
+		}
+		x = x.FieldByName(by)
+	}
+	if x.Len() == 0 {
+		return true
+	}
+	seen := strings.HasSuffix(f.Tag.Get("names"), ",seen")
+	switch id := x.Interface().(type) {
+	case ids.AgentID:
+		if seen {
+			return r.c.sees(r.c.agent(id))
+		}
+		return r.agent(id)
+	}
+	if kind == "workspace" {
+		in, known := r.inside[x.String()]
+		if !known {
+			var err error
+			if in, err = r.a.cfg.Store.SessionsIn(ids.WorkspaceID(x.String())); err != nil {
+				return false
+			}
+		}
+		return r.c.seesWorkspace(in)
+	}
+	return r.names(kind, x.String(), action)
+}
+
+// folder says the caller may be told of folder ref on machine: how far it reaches.
+func (r *eventReader) folder(machine, ref string) bool {
+	if r.reach == nil {
+		reach, err := r.c.limits.machines(r.a)
+		if err != nil {
+			return false
+		}
+		r.reach = &reach
+	}
+	return r.reach.folder(machine, ref)
 }
 
 // isBy says f is a by: who did what its event records (event.By).
@@ -155,8 +293,9 @@ func (r *eventReader) hideBy(v reflect.Value, at string) {
 
 // nameKinds are the kinds of thing a tag may name. ran is the automation a run was of,
 // by the run. automation and agent are of a name alone, which may be used again: what
-// goes with the name is never tagged so (TestEveryNameSaysWhatItNames).
-var nameKinds = []string{"session", "turn", "run", "ran", "automation", "agent", "key"}
+// goes with the name is never tagged so (TestEveryNameSaysWhatItNames). An agent told by
+// its id is of a field typed ids.AgentID, and is asked by that.
+var nameKinds = []string{"session", "turn", "run", "ran", "automation", "agent", "key", "folder", "workspace"}
 
 // kept is what decides who is told a reason that was kept: who wrote it (nil: before
 // 0.7.6, AgentBus), and the key the run or the start acted with and its automation,
@@ -222,5 +361,5 @@ func (a *API) writeShown(w http.ResponseWriter, c *caller, status int, v any, ac
 		a.internal(w) // what it is about was asked before, and is read again here
 		return
 	}
-	encodeJSON(w, status, v, true)
+	writeJSON(w, status, v)
 }

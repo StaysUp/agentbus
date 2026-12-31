@@ -6,9 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +15,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/policy"
@@ -37,9 +36,54 @@ var notNamed = map[string]string{
 	"On.ID":              "what the event is about: its guard has asked",
 	"On.Subject":         "the one turn or command of an on made before 0.6.8, asked by the session it delivers to",
 
-	"OnView.ID":     "what the view is about",
-	"OnView.Turn":   "the one turn or command of an on made before 0.6.8, asked by the session it delivers to",
-	"OnView.Starts": "the turn a timer starts, as it was sent: who may read the timer reads it",
+	"OnView.ID":        "what the view is about",
+	"OnView.Turn":      "the one turn or command of an on made before 0.6.8, asked by the session it delivers to",
+	"OnTurn.Prompt":    "content: what the timer's maker wrote, for who may read the timer",
+	"OnTurn.Model":     "a model's name",
+	"OnTurn.Session":   "the timer's own session, which its reader reads",
+	"OnTurn.Folder":    "a folder's last name, as the timer's maker sent it",
+	"OnTurn.FolderRef": "a folder's reference, as the timer's maker sent it",
+	"OnTurn.On":        "a machine, as the timer's maker sent it",
+
+	// A machine is whoever's may list them (openShared): what it reports of itself.
+	"RunnerInfo.ID":        "what the view is about: its route has asked",
+	"RunnerInfo.Machine":   "what the view is about: its route has asked",
+	"RunnerInfo.Name":      "what the view is about: its route has asked",
+	"RunnerInfo.Role":      "a word of a fixed list",
+	"RunnerInfo.Labels":    "the machine's own labels",
+	"RunnerInfo.LabelsSet": "the machine's own labels",
+	"RunnerInfo.OS":        "the machine's own report",
+	"RunnerInfo.Arch":      "the machine's own report",
+	"RunnerInfo.Version":   "the machine's own report",
+	"RunnerInfo.Traits":    "words of a fixed list",
+	"RunnerProbe":          "the machine's own report of a tool",
+	"CopiesReport":         "the machine's own report",
+	"StorageReport":        "the machine's own report",
+	"RunnerWall":           "the machine's own report",
+
+	"SavedAgent.Name":        "what the view is about: its route has asked",
+	"SavedAgent.Description": "the agent's own words",
+	"SavedAgent.Harness":     "a tool's name",
+	"SavedAgent.Access":      "a word of a fixed list",
+	"SavedAgent.Model":       "a model's name",
+	"SavedAgent.KeyEnv":      "the name of a variable on the machine",
+	"SavedAgent.KeyID":       "the agent's own key, which names its agent alike",
+	"SavedAgent.Mode":        "a word of a fixed list",
+	"SavedAgent.Home":        "a word of a fixed list",
+	"SavedAgent.Login":       "a word of a fixed list",
+	"SavedAgent.Memory":      "a word of a fixed list",
+	"SavedAgent.Why":         "words of a machine, for who may list them (needsNow)",
+	"SavedAgent.NeedsNote":   "words of the agent's own package",
+	"SavedAgent.Warnings":    "lines of keys, each asked before (linesNaming)",
+	"Owner":                  "the record's one owner",
+	"PackageRef":             "the agent's own package",
+	"Rule":                   "a line of the agent's own key, as it was sent",
+
+	"Workspace.Folder":    "the workspace's own folder",
+	"Workspace.FolderRef": "the workspace's own folder",
+	"Workspace.Machine":   "the workspace's own machine",
+	"Workspace.Mode":      "a word of a fixed list",
+	"WorkspaceFolder":     "the workspace's own folder",
 
 	"RunFacts.ID":         "what the view is about: its route has asked",
 	"RunFacts.Automation": "what the view is about: its route has asked",
@@ -89,7 +133,10 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 	t.Parallel()
 	excused, words, seen := map[string]bool{}, map[string]bool{}, map[reflect.Type]bool{}
 	// A name is used again, so it says only whether it may itself be told.
-	byID := func(at, kind, by string) {
+	byID := func(at, kind, by string, of reflect.Type) {
+		if f, there := of.FieldByName(by); there && f.Type == reflect.TypeFor[ids.AgentID]() {
+			return
+		}
 		if by != "" && (kind == "automation" || kind == "agent") {
 			t.Errorf("%s is told by a name, %s, which another thing may have by now: name it by an id", at, by)
 		}
@@ -112,6 +159,10 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 			kind, by, leave := named(f)
 			if inEvent && (leave && inList || kind == "reason") {
 				t.Errorf("%s: a field in a list cannot be left out of an event, nor a reason told there (resent)", at)
+			}
+			if notNamed[ty.Name()] != "" { // all of it
+				excused[ty.Name()] = true
+				continue
 			}
 			if notNamed[at] != "" {
 				excused[at] = true
@@ -136,14 +187,14 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 				}
 			case kind == "":
 				t.Errorf("%s holds text and does not say what it names: give it the tag names, or a reason here", at)
-			case !slices.Contains(nameKinds, kind) || in.Kind() != reflect.String && f.Type.Kind() != reflect.Pointer:
+			case !slices.Contains(nameKinds, kind) || in.Kind() != reflect.String && f.Type.Kind() != reflect.Pointer && !(leave && f.Type.Kind() == reflect.Slice):
 				t.Errorf("%s names a %q, of a %s", at, kind, in)
 			}
-			byID(at, kind, by)
 			of := ty
 			if in.Kind() == reflect.Struct {
 				of = in // it is named by a field of its own
 			}
+			byID(at, kind, by, of)
 			if of, there := of.FieldByName(by); by != "" && (!there || of.Type.Kind() != reflect.String) {
 				t.Errorf("%s is of %q, which is no text beside it", at, by)
 			}
@@ -152,7 +203,7 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 	for _, v := range []any{event.On{}, event.Automation{}, event.By{}} {
 		look(reflect.TypeOf(v), true, false)
 	}
-	for _, v := range []any{OnView{}, RunView{}, AutomationFacts{}, AutomationView{}} {
+	for _, v := range []any{OnView{}, RunView{}, AutomationFacts{}, AutomationView{}, RunnerInfo{}, SavedAgent{}, Workspace{}} {
 		look(reflect.TypeOf(v), false, false)
 	}
 	for at := range notNamed {
@@ -173,7 +224,7 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 			if f := ty.Field(i); f.Tag.Get("names") != "" {
 				got = append(got, f.Name)
 				kind, by, _ := named(f)
-				byID(ty.Name()+"."+f.Name, kind, by)
+				byID(ty.Name()+"."+f.Name, kind, by, ty)
 			}
 		}
 		if strings.Join(got, " ") != want {
@@ -928,67 +979,23 @@ func TestEachKindOfReasonHasASentence(t *testing.T) {
 	}
 }
 
-// viewTypes are the views of ons, automations and runs, whose reader is asked.
-var viewTypes = []reflect.Type{reflect.TypeFor[OnView](), reflect.TypeFor[RunFacts](), reflect.TypeFor[AutomationFacts](), reflect.TypeFor[AutomationView]()}
-
-// viewIn is the first of viewTypes in the value v, in an any too, "" for none.
-func viewIn(v reflect.Value) string {
-	if !v.IsValid() {
-		return ""
-	}
-	if slices.Contains(viewTypes, v.Type()) {
-		return v.Type().Name()
-	}
-	switch v.Kind() {
-	case reflect.Pointer, reflect.Interface:
-		return viewIn(v.Elem())
-	case reflect.Slice, reflect.Array:
-		if v.Type().Elem().Kind() == reflect.Uint8 {
-			return ""
-		}
-		for i := range v.Len() {
-			if name := viewIn(v.Index(i)); name != "" {
-				return name
-			}
-		}
-	case reflect.Map:
-		for it := v.MapRange(); it.Next(); {
-			if name := viewIn(it.Value()); name != "" {
-				return name
-			}
-		}
-	case reflect.Struct:
-		for i := range v.NumField() {
-			if name := viewIn(v.Field(i)); name != "" {
-				return name
-			}
-		}
-	}
-	return ""
-}
-
-// unasked are the views any test of this package was answered with whose reader was
-// not asked, by the line that wrote them. One fails the package.
-var unasked sync.Map
+// unread are the views a route tried to answer any test of this package with, whose
+// reader was not asked (viewed). None was sent, and one fails the package.
+var unread sync.Map
 
 func TestMain(m *testing.M) {
-	answers = func(v any, asked bool) {
-		if name := viewIn(reflect.ValueOf(v)); name != "" && !asked {
-			_, file, line, _ := runtime.Caller(3)
-			unasked.Store(fmt.Sprintf("%s:%d answers with a %s, and did not ask for its reader (writeShown)", filepath.Base(file), line, name), true)
-		}
-	}
+	unaskedView = func(view string) { unread.Store(view, true) }
 	code := m.Run()
-	unasked.Range(func(at, _ any) bool {
-		fmt.Println("--- FAIL:", at)
+	unread.Range(func(view, _ any) bool {
+		fmt.Printf("--- FAIL: an answer with a %s was not sent: nothing asked for its reader (writeShown)\n", view)
 		code = 1
 		return true
 	})
 	os.Exit(code)
 }
 
-// Every route that answers with a view of an on, an automation or a run is driven
-// here, so TestMain sees its real answer; a new one fails until it is.
+// Every route that answers with a view (viewed) is driven here, so TestMain sees its real
+// answer; a new one fails until it is.
 func TestEveryViewIsAskedOfItsReader(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
@@ -996,41 +1003,37 @@ func TestEveryViewIsAskedOfItsReader(t *testing.T) {
 	x.added(t, token, startedBy(gapScan, hourly+"\n  call: {}"), nil)
 	run := x.run(t, token, "gap_scan", `{}`)
 	file, _ := json.Marshal(NewAutomation{File: strings.Replace(gapScan, "gap_scan", "another", 1)})
+	ref, machine := x.folderRef(t, t.TempDir())
+	place := x.makeWorkspace(t, ref, machine, false)
+	ag := string(x.agentBy(t, token, "Viewed"))
+	saved := packagestest.Agent(`{"name":"Viewed too","harness":"claude","access":"subscription","mode":"direct"}`)
+	box := "/api/v0/runners/" + machine
 	calls := map[string][][3]string{
-		"addAutomation":   {{"POST", "/api/v0/automations", string(file)}},
-		"listAutomations": {{"GET", "/api/v0/automations", ""}},
-		"getAutomation":   {{"GET", "/api/v0/automations/gap_scan", ""}},
-		"listRuns":        {{"GET", "/api/v0/automations/runs", ""}},
-		"getRun":          {{"GET", "/api/v0/automations/runs/" + run, ""}},
-		"listOns":         {{"GET", "/api/v0/ons", ""}},
-		"getKeyMade":      {{"GET", "/api/v0/keys/" + x.keyID(t) + "/made", ""}},
+		"listAgents":         {{"GET", "/api/v0/agents", ""}},
+		"getAgent":           {{"GET", "/api/v0/agents/" + ag, ""}},
+		"createAgent":        {{"POST", "/api/v0/agents", saved}},
+		"updateAgent":        {{"PUT", "/api/v0/agents/" + ag, `{"name":"Viewed","harness":"claude","access":"subscription","mode":"direct"}`}},
+		"listRunners":        {{"GET", "/api/v0/runners", ""}},
+		"getRunner":          {{"GET", box, ""}},
+		"setTurnsAtOnce":     {{"PUT", box + "/turns-at-once", `{"turns_at_once":4}`}},
+		"setMachineLabel":    {{"PUT", box + "/labels/gpu", ""}},
+		"removeMachineLabel": {{"DELETE", box + "/labels/gpu", ""}},
+		"listWorkspaces":     {{"GET", "/api/v0/workspaces", ""}},
+		"getWorkspace":       {{"GET", "/api/v0/workspaces/" + place, ""}},
+		"createWorkspace":    {{"POST", "/api/v0/workspaces", `{"folder_ref":"` + ref + `","machine":"` + machine + `","mode":"direct"}`}},
+		"addAutomation":      {{"POST", "/api/v0/automations", string(file)}},
+		"listAutomations":    {{"GET", "/api/v0/automations", ""}},
+		"getAutomation":      {{"GET", "/api/v0/automations/gap_scan", ""}},
+		"listRuns":           {{"GET", "/api/v0/automations/runs", ""}},
+		"getRun":             {{"GET", "/api/v0/automations/runs/" + run, ""}},
+		"listOns":            {{"GET", "/api/v0/ons", ""}},
+		"getKeyMade":         {{"GET", "/api/v0/keys/" + x.keyID(t) + "/made", ""}},
 		"registerOn": {{"POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"` + to.Session + `"},"session":"` + x.session(t, "Writer").Session + `"}`},
 			{"POST", "/api/v0/ons", `{"every":"1h","key":"test","turn":{"agent":"Scout","prompt":"hi"}}`}},
 	}
-	var holds func(ty reflect.Type, seen map[reflect.Type]bool) bool
-	holds = func(ty reflect.Type, seen map[reflect.Type]bool) bool {
-		if slices.Contains(viewTypes, ty) {
-			return true
-		}
-		if seen[ty] {
-			return false
-		}
-		seen[ty] = true
-		switch ty.Kind() {
-		case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
-			return holds(ty.Elem(), seen)
-		case reflect.Struct:
-			for i := range ty.NumField() {
-				if holds(ty.Field(i).Type, seen) {
-					return true
-				}
-			}
-		}
-		return false
-	}
 	for _, rt := range routes {
 		for _, re := range rt.replies {
-			if re.body == nil || !holds(reflect.TypeOf(re.body), map[reflect.Type]bool{}) {
+			if re.body == nil || !typeHas(reflect.TypeOf(re.body), func(ty reflect.Type) bool { return ty == viewedType }, map[reflect.Type]bool{}) {
 				continue
 			}
 			if len(calls[rt.op]) == 0 {
@@ -1048,7 +1051,7 @@ func TestEveryViewIsAskedOfItsReader(t *testing.T) {
 		t.Errorf("no route answers with a view: %v", calls)
 	}
 	for _, v := range []any{map[string]any{"automation": AutomationView{}}, []any{&RunView{}}, &struct{ X any }{OnList{Ons: []OnView{{}}}}} {
-		if viewIn(reflect.ValueOf(v)) == "" {
+		if unasked(reflect.ValueOf(v)) == "" {
 			t.Errorf("no view is seen in %T", v)
 		}
 	}

@@ -47,6 +47,10 @@ type eventReader struct {
 	// ranOf are the automations of runs, by id, and ons who each on is of.
 	ranOf map[string]ids.AutomationID
 	ons   map[string]onOwner
+	// inside are the sessions of workspaces, for a list that read them all at once, and
+	// reach the folders the caller may be told of, once asked.
+	inside map[string][]string
+	reach  *machineReach
 	// sent are the fields shows changed, by their JSON names: a text or a list as it
 	// is told, nil for one left out.
 	sent map[string]any
