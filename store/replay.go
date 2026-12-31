@@ -5,7 +5,6 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -601,7 +600,7 @@ type GivenNote struct {
 // were given: the note pieces of its context.added events that name a call
 // (replay/notes.go).
 func (s *Store) TurnNotes(session, turn string) ([]GivenNote, error) {
-	rows, err := s.r.Query(`SELECT data FROM events WHERE session = ? AND turn = ? AND kind = 'context.added'
+	rows, err := s.r.Query(`SELECT data, beside FROM events WHERE session = ? AND turn = ? AND kind = 'context.added'
 		AND COALESCE(json_extract(data, '$.exchange'), '') <> '' ORDER BY seq`, session, turn)
 	if err != nil {
 		return nil, fmt.Errorf("store: read a turn's notes: %w", err)
@@ -609,12 +608,12 @@ func (s *Store) TurnNotes(session, turn string) ([]GivenNote, error) {
 	defer rows.Close()
 	var out []GivenNote
 	for rows.Next() {
-		var data string
-		if err := rows.Scan(&data); err != nil {
+		var form eventForm
+		if err := rows.Scan(&form.data, &form.beside); err != nil {
 			return nil, fmt.Errorf("store: read a turn's notes: %w", err)
 		}
 		var e event.Event
-		if json.Unmarshal([]byte(data), &e) != nil {
+		if form.decode(&e) != nil {
 			continue
 		}
 		for _, a := range e.Added {

@@ -594,17 +594,21 @@ func (f *placeFold) put(session string, p place) error {
 func (f *placeFold) text(session string, c candidate) error {
 	// json_type, not a comparison of the text: SQLite's text functions stop
 	// at a NUL, which a prompt can hold.
-	var data string
-	err := f.q.QueryRow(`SELECT data FROM events WHERE seq = ? AND json_type(data, '$.text') = 'text'`, c.seq).Scan(&data)
+	var form eventForm
+	err := f.q.QueryRow(`SELECT data, beside FROM events WHERE seq = ? AND json_type(data, '$.text') = 'text'`, c.seq).Scan(&form.data, &form.beside)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	data, err := form.whole()
+	if err != nil {
+		return err
+	}
 	e := &placeEvent{session: session, candidate: c, size: len(data)}
 	if f.feeder {
-		text, _ := eventText([]byte(data))
+		text, _ := eventText(data)
 		e.text = foldText(text)
 		f.size += len(data)
 	}

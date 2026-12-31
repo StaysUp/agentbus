@@ -1262,7 +1262,7 @@ func (w writerOf) Write(p []byte) (int, error) { return w.h.Write(p) }
 // of the events kept, in each file, must be equal.
 func compareEvents(old, nw *sql.DB, rm map[int64]bool) (diff, error) {
 	var d diff
-	const q = `SELECT seq, session, turn, kind, time, client, data FROM events ORDER BY seq`
+	const q = `SELECT seq, session, turn, kind, time, client, data, beside FROM events ORDER BY seq`
 	or, err := old.Query(q)
 	if err != nil {
 		return d, fmt.Errorf("store: read events: %w", err)
@@ -1282,8 +1282,16 @@ func compareEvents(old, nw *sql.DB, rm map[int64]bool) (diff, error) {
 		if !r.Next() {
 			return e, false, r.Err()
 		}
-		err := r.Scan(&e.seq, &e.session, &e.turn, &e.kind, &e.time, &e.client, &e.data)
-		return e, true, err
+		var form eventForm
+		if err := r.Scan(&e.seq, &e.session, &e.turn, &e.kind, &e.time, &e.client, &form.data, &form.beside); err != nil {
+			return e, true, err
+		}
+		data, err := form.whole()
+		if err != nil {
+			return e, true, fmt.Errorf("event %d: %w", e.seq, err)
+		}
+		e.data = string(data)
+		return e, true, nil
 	}
 	hash := func(h interface{ Write([]byte) (int, error) }, e ev) {
 		field(h, e.seq)

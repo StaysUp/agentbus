@@ -44,7 +44,10 @@ CREATE TABLE IF NOT EXISTS events (
 	kind    TEXT    NOT NULL,
 	time    INTEGER NOT NULL,
 	client  TEXT    NOT NULL,
-	data    TEXT    NOT NULL
+	data    TEXT    NOT NULL,
+	-- The large fields of the event, out of data and compressed; NULL when none
+	-- is (eventform.go). Read data in Go only together with it.
+	beside  BLOB
 );
 CREATE INDEX IF NOT EXISTS events_session ON events(session, seq);
 CREATE INDEX IF NOT EXISTS events_kind ON events(kind, seq);
@@ -486,7 +489,7 @@ func (s *Store) Append(e event.Event) (out event.Event, stored bool, err error) 
 // runEndedOfHoldSQL counts a hold's run.ended: a search of
 // events_session_kind under the write lock, not a read of every event of the
 // session (2 ms at 41,000 events, 2026-11-28).
-const runEndedOfHoldSQL = `SELECT COUNT(*) FROM events WHERE session = ? AND kind = 'run.ended'
+const runEndedOfHoldSQL = `SELECT COUNT(*) FROM events INDEXED BY events_session_kind WHERE session = ? AND kind = 'run.ended'
 	AND json_extract(data, '$.hold') = ?`
 
 // countByIDSQL counts the events of a session and turn with an id: one
@@ -713,10 +716,11 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 	if err != nil {
 		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
 	}
-	res, err := x.Exec(`INSERT INTO events(seq, session, turn, kind, time, client, data)
-		VALUES(?, ?, ?, ?, ?, ?, ?)
+	form := cutEvent(data)
+	res, err := x.Exec(`INSERT INTO events(seq, session, turn, kind, time, client, data, beside)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session, turn) WHERE kind = 'turn.started' AND turn <> '' DO NOTHING`,
-		e.Seq, e.Session, e.Turn, string(e.Kind), e.Time.UnixNano(), e.Client, string(data))
+		e.Seq, e.Session, e.Turn, string(e.Kind), e.Time.UnixNano(), e.Client, form.data, form.beside)
 	if err != nil {
 		return e, false, fmt.Errorf("store: write %s: %w", e.Kind, err)
 	}
@@ -847,7 +851,7 @@ func (s *Store) After(after int64, f Filter, limit int) ([]Record, error) {
 // turnKindsSQL reads a page of a turn's events of n kinds. The page's seqs come
 // from events_turn_kind alone, so no event of another kind is read.
 func turnKindsSQL(n int) string {
-	return `SELECT seq, kind, data FROM events WHERE seq IN (
+	return `SELECT seq, kind, data, beside FROM events WHERE seq IN (
 		SELECT seq FROM events INDEXED BY events_turn_kind WHERE session = ? AND turn = ? AND kind IN (?` + strings.Repeat(",?", n-1) + `)
 			AND seq > ? ORDER BY seq LIMIT ?) ORDER BY seq`
 }
@@ -862,10 +866,10 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 		// Two lookups, each on events_turn(session, turn): the turn's own
 		// events, and the session's events of no turn, whose run is read
 		// only there. Neither reads the rest of the session.
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM (
-				SELECT seq, kind, data FROM events WHERE session = ? AND turn = ? AND seq > ? AND kind <> 'session.status_changed'
+		rows, err = s.r.Query(`SELECT seq, kind, data, beside FROM (
+				SELECT seq, kind, data, beside FROM events WHERE session = ? AND turn = ? AND seq > ? AND kind <> 'session.status_changed'
 				UNION ALL
-				SELECT seq, kind, data FROM events WHERE session = ? AND turn = '' AND seq > ? AND json_extract(data, '$.run') = ?
+				SELECT seq, kind, data, beside FROM events WHERE session = ? AND turn = '' AND seq > ? AND json_extract(data, '$.run') = ?
 			) ORDER BY seq LIMIT ?`,
 			f.TurnSession, f.Turn, after, f.TurnSession, after, f.Turn, limit+1)
 	} else if f.Turn != "" && f.TurnSession != "" && len(f.Kinds) > 0 {
@@ -875,10 +879,10 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 		}
 		rows, err = s.r.Query(turnKindsSQL(len(f.Kinds)), append(args, after, limit+1)...)
 	} else if f.Turn != "" && f.TurnSession != "" {
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE turn = ? AND session = ? AND seq > ? AND kind <> 'session.status_changed' ORDER BY seq LIMIT ?`,
+		rows, err = s.r.Query(`SELECT seq, kind, data, beside FROM events WHERE turn = ? AND session = ? AND seq > ? AND kind <> 'session.status_changed' ORDER BY seq LIMIT ?`,
 			f.Turn, f.TurnSession, after, limit+1)
 	} else if f.Turn != "" {
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE turn = ? AND seq > ? AND kind <> 'session.status_changed' ORDER BY seq LIMIT ?`,
+		rows, err = s.r.Query(`SELECT seq, kind, data, beside FROM events WHERE turn = ? AND seq > ? AND kind <> 'session.status_changed' ORDER BY seq LIMIT ?`,
 			f.Turn, after, limit+1)
 	} else if f.Only && len(f.Kinds) > 0 {
 		args := []any{f.Session}
@@ -886,10 +890,10 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 			args = append(args, k)
 		}
 		args = append(args, after, limit+1)
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE session = ? AND kind IN (?`+strings.Repeat(",?", len(f.Kinds)-1)+
+		rows, err = s.r.Query(`SELECT seq, kind, data, beside FROM events WHERE session = ? AND kind IN (?`+strings.Repeat(",?", len(f.Kinds)-1)+
 			`) AND seq > ? ORDER BY seq LIMIT ?`, args...)
 	} else if f.Only {
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM events
+		rows, err = s.r.Query(`SELECT seq, kind, data, beside FROM events
 			WHERE seq > ? AND (
 				(session = ? AND kind <> 'events.dropped')
 				OR (kind = 'events.dropped' AND (
@@ -897,7 +901,7 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 					OR EXISTS (SELECT 1 FROM json_each(data, '$.sessions') WHERE value = ?))))
 			ORDER BY seq LIMIT ?`, after, f.Session, f.Session, limit+1)
 	} else {
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit+1)
+		rows, err = s.r.Query(`SELECT seq, kind, data, beside FROM events WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit+1)
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("store: read events: %w", err)
@@ -909,15 +913,19 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 			return recs, true, nil
 		}
 		var r Record
-		var data string
-		if err := rows.Scan(&r.Seq, &r.Kind, &data); err != nil {
+		var form eventForm
+		if err := rows.Scan(&r.Seq, &r.Kind, &form.data, &form.beside); err != nil {
+			return nil, false, fmt.Errorf("store: read events: %w", err)
+		}
+		data, err := form.whole()
+		if err != nil {
 			return nil, false, fmt.Errorf("store: read events: %w", err)
 		}
 		if len(recs) > 0 && size+len(data) > maxBytes {
 			return recs, true, nil
 		}
 		size += len(data)
-		r.Data = json.RawMessage(data)
+		r.Data = data
 		recs = append(recs, r)
 	}
 	if err := rows.Err(); err != nil {

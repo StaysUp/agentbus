@@ -63,6 +63,16 @@ func buildRecord(t *testing.T, path string, turns int) {
 			Message: json.RawMessage(`{"role":"assistant","content":"answer ` + turn + `"}`)}); err != nil {
 			t.Fatal(err)
 		}
+		// Turn t1 has two events with a large field, kept beside them.
+		for k, word := range []string{"some ", "other"} {
+			if i != 1 {
+				break
+			}
+			if _, stored, err := st.Append(event.Event{ID: fmt.Sprint("tool-", k), Kind: event.ToolCompleted, Session: "s", Turn: turn, ToolID: fmt.Sprint(k), Time: now,
+				ToolOutput: strings.Repeat(word, 200)}); err != nil || !stored {
+				t.Fatal(stored, err)
+			}
+		}
 		now = now.Add(time.Second)
 	}
 	if _, _, err := st.Append(event.Event{ID: "plan-1", Kind: "plan.usage", Session: "s", Time: now,
@@ -289,6 +299,7 @@ func TestVerifyCatchesEachMismatch(t *testing.T) {
 		want               string
 	}{
 		{name: "changed event", from: built, change: `UPDATE events SET data = replace(data, 't1', 'tX') WHERE seq = 7`, want: "events"},
+		{name: "another event's fields beside", from: built, change: `UPDATE events SET beside = (SELECT MAX(beside) FROM events) WHERE beside = (SELECT MIN(beside) FROM events)`, want: "events"},
 		{name: "deleted event", from: built, change: `DELETE FROM events WHERE seq = 3`, want: "events"},
 		{name: "missing piece", from: built, change: `DELETE FROM pieces WHERE hash = (SELECT hash FROM replies LIMIT 1)`, want: "pieces"},
 		{name: "changed piece", from: built, change: `UPDATE pieces SET bytes = CAST('{"x":1}' AS BLOB) WHERE hash = (SELECT hash FROM replies LIMIT 1)`, want: "pieces"},

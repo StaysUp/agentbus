@@ -236,11 +236,15 @@ type searchReply struct {
 
 func (s *Store) candidateText(q querier, c *candidate, reply *searchReply) ([]byte, error) {
 	if c.source == "event" {
-		var d string
-		if err := q.QueryRow(`SELECT data FROM events WHERE seq = ?`, c.seq).Scan(&d); err != nil {
+		var form eventForm
+		if err := q.QueryRow(`SELECT data, beside FROM events WHERE seq = ?`, c.seq).Scan(&form.data, &form.beside); err != nil {
 			return nil, fmt.Errorf("store: search: %w", err)
 		}
-		return []byte(d), nil
+		d, err := form.whole()
+		if err != nil {
+			return nil, fmt.Errorf("store: search: %w", err)
+		}
+		return d, nil
 	}
 	if c.row != 0 {
 		if err := q.QueryRow(`SELECT hash FROM pieces WHERE rowid = ?`, c.row).Scan(&c.hash); err != nil {
