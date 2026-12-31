@@ -128,7 +128,15 @@ func (r *Runner) sweepEnded(ctx context.Context) verdict {
 // not a minute later. It waits for control as a setup's reads do, and says
 // false when control did not say which turns ended.
 func (r *Runner) sweepBefore(ctx context.Context, at *attempt) bool {
-	return at.await(ctx, forSetup, r.sweepEnded) == awaitHeard
+	said := false
+	return at.await(ctx, forSetup, func(ctx context.Context) verdict {
+		v := r.sweepEnded(ctx)
+		if v == noAnswer && ctx.Err() == nil && !said {
+			said = true
+			r.cfg.Logf("runner.sweep_waits attempt=%s", at.a.ID)
+		}
+		return v
+	}) == awaitHeard
 }
 
 // single lets one in at a time. Unlike a mutex's, its wait ends with ctx, so a

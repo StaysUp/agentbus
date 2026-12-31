@@ -1506,17 +1506,18 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		}
 		defer r.agentUse.leave(ag)
 	}
-	if r.cfg.SetupHold != "" {
-		// Test only (AGENTBUS_TEST_SETUP_HOLD): the moment between a turn's
-		// start on control and its setup, held open until the test lets it
-		// go, so it can stop control in it.
-		r.cfg.Logf("test.setup_hold job=%s", job.ID)
-		HoldUntil(ctx, r.cfg.SetupHold)
-	}
 	// A cancel, a stale attempt or the runner stopping ends the setup, as it
 	// ends a running turn in follow (#95).
 	var refused *queue.Result
 	if r.sweepBefore(ctx, at) {
+		if r.cfg.SetupHold != "" {
+			// Test only (AGENTBUS_TEST_SETUP_HOLD): the moment between a turn's
+			// start on control and its setup, held open until the test lets it
+			// go, so it can stop control in it. It is after the sweep, which
+			// asks control only on a machine where some turn's process runs.
+			r.cfg.Logf("test.setup_hold job=%s", job.ID)
+			HoldUntil(ctx, r.cfg.SetupHold)
+		}
 		refused = r.prepare(at)
 	} else {
 		refused = &queue.Result{Refused: ErrControlRead.Error(), Status: http.StatusServiceUnavailable}
