@@ -470,13 +470,12 @@ type Hints struct {
 var unofferedShape = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 // unoffered are the tools of listed that rec does not name, by name, at most
-// MaxTools. A name that holds a credential AgentBus knows, or looks like one, is
-// left out.
+// MaxTools. A name that holds a credential AgentBus knows is left out.
 func unoffered(rec Record, listed map[string]*mcp.Tool) []Unoffered {
 	var out []Unoffered
 	for name, t := range listed {
 		if slices.ContainsFunc(rec.MCP.Tools, func(s ServerTool) bool { return s.Name == name }) ||
-			!unofferedShape.MatchString(name) || redact.Known.Hide(name) != name || redact.String(name) != name {
+			!unofferedShape.MatchString(name) || redact.Known.Hide(name) != name {
 			continue
 		}
 		u := Unoffered{Name: name}
@@ -595,7 +594,7 @@ func (e *Edge) CallTool(ctx context.Context, rec Record, tool string, args map[s
 	}
 	if rec.Local() {
 		ans, err := e.callLocal(ctx, rec, tool, args)
-		return Answer{Text: redact.Text(ans.Text), IsError: ans.IsError, Status: ans.Status, Bytes: ans.Bytes}, err
+		return Answer{Text: redact.String(ans.Text), IsError: ans.IsError, Status: ans.Status, Bytes: ans.Bytes}, err
 	}
 	c, err := e.mcpCarrier(rec)
 	if err != nil {
@@ -620,7 +619,7 @@ func (e *Edge) CallTool(ctx context.Context, rec Record, tool string, args map[s
 	}
 	a := answer()
 	a.IsError = res.IsError
-	a.Text = redact.Text(resultText(res))
+	a.Text = redact.String(resultText(res))
 	return a, nil
 }
 

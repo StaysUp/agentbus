@@ -1,19 +1,15 @@
 package run
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
-	"github.com/staysup/agentbus/wall"
 )
 
-// A checkout may even point a project config at a file outside the wall.
+// A checkout may even point a project config at a file outside the checkout.
 // Fail on the host's attempt to discover it, independent of file contents.
 type reviewGuard struct {
 	harness.Harness
@@ -164,7 +160,7 @@ func TestReviewAppendedRole(t *testing.T) {
 				continue
 			}
 			if name == "claude" {
-				args := h.Args(harness.Turn{InWall: true, Hint: hint})
+				args := h.Args(harness.Turn{NoLimits: true, Hint: hint})
 				_, files := h.(harness.ArgFiler).ArgFiles(args, t.TempDir())
 				if string(files["instructions.md"]) != want {
 					t.Error("did not append the whole role")
@@ -180,8 +176,8 @@ func TestReviewCommandLimit(t *testing.T) {
 	if !ok {
 		t.Fatal("no claude harness")
 	}
-	spec := harness.Turn{InWall: true, Writes: harness.Writes{Edit: []string{"/private/scratch"}}}
-	caller := turn{walled: true, scratch: "s1"}
+	spec := harness.Turn{NoLimits: true, Writes: harness.Writes{Edit: []string{"/private/scratch"}}}
+	caller := turn{scratch: "s1"}
 	for _, sha := range []string{"", strings.Repeat("a", 40), strings.Repeat("b", 64), ""} {
 		caller.review = nil
 		if sha != "" {
@@ -194,63 +190,36 @@ func TestReviewCommandLimit(t *testing.T) {
 	}
 }
 
-// Read the actual settings sent to srt. Other checkouts and the source
-// repository must be hidden. Only the session's scratch is writable here.
-func TestReviewWall(t *testing.T) {
+func TestReviewRequiresCheckout(t *testing.T) {
 	t.Parallel()
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	makeDir := func(name string) string {
-		t.Helper()
-		p := filepath.Join(root, name)
-		if err := os.MkdirAll(p, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	own, source := makeDir("work"), makeDir("source")
-	first, second := makeDir("work/scratch/review-one"), makeDir("work/scratch/review-two")
-	a, b := makeDir("work/scratch/a"), makeDir("work/scratch/b")
-	for _, c := range []struct{ dir, scratch, other, otherScratch string }{{first, a, second, b}, {second, b, first, a}} {
-		w := Wall{Folder: c.dir, Lift: filepath.Dir(c.dir), Own: []string{own}}
-		Review{Dir: c.dir, Source: source}.wall(&w, c.scratch)
-		if w.Lift != filepath.Dir(c.dir) || w.Folder != c.scratch || w.StartIn != c.dir {
-			t.Fatal("the starter would change folder or allow writes in the checkout")
-		}
-		spec := wall.Spec{Dir: w.Folder, Own: w.Own, Data: w.Data, Read: w.Read, Keep: w.Keep, Lift: w.Lift, StartIn: w.StartIn}
-		if runtime.GOOS == "linux" {
-			// Command adds the bundled tools before building the settings.
-			spec.Tools = &wall.Tools{Bwrap: "/tools/bwrap", Socat: "/tools/socat", Rg: "/tools/rg"}
-		}
-		settings, err := spec.Settings()
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := json.Marshal(settings)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := wall.Check(raw, wall.Protected{Whole: []string{w.StartIn}, Ours: w.Own, Data: w.Data, Read: w.Read, Turn: []string{w.Folder}}); err != nil {
-			t.Fatal(err)
-		}
-		reads, err := wall.Reads(raw)
-		if err != nil || !reads(c.dir) || !reads(c.scratch) || reads(c.other) || reads(c.otherScratch) || reads(source) {
-			t.Fatalf("read isolation: %v %s", err, raw)
-		}
-		write, err := spec.Writable()
-		if err != nil || !slices.Contains(write, c.scratch) || slices.Contains(write, c.dir) {
-			t.Fatalf("writable: %v %v", write, err)
+	for _, req := range []Request{{Review: &Review{}, Scratch: "a"}, {Review: &Review{Dir: "/dir", Source: "/repo", Commit: "abc"}}} {
+		if _, err := (&Engine{}).Start(req); err == nil {
+			t.Error("started without a checkout and its own scratch")
 		}
 	}
 }
 
-func TestReviewRequiresBox(t *testing.T) {
+// A review has two working folders for 0.8's file-tool marks. Paths
+// through a link in scratch still count as outside if they leave both.
+func TestReviewScratchMarks(t *testing.T) {
 	t.Parallel()
-	for _, req := range []Request{{Review: &Review{}, Scratch: "a"}, {Review: &Review{}, Boxed: true}} {
-		if _, err := (&Engine{}).Start(req); err == nil {
-			t.Error("started without a boxed scratch")
-		}
+	h, _ := harness.Get("opencode")
+	scratch, source := t.TempDir(), t.TempDir()
+	f := newTurnFiles(h.Info().FileTools, t.TempDir(), t.TempDir(), t.TempDir(), scratch)
+	if f == nil {
+		t.Fatal("no review file marks")
+	}
+	f.mounts = func() ([]string, error) { return nil, nil }
+	link(t, source, filepath.Join(scratch, "away"))
+	if f.outside([]string{filepath.Join(scratch, "test")}, true) || !f.outside([]string{filepath.Join(scratch, "away", "file")}, true) {
+		t.Error("a review's test files and a link out must have different marks")
+	}
+}
+
+func TestReviewRunnerEnv(t *testing.T) {
+	t.Parallel()
+	env := reviewEnv([]string{"PATH=/personal", "HOME=/private", "CLOUD_KEY=private", "GIT_CONFIG=/private", "LD_PRELOAD=private"})
+	if envValue(env, "PATH") == "" || strings.Contains(strings.Join(env, " "), "private") || strings.Contains(envValue(env, "PATH"), "personal") {
+		t.Error("review inherited the runner's paths or credentials")
 	}
 }

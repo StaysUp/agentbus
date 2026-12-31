@@ -13,6 +13,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -200,7 +201,7 @@ type API struct {
 	byOp map[string]*route
 
 	// signin holds the one-time sign-in codes (signin.go).
-	signin signIns
+	signin jobs.Codes
 	// keyUse throttles keys' last_used writes (keys.go).
 	keyUse keyUses
 	// refused counts the refusals not recorded one by one (refusals.go).
@@ -580,19 +581,18 @@ func notAllowed(w http.ResponseWriter, allow string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	encodeJSON(w, status, v, false)
-}
-
-// answers sees each answer, and whether its reader was asked (writeShown). It is
-// the tests': they hold every view to that.
-var answers = func(v any, asked bool) {}
-
-func encodeJSON(w http.ResponseWriter, status int, v any, asked bool) {
-	answers(v, asked)
+	if name := unasked(reflect.ValueOf(v)); name != "" {
+		unaskedView(name)
+		status, v = http.StatusInternalServerError, Error{Error: "this answer was not checked for who reads it, so it is not sent"}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
+
+// unaskedView hears of a view that was not sent as nothing asked for its reader (viewed).
+// It is a fault of the code: the tests' fails the package.
+var unaskedView = func(view string) {}
 
 // writeError answers with fixed wording. The text never quotes the request.
 func writeError(w http.ResponseWriter, status int, msg string) {
@@ -605,7 +605,7 @@ type Error struct {
 	// The rest is a policy's refusal alone (refuse).
 	Action string   `json:"action,omitempty" doc:"On a 403 a policy gave: the action refused, such as startTurn."`
 	On     string   `json:"on,omitempty" doc:"On a 403 a policy gave: the object it was asked on, Type::name. Absent for an action on no typed object."`
-	Rule   string   `json:"rule,omitempty" doc:"On a 403 a policy gave: the line that refused, with the key that holds it, such as key_ab12 forbid send."`
+	Rule   string   `json:"rule,omitempty" doc:"On a 403 a policy gave: the line that refused, with the key that holds it, such as key_ab12 forbid send. When the caller may not read that key, its id alone: key_ab12 forbids it."`
 	Side   string   `json:"side,omitempty" doc:"On a 403 a policy gave: asker, a key acting for itself or a turn asking for a turn; agent, a turn's own action."`
 	Chain  []string `json:"chain,omitempty" doc:"On a 403 a policy gave: the acting key, then each key above it."`
 }
@@ -666,7 +666,10 @@ type Snapshot struct {
 // Session is one session: the record's, and when it was closed.
 type Session struct {
 	store.Session
-	Closed *time.Time `json:"closed,omitempty" doc:"When the session was closed, before close was retired. It took no more turns, and resumable is false. New sessions are never closed; closing now archives. The default list hides a closed session, like an archived one."`
+	// AgentName is the name of the agent AgentID names, read when the session is
+	// read (withAgentNames) and never stored.
+	AgentName string     `json:"agent_name,omitempty" doc:"The name of the saved agent agent_id names, as it is now, or as it was when the agent was removed: a removed agent keeps its name here, though GET /api/v0/agents lists it no more. Absent when your key may not read that agent (listAgents on it), when no saved agent has that id (shell, or an agent that was never saved), for a session with no agent, and on a runner's service."`
+	Closed    *time.Time `json:"closed,omitempty" doc:"When the session was closed, before close was retired. It took no more turns, and resumable is false. New sessions are never closed; closing now archives. The default list hides a closed session, like an archived one."`
 	// Why is why the session takes no more turns (sessionWhys), read when the
 	// session is read and never stored.
 	Why string `json:"why,omitempty" doc:"Why the session takes no more turns of its agent, as one sentence to show as it is: what POST /api/v0/turns would refuse with, or what the turn would end failed with. resumable is then false. Absent when nothing stops the next turn for good: while a turn runs, resumable is false and there is no why. Causes: its agent was removed, or is no saved agent any more; a key its agent needs has ended; its workspace is of a kind this version does not run (mode is not direct), or its agent is and it is on a folder; its machine was removed; its first turn ended before it was set up (sessions of older releases only); its folder was refused, or it has no workspace; it was closed; or it was first seen from a terminal and has no resume id. Read again on settings.changed (its agent), key.revoked (a key), runner.removed (its machine), and turn.ended or run.ended of the session. A command (a ! line) may still run where only the agent stops a turn. Absent on a runner's service."`
@@ -689,8 +692,8 @@ type Session struct {
 // queue. A closed session is never resumable. Archived sessions are left out
 // unless showArchived, which only changes what the page shows. A page may hold fewer than limit once archived sessions are left
 // out; NextBefore still steps to the next page.
-func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot, error) {
-	snap, err := a.cfg.Store.Sessions(at, before, limit)
+func (a *API) snapshot(at, before int64, limit int, showArchived bool, keep func([]store.Session) ([]store.Session, error)) (Snapshot, error) {
+	snap, err := a.cfg.Store.Sessions(at, before, limit, keep)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -795,25 +798,29 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	showArchived := r.URL.Query().Get("archived") == "true"
-	snap, err := a.snapshot(at, before, limit, showArchived)
+	// Each session is asked of the caller's policy (listSessions on it), before the
+	// page is cut, so a page is full of what the caller may see.
+	c := callerOf(r)
+	snap, err := a.snapshot(at, before, limit, showArchived, func(all []store.Session) ([]store.Session, error) {
+		if err := c.knowRows(all); err != nil {
+			return nil, err
+		}
+		return slices.DeleteFunc(all, func(s store.Session) bool { return !c.keepsIn("listSessions", s.ID) }), c.failed()
+	})
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	// Each session is asked of the caller's policy (listSessions on it). A page
-	// may hold fewer than limit; NextBefore still steps to the next.
-	c, kept := callerOf(r), snap.Sessions[:0]
-	for _, s := range snap.Sessions {
-		if c.keepsIn("listSessions", s.ID) {
-			kept = append(kept, s)
-		}
-	}
-	snap.Sessions = kept
+	kept := snap.Sessions
 	origins, rows := make([]**event.Origin, len(kept)), make([]*Session, len(kept))
 	for i := range kept {
 		origins[i], rows[i] = &kept[i].Origin, &kept[i]
 	}
 	if err := a.sessionWhys(c, rows); err != nil {
+		a.internal(w)
+		return
+	}
+	if err := a.withAgentNames(c, rows); err != nil {
 		a.internal(w)
 		return
 	}
@@ -906,9 +913,9 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	// Each event is asked of the caller's policy as the stream sends it
 	// (eventReader): one it may not read is left out, so a line that forbids a
 	// session holds for the stream's whole life, a session made after it opened
-	// too. The key is read again for each page it sends and at each ping, never
-	// for each event: a stream is one request that never ends, so a key's end or
-	// change has to reach it here.
+	// too. The key, or the turn's token, is read again for each page it sends and at
+	// each ping, never for each event: a stream is one request that never ends, so
+	// the end of either, or a key's change, has to reach it here.
 	c := callerOf(r)
 	events := a.eventsFor(c, "streamEvents")
 	live := func() bool {
@@ -928,6 +935,9 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 				return // the stream ends; the cockpit reconnects with its cursor
 			}
 			if len(recs) > 0 && !live() {
+				return
+			}
+			if events.know(recs) != nil {
 				return
 			}
 			for _, rec := range recs {
@@ -968,10 +978,15 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 
 // keyAgain is c, a stream's caller, as its key is now: c itself when nothing
 // changed, one with the new lines when they did, and false when the key, or one
-// above it, has ended, or its lines let it open this stream no more. A turn is
-// not asked: it keeps the lines it started with, and its token ends with it.
+// above it, has ended, or its lines let it open this stream no more. A turn's
+// token is asked as the door asks it: false once the turn has ended. The turn
+// keeps the lines it started with, so it is c itself until then.
 func (a *API) keyAgain(r *http.Request, c *caller) (*caller, bool) {
-	if c.Turn != "" || c.KeyID == "" {
+	if c.Turn != "" {
+		_, ok := a.authorized(r)
+		return c, ok
+	}
+	if c.KeyID == "" {
 		return c, true
 	}
 	g, ok := a.authorized(r)
@@ -983,11 +998,11 @@ func (a *API) keyAgain(r *http.Request, c *caller) (*caller, bool) {
 	}
 	now := *c
 	now.Chain = g.Chain
-	on := policy.Every(policy.Session)
+	of := every(policy.Session)
 	if q := r.URL.Query(); q.Has("session") {
-		on = inSessionOn(q.Get("session"))
+		of = c.session(q.Get("session"))
 	}
-	return &now, now.Decide(policy.Ask{Action: "streamEvents", On: on}).Allow
+	return &now, now.keeps("streamEvents", of)
 }
 
 // oneLine keeps a kind from breaking the stream's framing.
@@ -1122,7 +1137,7 @@ func checkActions(table []route, kinds []machineKind) error {
 			}
 			continue
 		}
-		if msg := checkIn(rt); msg != "" {
+		if msg := cmp.Or(checkIn(rt), checkOpen(rt)); msg != "" {
 			return fmt.Errorf("api: %s %s %s", rt.method, rt.path, msg)
 		}
 		if !rt.level.Known() {

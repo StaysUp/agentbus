@@ -109,7 +109,7 @@ func (l *tokenLog) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // signInRunner signs a machine with runner folder home in to the control at
-// base, as agentbus login and the person on the Runners page do together:
+// base, as agentbus login and the person on the Machines page do together:
 // the sign-in, its approval with the main token, and the identity saved in
 // home's state folder.
 func signInRunner(t *testing.T, base, mainToken, home, name string) {
@@ -239,5 +239,75 @@ func TestJoinStoppedWithdrawsItsRequest(t *testing.T) {
 	}
 	if pend, err := q.PendingLogins(queue.DefaultTeam); err != nil || len(pend) != 0 {
 		t.Fatalf("still waiting: %v %v", pend, err)
+	}
+}
+
+// joinDeps is testDeps with a join code in the environment (env) and on standard
+// input (in).
+func joinDeps(srv *httptest.Server, env, in string) loginDeps {
+	d := testDeps(srv, context.Background())
+	d.getenv = func(k string) string {
+		if k == joinCodeEnv {
+			return env
+		}
+		return ""
+	}
+	d.stdin = strings.NewReader(in)
+	return d
+}
+
+// agentbus join takes a join code from standard input or the environment, never
+// from its command line, and says none back. What is no join code, such as an
+// API key pasted by mistake, never reaches control.
+func TestJoinCodeSources(t *testing.T) {
+	t.Parallel()
+	const secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, c := range []struct {
+		name    string
+		args    []string
+		env, in string
+		want    string
+	}{
+		{"on the command line", []string{"-code", "abe_" + secret}, "", "", "never given on the command line"},
+		{"glued to its flag", []string{"--code=abe_" + secret}, "", "", "never given on the command line"},
+		{"as an argument", []string{"abe_" + secret}, "", "", "never given on the command line"},
+		{"twice", []string{"-code-stdin"}, "abe_" + secret, "abe_" + secret, "give the join code once"},
+		{"none on standard input", []string{"-code-stdin"}, "", "", "standard input holds is not a join code"},
+		{"an API key", []string{"-code-stdin"}, "", "abp_" + secret + "\n", "standard input holds is not a join code"},
+		{"an API key in the environment", nil, "abp_" + secret, "", "AGENTBUS_JOIN_CODE holds is not a join code"},
+	} {
+		asked := false
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked = true }))
+		var b bytes.Buffer
+		code := runLogin(append([]string{srv.URL}, c.args...), t.TempDir(), &b, &b, joinDeps(srv, c.env, c.in))
+		srv.Close()
+		if code != 2 || !strings.Contains(b.String(), c.want) || strings.Contains(b.String(), secret) || asked {
+			t.Errorf("%s: exit %d, asked %t, %q; want %q", c.name, code, asked, b.String(), c.want)
+		}
+	}
+}
+
+// A machine with a code joins with nobody at the control: it shows no code to
+// type, its saved token is a runner's, and the line that starts the runner holds
+// neither the code nor its flag.
+func TestJoinWithACodeFinishesByItself(t *testing.T) {
+	t.Parallel()
+	for _, from := range []string{"stdin", "environment"} {
+		srv, js, _ := loginControl(t)
+		code := js.NewJoinCode(nil, "")
+		args, d := []string{srv.URL, "-name", "box"}, joinDeps(srv, code, "")
+		if from == "stdin" {
+			args, d = append(args, "-code-stdin"), joinDeps(srv, "", code+"\n")
+		}
+		home := t.TempDir()
+		var b bytes.Buffer
+		if exit := runLogin(args, home, &b, &b, d); exit != 0 {
+			t.Fatalf("%s: exit %d: %s", from, exit, b.String())
+		}
+		out := b.String()
+		if !signedIn(stateOf(home)) || !strings.Contains(out, "agentbus runner -server "+srv.URL+" -name box\n") ||
+			strings.Contains(out, code) || strings.Contains(out, "-code") || strings.Contains(out, "approve it with this code") {
+			t.Errorf("%s: %s", from, out)
+		}
 	}
 }

@@ -13,8 +13,8 @@ package api
 //
 // The caller's key decides what it may do, for an API key and a turn alike: on
 // the session watched and the one delivered to. A turn token's own session is the
-// target when it names none, and a target must be one where its edits may land
-// (worksInSession), since each reply starts a turn there. Registering an on is
+// target when it names none, and a target must be one it may send a turn to
+// (toldRefusal), since each reply starts a turn there. Registering an on is
 // free; each turn it delivers counts as work its maker asked for (queue/asked.go).
 // An API key names the session to deliver to.
 
@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -37,7 +36,7 @@ type OnRequest struct {
 	Event   string    `json:"event,omitempty" doc:"The event to react to. turn.completed: a turn ended, however it ended. Send exactly one of event, every, cron and at."`
 	Filter  *OnFilter `json:"filter,omitempty" doc:"With event, required: which events it reacts to, by filter.session."`
 	Report  string    `json:"report,omitempty" doc:"When it delivers. done (the default): once the watched session's work is done, the reply of its latest turn, held until that session has nothing of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back); a turn that fails or is stopped with nothing in flight is delivered too. every: each turn's reply as the turn ends."`
-	Session string    `json:"session,omitempty" doc:"The session each reply is delivered to as its next turn. An API key must set it. A turn token's own is used when it leaves this out; one that works in no folder may name only a session of its own scratch or of a workspace its session made. It may not be the watched session, nor one whose replies already reach the watched session through other ons (409): that would deliver in a circle."`
+	Session string    `json:"session,omitempty" doc:"The session each reply is delivered to as its next turn. An API key must set it. A turn token's own is used when it leaves this out; it may name another only where it may send a turn: one that belongs to its agent's key (POST /api/v0/turns). One that works in no folder may name only a session of its own scratch or of a workspace its session made. Both are asked again at each delivery. It may not be the watched session, nor one whose replies already reach the watched session through other ons (409): that would deliver in a circle."`
 	// Every, Cron, Timezone, At, Key and Turn make a timer (timer.go).
 	Every    string  `json:"every,omitempty" doc:"A timer that is due each time this passes, counted from when it was made: a whole number and m, h or d, such as 30m, 2h or 1d, from 1m to 366d."`
 	Cron     string  `json:"cron,omitempty" doc:"A timer that is due at the times of five cron fields, read in timezone: minute, hour, day of the month, month, day of the week (0 and 7 are Sunday), in numbers. Each is *, a number, a range (1-5), a step (*/15, 8-18/2) or a list with commas. With both days named, a day that matches either counts."`
@@ -64,6 +63,7 @@ type OnWatches struct {
 
 // OnView is a registered on, as the API shows it. The queue's job id stays out.
 type OnView struct {
+	Viewed     viewed     `json:"-"`
 	ID         string     `json:"id" doc:"The on's id (on_...), to remove it with DELETE /api/v0/ons/{id}."`
 	Event      string     `json:"event" doc:"The event it reacts to: turn.completed, timer for a timer, or command.ended for a command an agent handed to AgentBus through POST /api/v0/commands before that route was removed."`
 	Filter     *OnWatches `json:"filter,omitempty" doc:"For an on over a session: the session whose turns it watches. For one that starts an automation by an event: which turns. It stays until it is removed."`
@@ -98,13 +98,13 @@ type OnList struct {
 
 // onView is on as the API shows it.
 func onView(on queue.On) OnView {
-	v := OnView{ID: on.ID, Event: on.Event, Turn: on.Subject, Session: on.Session, Report: on.Report, Automation: on.Action.Name, Key: on.AsksWith()}
+	v := OnView{Viewed: viewOf(on), ID: on.ID, Event: on.Event, Turn: on.Subject, Session: on.Session, Report: on.Report, Automation: on.Action.Name, Key: on.AsksWith()}
 	if f := on.Filter; f != (queue.OnFilter{}) {
 		v.Filter = &OnWatches{Session: f.Session, Agent: f.Agent, Automation: f.Automation}
 	}
 	if s := on.Skipped; s != nil {
 		v.Skipped = &OnSkip{Turn: s.Turn, Reason: s.Reason, Error: s.Error, Times: s.Times,
-			Kept: kept{of: &event.ErrorOf{Author: event.ErrorAgentBus, Kind: event.WhyRefused}, key: on.AsksWith(), automation: on.Action.Name}}
+			Kept: kept{of: &event.ErrorOf{Author: event.ErrorAgentBus, Kind: event.WhyRefused}, key: on.AsksWith(), automation: on.Action.Automation}}
 		if !s.Due.IsZero() {
 			v.Skipped.Due = &s.Due
 		}
@@ -191,8 +191,9 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	to, ok := c.limits.watch(a, w, &body)
-	if !ok {
+	to := cmp.Or(body.Session, c.limits.hears())
+	if to == "" {
+		writeError(w, http.StatusBadRequest, "session is required: where to deliver the replies")
 		return
 	}
 	// The on reads the session it watches and writes into the one it
@@ -211,6 +212,9 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "no such session: "+s)
 			return
 		}
+	}
+	if !c.limits.delivers(a, w, c, to) {
+		return
 	}
 	on, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, body.Event, queue.OnFilter{Session: body.Filter.Session}, to, body.Report, body.IdempotencyKey, c.maker(), a.cfg.Store.Last())
 	switch {
@@ -317,11 +321,25 @@ func (a *API) reportBackOn(session, report, key string, c *caller, asker *event.
 		Key: key, Maker: queue.MakerOf(c.cause(), asker.Session, asker.Turn, ""), From: a.cfg.Store.Last()}
 }
 
+// seesOn says the caller sees all that on refers to: the session it delivers to, the one
+// it watches and the automation it starts, or, for one of neither, its key.
+func (r *eventReader) seesOn(on queue.On) bool {
+	for _, s := range []string{on.Session, on.Filter.Session} {
+		if s != "" && !r.c.sees(r.c.session(s)) {
+			return false
+		}
+	}
+	if id := on.Action.Automation; id != "" {
+		return r.c.sees(r.c.automation(&event.Automation{ID: id, Name: on.Action.Name}))
+	}
+	return on.Session != "" || r.c.ownsKey(on.AsksWith())
+}
+
 // onSeen is on as r's caller is shown it, seen false when it is told of none: one
 // that refers to what the caller may not read (OnView's tags).
 func (r *eventReader) onSeen(on queue.On) (v OnView, seen bool) {
 	v = onView(on)
-	return v, r.c.keepsIn("listOns", on.Session) && r.shows(&v, "listOns")
+	return v, r.on(on.Session, on.AsksWith(), on.Action.Automation) && r.shows(&v, "listOns")
 }
 
 // GET /api/v0/ons: the ons still waiting to react, oldest first, those
@@ -382,15 +400,19 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 			writeError(w, http.StatusNotFound, noOn)
 			return
 		}
-		// One that starts an automation is not there for who may not read what it
-		// refers to. Any other is refused by its session, as it always was.
-		if _, seen := a.seenBy(c).onSeen(on); !seen && on.Action.Automation != "" {
+		// One that refers to what the caller does not see is not there for it, and so is
+		// one that starts an automation it may not read. Any other is refused by its
+		// session, as it always was.
+		see := a.seenBy(c)
+		if _, seen := see.onSeen(on); !see.seesOn(on) || !seen && on.Action.Automation != "" {
 			writeError(w, http.StatusNotFound, noOn)
 			return
 		}
-		if !c.decideIn(a, w, "removeOn", on.Session) ||
-			on.Filter.Session != "" && !c.decideIn(a, w, "removeOn", on.Filter.Session) {
-			return
+		// One of a session the caller does not see is not there for it.
+		for _, s := range []string{on.Session, on.Filter.Session} {
+			if (s != "" || s == on.Session) && !c.decideOr(a, w, question{do: "removeOn", of: c.session(s)}, noOn) {
+				return
+			}
 		}
 	} else if !errors.Is(err, queue.ErrNotFound) {
 		a.internal(w)
@@ -398,7 +420,7 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	switch err := a.cfg.Queue.RemoveOnBy(queue.DefaultTeam, id, c.actor()); {
 	case a.writeKeyEnded(w, r, err):
-	case a.notAbove(w, r, policy.Ask{Action: "removeOn"}, err):
+	case a.notAbove(w, r, question{do: "removeOn"}, err):
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noOn)
 	case err != nil:

@@ -11,7 +11,7 @@ import (
 // error is redacted: none of it is hidden, for any harness.
 func TestTheHomeSignInLineIsShownWhole(t *testing.T) {
 	for _, h := range harness.All() {
-		line := harness.HomeLoginLine(h.Info(), "/Users/me/.local/share/agentbus-runner/homes/a_0123456789abcdef")
+		line := harness.HomeLoginLine(h.Info(), "/Users/me/.local/share/agentbus-runner/homes/a_0123456789abcdef", func(name string) (string, error) { return "/Users/me/.local/bin/" + name, nil }, "/Users/me/.local/bin:/opt/homebrew/bin:/usr/bin:/bin")
 		if got := redact.String("To sign it in, run this on box as you: " + line); got != "To sign it in, run this on box as you: "+line {
 			t.Errorf("%s: %s", h.Info().Name, got)
 		}

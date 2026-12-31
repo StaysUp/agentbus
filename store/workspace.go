@@ -30,13 +30,10 @@ type Workspace struct {
 	// one folder as the whole workspace). Empty for a workspace with no folder.
 	Folders []WorkspaceFolder `json:"folders,omitempty" doc:"The workspace's folders, in order. One for a workspace with one folder, which folder and folder_ref also name; several for a workspace made with several, whose folder and folder_ref are then absent."`
 	Created time.Time         `json:"created" doc:"When the workspace was created."`
-	// ScratchOwn, on the place of a scratch only (api's scratchPlace, never
-	// stored or shown): its session was asked for with scratch own.
-	ScratchOwn bool `json:"-"`
 	// From: the workspace's copy is made from another workspace's copy, at one
 	// of its checkpoints (workspace.created's made_from). Nil for one made from
 	// its folders.
-	From *event.WorkspaceFrom `json:"from,omitempty" doc:"For a workspace made from another workspace's copy: that workspace and the checkpoint its copy starts from. Its changes are kept in the record and never applied to the folders. Absent for a workspace made from its folders."`
+	From *event.WorkspaceFrom `json:"from,omitempty" names:"workspace:Workspace,leave" doc:"For a workspace made from another workspace's copy: that workspace and the checkpoint its copy starts from. Its changes are kept in the record and never applied to the folders. Absent for a workspace made from its folders."`
 }
 
 // WorkspaceFolder is one folder of a workspace.
@@ -116,21 +113,26 @@ func (s *Store) Workspace(id ids.WorkspaceID) (w Workspace, found bool, err erro
 }
 
 // Place is where a session's turns run, as Places reads it: a workspace of Mode, or
-// a scratch, which has none.
+// a scratch, which has none, and the machine the record names for it, "" for none.
 type Place struct {
 	Mode    string
 	Scratch bool
+	Machine string
 }
 
-// placesSQL reads each workspace in ?1: the mode of its workspace.created, as
-// Workspace does, and whether a session of that id was made with itself as its place,
-// as ScratchAt does. Each is found by an index the query names: SQLite may else read
+// placesSQL reads each workspace in ?1: the mode and machine of its
+// workspace.created, as Workspace does, and whether a session of that id was made
+// with itself as its place, as ScratchAt does, with its machine, as ScratchMade does. Each is found by an index the query names: SQLite may else read
 // every workspace.created for each of them.
 const placesSQL = `SELECT w.value,
 	(SELECT COALESCE(json_extract(data, '$.sandbox'), 0) <> 0 FROM events INDEXED BY events_workspace
 		WHERE json_extract(data, '$.workspace') = w.value AND kind = 'workspace.created' ORDER BY seq LIMIT 1),
 	COALESCE((SELECT json_extract(data, '$.workspace') = w.value FROM events INDEXED BY events_session_kind
-		WHERE session = w.value AND kind = 'session.created' ORDER BY seq LIMIT 1), 0)
+		WHERE session = w.value AND kind = 'session.created' ORDER BY seq LIMIT 1), 0),
+	COALESCE((SELECT json_extract(data, '$.machine') FROM events INDEXED BY events_workspace
+		WHERE json_extract(data, '$.workspace') = w.value AND kind = 'workspace.created' ORDER BY seq LIMIT 1),
+		(SELECT json_extract(data, '$.machine') FROM events INDEXED BY events_session_kind
+		WHERE session = w.value AND kind = 'session.created' ORDER BY seq LIMIT 1), '')
 	FROM json_each(?1) w`
 
 // Places reads the place each of list is, in one read. One the record holds as
@@ -147,17 +149,17 @@ func (s *Store) Places(list []ids.WorkspaceID) (map[ids.WorkspaceID]Place, error
 	defer rows.Close()
 	out := map[ids.WorkspaceID]Place{}
 	for rows.Next() {
-		var ws string
+		var ws, machine string
 		var sandbox sql.NullBool
 		var own bool
-		if err := rows.Scan(&ws, &sandbox, &own); err != nil {
+		if err := rows.Scan(&ws, &sandbox, &own, &machine); err != nil {
 			return nil, fmt.Errorf("store: read places: %w", err)
 		}
 		switch {
 		case sandbox.Valid:
-			out[ids.WorkspaceID(ws)] = Place{Mode: modeOf(sandbox.Bool)}
+			out[ids.WorkspaceID(ws)] = Place{Mode: modeOf(sandbox.Bool), Machine: machine}
 		case own:
-			out[ids.WorkspaceID(ws)] = Place{Scratch: true}
+			out[ids.WorkspaceID(ws)] = Place{Scratch: true, Machine: machine}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -288,6 +290,55 @@ func (s *Store) SessionOpening(session string) (by event.Origin, owners []string
 		return event.Origin{}, nil, fmt.Errorf("store: read who opened a session: %w", err)
 	}
 	return by, owners, nil
+}
+
+// SessionMade is who a session's session.created says made it.
+type SessionMade struct {
+	// Opener is the key that opened it, "" for one from before that was recorded.
+	Opener string
+	// Owners are the keys it belongs to (event.Owners), none before 0.7.6.
+	Owners []string
+	// Origin is what opened it, nil for a key by its own hand.
+	Origin *event.Origin
+}
+
+// sessionsMadeSQL searches events_session_kind once for each session named: it never
+// scans the events.
+const sessionsMadeSQL = `SELECT s.value, COALESCE(json_extract(e.data, '$.key_id'), ''), COALESCE(json_extract(e.data, '$.owners'), '[]'), COALESCE(json_extract(e.data, '$.origin'), 'null')
+	FROM json_each(?1) s LEFT JOIN events e ON e.seq = (SELECT MIN(seq) FROM events WHERE session = s.value AND kind = 'session.created')
+	WHERE e.seq IS NOT NULL OR EXISTS (SELECT 1 FROM events WHERE session = s.value)`
+
+// SessionsMade is who made each of sessions, in one read however many it names. One
+// the record does not hold is left out.
+func (s *Store) SessionsMade(sessions []string) (map[string]SessionMade, error) {
+	out := make(map[string]SessionMade, len(sessions))
+	if len(sessions) == 0 {
+		return out, nil
+	}
+	names, err := json.Marshal(sessions)
+	if err != nil {
+		return nil, fmt.Errorf("store: read who made sessions: %w", err)
+	}
+	rows, err := s.r.Query(sessionsMadeSQL, string(names))
+	if err != nil {
+		return nil, fmt.Errorf("store: read who made sessions: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, owners, origin string
+		var m SessionMade
+		if err = rows.Scan(&id, &m.Opener, &owners, &origin); err == nil {
+			err = errors.Join(json.Unmarshal([]byte(owners), &m.Owners), json.Unmarshal([]byte(origin), &m.Origin))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("store: read who made sessions: %w", err)
+		}
+		out[id] = m
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read who made sessions: %w", err)
+	}
+	return out, nil
 }
 
 // WorkspaceMaker is the session whose turn made workspace id (its

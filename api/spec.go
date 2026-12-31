@@ -31,7 +31,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/packages"
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 )
@@ -205,6 +204,8 @@ var constraints = map[string]func(*openapi3.Schema){
 	"TurnRequest.agent":      func(s *openapi3.Schema) { minLength(1)(s); maxLength(agents.MaxName)(s) },
 	"TurnRequest.folder":     func(s *openapi3.Schema) { minLength(1)(s); maxLength(maxNamedFolder)(s) },
 	"TurnRequest.folder_ref": pattern(queue.FolderRefShape.String()),
+	"TurnRequest.repository": pattern(queue.FolderRefShape.String()),
+	"TurnRequest.commit":     pattern(reviewCommit.String()),
 	"TurnRequest.on":         func(s *openapi3.Schema) { minLength(1)(s); maxLength(maxNamedMachine)(s) },
 	"TurnRequest.prompt":     minLength(1),
 	"TurnRequest.model":      pattern(runModel.String()),
@@ -213,7 +214,6 @@ var constraints = map[string]func(*openapi3.Schema){
 	// AgentRequest (PUT) and NewAgent (POST) share the same field rules
 	// (registered once in init below); only mode differs.
 	"SavedAgent.mode":    modeEnum,
-	"SavedAgent.box":     func(s *openapi3.Schema) { s.Enum = []any{policy.BoxNone, policy.BoxAsker} },
 	"SavedAgent.harness": nameAgentHarnesses,
 	"AgentRequest":       closed,
 	"AgentRequest.mode": func(s *openapi3.Schema) {
@@ -270,10 +270,6 @@ func init() {
 		"harness": func(s *openapi3.Schema) { s.Enum = harnessEnum(); nameAgentHarnesses(s) },
 		"access":  func(s *openapi3.Schema) { s.Enum = accessEnum() },
 		"model":   pattern(runModel.String()),
-		"box": func(s *openapi3.Schema) {
-			s.Type = &openapi3.Types{"string", "null"}
-			s.Enum = []any{"", policy.BoxNone, policy.BoxAsker, nil}
-		},
 		"key_env": pattern(agents.KeyEnvShape()),
 	}
 	for _, typ := range []string{"AgentRequest", "NewAgent"} {
@@ -910,7 +906,7 @@ const runnerIntro = "How a runner, the one program of each machine, talks to con
 	"A turn job names its turn id when it is made, and the runner starts the turn with that id, whichever attempt runs it. The client API never shows jobs or attempts. " +
 	"This protocol is our own code's, between our own binaries. It is not a public promise and may change in any release. " +
 	"The client API, for people, programs and agents, is at `/api/v0/openapi.json`.\n\n" +
-	"**Auth.** All of it is under `/api/v0/runner/` and takes a runner's own token, never an API key. A machine joins only by `agentbus join` (`agentbus login` does the same): it asks, the person approves, and the runner token comes back once. " +
+	"**Auth.** All of it is under `/api/v0/runner/` and takes a runner's own token, never an API key. A machine joins only by `agentbus join` (`agentbus login` does the same): it asks, the person approves or it brings a join code, and the runner token comes back once. " +
 	"`register` is for the built-in runner of `agentbus up` alone, with an enrollment token that `up` makes at each start, keeps in memory and never writes. " +
 	"A removed runner's token works no more; `agentbus join` on that machine asks to join again. The cockpit never calls these routes. " +
 	"A runner pulls work and is never called, so it works behind NAT.\n\n" +

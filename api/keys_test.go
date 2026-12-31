@@ -414,7 +414,7 @@ func TestRevokedKeyIsRefusedFromItsNextUse(t *testing.T) {
 	if resp, body := trade(t, e.srv, made.Code, e.srv.URL, nil); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("a code the revoked key made still trades: %d %s", resp.StatusCode, body)
 	}
-	if _, ok := e.api.take(free); !ok {
+	if _, ok := e.api.signin.Take(free, time.Now()); !ok {
 		t.Error("a code no key made was dropped by the revoke")
 	}
 }
@@ -657,7 +657,11 @@ func TestNothingEndsAKeyAboveIt(t *testing.T) {
 	mid := makeKeyAs(t, e, token, "mid")
 	low := makeKeyAs(t, e, mid.Key, "low")
 	beside := makeKeyAs(t, e, token, "beside")
-	for name, id := range map[string]string{"the root": root.Keys[0].ID, "the one above": mid.ID, "one beside": beside.ID} {
+	// The first key shares what it made; the root itself nobody shares.
+	if code, raw := with(t, e, low.Key, "DELETE", "/api/v0/keys/"+root.Keys[0].ID, ""); code != http.StatusNotFound {
+		t.Errorf("low revoking the root: %d %s, want 404", code, raw)
+	}
+	for name, id := range map[string]string{"the one above": mid.ID, "one beside": beside.ID} {
 		if code, raw := with(t, e, low.Key, "DELETE", "/api/v0/keys/"+id, ""); code != http.StatusForbidden || !strings.Contains(raw, "its own or below it") {
 			t.Errorf("low revoking %s: %d %s, want 403", name, code, raw)
 		}
@@ -742,7 +746,7 @@ func TestARunningTurnOutlivesItsKeys(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	ag := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Worker","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Worker","harness":"claude","access":"subscription","mode":"direct"}`))
 	k := makeKeyAs(t, e, token, "asks")
 	sid := e.newSession(t, t.TempDir(), false)
 	j, err := e.q.JobByTurn(queue.DefaultTeam, startTurnAs(t, e, k.Key, sid, ag.ID))
@@ -817,12 +821,12 @@ func TestAnAgentHasAKeyOfItsOwn(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	maker := makeKeyAs(t, e, token, "maker")
-	code, raw := with(t, e, maker.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Made","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	code, raw := with(t, e, maker.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Made","harness":"claude","access":"subscription","mode":"direct"}`))
 	var made SavedAgent
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &made) != nil || made.KeyID == "" {
 		t.Fatalf("make an agent: %d %s, want 201 with key_id", code, raw)
 	}
-	own := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Own","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	own := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Own","harness":"claude","access":"subscription","mode":"direct"}`))
 	l, raw := listKeysAs(t, e, token)
 	found := false
 	for _, k := range l.Keys {
@@ -1586,9 +1590,7 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 		for _, s := range kept {
 			fmt.Fprintf(&b, "%s=%s,", s.Name, s.Version)
 		}
-		e.api.signin.mu.Lock()
-		fmt.Fprintf(&b, "|codes=%d", len(e.api.signin.codes))
-		e.api.signin.mu.Unlock()
+		fmt.Fprintf(&b, "|codes=%d+%d", e.api.signin.Len(), e.api.cfg.Jobs.JoinCodes.Len())
 		return b.String()
 	}
 
@@ -1706,7 +1708,8 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 	}
 	mkSess := func(name string) string {
 		t.Helper()
-		if _, err := e.store.AppendOnce(event.Event{ID: "sc_" + name, Kind: event.SessionCreated, Time: time.Now().UTC(), Session: name, Workspace: wsBase}); err != nil {
+		if _, err := e.store.AppendOnce(event.Event{ID: "sc_" + name, Kind: event.SessionCreated, Time: time.Now().UTC(), Session: name, Workspace: wsBase,
+			Owners: []string{e.api.cfg.Keys.(queueKeys).first}}); err != nil {
 			t.Fatal(err)
 		}
 		return name
@@ -1766,7 +1769,8 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 
 	// Seed a spare key to revoke, and a sign-in to end.
 	spareKey := makeKeyAs(t, e, token, "spare-target")
-	signIn, _, err := e.q.CreateSignIn(queue.DefaultTeam, "cockpit", nil, "h-route-signin", nil, time.Now())
+	holder := makeKeyAs(t, e, token, "holds a sign-in") // one the first key shares: its own is not there for another
+	signIn, _, err := e.q.CreateSignIn(queue.DefaultTeam, "cockpit", queue.PersonBy(queue.Cause{}, holder.ID, holder.Name, ""), "h-route-signin", nil, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1811,6 +1815,7 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 		"POST /api/v0/integrations/{id}/tools":            {path: "/api/v0/integrations/tooled/tools"},
 		"POST /api/v0/integrations/{id}/http/{path}":      {path: "/api/v0/integrations/routes/http/repos/o/r/labels", body: `{}`},
 		"POST /api/v0/integrations/{id}/git/{path}":       {path: "/api/v0/integrations/routes/git/o/r.git/git-upload-pack", body: `0000`, hdrs: map[string]string{"Content-Type": "application/x-git-upload-pack-request"}},
+		"POST /api/v0/runners/codes":                      {path: "/api/v0/runners/codes"},
 		"POST /api/v0/runners/pending/{id}/approve":       {path: "/api/v0/runners/pending/" + loginApprove.ID + "/approve", body: `{"code":"BCDF-GHJK"}`},
 		"POST /api/v0/runners/pending/{id}/refuse":        {path: "/api/v0/runners/pending/" + loginRefuse.ID + "/refuse"},
 		"POST /api/v0/runners/{id}/remove":                {path: "/api/v0/runners/" + offlineRunner.MachineID() + "/remove"},
@@ -2095,7 +2100,7 @@ func TestAnEndedTurnAddsNoIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.api.cfg.Integrations = ints
-	ag := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Worker","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Worker","harness":"claude","access":"subscription","mode":"direct"}`))
 	k := makeKeyAs(t, e, token, "asks")
 	sid := e.newSession(t, t.TempDir(), false)
 	j := turnJob(t, e, startTurnAs(t, e, k.Key, sid, ag.ID))

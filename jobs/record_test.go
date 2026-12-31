@@ -13,6 +13,32 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
+func TestReviewConfirmation(t *testing.T) {
+	t.Parallel()
+	sp := queue.Spec{Repository: "fld_1234567890abcdef", Commit: strings.Repeat("a", 40)}
+	e := event.Event{Kind: event.TurnStarted, ReviewRef: sp.Repository, Commit: sp.Commit}
+	if !confirmReview(&e, sp) || e.Commit != sp.Commit || e.ReviewRef != sp.Repository {
+		t.Fatal("lost the checked-out revision")
+	}
+	if confirmReview(&e, queue.Spec{}) {
+		t.Fatal("a normal turn claimed a checkout")
+	}
+	for _, bad := range []event.Event{
+		{Kind: event.TurnStarted},
+		{Kind: event.TurnStarted, ReviewRef: sp.Repository, Commit: strings.Repeat("b", 40)},
+		{Kind: event.TurnStarted, ReviewRef: "fld_abcdef1234567890", Commit: sp.Commit},
+		{Kind: event.TurnStarted, ReviewRef: sp.Repository, Commit: sp.Commit, CommandsRun: true},
+	} {
+		if confirmReview(&bad, sp) {
+			t.Fatal("accepted a missing or different checkout or allowed a command")
+		}
+	}
+	e.Kind = event.RunEnded
+	if !confirmReview(&e, sp) || e.Commit != "" || e.ReviewRef != "" {
+		t.Fatal("a later event claimed a checkout")
+	}
+}
+
 // A runner's turn reaches the control plane's record once, without the
 // runner's path, and only for the runner's own current attempt.
 func TestRecordRoute(t *testing.T) {

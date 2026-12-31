@@ -130,13 +130,14 @@ const (
 
 // Failure reasons.
 const (
-	ReasonSetup      = "setup"       // the runner could not start the work
-	ReasonAgent      = "agent"       // the agent's turn ended in failure
-	ReasonRunnerLost = "runner_lost" // the runner's lease expired while running
-	ReasonTimeout    = "timeout"
-	ReasonExit       = "exit"    // a command (an exec job) exited with a code other than 0
-	ReasonRevoked    = "revoked" // the key it acts with ended before it was taken (live.go)
-	ReasonNoBox      = "box"     // its agent asks for no box, and the agent's key does not allow it (box.go)
+	ReasonSetup         = "setup"          // the runner could not start the work
+	ReasonAgent         = "agent"          // the agent's turn ended in failure
+	ReasonReviewCleanup = "review_cleanup" // the runner could not remove the review checkout
+	ReasonRunnerLost    = "runner_lost"    // the runner's lease expired while running
+	ReasonTimeout       = "timeout"
+	ReasonExit          = "exit"    // a command (an exec job) exited with a code other than 0
+	ReasonRevoked       = "revoked" // the key it acts with ended before it was taken (live.go)
+	ReasonNoBox         = "box"     // before 0.8: its agent asked for no box, and its key did not allow it. Only read
 )
 
 // DefaultTeam is the one team every job and runner belongs to for now. The id
@@ -409,19 +410,14 @@ type Spec struct {
 	// Workspace is then that session's id, so the turns that share a scratch
 	// share a line and a machine as a workspace's turns do (scratch.go).
 	Scratch ids.SessionID `json:"scratch,omitempty"`
-	// ScratchOwn, on a job in a scratch: its session was asked for with
-	// scratch own (event.Event.ScratchOwn). Control fills it from the record,
-	// never a caller; only the first start in the scratch reads it, to mark
-	// the scratch (scratchBoxed).
-	ScratchOwn bool `json:"scratch_own,omitempty"`
-	// ScratchBoxed: the job works in a boxed scratch (scratchBoxed), read
-	// with the job every time, never stored. Everything in such a scratch
-	// runs in the box (NoBox), what cannot is refused at its start
-	// (refuseScratchBoxed), and its runner starts the wall in the wall's own
-	// folder, so git works there (run.Request.BoxedScratch).
-	ScratchBoxed bool   `json:"scratch_boxed,omitempty"`
-	Prompt       string `json:"prompt"`
-	Model        string `json:"model,omitempty"`
+	// ScratchOwn, ScratchBoxed and Wall: what 0.7.8 and before stored on a job of
+	// the box, its boxed scratch and its wall. A job queued then still runs, so
+	// the keys stay known (readSpec), and nothing of them is read or kept.
+	ScratchOwn   Retired `json:"scratch_own,omitzero"`
+	ScratchBoxed Retired `json:"scratch_boxed,omitzero"`
+	Wall         Retired `json:"wall,omitzero"`
+	Prompt       string  `json:"prompt"`
+	Model        string  `json:"model,omitempty"`
 	// ModelFromAgent: Model came from the saved agent, not the request. It
 	// is never stored; it only keeps the request's hash what was asked.
 	ModelFromAgent bool `json:"-"`
@@ -434,12 +430,9 @@ type Spec struct {
 	// workspace gives it more room than this is never made (ModeRefusal).
 	// Empty for a command: it runs in its workspace's mode.
 	AgentMode string `json:"agent_mode,omitempty"`
-	// AgentBox is policy.BoxNone for a turn that asks for no box, else empty:
-	// the box. The control plane fills it with AgentMode from the saved agent
-	// (agents.Agent.Box), never the caller; for a command, and an agent of box:
-	// asker, the write that makes the job settles it (askedBox). It is an ask: Start
-	// decides it by the agent's key (box.go), and only a turn it lets start
-	// runs. A runner that reads no such field, or another word, builds the box.
+	// AgentBox is none on every turn job control writes or reads
+	// (unboxed): no turn runs in the box. It is still sent, since a runner of
+	// 0.7.8 builds the box for a turn whose job does not say none.
 	AgentBox string `json:"agent_box,omitempty"`
 	// AgentHome: the home of the saved agent the turn runs on (agents.Agent.Home),
 	// filled by the control plane with AgentMode, never by the caller. "agent"
@@ -517,12 +510,6 @@ type Spec struct {
 	// may run before the runner stops it.
 	Command        string `json:"command,omitempty"`
 	CommandTimeout int64  `json:"command_timeout,omitempty"`
-	// Wall is the wall the turn's processes run in (package wall on the
-	// runner), filled by control, never by a caller: WallCopy for every turn
-	// but one in the folder as it is that asks for no box (WallOf). A job with
-	// one goes only to a runner that reports it can build it (wallTake), and
-	// any other runner refuses it. It is not part of the request's hash.
-	Wall string `json:"wall,omitempty"`
 	// TimeLimit, for a turn: the most seconds it may run before its runner
 	// stops it, as a stop does, and it ends failed with reason timeout. 0 is
 	// no limit.
@@ -550,7 +537,7 @@ type Spec struct {
 // delivered result or a retry's go-on turn, copies them here only, so none is missed.
 func (spec *Spec) RunsOn(from Spec) {
 	spec.Harness, spec.AgentID, spec.AgentName, spec.Access, spec.KeyEnv, spec.AgentModel = from.Harness, from.AgentID, from.AgentName, from.Access, from.KeyEnv, from.AgentModel
-	spec.AgentMode, spec.AgentBox, spec.AgentHome, spec.AgentLogin = from.AgentMode, from.AgentBox, from.AgentHome, from.AgentLogin
+	spec.AgentMode, spec.AgentHome, spec.AgentLogin = from.AgentMode, from.AgentHome, from.AgentLogin
 }
 
 // asked is spec as the request named it, for the idempotency hash: the
@@ -562,12 +549,12 @@ func (spec Spec) asked() Spec {
 	if a.AgentID != "" {
 		a.Harness = string(a.AgentID)
 	}
-	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.AgentMode, a.AgentBox, a.AgentHome, a.Wall, a.AgentKey = "", "", "", "", "", "", "", "", ""
+	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.AgentMode, a.AgentBox, a.AgentHome, a.AgentKey = "", "", "", "", "", "", "", ""
 	a.AgentName, a.AgentLogin = "", ""
 	a.Made, a.RecordSeq = false, 0
 	// Workspace is derived from the session by the control plane, so it is not
 	// part of what the caller asked: a retry matches whatever the workspace is.
-	a.Workspace, a.Scratch, a.ScratchOwn, a.ScratchBoxed = "", "", false, false
+	a.Workspace, a.Scratch = "", ""
 	// A turn that waited for its workspace was asked with no folders: its
 	// folders are the workspace's, filled in once it is made (awaits.go).
 	if a.Awaits != "" {
@@ -713,8 +700,7 @@ type Job struct {
 // person's as it is, the one rule for it on control. One in scratch has no such
 // folder, so it puts work only in its own line, and one this version does not run
 // (Spec.NotUsable) works in none. The
-// turn's reach is read from it (jobs.TurnGrant); what it may do and its box are not
-// (WallOf).
+// turn's reach is read from it (jobs.TurnGrant); what it may do is not.
 func InFolder(kind string, spec Spec) bool {
 	return kind == KindTurn && spec.Scratch == "" && spec.NotUsable == ""
 }
@@ -747,21 +733,8 @@ type ModeRefused struct{ Why string }
 
 func (e *ModeRefused) Error() string { return e.Why }
 
-// WallOf is the wall a job of kind with spec runs in, the one rule for it:
-// "" for a job that is no turn, and for a turn that runs with no box
-// (NoBox); WallCopy for every other turn.
-// Control stamps it on the job and routes the job by it to a runner that can
-// build it (caps.go, where wallOf is the same rule in SQL), and the runner
-// builds what it says.
-func WallOf(kind string, spec Spec) string {
-	if kind != KindTurn || NoBox(kind, spec) {
-		return ""
-	}
-	return WallCopy
-}
-
-// WallCopy is the one wall a turn runs in (Spec.Wall); the runner's package
-// wall names it the same.
+// WallCopy is the one wall a runner's report names (WallReport.Levels); the
+// runner's package wall names it the same.
 const WallCopy = "copy"
 
 // Workspace kinds. A turn runs in a folder or a scratch alone (placeRefusal). The
@@ -845,6 +818,11 @@ type Runner struct {
 	// SetLabels are the labels set on its machine through the API
 	// (labels.go), sorted: a beat never changes them. Control's own.
 	SetLabels []string `json:"-"`
+	// Key is the key it was born with, once and for good: the one that made the code it
+	// joined with, the one that approved it by hand, or, for a runner enrolled with
+	// control's own token as agentbus up's is, the root. Nothing acts on it yet. "" for
+	// one that joined before it was recorded, and with the root revoked.
+	Key string `json:"-"`
 	// Capacity is the machine's turns at once (atonce.go): its row's value,
 	// or its default from the CPUs it reported.
 	Capacity int       `json:"capacity"`
@@ -1510,8 +1488,12 @@ func (q *Queue) RegisterRunner(team, name string, labels []string, tokenHash str
 	// capacity is the column of the runners before 0.6.11, read by nothing
 	// now: 0 for a row made since.
 	err := q.tx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps) VALUES(?,?,?,?,0,?,?,?,?)`,
-			r.ID, team, name, string(lb), tokenHash, nanos(now), nanos(now), cb); err != nil {
+		var err error
+		if r.Key, err = rootOf(tx, team); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps, key) VALUES(?,?,?,?,0,?,?,?,?,?)`,
+			r.ID, team, name, string(lb), tokenHash, nanos(now), nanos(now), cb, r.Key); err != nil {
 			return fmt.Errorf("queue: register runner: %w", err)
 		}
 		// The enrollment token is control's own: an enroll that names a
@@ -1567,7 +1549,7 @@ func (q *Queue) runner(where string, arg string) (Runner, error) {
 	return r, nil
 }
 
-var runnerCols = `id, team, name, labels, at_once, created, seen, caps, generation, reported, probe_ms, since, protocol, protocol_at, folder_since, homes_reported, ` + setLabelsCol
+var runnerCols = `id, team, name, labels, at_once, created, seen, caps, generation, reported, probe_ms, since, protocol, protocol_at, folder_since, homes_reported, key, ` + setLabelsCol
 
 func scanRunner(s scanner) (Runner, error) {
 	var r Runner
@@ -1576,7 +1558,7 @@ func scanRunner(s scanner) (Runner, error) {
 	var created, seen, probeMS int64
 	var reported, protocolAt, atOnce, homesReported sql.NullInt64
 	if err := s.Scan(&r.ID, &r.Team, &r.Name, &labels, &atOnce, &created, &seen, &caps,
-		&r.Generation, &reported, &probeMS, &since, &r.Protocol, &protocolAt, &folderSince, &homesReported, &setLabels); err != nil {
+		&r.Generation, &reported, &probeMS, &since, &r.Protocol, &protocolAt, &folderSince, &homesReported, &r.Key, &setLabels); err != nil {
 		return r, err
 	}
 	if reported.Valid {
@@ -1881,12 +1863,11 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		if err != nil {
 			return err
 		}
-		// A job runs on the runner that holds its workspace's copy, so its
-		// affinity is the workspace's, not the session's: an asked session goes to
-		// the runner holding the asker's. Keyed by the copy key (CopyKey), so a
-		// job with a workspace but no session still finds it.
-		if copyID := CopyKey(spec.Workspace, session); copyID != "" {
-			states, err := placeStates(tx, team, map[ids.SessionID]ids.WorkspaceID{ids.SessionID(session): copyID})
+		// A job's place is its workspace's, not its session's: an asked session
+		// goes to the machine of the asker's. Keyed by the copy key (CopyKey), so
+		// a job with a workspace but no session still finds it.
+		if CopyKey(spec.Workspace, session) != "" {
+			states, err := placeStates(tx, team, map[ids.SessionID]Spec{ids.SessionID(session): spec})
 			if err != nil {
 				return err
 			}
@@ -1900,18 +1881,13 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		tree := treeOf(kind, links, session)
 		// New work is made only with live keys: those of who asks (runsFor), and
 		// the one it acts with itself, which it carries too.
-		// What a turn asks of the box, and the wall that follows from it, are
-		// control's to decide (box.go), never a caller's.
 		switch {
 		case kind == KindTurn && isCommand(spec):
-			if spec, err = commandOf(tx, team, spec, links); err != nil {
+			if spec.AgentKey, err = callerKey(tx, team, links); err != nil {
 				return err
 			}
 		case kind == KindTurn:
 			if spec.AgentKey, err = keyOfAgent(tx, spec); err != nil {
-				return err
-			}
-			if spec.AgentBox, err = askedBox(tx, team, spec, links); err != nil {
 				return err
 			}
 		case kind == KindExec:
@@ -1920,7 +1896,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 				return err
 			}
 		}
-		spec.Wall = WallOf(kind, spec)
+		spec = unboxed(kind, spec)
 		if err := live(tx, team, []string{spec.AgentKey}); err != nil {
 			return err
 		}
@@ -1984,9 +1960,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		// A message to a session whose turn has not ended is also a note,
 		// for that turn when it runs on the same agent (notes.go).
 		// A step's turn is a turn of its own: its reply is the step's result.
-		// A review must start its own checkout. A note would deliver its
-		// prompt in another turn's folder, potentially at another commit.
-		if kind == KindTurn && session != "" && turn != nil && links.Step == nil && spec.Commit == "" {
+		if kind == KindTurn && session != "" && turn != nil && links.Step == nil {
 			if links.Steer, err = addSteer(tx, team, session, turn.(string), job.ID, below, spec, links, now); err != nil {
 				return err
 			}
@@ -2201,7 +2175,7 @@ func (q *Queue) TurnOfKey(team string, k Asked) (job Job, found bool, err error)
 // turn, with no verdict in core). They stay in an older DB, unreferenced.
 var jobCols = `id, team, kind, state, COALESCE(idem_key, ''), spec, links, COALESCE(attempt, ''), COALESCE(turn, ''), cancel, reason, result, COALESCE(session, ''), created, updated, ended, COALESCE(tree, ''),
 	COALESCE((SELECT b.session FROM jobs b WHERE b.team = jobs.team AND b.turn = json_extract(jobs.links, '$.chain.by') LIMIT 1), ''), not_before, COALESCE(end_seq, 0), COALESCE(owner, ''),
-	EXISTS(SELECT 1 FROM attempts ta WHERE ta.job = jobs.id), ` + scratchMachine + `, ` + scratchBoxed("jobs")
+	EXISTS(SELECT 1 FROM attempts ta WHERE ta.job = jobs.id), ` + scratchMachine
 
 // stored is l as a job keeps it. Who asked is kept once, as the asking turn
 // (Chain.By); the session that turn ran in is its own job's, read back with
@@ -2224,22 +2198,17 @@ func scanJob(s scanner) (Job, error) {
 	var created, updated int64
 	var ended, notBefore sql.NullInt64
 	var bySession, scratchOn string
-	var boxed bool
 	if err := s.Scan(&j.ID, &j.Team, &j.Kind, &j.State, &j.IdempotencyKey, &spec, &links, &j.Attempt, &j.Turn, &j.CancelRequested,
-		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.EndSeq, &j.Owner, &j.Taken, &scratchOn, &boxed); err != nil {
+		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.EndSeq, &j.Owner, &j.Taken, &scratchOn); err != nil {
 		return j, err
 	}
 	j.Spec = readSpec(spec)
 	if scratchOn != "" {
 		j.Spec.Machine = scratchOn
 	}
-	// The scratch's mark, read every time, never the stored spec's.
-	j.Spec.ScratchBoxed = boxed
-	// The wall is worked out on every job read (WallOf), never the stored
-	// stamp, so every runner is handed it: one queued before control stamped
-	// it (a build before 0.6.9) too, and an older runner then refuses it rather
-	// than run the turn without the wall (found in review 2026-11-28).
-	j.Spec.Wall = WallOf(j.Kind, j.Spec)
+	// Whatever the row says of a box, no turn runs in one (box.go). The row
+	// stays as it was written.
+	j.Spec = unboxed(j.Kind, j.Spec)
 	_ = json.Unmarshal([]byte(links), &j.Links)
 	if c := j.Links.Chain; c != nil && c.By != "" {
 		c.BySession = bySession // the asking turn's own job's session
@@ -2585,10 +2554,9 @@ func takeSQL(kinds string) string {
 				AND (j.not_before IS NULL OR j.not_before <= ` + nowParam + `)
 				AND json_extract(j.spec, '$.awaits') IS NULL
 				AND ` + kinds + ` AND COALESCE(json_extract(r.caps, '$.role'), '') = ''
-				AND (j.kind IN ` + folderKinds + ` OR ` + jobCopyKey("j") + ` IS NULL OR NOT EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team)
-					OR EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team AND ` + copyHeldBy("s", "r") + ` AND s.closed IS NULL))
+				AND NOT EXISTS (SELECT 1 FROM copies s WHERE s.id = ` + jobCopyKey("j") + ` AND s.team = j.team AND s.closed IS NOT NULL)
 				AND ((j.kind NOT IN ` + laneKinds + ` AND j.kind != '` + KindExec + `') OR NOT EXISTS (SELECT 1 FROM jobs o WHERE o.team = j.team AND o.id != j.id AND (` + laneTake() + `)))
-				AND (` + machineTake + `) AND (` + labelsTake + `) AND (` + harnessTake + `) AND (` + needsTake + `) AND (` + wallTake + `) AND (` + removeTake + `) AND (` + scratchTake + `)
+				AND (` + machineTake + `) AND (` + labelsTake + `) AND (` + harnessTake + `) AND (` + needsTake + `) AND (` + removeTake + `) AND (` + scratchTake + `)
 				ORDER BY j.created, j.id LIMIT 1`
 }
 
@@ -2611,7 +2579,7 @@ func busySQL(kinds string) string {
 
 // takeArgs are takeSQL's arguments, through boundNow: the time comes last.
 func takeArgs(runnerID, team string, now time.Time) []any {
-	return []any{runnerID, team, nanos(now.Add(-RunnerFresh)), nanos(now.Add(-RunnerFresh)), nanos(now)}
+	return []any{runnerID, team, nanos(now.Add(-RunnerFresh)), nanos(now)}
 }
 
 // revokedJob ends queued job id as cancelled, reason revoked, when a key it
@@ -2970,8 +2938,8 @@ func (q *Queue) RenewLeases(lease time.Duration) (int, error) {
 // ended runner_lost). cancel is true when the job was asked to stop: the
 // runner then finishes it as cancelled.
 //
-// A turn that asks for no box its key does not allow never starts: it ends
-// failed here, and the runner, of any version, hears ErrStale and drops it.
+// A turn that may not start (turnRefusal) ends failed here, and the runner, of any
+// version, hears ErrStale and drops it.
 func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duration) (att Attempt, cancel bool, err error) {
 	return q.StartOn(runnerID, attemptID, number, lease, false)
 }
@@ -2989,9 +2957,7 @@ func (q *Queue) StartOn(runnerID, attemptID string, number int, lease time.Durat
 			return refuseStart(tx, a, j, ReasonSetup, http.StatusConflict, "this runner cannot check out a commit for review: update AgentBus on that machine", now)
 		}
 		if a.State == Taken {
-			// The turn keeps the lines it starts with (live.go), and its box is
-			// decided by those same lines (box.go), before it is running. Work
-			// whose key ended since it was taken does not run.
+			// The turn keeps the lines it starts with (live.go). Work whose key ended since it was taken does not run.
 			ended := jobLive(tx, j.Team, j.ID)
 			if ended != nil && !errors.Is(ended, ErrTreeRevoked) {
 				return ended
@@ -3008,17 +2974,9 @@ func (q *Queue) StartOn(runnerID, attemptID string, number int, lease time.Durat
 					return refuseStart(tx, a, j, ReasonSetup, status, no.Why, now)
 				}
 			}
-			// What cannot run in a boxed scratch's box never starts there.
-			if why := scratchRefusal(j.Kind, j.Spec); ended == nil && why != "" {
-				return refuseStart(tx, a, j, ReasonNoBox, http.StatusForbidden, why, now)
-			}
 			if ended == nil && j.Kind == KindTurn {
-				chain, err := pinLines(tx, j, a.ID)
-				if err != nil {
+				if _, err := pinLines(tx, j, a.ID); err != nil {
 					return err
-				}
-				if d := decideBox(j, chain); !d.Allow {
-					return refuseBox(tx, a, j, d, now)
 				}
 			}
 			if _, err := tx.Exec(`UPDATE attempts SET state = ?, started = ?, lease_until = ? WHERE id = ?`,
@@ -3045,7 +3003,7 @@ func (q *Queue) StartOn(runnerID, attemptID string, number int, lease time.Durat
 		return err
 	})
 	if errors.Is(err, ErrStale) {
-		q.wake() // it may have ended the turn (refuseBox), and freed its lane
+		q.wake() // it may have ended the turn (refuseStart), and freed its lane
 	}
 	return att, cancel, err
 }

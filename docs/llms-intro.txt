@@ -23,6 +23,9 @@ only inside a turn starts "Inside a turn:".
 - **Package**: a ready-made definition of an agent or an integration, and what it needs.
 - **The record**: every step of all of it. It is never removed.
 
+You see what your key and those below it made, and what one above shares. All else is 404. In a turn you also
+read your own session and the turn that asked you.
+
 Ids are whole, never shortened: a turn is `t_` and 16 hex digits. Below, `T` is a turn's id and `S` a session's.
 
 ## Start work
@@ -134,6 +137,8 @@ your turn. It runs where your turn works, on the same files, once your turn has 
 write after the call too. It never gets more than your turn may do, and not your token. Its result comes
 back as a notice. Your session's next turns do not wait for it, and may edit the files under it: leave what
 a gate reads alone until it ends. Another command there waits.
+`$TMPDIR` is your turn's own and goes when it ends, so before the command starts: a script or a file the
+command, an agent you ask or your next turn needs goes in the folder you work in.
 Nothing runs hidden in the background: when your turn ends, AgentBus stops the processes it started, a
 server under `&` or `nohup` too. So do not start one for later, or again each turn. One that must outlive
 your turn, such as a preview, is a `run_command` of its own, with `timeout_minutes` up to 240 (30 when
@@ -141,15 +146,39 @@ absent): it runs until it ends, is stopped or reaches that limit.
 In a session with no folder, the session's next turn waits for a command: keep it short there.
 `/api/v0/turns/T/processes` lists what still runs.
 
-Inside a turn: your agent's `box` says whether you run in the box, a wall around your processes. `none` is no
-box, as a new agent has. Absent is the box, which goes in 0.7.9. An agent you make while you run in the box
-has the box too. Your shell has no AgentBus program: use the tools.
+Inside a turn: you run as the user account of your runner, with no wall around your processes. Your
+shell has no AgentBus program: use the tools.
+
+## Machines
+
+`/api/v0/runners` lists the machines: `online`, `labels`, the harnesses found there, and `pending`, those that
+wait for approval. To add one, your key must allow `approveMachine`. AgentBus must be installed there.
+First make a code, which lets in one new machine, once, for 10 minutes:
+
+```
+call_api POST /api/v0/runners/codes
+```
+
+Then, on that machine, give it on standard input. Never put it in a command line, a file or your reply:
+
+```
+agentbus join <control's address> -code-stdin
+```
+
+It prints the command that starts the runner. That command must stay running: the machine works while it does.
+A machine that joined before needs a code of its own: send its `id` as `machine`. Without a code, `join` shows
+one on the machine's screen and waits: ask the person for it, and send it to
+`POST /api/v0/runners/pending/{id}/approve` as `code`.
+
+To choose the machine for a turn with no folder, send `on`, its name or `id`, with `scratch: own`.
+A label says what a machine has that its runner cannot see, such as `gpu`: set one with
+`PUT /api/v0/runners/{id}/labels/{label}`. An agent that needs it then runs there.
 
 ## Policy and refusals
 
-A key holds allow and forbid lines, and never more than the key that made it. `/api/v0/keys/me` shows
-yours. Inside a turn: you act with your agent's key as it was when the turn started, whoever asked. No
-call waits for a person: it runs or is refused at once.
+A key holds allow and forbid lines, never more than its maker's: `/api/v0/keys/me` shows yours. A turn
+acts with its agent's key as at its start, whoever asked. You see what that key and those below it made,
+and what its maker made itself, as other agents. No call waits for a person: it runs or is refused.
 
 A refused call is an error that starts with its status, such as `HTTP 403 Forbidden`, then `{"error":"..."}`.
 
@@ -157,7 +186,7 @@ A refused call is an error that starts with its status, such as `HTTP 403 Forbid
 |---|---|
 | 400 | The body is wrong, and `error` names the field. Fix it. |
 | 401 | The key ended. Stop, and tell the person. |
-| 403 | You may not, and `error` says why. When a key's line refused it, `rule` is the line, `side` whose act it was, `chain` the keys that decided. Tell the person which call and why. Never look for a way round it. |
+| 403 | You may not: `error` says why. When a line refused it, `rule` is the line or its key, `side` whose act it was, `chain` the keys that decided. Tell the person which call and why. Never look for a way round. |
 | 404 | No such thing, or not there yet. |
 | 409 | It conflicts with how things stand, and `error` says how. Read, then decide. |
 | 410 | That field or route is gone, and `error` names what replaced it. |

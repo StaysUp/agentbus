@@ -48,6 +48,7 @@ func TestXProcRevokedTurnDrawsNoRelayedKey(t *testing.T) {
 	folder := t.TempDir()
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + vendor.URL,
 		"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + vendor.URL}, "claude")
+	x.sharesAll()
 	x.setModelKey("openrouter", orKey)
 	dir := t.TempDir()
 	report, release := filepath.Join(dir, "report.json"), filepath.Join(dir, "release")
@@ -56,7 +57,7 @@ func TestXProcRevokedTurnDrawsNoRelayedKey(t *testing.T) {
 	x.startRunner(x.base, "r", folder)
 	fs := x.folders()
 
-	code, b := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "OR", "harness": "claude",
+	code, b := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": "OR", "harness": "claude",
 		"access": "openrouter", "model": "anthropic/claude-haiku-5-5", "key_env": "AB_TEST_OR_KEY"}))
 	var ag struct {
 		ID string `json:"id"`

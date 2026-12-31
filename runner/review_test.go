@@ -11,6 +11,7 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/runner/checkout"
+	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -36,11 +37,7 @@ func TestReviewStoppedFinish(t *testing.T) {
 			res := queue.Result{Error: "stopped", ErrorOf: mustJSON(event.ErrorOf{Author: event.ErrorTurn})}
 			f := at.turnFinish(res, c.cancel, c.shutdown, c.timeout, false)
 			got, err := queue.ReadResult(f.Result)
-			want := "stopped"
-			if failed {
-				want += ". Review cleanup failed"
-			}
-			if err != nil || got.Error != want || string(got.ErrorOf) != string(res.ErrorOf) ||
+			if err != nil || got.Error != "stopped" || got.ReviewCleanupFailed != failed || string(got.ErrorOf) != string(res.ErrorOf) ||
 				f.Status != c.status || f.Reason != c.reason || got.TimedOut != c.timeout {
 				t.Errorf("finish %+v, result %s", c, f.Result)
 			}
@@ -63,21 +60,23 @@ func TestReviewSetupRelease(t *testing.T) {
 			if (&Runner{}).setupStopped(t.Context(), at) || calls != 0 {
 				t.Fatal("a checkout still needed for launch was removed")
 			}
-			var msg string
+			var res queue.Result
 			if stopped {
-				msg = at.stoppedSetupResult().Error
+				res = at.stoppedSetupResult()
+				if res.Error != "the turn was stopped before it started" {
+					t.Fatal("lost stop diagnostic")
+				}
 			} else {
-				res := at.refusedStart(&run.Refusal{Status: 409, Msg: "refused"})
-				if res.Status != 409 || !strings.HasPrefix(res.Refused, "refused") {
+				res = at.refusedStart(&run.Refusal{Status: 409, Msg: "refused"})
+				if res.Status != 409 || res.Refused != "refused" {
 					t.Fatal("lost start refusal")
 				}
-				msg = res.Refused
 			}
-			if calls != 1 || strings.Contains(msg, "/private") || strings.Contains(msg, "cleanup failed") != failed {
-				t.Fatalf("release before finish: %d calls, result %q", calls, msg)
+			if calls != 1 || res.ReviewCleanupFailed != failed {
+				t.Fatalf("release before finish: %d calls, result %+v", calls, res)
 			}
 			// A stop racing the start refusal must retain the diagnostic.
-			if next := at.stoppedSetupResult(); calls != 1 || strings.Contains(next.Error, "cleanup failed") != failed {
+			if next := at.stoppedSetupResult(); calls != 1 || next.ReviewCleanupFailed != failed {
 				t.Fatalf("second stop: %d calls, result %q", calls, next.Error)
 			}
 		}
@@ -119,10 +118,55 @@ func TestReviewSetupFailure(t *testing.T) {
 			if failed && (len(log) != 1 || log[0] != "review cleanup failed for job j_1") || !failed && len(log) != 0 {
 				t.Errorf("cleanup log: %v", log)
 			}
-			for _, msg := range []string{refusal.Refused, at.stoppedSetupResult().Error} {
-				if strings.Contains(msg, "/private") || strings.Contains(msg, "cleanup failed") != failed {
+			stop := at.stoppedSetupResult()
+			if refusal.ReviewCleanupFailed != failed || stop.ReviewCleanupFailed != failed {
+				t.Fatal("lost cleanup diagnostic")
+			}
+			for _, msg := range []string{refusal.Refused, stop.Error} {
+				if strings.Contains(msg, "/private") || msg == "" || strings.Contains(msg, "cleanup failed") {
 					t.Errorf("unsafe or missing diagnostic: %q", msg)
 				}
+			}
+		}
+	}
+}
+
+// run.ended can be successful before the checkout is removed. Only the
+// job finish tells control how the whole review ended.
+func TestReviewCleanupFinish(t *testing.T) {
+	t.Parallel()
+	for _, exit := range []int{0, 1} {
+		for _, fail := range []bool{false, true} {
+			at := &attempt{reviewRelease: func() error {
+				if fail {
+					return checkout.ErrCleanup
+				}
+				return nil
+			}}
+			at.releaseReview()
+			res := queue.Result{Session: "s1", ExitCode: &exit, State: store.TurnCompleted}
+			status, reason := queue.Finished, ""
+			if exit != 0 {
+				res.State = store.TurnFailed
+				res.Error = strings.Repeat("x", event.ErrorLineMax)
+				res.ErrorOf = mustJSON(event.ErrorOf{Author: event.ErrorTurn})
+				status, reason = queue.Failed, queue.ReasonAgent
+			}
+			f := at.turnFinish(res, false, false, false, false)
+			if err := queue.CheckFinish(queue.Job{Kind: queue.KindTurn}, f); err != nil {
+				t.Fatal(err)
+			}
+			want, state := res.Error, res.State
+			if fail {
+				status, reason, state = queue.Failed, queue.ReasonReviewCleanup, store.TurnFailed
+				if want == "" {
+					want = "review cleanup failed"
+				}
+			}
+			got, err := queue.ReadResult(f.Result)
+			if err != nil || got.State != state || got.Error != want || string(got.ErrorOf) != string(res.ErrorOf) || got.ReviewCleanupFailed != fail ||
+				got.ExitCode == nil || *got.ExitCode != exit || f.Status != status || f.Reason != reason {
+				t.Errorf("exit %d, cleanup failed %t: %+v, %s", exit, fail, f, f.Result)
 			}
 		}
 	}

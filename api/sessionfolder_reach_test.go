@@ -29,7 +29,7 @@ func TestSessionFromFolderHeldToTurnReach(t *testing.T) {
 	grants := map[string]run.Grant{}
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, grants)
 	copier := saveCopyAgent(t, e, `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
-	direct := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Direct","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	direct := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Direct","harness":"claude","access":"subscription","mode":"direct"}`))
 	held, machine := e.folderRef(t, t.TempDir())
 	other, _ := e.folderRef(t, t.TempDir())
 	// A copy turn in a copy of held; a direct turn in held as it is (so

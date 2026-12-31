@@ -60,7 +60,7 @@ func TestFaultInEachFormat(t *testing.T) {
 		{"AgentBus's own refusal", anthropic.Adapter{}, 403, "application/json", `{"error":"no secret"}`, "no secret", "", ""},
 		{"no JSON", anthropic.Adapter{}, 502, "text/html", `<html>bad gateway</html>`, "<html>bad gateway</html>", "", ""},
 		{"text and a key in their place", anthropic.Adapter{}, 400, "application/json",
-			`{"error":{"type":"you sent a key","message":"no"},"request_id":"sk-ant-api03-FAKEfake0123456789FAKEfake"}`, "no", "", ""},
+			`{"error":{"type":"you sent a key","message":"no"},"request_id":"abs_0123456789abcdef0123456789abcdef"}`, "no", "", ""},
 	} {
 		evs, err := c.a.ResponseEvents(c.status, c.ct, []byte(c.body))
 		if err != nil || len(evs) == 0 {

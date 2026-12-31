@@ -72,7 +72,6 @@ func newHomeLoginRig(t *testing.T, probeMS string, serverEnv ...string) *homeLog
 	g.root = root
 	fs := g.x.folders()
 	g.folderRef, g.machine = fs[0].Ref, fs[0].Machine
-	waitAnyWall(t, g.x)
 	return g
 }
 
@@ -173,14 +172,38 @@ func (g *homeLoginRig) turn(t *testing.T, agent, prompt string) (turnStart, fake
 	return st, rep
 }
 
+// toolIn finds a tool where line names it, by its full path: the runner's stand-in,
+// in a folder of its own. A line that names none, or no program, finds none.
+func toolIn(line string) func(string) (string, error) {
+	return func(name string) (string, error) {
+		for _, w := range strings.Fields(line) {
+			if fi, err := os.Stat(w); filepath.IsAbs(w) && filepath.Base(w) == name && err == nil && fi.Mode()&0o111 != 0 {
+				return w, nil
+			}
+		}
+		return "", fs.ErrNotExist
+	}
+}
+
+// pathIn is the PATH line sets, its runner's: a tool finds there what it starts.
+func pathIn(line string) string {
+	_, v, _ := strings.Cut(line, " PATH=")
+	if q, ok := strings.CutPrefix(v, "'"); ok { // quoted: a folder has a space in its name
+		v, _, _ = strings.Cut(q, "'")
+		return v
+	}
+	v, _, _ = strings.Cut(v, " ")
+	return v
+}
+
 // run runs line in a shell on the runner's machine, as the person does:
-// the stand-in tools on PATH and the person's HOME. It answers the exit
+// the tools not on its PATH, and the person's HOME. It answers the exit
 // code and what it printed.
 func (g *homeLoginRig) run(t *testing.T, line string) (int, string) {
 	t.Helper()
 	cmd := exec.Command("/bin/sh", "-c", line)
 	cmd.Env = append(ownEnv(t).Environ(),
-		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"PATH=/usr/bin:/bin", // a shell that does not find the tool
 		"HOME="+g.person, "ABTEST_FAKE_AGENT=1", "ABTEST_FAKE_HOME_LOGIN=1", "ABTEST_FAKE_LOGIN_ARGV="+g.argv,
 		"CLAUDE_CONFIG_DIR=", "CODEX_HOME=", "CLAUDE_SECURESTORAGE_CONFIG_DIR=/person/own/store")
 	out, err := cmd.CombinedOutput()
@@ -278,11 +301,11 @@ func TestXProcAgentOwnLoginInItsHome(t *testing.T) {
 	// The line's exact form is pinned in harness's TestHomeLoginLine: the
 	// tool's own sign-in, every credential source removed with env -u.
 	claudeH, _ := harness.Get("claude")
-	if want := harness.HomeLoginLine(claudeH.Info(), home); row.Home != home || row.Line != want || row.Own ||
+	if want := harness.HomeLoginLine(claudeH.Info(), home, toolIn(row.Line), pathIn(row.Line)); row.Home != home || row.Line != want || row.Own ||
 		!strings.HasPrefix(want, "env -u ") || !strings.Contains(want, " CLAUDE_CONFIG_DIR="+conf+" ") || !strings.HasSuffix(want, " auth login") {
 		t.Fatalf("the reported home: %+v, want home %s and line %s", row, home, want)
 	}
-	if want := "Claude Code isn't logged in for this agent on r. Copy the login line from the agent's page (GET /api/v0/runners has it too) and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."; first != want {
+	if want := "Claude Code isn't logged in for this agent on r. Copy the login line from the agent's page in the cockpit, under Logins, and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."; first != want {
 		t.Errorf("the first turn's error %q, want %q", first, want)
 	}
 	if second := g.refused(t, own, "still not"); second != first {
@@ -344,7 +367,11 @@ func TestXProcAgentOwnLoginInItsHome(t *testing.T) {
 
 	// Signed out with the tool's own logout: the next turn ends failed and
 	// says where the login line is; it does not run on the person's login.
-	if code, out := g.run(t, "CLAUDE_CONFIG_DIR="+conf+" claude auth logout"); code != 0 {
+	claude, err := toolIn(row.Line)("claude")
+	if err != nil {
+		t.Fatalf("the line names no claude by its path: %s", row.Line)
+	}
+	if code, out := g.run(t, "CLAUDE_CONFIG_DIR="+conf+" "+claude+" auth logout"); code != 0 {
 		t.Fatalf("the tool's logout: exit %d, %q", code, out)
 	}
 	if row = g.waitHomeLogin(t, own, "claude", "no"); !row.Own {
@@ -356,7 +383,7 @@ func TestXProcAgentOwnLoginInItsHome(t *testing.T) {
 		t.Fatalf("the turn after sign-out: %d %+v", code2, st2)
 	}
 	g.x.waitTurnEnd(st2.Turn, "failed")
-	if _, raw := g.x.get("/api/v0/turns/" + st2.Turn); !strings.Contains(string(raw), `"error":"Claude Code is logged out for this agent on r. Copy the login line from the agent's page (GET /api/v0/runners has it too) and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."`) {
+	if _, raw := g.x.get("/api/v0/turns/" + st2.Turn); !strings.Contains(string(raw), `"error":"Claude Code is logged out for this agent on r. Copy the login line from the agent's page in the cockpit, under Logins, and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."`) {
 		t.Errorf("the refused turn does not say where the login line is: %s", raw)
 	}
 	if !strings.Contains(row.Line, " auth login") || !strings.Contains(row.Line, "CLAUDE_CONFIG_DIR="+conf) {
@@ -390,10 +417,21 @@ func TestXProcCodexOwnLoginInItsHome(t *testing.T) {
 
 	first := g.refused(t, own, "before")
 	row := g.waitHomeLogin(t, own, "codex", "no")
-	if want := "env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=" + conf + ` codex -c '` + pin + `' login`; row.Line != want || row.Home != home {
+	bin, err := toolIn(row.Line)("codex")
+	if err != nil {
+		t.Fatalf("the line names no codex by its path: %s", row.Line)
+	}
+	word := pathIn(row.Line)
+	if word == "" {
+		t.Fatalf("the line sets no PATH: %s", row.Line)
+	}
+	if strings.Contains(row.Line, " PATH='") {
+		word = "'" + word + "'"
+	}
+	if want := "env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=" + conf + " PATH=" + word + " " + bin + ` -c '` + pin + `' login`; row.Line != want || row.Home != home {
 		t.Fatalf("the reported home: %+v, want line %s", row, want)
 	}
-	if want := "Codex isn't logged in for this agent on r. Copy the login line from the agent's page (GET /api/v0/runners has it too) and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."; first != want {
+	if want := "Codex isn't logged in for this agent on r. Copy the login line from the agent's page in the cockpit, under Logins, and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."; first != want {
 		t.Errorf("the first turn's error %q, want %q", first, want)
 	}
 	if _, err := os.Lstat(auth); !errors.Is(err, fs.ErrNotExist) {
@@ -424,26 +462,72 @@ func TestXProcCodexOwnLoginInItsHome(t *testing.T) {
 	person()
 }
 
-// A sign-in the machine has not reported yet (#852): the machine probes once
-// an hour here, so only a turn that ended failed makes it look again. The
-// first turn's refusal has the new home reported at once. After the sign-in
-// the next turn may still end so, and says to send again; it has
-// the machine look again, and then a turn runs.
-func TestXProcSignInMadeJustNowIsReportedByTheRefusedTurn(t *testing.T) {
+// A new agent that needs a login of its own on the machine has its row and its
+// login line before any turn, on a machine that is there and on one that joins
+// later. The person runs the line, and the agent's first message runs. The
+// machines probe once an hour here, so nothing waits for a probe of the clock:
+// the new agent itself asks for one, and the row still reads no as the first
+// message runs. An agent on a key or on the machine's login gets no home ahead. A
+// key that may not see the agent is not told of it. Removing the agent, which ran
+// on one machine only, takes its home from both.
+func TestXProcNewAgentsLoginLineComesBeforeItsFirstMessage(t *testing.T) {
 	t.Parallel()
 	g := newHomeLoginRig(t, "3600000")
+	homes := filepath.Join(g.root, "work", "homes", "agents")
+	claude := g.agent(t, "Builder", "claude", "agent")
+	code, raw := g.x.post("/api/v0/agents", packagestest.Fields(map[string]any{"name": "Keyed", "harness": "codex", "access": "api", "mode": "direct", "home": "agent"}))
+	var keyed struct{ ID string }
+	if code/100 != 2 || json.Unmarshal(raw, &keyed) != nil || keyed.ID == "" {
+		t.Fatalf("saving the agent on a key: %d %s", code, raw)
+	}
+	agy := g.agent(t, "Researcher", "agy", "agent")
 	own := g.agent(t, "Coder", "codex", "agent")
-	g.refused(t, own, "first")
+
 	row := g.waitHomeLogin(t, own, "codex", "no")
+	home := filepath.Join(homes, own)
+	codex, _ := harness.Get("codex")
+	if row.Home != home || row.Line != harness.HomeLoginLine(codex.Info(), home, toolIn(row.Line), pathIn(row.Line)) || row.Own {
+		t.Fatalf("the new agent's row: %+v, want home %s", row, home)
+	}
+	g.waitHomeLogin(t, agy, "agy", "no")
+	for _, id := range []string{claude, keyed.ID} {
+		if _, err := os.Lstat(filepath.Join(homes, id)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("agent %s, which needs no login of its own, has a home ahead: %v", id, err)
+		}
+	}
+
+	var blind struct{ Key string }
+	if code, raw := g.x.post("/api/v0/keys", map[string]any{"name": "blind", "policy": map[string]any{"forbid": []any{map[string]any{"action": "getAgent"}}}}); code != 201 || json.Unmarshal(raw, &blind) != nil {
+		t.Fatalf("a key: %d %s", code, raw)
+	}
+	if code, raw := doAs(t, g.x, blind.Key, "GET", "/api/v0/runners", nil); code != 200 || strings.Contains(string(raw), own) {
+		t.Errorf("a key that may not see the agent reads its row: %d %s", code, raw)
+	}
+
 	if code, out := g.run(t, row.Line); code != 0 {
 		t.Fatalf("%s: exit %d, %q", row.Line, code, out)
 	}
-	if g.homeLogin(t, own, "codex").Login == "no" {
-		if why := g.refused(t, own, "just signed in"); !strings.Contains(why, "then send again in a minute.") {
-			t.Errorf("the refusal does not say to send again: %q", why)
-		}
+	if now := g.homeLogin(t, own, "codex"); now.Login != "no" {
+		t.Fatalf("the row reads %q before a probe: this test must send the first message while it reads no", now.Login)
 	}
-	g.waitHomeLogin(t, own, "codex", "yes")
-	_, rep := g.turn(t, own, "again")
-	assertOnlyPins(t, "codex", filepath.Join(g.root, "work", "homes", "agents", own), rep)
+	_, rep := g.turn(t, own, "first")
+	assertOnlyPins(t, "codex", home, rep)
+
+	later := t.TempDir()
+	t.Cleanup(func() { waitRunnerGoneAt(t, later) })
+	g.x.startRunnerAt(g.x.base, "later", later)
+	g.runner = "later"
+	far := g.waitHomeLogin(t, own, "codex", "no").Home
+	if far == home {
+		t.Fatalf("both machines report the home %s", far)
+	}
+	if code, raw := g.x.do("DELETE", "/api/v0/agents/"+own, nil); code != 204 {
+		t.Fatalf("remove the agent: %d %s", code, raw)
+	}
+	for _, dir := range []string{home, far} {
+		waitFor(t, "the removed agent's home to go: "+dir, func() bool {
+			_, err := os.Lstat(dir)
+			return errors.Is(err, fs.ErrNotExist)
+		})
+	}
 }

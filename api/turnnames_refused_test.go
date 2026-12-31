@@ -286,10 +286,10 @@ func retryGetsItsTurn(t *testing.T, e *env, name, body string, change func()) {
 	}
 }
 
-// A keyed first turn sent again once its folder is no longer listed (its
-// machine was removed) gets its turn back: the key is looked up before the
-// folder is.
-func TestOneCallFirstTurnRetryAfterFolderRemovedGetsItsTurn(t *testing.T) {
+// A keyed first turn sent again once its machine was removed gets what its turn
+// ended with, and writes nothing: the key is looked up before the folder is,
+// which is no longer listed (#650: the turn waited on, and the retry named it).
+func TestOneCallFirstTurnRetryAfterMachineRemovedGetsItsRefusal(t *testing.T) {
 	t.Parallel()
 	var at atomic.Int64
 	at.Store(time.Now().UnixNano())
@@ -297,15 +297,30 @@ func TestOneCallFirstTurnRetryAfterFolderRemovedGetsItsTurn(t *testing.T) {
 	withAgents(t, e)
 	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`))
 	otherMachine(t, e, "attic", "con_00000000000000a7", queue.FolderInfo{Ref: "fld_00000000000000a7", Name: "away"})
-	retryGetsItsTurn(t, e, "folder removed", `{"agent":"Copier","folder":"away","prompt":"hi","idempotency_key":"k-away"}`, func() {
-		at.Add(int64(2 * queue.RunnerFresh))
-		if err := e.q.RemoveRunner(queue.DefaultTeam, "con_00000000000000a7"); err != nil {
-			t.Fatal(err)
-		}
-		if code, _, raw := postTurnBody(t, e, `{"agent":"Copier","folder":"away","prompt":"hi","idempotency_key":"k-away-new"}`); code != http.StatusBadRequest {
-			t.Fatalf("a new turn on the removed folder: %d %s, want 400", code, raw)
-		}
-	})
+	const body = `{"agent":"Copier","folder":"away","prompt":"hi","idempotency_key":"k-away"}`
+	code, first, raw := postTurnBody(t, e, body)
+	if code != http.StatusAccepted {
+		t.Fatalf("the first turn: %d %s", code, raw)
+	}
+	at.Add(int64(2 * queue.RunnerFresh))
+	if err := e.q.RemoveRunner(queue.DefaultTeam, "con_00000000000000a7"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, raw := postTurnBody(t, e, `{"agent":"Copier","folder":"away","prompt":"hi","idempotency_key":"k-away-new"}`); code != http.StatusBadRequest {
+		t.Fatalf("a new turn on the removed folder: %d %s, want 400", code, raw)
+	}
+	if j := turnJob(t, e, first.Turn); j.State != queue.Failed {
+		t.Fatalf("the first turn is %s, want it failed", j.State)
+	}
+	before := leftNow(t, e)
+	code, _, raw = postTurnBody(t, e, body)
+	var no struct{ Error string }
+	if code != http.StatusConflict || decodeInto(raw, &no) != nil || no.Error != queue.RunnerRemovedWhy("attic") {
+		t.Fatalf("the same request again: %d %s, want 409 %q", code, raw, queue.RunnerRemovedWhy("attic"))
+	}
+	if now := leftNow(t, e); now != before {
+		t.Fatalf("the retry wrote %+v from %+v", now, before)
+	}
 }
 
 // A keyed first turn sent again once its agent was deleted gets its turn

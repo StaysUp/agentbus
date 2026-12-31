@@ -532,9 +532,11 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// changes went (0.7.7). 105 with PUT and DELETE
 	// /api/v0/runners/{id}/labels/{label}, a machine's labels (0.7.8): neither
 	// starts a turn. 106 with POST /api/v0/keys/{id}/secret, a key's secret
-	// replaced (0.7.8), which starts no turn.
-	if len(ops) != 106 {
-		t.Errorf("%d endpoints, want 106: %v", len(ops), ops)
+	// replaced (0.7.8), which starts no turn. 107 with POST
+	// /api/v0/runners/codes, a code a machine joins with (0.8), which starts no
+	// turn.
+	if len(ops) != 107 {
+		t.Errorf("%d endpoints, want 107: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/calls/{call}", "GET /api/v0/turns/{id}/calls/{call}/pieces/{n}", "GET /api/v0/sessions/{id}/events"} {
@@ -938,5 +940,15 @@ func TestOpenAPITellsARoutesOwn403(t *testing.T) {
 	}
 	if own == 0 {
 		t.Fatal("no route lists a 403 of its own")
+	}
+}
+
+// #935: the sentence a turn with no login ends with names no route, so the
+// description says where a caller finds the login line.
+func TestTheDescriptionSaysWhereTheLoginLineIs(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t).Paths.Value("/api/v0/runners").Get.Description
+	if want := "the line that logs the agent in there is line, on that agent's row of that machine's logins"; !strings.Contains(doc, want) {
+		t.Errorf("GET /api/v0/runners does not say %q", want)
 	}
 }

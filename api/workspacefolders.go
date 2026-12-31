@@ -11,7 +11,7 @@ import (
 // workspaceByKey answers a retry of POST /api/v0/workspaces whose key already
 // made a workspace: 201 with it, or 409 when the key made it of other
 // fields. done is false when the key made none (or there is no key).
-func (a *API) workspaceByKey(w http.ResponseWriter, key, hash string) (done bool) {
+func (a *API) workspaceByKey(w http.ResponseWriter, r *http.Request, key, hash string) (done bool) {
 	if key == "" {
 		return false
 	}
@@ -26,6 +26,6 @@ func (a *API) workspaceByKey(w http.ResponseWriter, key, hash string) (done bool
 		writeError(w, http.StatusConflict, workspaceConflict)
 		return true
 	}
-	a.replyWorkspace(w, id)
+	a.replyWorkspace(w, r, id)
 	return true
 }

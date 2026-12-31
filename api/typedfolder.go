@@ -120,7 +120,7 @@ func (a *API) typedRefused(w http.ResponseWriter, status int, msg string) {
 // the check's key is matched by in place of the workspace it makes; a
 // request with no agent is matched by that workspace.
 func (a *API) typedWorkspace(w http.ResponseWriter, r *http.Request, machine, path, key, hash, sentHash string, made event.Event) {
-	if done := a.workspaceByKey(w, key, hash); done {
+	if done := a.workspaceByKey(w, r, key, hash); done {
 		return
 	}
 	machine, status, msg := a.typedMachine(machine)
@@ -138,13 +138,13 @@ func (a *API) typedWorkspace(w http.ResponseWriter, r *http.Request, machine, pa
 	if !ok {
 		return
 	}
-	a.answerCheck(w, job, key)
+	a.answerCheck(w, r, job, key)
 }
 
 // answerCheck answers POST /api/v0/workspaces with the folder check job
 // that makes its workspace: the workspace once made, the check's refusal,
 // or the check, as a machine action, while it runs.
-func (a *API) answerCheck(w http.ResponseWriter, job queue.Job, key string) {
+func (a *API) answerCheck(w http.ResponseWriter, r *http.Request, job queue.Job, key string) {
 	act, _ := a.machineActionOf(job)
 	switch {
 	case act.State == ActionRefused && key != "":
@@ -152,19 +152,26 @@ func (a *API) answerCheck(w http.ResponseWriter, job queue.Job, key string) {
 		writeError(w, http.StatusBadRequest, act.Refused)
 	case act.State == ActionDone && key != "":
 		// Made by the finisher since the record was read above.
-		a.replyWorkspace(w, queue.WorkspaceOfJob(job.ID))
+		a.replyWorkspace(w, r, queue.WorkspaceOfJob(job.ID))
 	default:
 		writeJSON(w, http.StatusAccepted, act)
 	}
 }
 
 // replyWorkspace writes the workspace id as POST /api/v0/workspaces answers
-// it: 201 with the workspace.
-func (a *API) replyWorkspace(w http.ResponseWriter, id string) {
+// it: 201 with the workspace. One a request's idempotency key made before is read here as
+// any read of it is, so one another key made, that the caller does not see, is refused as
+// a key used for something else.
+func (a *API) replyWorkspace(w http.ResponseWriter, r *http.Request, id string) {
 	out, ok, err := a.cfg.Store.Workspace(ids.WorkspaceID(id))
 	if err != nil || !ok {
 		a.internal(w)
 		return
 	}
-	writeJSON(w, http.StatusCreated, out)
+	v := Workspace{Workspace: out, Viewed: viewOf(ids.WorkspaceID(out.ID))}
+	if !a.seenBy(callerOf(r)).shows(&v, "getWorkspace") {
+		writeError(w, http.StatusConflict, workspaceConflict)
+		return
+	}
+	writeJSON(w, http.StatusCreated, v)
 }

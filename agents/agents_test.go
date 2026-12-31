@@ -29,16 +29,11 @@ func fixed() time.Time { return time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC) }
 type noted struct {
 	*queue.Queue
 	changes []agentrow.Change
-	// before runs as an agent is about to be saved, before its write begins.
-	before func()
 }
 
-func (n *noted) AddAgent(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change, fit agentrow.Fit[policy.Link]) (string, error) {
+func (n *noted) AddAgent(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change) (string, error) {
 	n.changes = append(n.changes, c)
-	if n.before != nil {
-		n.before()
-	}
-	return n.Queue.AddAgent(id, data, lines, c, fit)
+	return n.Queue.AddAgent(id, data, lines, c)
 }
 
 func (n *noted) SetAgent(id string, data json.RawMessage, c agentrow.Change) error {
@@ -228,7 +223,7 @@ func TestAHarnessNameIsNoAgent(t *testing.T) {
 	}
 	// A row that was never an agent, which the upgrade left as it ended: its
 	// word is no agent that was removed.
-	if _, err := n.AddAgent(Claude, nil, policy.Spec{}, agentrow.Change{Keys: []string{Claude}}, nil); err != nil {
+	if _, err := n.AddAgent(Claude, nil, policy.Spec{}, agentrow.Change{Keys: []string{Claude}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := n.RemoveAgent(Claude, agentrow.Change{Keys: []string{Claude}}); err != nil {

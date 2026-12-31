@@ -80,9 +80,8 @@ func TestPackageLayers(t *testing.T) {
 		{[]string{"folders"}, anything},
 		{controlSide, []string{"folders", "runner"}},
 		{[]string{"run"}, []string{"folders"}},
-		// owndirs, the folders a runner makes for itself, uses nothing of the
-		// module.
-		{[]string{"runner/owndirs"}, anything},
+		// Runner-owned folders, Git checkouts and review isolation use no other package here.
+		{[]string{"runner/owndirs", "runner/checkout", "reviewbox"}, anything},
 		// notice, the one shape of what AgentBus adds to a turn, uses nothing
 		// of the module: the queue, the runner side and replay write or read
 		// it, and the folder side must not reach the record through it.
@@ -107,20 +106,9 @@ func TestPackageLayers(t *testing.T) {
 		// models, the lists of models control reads, uses nothing of the
 		// module.
 		{[]string{"models"}, anything},
-		// netjail, which closes an agent off from the network, uses
-		// nothing of the module.
-		{[]string{"netjail"}, anything},
 		// homefiles, which copies the policy's home_files into a session's
 		// home, uses nothing of the module.
 		{[]string{"homefiles"}, anything},
-		// wall, the wall around a turn's processes, uses nothing of the
-		// module but proctag (a turn's tag passes the wall), and only the
-		// runner side uses it: control knows a wall by its level and the
-		// runner's report, never builds one.
-		{[]string{"wall"}, append([]string{"harness", "run", "agents", "workspace", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "credentials", "netjail",
-			"homefiles", "models", "ids"}, jobSide...)},
-		{controlSide, []string{"wall"}},
 		// testwait, the one way a test waits, proctest, how a test reads a
 		// process's state, racetest, the race setting of a test's
 		// children, and testchild, the stacks of a test's children, use
@@ -220,6 +208,8 @@ var controlAllowed = []string{
 	"settings/files.go readFile os.Lstat",
 	"settings/files.go readFile os.ReadFile",
 	"store/store.go Open os.OpenFile",
+	// The record's own file: whether there is one, before its shape is read.
+	"store/shape.go checkShape os.Stat",
 	// The record's size: its file and write-ahead log.
 	"store/size.go Store.Size os.Stat",
 	// None for the stores (stores, below): each works only through the
@@ -298,12 +288,11 @@ func TestNoPackageImportsAGitLibrary(t *testing.T) {
 // Only tests use racetest: no product package imports it, directly or
 // through another, and no product file names GORACE, so the race setting a
 // test gives its children never reaches a real agent's environment.
-// walltest, which only tests import, starts a test binary with it.
 func TestOnlyTestsUseRacetest(t *testing.T) {
 	t.Parallel()
 	const racetest = module + "/racetest"
 	for _, pkg := range packagesUnder(t, ".") {
-		if pkg == racetest || pkg == module+"/wall/walltest" {
+		if pkg == racetest {
 			continue
 		}
 		if slices.Contains(deps(t, pkg), racetest) {

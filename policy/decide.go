@@ -34,19 +34,43 @@ type Ask struct {
 	// Also is the object's other name, for a key: a line names one by its id
 	// or its name. "" for none.
 	Also string
+	// Made is who made the object, for an agent, a session or an automation: nil
+	// is refused to every key but a root (sight.go).
+	Made *Made
 }
 
 // Decision is Decide's answer: yes or no; the line that decided, with the key
-// that holds it, such as "key_ab12 forbid send"; and that key alone.
+// that holds it, such as "key_ab12 forbid send"; and that key alone. Hidden is a no
+// because the key does not see the object: it is answered as one that is not there.
 type Decision struct {
-	Allow bool
-	Rule  string
-	Key   string
+	Allow  bool
+	Rule   string
+	Key    string
+	Hidden bool
 }
 
-// Line is Rule without the key that holds it, for a text that is kept: who reads that
-// may not read the key.
-func (d Decision) Line() string { return strings.TrimLeft(strings.TrimPrefix(d.Rule, d.Key), ": ") }
+// Line is Rule without the key that holds it, for a text that is kept of what key acting
+// did. Who reads that text may read acting, and not a key above it: the line of one is not
+// quoted.
+func (d Decision) Line(acting string) string {
+	rule := d.Rule
+	if d.Key != acting {
+		rule = d.Unquoted()
+	}
+	return strings.TrimLeft(strings.TrimPrefix(rule, d.Key), ": ")
+}
+
+// Unquoted is Rule for who may not read the key that holds it: that key's id, and not the
+// words of its line.
+func (d Decision) Unquoted() string { return Unquoted(d.Rule, d.Key) }
+
+// Unquoted is rule, a Decision's or as the record keeps it, without the line of key.
+func Unquoted(rule, key string) string {
+	if key != "" && strings.HasPrefix(rule, key+" forbid ") {
+		return key + " forbids it"
+	}
+	return rule
+}
 
 // Root is the root key's lines: every level, on anything. Every action has a
 // level, so it holds everything. up writes the person's first key with it.
@@ -95,6 +119,8 @@ func Everything(chain []Link) bool {
 // Decide says whether ask may happen. chain is the keys from the root down to
 // the acting key (made_by).
 //
+// First, whether the acting key sees the object at all (sight.go). Then the lines.
+//
 // For each key from the top: a matching forbid ends it with no, and so does
 // an allow list, empty or not, of which no line matches. An absent allow
 // keeps every line of the key above, so it stops nothing. If every key
@@ -114,6 +140,9 @@ func Decide(chain []Link, ask Ask) Decision {
 	}
 	if len(chain) == 0 {
 		return Decision{Rule: "no key: the request traces back to no key"}
+	}
+	if d, ok := unseen(chain, ask, level); !ok {
+		return d
 	}
 	var yes Decision
 	for _, k := range chain {

@@ -23,7 +23,7 @@ func TestXProcOneCallAsksAnAgent(t *testing.T) {
 			t.Parallel()
 			asked := filepath.Join(t.TempDir(), "asked")
 			x := startServerEnv(t, nil, "claude")
-			helper := boxAgent(t, x, "Helper", "")
+			helper := claudeAgent(t, x, "Helper")
 			ask := `{"agent":"Helper","prompt":"help"}`
 			if place == "beside" {
 				ask = `{"agent":"Helper","prompt":"help","scratch":"asker"}`

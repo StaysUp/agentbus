@@ -69,7 +69,7 @@ func needingAgent(t *testing.T, q *Queue, id string, list ...needs.RunnerNeed) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.AddAgent(id, data, policy.Spec{}, agentrow.Change{Keys: []string{id}}, nil); err != nil {
+	if _, err := q.AddAgent(id, data, policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -193,6 +193,12 @@ func find(info Info, lookPath func(string) (string, error)) (string, bool) {
 	return bin, err == nil
 }
 
+// Installed says info's program is on this machine, as Probe finds it.
+func Installed(info Info, lookPath func(string) (string, error)) bool {
+	_, ok := find(info, lookPath)
+	return ok
+}
+
 // Probe finds one harness's program and asks it its version and login
 // status: its own status command, whose exit code is the answer, 0 logged
 // in and 1 not, unless its entry reads the answer itself (Info.ReadStatus).
@@ -242,11 +248,16 @@ func exitStatus(o StatusOutput) StatusReading {
 // 924 bytes for one, agy 1.5.25), which a cut would leave unreadable.
 const StatusStdoutMax = 64 << 10
 
+// probeLimit ends a probe command at its timeout. It is a variable for this
+// package's tests alone: they read a command's answer, not how fast the machine
+// started it.
+var probeLimit = context.WithTimeout
+
 // runProbe runs bin with args, an empty stdin and environ, within timeout.
 // It returns at most maxOut bytes of stdout and 4 KiB of stderr and the exit
 // code, or no output and -1 when the command did not end on its own.
 func runProbe(ctx context.Context, environ func() []string, timeout time.Duration, maxOut int, bin string, args ...string) StatusOutput {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := probeLimit(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	if environ != nil {

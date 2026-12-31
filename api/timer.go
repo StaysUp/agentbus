@@ -38,14 +38,14 @@ import (
 // OnTurn is the turn a timer starts: the fields of POST /api/v0/turns a saved
 // request needs.
 type OnTurn struct {
-	Agent          ids.AgentID `json:"agent,omitempty" doc:"The saved agent, by its id or its name, as POST /api/v0/turns takes it. Required without session. Never shell."`
-	Prompt         string      `json:"prompt" doc:"The prompt of every turn the timer starts: from 1 byte to 256 KiB, no NUL byte."`
-	Model          string      `json:"model,omitempty" doc:"The model, as POST /api/v0/turns takes it. Absent: the agent's."`
-	TimeoutMinutes int         `json:"timeout_minutes,omitempty" doc:"The most minutes each turn may run, from 1 to 240. Absent: 180."`
-	Session        string      `json:"session,omitempty" doc:"The session every turn runs in, one after the other. Absent: each turn opens a new session."`
-	Folder         string      `json:"folder,omitempty" doc:"In place of session: the folder each new session works on, by its name, as POST /api/v0/turns takes it. Absent too: each works in scratch."`
-	FolderRef      string      `json:"folder_ref,omitempty" doc:"In place of folder: its reference (fld_ and 16 hex digits)."`
-	On             string      `json:"on,omitempty" doc:"With folder or folder_ref: the machine that holds it, by its name or id."`
+	Agent          ids.AgentText `json:"agent,omitempty" names:"agent,leave" doc:"The saved agent, by its id or its name, as POST /api/v0/turns takes it. Required without session. Never shell."`
+	Prompt         string        `json:"prompt" doc:"The prompt of every turn the timer starts: from 1 byte to 256 KiB, not only white space, no NUL byte."`
+	Model          string        `json:"model,omitempty" doc:"The model, as POST /api/v0/turns takes it. Absent: the agent's."`
+	TimeoutMinutes int           `json:"timeout_minutes,omitempty" doc:"The most minutes each turn may run, from 1 to 240. Absent: 180."`
+	Session        string        `json:"session,omitempty" doc:"The session every turn runs in, one after the other. Absent: each turn opens a new session."`
+	Folder         string        `json:"folder,omitempty" doc:"In place of session: the folder each new session works on, by its name, as POST /api/v0/turns takes it. Absent too: each works in scratch."`
+	FolderRef      string        `json:"folder_ref,omitempty" doc:"In place of folder: its reference (fld_ and 16 hex digits)."`
+	On             string        `json:"on,omitempty" doc:"With folder or folder_ref: the machine that holds it, by its name or id."`
 }
 
 // request is t as POST /api/v0/turns takes it.
@@ -195,7 +195,7 @@ func (a *API) registerTimer(w http.ResponseWriter, r *http.Request, data []byte)
 		if !c.decideIn(a, w, "registerOn", body.Turn.Session) {
 			return
 		}
-	} else if !c.decide(a, w, "registerOn", policy.New(policy.Session)) {
+	} else if !c.decide(a, w, "registerOn", fresh(policy.Session)) {
 		return
 	}
 	// The turn is checked as it will be when it is due, now, so a timer that
@@ -337,7 +337,7 @@ func (a *API) timerCaller(w http.ResponseWriter, id string, maker queue.Maker) (
 		a.internal(w)
 		return nil, "", false
 	}
-	c = &caller{Grant: run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain), limits: noLimits{}}
+	c = &caller{Grant: run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain), limits: noLimits{}, sight: a.newSight()}
 	if maker.Turn != "" {
 		j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, maker.Turn)
 		if err != nil {
@@ -358,11 +358,15 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest)
 		writeError(w, status, msg)
 		return agents.Agent{}, false
 	}
-	id, msg := a.namedAgentID(body.Agent)
+	id, msg := a.agentOf(c, body.Agent)
 	if msg != "" {
 		return no(http.StatusBadRequest, msg)
 	}
 	if body.Session != "" {
+		// A due turn passes no route, so its session is asked here.
+		if !c.sendsIn(a, w, c.turnDoes(id), body.Session) {
+			return agents.Agent{}, false
+		}
 		bound, found, err := a.cfg.Store.SessionAgent(ids.SessionID(body.Session))
 		switch {
 		case err != nil:
@@ -378,15 +382,13 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest)
 			id = bound
 		}
 	}
-	if ag, ok = a.turnAgent(w, id, ids.SessionID(body.Session), queue.Asked{}); !ok {
+	if ag, ok = a.turnAgent(w, c, id, ids.SessionID(body.Session), queue.Asked{}); !ok {
 		return ag, false
 	}
 	if h, known := harness.Get(ag.Harness); known && h.Info().NoModel {
 		return no(http.StatusBadRequest, timerNoShell)
 	}
-	ask := policy.Ask{Action: "startTurn", On: agentNamed(ag)}
-	if d := c.Decide(ask); !d.Allow {
-		a.refuse(w, c, ask, d)
+	if !c.decideTurn(a, w, body.Session, ag.ID) {
 		return ag, false
 	}
 	if body.Session != "" {
@@ -399,7 +401,7 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest)
 			return ag, false
 		}
 		if !found {
-			return no(http.StatusNotFound, "no such session")
+			return no(http.StatusNotFound, noSuchSession)
 		}
 	}
 	made, held := c.limits.(timerLimits)
@@ -408,7 +410,7 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest)
 	}
 	switch {
 	case body.Session != "":
-		why, err := a.toldRefusal(c.Grant, made.g, body.Session)
+		why, err := a.toldRefusal(c, made.g, body.Session)
 		if err != nil {
 			a.internal(w)
 			return ag, false

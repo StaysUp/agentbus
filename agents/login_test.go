@@ -75,7 +75,7 @@ func TestAgentSavedBeforeNeverGainsALogin(t *testing.T) {
 	} {
 		old["owner"], old["created"], old["updated"] = testOwner, fixed(), fixed()
 		data, _ := json.Marshal(old)
-		if _, err := db.Queue.AddAgent(old["id"].(string), data, policy.Spec{}, agentrow.Change{Keys: []string{old["id"].(string)}}, nil); err != nil {
+		if _, err := db.Queue.AddAgent(old["id"].(string), data, policy.Spec{}, agentrow.Change{Keys: []string{old["id"].(string)}}); err != nil {
 			t.Fatal(err)
 		}
 	}

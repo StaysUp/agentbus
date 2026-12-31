@@ -30,7 +30,7 @@ func agentState(t *testing.T, q *Queue) string {
 func TestAStopBetweenTheWritesOfAnAgent(t *testing.T) {
 	q := keysQueue(t)
 	add := func() error {
-		_, err := q.AddAgent("a_new", json.RawMessage(`{"id":"a_new"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_new"}}, nil)
+		_, err := q.AddAgent("a_new", json.RawMessage(`{"id":"a_new"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_new"}})
 		return err
 	}
 	remove := func() error { return q.RemoveAgent("a_new", agentrow.Change{Keys: []string{"a_new"}}) }
@@ -138,7 +138,7 @@ func TestAWaitingTurnIsHeldToItsKeysAtTheTake(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			own, err := q.AddAgent("a_waits", json.RawMessage(`{"id":"a_waits"}`), policy.Spec{}, agentrow.Change{Asker: byRef(maker.ID), Keys: []string{"a_waits"}}, nil)
+			own, err := q.AddAgent("a_waits", json.RawMessage(`{"id":"a_waits"}`), policy.Spec{}, agentrow.Change{Asker: byRef(maker.ID), Keys: []string{"a_waits"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -182,7 +182,7 @@ func TestEveryKeysMakingAndEndIsDue(t *testing.T) {
 	}
 	root := mk("first", "")
 	mk("script", root.ID)
-	if _, err := q.AddAgent("a_gone", json.RawMessage(`{"id":"a_gone"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_gone"}}, nil); err != nil {
+	if _, err := q.AddAgent("a_gone", json.RawMessage(`{"id":"a_gone"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_gone"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := q.RemoveAgent("a_gone", agentrow.Change{Keys: []string{"a_gone"}}); err != nil {

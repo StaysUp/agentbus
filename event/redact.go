@@ -9,71 +9,6 @@ import (
 	"github.com/staysup/agentbus/redact"
 )
 
-// Redacted is e with what looks like a credential hidden (redact.String) in
-// every field that says why or how something ended: the errors, the reasons
-// and the vendor's stop word. Those carry text copied from elsewhere -- a
-// vendor's error body, which can quote the key it was sent; a Go error, which
-// can quote a URL with a password; an agent's stderr. Clean calls it, and
-// every sink that writes events calls Clean, so no path can skip it.
-//
-// The guess by shape is not run on the conversation: the person's words, the
-// model's reply, tool input and output, the context a turn was given, a
-// command's line and output, the shell turn's output, file diffs and a
-// program's own data. A pattern there would change code and text the person
-// works on. Every credential AgentBus handled is hidden there by its exact
-// value, before this runs (RecordJSON). One place in a tool's input is known to
-// hold a secret before AgentBus handled it: the value a call of AgentBus's own
-// API sets one with (WithoutSecret).
-func (e Event) Redacted() Event {
-	e.Error = redact.String(e.Error)
-	e.ErrorType = redact.String(e.ErrorType)
-	e.RequestID = redact.String(e.RequestID)
-	e.ErrorTail = redact.String(e.ErrorTail)
-	e.StopReason = redact.String(e.StopReason)
-	e.ToolInput = WithoutSecret(e.ToolInput)
-	e.RecoveredReason = redact.String(e.RecoveredReason)
-	if e.Changes != nil && e.Changes.Error != "" {
-		c := *e.Changes
-		c.Error = redact.String(c.Error)
-		e.Changes = &c
-	}
-	if e.Applied != nil {
-		a := *e.Applied
-		a.Error = redact.String(a.Error)
-		a.Conflicts = refusedRedacted(a.Conflicts)
-		e.Applied = &a
-	}
-	if e.Removed != nil {
-		r := *e.Removed
-		r.Error = redact.String(r.Error)
-		e.Removed = &r
-	}
-	if e.Failed != nil {
-		f := *e.Failed
-		f.Error = redact.String(f.Error)
-		e.Failed = &f
-	}
-	if e.Updated != nil {
-		u := *e.Updated
-		u.Error = redact.String(u.Error)
-		e.Updated = &u
-	}
-	if e.Previewed != nil && len(e.Previewed.Conflicts) > 0 {
-		p := *e.Previewed
-		p.Conflicts = refusedRedacted(p.Conflicts)
-		e.Previewed = &p
-	}
-	if len(e.ToolsHidden) > 0 {
-		h := make([]HiddenTool, len(e.ToolsHidden))
-		for i, t := range e.ToolsHidden {
-			t.Why = redact.String(t.Why)
-			h[i] = t
-		}
-		e.ToolsHidden = h
-	}
-	return e
-}
-
 // WithoutSecret is input, a tool's, with the value of a secret it sends to
 // AgentBus's API hidden: value in the body of a call_api on
 // /api/v0/secrets/..., the route that takes one, or /api/v0/integrations, which
@@ -155,20 +90,6 @@ func takesSecret(to string) bool {
 	return strings.HasPrefix(p, "/api/v0/secrets/") || p == "/api/v0/integrations"
 }
 
-// refusedRedacted is files with each why redacted, in a new slice: the
-// caller's stays as it was.
-func refusedRedacted(files []RefusedFile) []RefusedFile {
-	if len(files) == 0 {
-		return files
-	}
-	out := make([]RefusedFile, len(files))
-	for i, f := range files {
-		f.Why = redact.String(f.Why)
-		out[i] = f
-	}
-	return out
-}
-
 // RecordJSON is the rule an event's JSON is matched by for credentials
 // AgentBus handled (redact.Known), wherever an event is written or sent:
 // every string, but the values of AgentBus's own fields (OwnKeys), so a value
@@ -195,12 +116,14 @@ var OwnKeys = map[string]bool{
 	"turn": true, "turn_kind": true, "turns": true, "unkept": true, "unrecorded": true, "update": true, "watches": true, "workspace": true,
 }
 
-// Clean is e as it may be written anywhere an event is kept or shown: first
-// each field that says why something ended has every credential this process
-// handled and what looks like one hidden, matched together on the field as it
-// is (Redacted, redact.String); then every credential this process handled is
-// hidden in every other string but AgentBus's own fields (RecordJSON). Every
-// sink that writes events calls it: the store and JSONLines.
+// Clean is e as it may be written anywhere an event is kept or shown: every
+// credential this process handled is hidden (redact.Known) in every string but
+// AgentBus's own fields (RecordJSON). Nothing is guessed by its look, in the
+// errors and reasons neither: what an agent, a tool or a vendor wrote is
+// recorded as it wrote it. One place in a tool's input is known to hold a secret
+// before AgentBus handled it: the value a call of AgentBus's own API sets one
+// with (WithoutSecret). Every sink that writes events calls Clean: the store
+// and JSONLines.
 func (e Event) Clean() (Event, error) {
 	e, _, err := e.CleanJSON()
 	return e, err
@@ -210,7 +133,7 @@ func (e Event) Clean() (Event, error) {
 // json.Marshal writes it, so a caller that stores the event encodes it once
 // (store.appendIn: an event of 16 MiB is otherwise encoded twice).
 func (e Event) CleanJSON() (Event, []byte, error) {
-	e = e.Redacted()
+	e.ToolInput = WithoutSecret(e.ToolInput)
 	data, err := json.Marshal(e)
 	if err != nil {
 		return e, nil, err

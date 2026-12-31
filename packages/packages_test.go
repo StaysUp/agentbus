@@ -121,16 +121,16 @@ func TestOtherKindsRefused(t *testing.T) {
 }
 
 // A field that could hold a secret is refused: by its name at any depth,
-// and by a value shaped like a key.
+// and by a value that holds a key of AgentBus's.
 func TestSecretShapedFieldsRefused(t *testing.T) {
 	for _, c := range []struct{ name, doc, field string }{
 		{"api_key in the header", good + "api_key: x\n", "api_key"},
 		{"token in the spec", strings.Replace(good, "  mode: copy", "  mode: copy\n  token: abc", 1), "spec.token"},
 		{"password as an input", strings.Replace(good, "    harness: {type: string}", "    harness: {type: string}\n    password: {type: string}", 1), "inputs.properties.password"},
-		{"a key as a value", strings.Replace(good, "description: Reviews things.", "description: sk-ant-api03-"+strings.Repeat("a", 90), 1), "spec.description"},
-		{"a key in a comment", "# sk-ant-api03-" + strings.Repeat("a", 90) + "\n" + good, ""},
-		{"a key after a value", strings.Replace(good, "title: Test one", "title: Test one # sk-ant-api03-"+strings.Repeat("a", 90), 1), ""},
-		{"a bearer token in a default", strings.Replace(good, "harness: {type: string}", `harness: {type: string, default: "Bearer abcdefghijklmnopqrstuvwxyz0123456789"}`, 1), "inputs.properties.harness.default"},
+		{"a key as a value", strings.Replace(good, "description: Reviews things.", "description: abp_"+strings.Repeat("a", 64), 1), "spec.description"},
+		{"a key in a comment", "# abp_" + strings.Repeat("a", 64) + "\n" + good, ""},
+		{"a key after a value", strings.Replace(good, "title: Test one", "title: Test one # abp_"+strings.Repeat("a", 64), 1), ""},
+		{"a key in a default", strings.Replace(good, "harness: {type: string}", `harness: {type: string, default: "abp_0123456789abcdef0123456789abcdef"}`, 1), "inputs.properties.harness.default"},
 	} {
 		_, err := Parse([]byte(c.doc))
 		if err == nil {

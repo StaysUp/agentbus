@@ -22,16 +22,15 @@ func TestKeepCallSplitsTheTop(t *testing.T) {
 	if err := s.KeepCall(c); err != nil {
 		t.Fatal(err)
 	}
-	var skel string
-	var refs []byte
-	if err := s.r.QueryRow(`SELECT top, top_pieces FROM calls WHERE exchange = 'x-1'`).Scan(&skel, &refs); err != nil {
+	var topHash, topList []byte
+	if err := s.r.QueryRow(`SELECT top, top_list FROM calls WHERE exchange = 'x-1'`).Scan(&topHash, &topList); err != nil {
 		t.Fatal(err)
 	}
-	if skel != `{"model":"m","list":[0,0,"small"],"stream":true}` {
-		t.Errorf("the row's top is %s", skel)
+	if skel, err := readRun(s.r, topHash); err != nil || string(skel) != `{"model":"m","list":[0,0,"small"],"stream":true}` {
+		t.Errorf("the row's top is %s, %v", skel, err)
 	}
-	if len(refs) != 2*(1+32) {
-		t.Errorf("top_pieces is %d bytes, want two offsets and hashes", len(refs))
+	if refs, err := readTopList(s.r, topList); err != nil || len(refs) != 2 || refs[0].hash != refs[1].hash {
+		t.Errorf("the top's list is %v, %v: want the one value twice", refs, err)
 	}
 	// The message and the one long value, each once.
 	if n := count(t, s, `SELECT COUNT(*) FROM pieces`); n != 2 {
@@ -47,60 +46,36 @@ func TestKeepCallSplitsTheTop(t *testing.T) {
 	}
 }
 
-// A store from before top_pieces gains the column when it opens, and a call
-// kept before reads as it did: its top whole, as kept.
-func TestCallFromBeforeTopPiecesReadsUnchanged(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "events.db")
-	s := open(t, path)
-	long := `"` + strings.Repeat("o", 2*body.TopInline) + `"`
-	oldTop := `{"model":"m","list":[` + long + `]}`
-	// The calls table as it was: no top_pieces, and the old insert.
-	if _, err := s.w.Exec(`ALTER TABLE calls DROP COLUMN top_pieces`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.w.Exec(`INSERT INTO calls(exchange, session, vendor, time, size, top, pieces) VALUES('x-old', 's1', 'anthropic', 1, 1, ?, '[]')`, oldTop); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s = open(t, path)
-	got, found, err := s.CallContext("x-old", true)
-	if err != nil || !found || string(got.Request) != oldTop {
-		t.Fatalf("old call read back %s, %v %v", got.Request, found, err)
-	}
-	var n int
-	if err := s.r.QueryRow(`SELECT COUNT(*) FROM calls WHERE top_pieces IS NULL`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("old row's top_pieces: %d NULL, %v", n, err)
-	}
-	// Opening again adds nothing and fails nothing.
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s = open(t, path)
-	// A new call in the same store is split.
-	c := call("x-new")
-	c.Top = json.RawMessage(oldTop)
-	if err := s.KeepCall(c); err != nil {
-		t.Fatal(err)
-	}
-	if got, _, err := s.CallContext("x-new", true); err != nil || string(got.Request) != oldTop {
-		t.Fatalf("new call read back %s, %v", got.Request, err)
-	}
-}
-
-// A row whose top_pieces names a piece the store lacks, or is not readable,
-// fails the read; it never reads as a top with a placeholder in it.
-func TestCallWithBrokenTopPiecesFails(t *testing.T) {
-	s := open(t, filepath.Join(t.TempDir(), "events.db"))
-	missing := make([]byte, 33) // offset 0, a hash nobody keeps
-	for i, refs := range [][]byte{missing, {0x80}} {
-		x := fmt.Sprintf("x-%d", i)
-		if _, err := s.w.Exec(`INSERT INTO calls(exchange, session, vendor, time, size, top, pieces, top_pieces) VALUES(?, 's1', 'anthropic', 1, 1, '0', '[]', ?)`, x, refs); err != nil {
+// A row that names a run or a piece the store lacks, or that is not
+// readable, fails the read; it never reads as a top with a placeholder in it,
+// or as a shorter list.
+func TestCallWithBrokenListsFails(t *testing.T) {
+	missing := append([]byte{1}, make([]byte, 32)...) // one entry, in a run nobody keeps
+	for i, q := range []struct {
+		set string
+		arg []byte
+	}{{"top", missing[1:]}, {"top_list", missing}, {"top_list", []byte{0x80}}, {"list", missing}, {"list", []byte{0x80}}, {"list", []byte{1}}, {"list", nil}} {
+		s := open(t, filepath.Join(t.TempDir(), "events.db"))
+		c := call("x-1", `{"role":"user","content":"a"}`)
+		if err := s.KeepCall(c); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := s.CallContext(x, true); err == nil {
-			t.Errorf("top_pieces %x read with no error", refs)
+		if q.arg == nil { // an entry more than its run holds
+			q.arg = []byte{2}
+			if _, err := s.w.Exec(`UPDATE calls SET list = CAST(? || substr(list, 2) AS BLOB)`, q.arg); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := s.w.Exec(`UPDATE calls SET `+q.set+` = ?`, q.arg); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.CallContext("x-1", true); err == nil {
+			t.Errorf("%d: %s %x read with no error", i, q.set, q.arg)
+		}
+		if q.set == "top" || q.arg[0] == 2 {
+			continue // what the call names can still be read whole
+		}
+		if _, err := s.SweepPieces(); err == nil {
+			t.Errorf("%d: %s %x: a sweep went on past a list it cannot read", i, q.set, q.arg)
 		}
 	}
 }
@@ -132,10 +107,8 @@ func TestGrowingTopStoresEachEntryOnce(t *testing.T) {
 		msg := fmt.Sprintf(`{"role":"user","content":"message %d"}`, k)
 		c := call(fmt.Sprintf("x-%03d", k), msg)
 		c.Top = top
-		// Before: the whole top in the row, the piece list, and each new
-		// request piece once.
-		list, _ := json.Marshal([]pieceRef{{Hash: c.Pieces[0].Hash(), Kind: c.Pieces[0].Kind, Label: c.Pieces[0].Label}})
-		before += len(top) + len(list)
+		// Before: the whole top in the row, and each new request piece once.
+		before += len(top)
 		if h := c.Pieces[0].Hash(); !seen[h] {
 			seen[h] = true
 			before += len(msg)
@@ -147,16 +120,16 @@ func TestGrowingTopStoresEachEntryOnce(t *testing.T) {
 			t.Fatalf("call %d read back wrong: %v", k, err)
 		}
 	}
-	rows := count(t, s, `SELECT SUM(LENGTH(top) + LENGTH(pieces) + COALESCE(LENGTH(top_pieces), 0)) FROM calls`)
+	rows := count(t, s, `SELECT SUM(LENGTH(top) + LENGTH(top_list) + LENGTH(list)) FROM calls`) +
+		count(t, s, `SELECT SUM(LENGTH(bytes)) FROM call_runs`)
 	pieces := count(t, s, `SELECT SUM(size) FROM pieces`)
 	now := rows + pieces
 	t.Logf("%d calls: before %d bytes (%d a call), now %d bytes (%d a call: rows %d, pieces %d)",
 		calls, before, before/calls, now, now/calls, rows, pieces)
 	// 100 calls of ~535-byte entries: 2.79 MB before, 0.28 MB now
-	// (2026-12-10). Each call's row still names every entry (33 bytes
-	// each), so the rows grow with the square of the calls, 16 times
-	// slower. Hold it to a fifth.
-	if now*5 > before {
-		t.Errorf("now %d bytes is more than a fifth of before %d", now, before)
+	// (2026-12-10), and less since a call names runs of 32 entries. Hold it to
+	// a tenth.
+	if now*10 > before {
+		t.Errorf("now %d bytes is more than a tenth of before %d", now, before)
 	}
 }

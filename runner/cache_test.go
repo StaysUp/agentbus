@@ -10,10 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner/owndirs"
-	"github.com/staysup/agentbus/testwait"
 )
 
 const (
@@ -38,65 +36,22 @@ func cacheRunner(t *testing.T, at time.Time, keys ...string) *Runner {
 
 func (r *Runner) built(key string) string { return filepath.Join(r.cfg.Caches, key, buildFile) }
 
-// Every boxed turn that acts with one key gets one cache, whatever its session
-// and wherever it works: in a folder, in scratch, and a command the
-// agent hands over, which runs as no agent. Another key's turn gets another,
-// and a turn with no box none.
-func TestOneCacheForEachAgent(t *testing.T) {
-	r := cacheRunner(t, time.Now())
-	folder := &queue.Workspace{Kind: queue.WorkspaceFolder}
-	mine := filepath.Join(r.cfg.Caches, cacheKey)
-	for _, c := range []struct {
-		name string
-		spec queue.Spec
-		ws   *queue.Workspace
-		want string
-	}{
-		{"folder", queue.Spec{Session: "s_3", AgentID: "a_1", AgentKey: cacheKey, FolderRef: "fld_1"}, folder, mine},
-		{"scratch", queue.Spec{Session: "s_4", AgentID: "a_1", AgentKey: cacheKey, Scratch: "s_4"}, nil, mine},
-		{"its command", queue.Spec{Session: "s_5", Harness: "shell", AgentID: "shell", AgentKey: cacheKey, Scratch: "s_4"}, nil, mine},
-		{"another agent's command", queue.Spec{Session: "s_6", Harness: "shell", AgentID: "shell", AgentKey: otherKey, Scratch: "s_6"}, nil, filepath.Join(r.cfg.Caches, otherKey)},
-		{"no box", queue.Spec{Session: "s_7", AgentID: "a_1", AgentKey: cacheKey, FolderRef: "fld_1", AgentBox: policy.BoxNone}, folder, ""},
-		{"a key that is no name", queue.Spec{Session: "s_8", AgentID: "a_1", AgentKey: "../" + otherKey, Scratch: "s_8"}, nil, ""},
-	} {
-		at := tried(r, queue.Job{Kind: queue.KindTurn, Spec: c.spec})
-		at.ws = c.ws
-		if got := r.request(context.Background(), at).Cache; got != c.want {
-			t.Errorf("%s: cache %q, want %q", c.name, got, c.want)
-		}
-	}
-}
-
-// With room on the disk, an agent's cache idle for a day goes, one used within
-// the day stays, and so does an idle one while a turn of its agent runs, until
-// that turn ends and a day goes by.
+// With room on the disk, an agent's cache idle for a day goes, and one used
+// within the day stays.
 func TestTidyClearsAnIdleAgentCache(t *testing.T) {
 	now := time.Now()
-	r := cacheRunner(t, now.Add(-25*time.Hour), cacheKey, otherKey, thirdKey)
+	r := cacheRunner(t, now.Add(-25*time.Hour), cacheKey, otherKey)
 	r.cfg.Storage.TestFree = plentyFree
-	ageAll(t, now.Add(-23*time.Hour), filepath.Join(r.cfg.Caches, thirdKey))
-	never := make(chan struct{})
-	if !r.cacheUse.use(context.Background(), never, otherKey) {
-		t.Fatal("the turn could not use its cache")
-	}
+	ageAll(t, now.Add(-23*time.Hour), filepath.Join(r.cfg.Caches, otherKey))
 	r.tidy(context.Background(), now)
 	if isThere(filepath.Join(r.cfg.Caches, cacheKey)) {
 		t.Error("the idle cache is still there")
 	}
-	for _, k := range []string{otherKey, thirdKey} {
-		if !isThere(r.built(k)) {
-			t.Errorf("the cache of %s went, want it kept", k)
-		}
+	if !isThere(r.built(otherKey)) {
+		t.Error("a cache used within the day went")
 	}
 	if r.disk.freedOf(queue.StorageCaches) < 5000 {
 		t.Errorf("freed %d, want the cache's bytes", r.disk.freedOf(queue.StorageCaches))
-	}
-	// The turn's end is the cache's last use.
-	r.markCacheUsed(otherKey)
-	r.cacheUse.leave(otherKey)
-	r.tidy(context.Background(), now)
-	if !isThere(r.built(otherKey)) {
-		t.Error("a cache used just now went")
 	}
 }
 
@@ -105,7 +60,7 @@ func TestTidyClearsAnIdleAgentCache(t *testing.T) {
 func TestAgentCacheUsedSinceItWasPicked(t *testing.T) {
 	r := cacheRunner(t, time.Now().Add(-25*time.Hour), cacheKey)
 	r.cfg.Storage.TestFree = plentyFree
-	r.markCacheUsed(cacheKey)
+	ageAll(t, time.Now(), filepath.Join(r.cfg.Caches, cacheKey))
 	for _, why := range []string{whyIdle, whyTight, whyAge} {
 		if _, ok := r.reclaimDisk(context.Background(), candidate{kind: queue.StorageCaches, why: why, cache: cacheKey}); ok || !isThere(r.built(cacheKey)) {
 			t.Errorf("%s: a cache used just now, with room on the disk, went", why)
@@ -113,16 +68,13 @@ func TestAgentCacheUsedSinceItWasPicked(t *testing.T) {
 	}
 }
 
-// On a tight disk the caches go least recently used first, and the one a turn
-// uses stays.
+// On a tight disk the caches go least recently used first.
 func TestMakeRoomClearsAgentCaches(t *testing.T) {
 	now := time.Now()
 	r := cacheRunner(t, now, cacheKey, otherKey, thirdKey)
 	ageAll(t, now.Add(-3*time.Hour), filepath.Join(r.cfg.Caches, cacheKey))
-	ageAll(t, now.Add(-time.Hour), filepath.Join(r.cfg.Caches, otherKey))
-	if !r.cacheUse.use(context.Background(), nil, thirdKey) {
-		t.Fatal("the turn could not use its cache")
-	}
+	ageAll(t, now.Add(-2*time.Hour), filepath.Join(r.cfg.Caches, otherKey))
+	ageAll(t, now.Add(-time.Hour), filepath.Join(r.cfg.Caches, thirdKey))
 	var order []string
 	r.cfg.Logf = func(f string, a ...any) {
 		line := fmt.Sprintf(f, a...)
@@ -131,11 +83,9 @@ func TestMakeRoomClearsAgentCaches(t *testing.T) {
 		}
 	}
 	r.makeRoom(context.Background(), r.readDisk())
-	if want := []string{"cache=" + cacheKey, "cache=" + otherKey}; !slices.Equal(order, want) {
-		t.Errorf("cleared %v, want %v", order, want)
-	}
-	if !isThere(r.built(thirdKey)) {
-		t.Error("the cache a turn uses went")
+	want := []string{"cache=" + cacheKey, "cache=" + otherKey, "cache=" + thirdKey}
+	if len(order) < 2 || !slices.Equal(order, want[:len(order)]) {
+		t.Errorf("cleared %v, want the first of %v", order, want)
 	}
 }
 
@@ -164,10 +114,9 @@ func TestStorageCountsAgentCaches(t *testing.T) {
 	}
 }
 
-// A removed agent's cache goes once no turn that acts with its key runs, its
-// command's too, whether or not the agent had a home of its own. Another
-// agent's stays, and the read-only folders a module cache holds are no
-// obstacle.
+// A removed agent's cache goes, whether or not the agent had a home of its
+// own. Another agent's stays, and the read-only folders a module cache holds
+// are no obstacle.
 func TestRemovedAgentsCacheGoes(t *testing.T) {
 	r := cacheRunner(t, time.Now(), cacheKey, otherKey)
 	mod := filepath.Join(r.cfg.Caches, cacheKey, "gopath", "pkg", "mod", "m@v1")
@@ -175,22 +124,8 @@ func TestRemovedAgentsCacheGoes(t *testing.T) {
 	if err := os.Chmod(mod, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	if !r.cacheUse.use(context.Background(), nil, cacheKey) {
-		t.Fatal("the turn could not use its cache")
-	}
 	remove := queue.Removal{Agent: rmAgent, Key: cacheKey}
-	gone := tried(r, removeJob(9, remove))
-	close(gone.stale)
-	if _, ok := r.removeWork(context.Background(), gone); ok || !isThere(r.built(cacheKey)) {
-		t.Fatal("the cache went while a turn uses it")
-	}
-	done := make(chan queue.Finish, 1)
-	go func() {
-		f, _ := r.removeWork(context.Background(), tried(r, removeJob(9, remove)))
-		done <- f
-	}()
-	r.cacheUse.leave(cacheKey)
-	if f := testwait.Recv(t, "the removal to end", done); f.Status != queue.Finished {
+	if f, _ := r.removeWork(context.Background(), tried(r, removeJob(9, remove))); f.Status != queue.Finished {
 		t.Errorf("the removal ended %+v", f)
 	}
 	if isThere(filepath.Join(r.cfg.Caches, cacheKey)) {

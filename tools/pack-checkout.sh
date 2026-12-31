@@ -7,14 +7,9 @@
 #   AGENTBUS_RELEASE_URL=file://OUT AGENTBUS_VERSION=VERSION sh install.sh
 #
 # make launch-check runs it, and CI with it. goreleaser packs the releases; it
-# is not run here, since it would have to be downloaded, and it packs only
-# with the tools bundles of every platform, which need more downloads and
-# docker. The tarball's name, its files and the build's ldflags are read from
-# .goreleaser.yaml, so this script holds no copy of them.
-#
-# The tools bundle goes in when tools/pack-tools.sh has built this platform's
-# in build/tools. Without it the installed agentbus finds the wall's tools
-# (srt, Node.js, and on Linux bwrap, socat and ripgrep) on PATH.
+# is not run here, since it would have to be downloaded. The tarball's name,
+# its files and the build's ldflags are read from .goreleaser.yaml, so this
+# script holds no copy of them.
 set -eu
 
 fail() { printf 'pack-checkout: %s\n' "$*" >&2; exit 1; }
@@ -64,8 +59,8 @@ for id in $ids; do
 "
 done
 name=$(expand "$(section archives | sed -n 's/^ *name_template: "\(.*\)"$/\1/p')")
-# The archive's files: "- PATH" lines, and the one "- src:" entry, the tools
-# bundle. Another src: entry is one this script cannot pack.
+# The archive's files: "- PATH" lines. A "- src:" entry is one this script
+# cannot pack.
 entries=$(section archives | awk '$1 == "files:" { on = 1; next } on && $1 == "-" { print ($2 == "src:") ? "src:" $3 : $2 }')
 [ -n "$entries" ] || fail "found no archive files in .goreleaser.yaml"
 
@@ -74,15 +69,6 @@ trap 'rm -rf "$stage"' EXIT
 
 for f in $entries; do
 	case "$f" in
-	src:*build/tools/*)
-		tools="$root/build/tools/${os}_$arch/agentbus-tools"
-		if [ -d "$tools" ]; then
-			mkdir -p "$stage/libexec"
-			cp -R "$tools" "$stage/libexec/agentbus-tools"
-		else
-			echo "pack-checkout: no tools bundle in build/tools; the wall's tools come from PATH"
-		fi
-		;;
 	src:*) fail "cannot pack ${f#src:} of .goreleaser.yaml's archive" ;;
 	*)
 		mkdir -p "$stage/$(dirname "$f")"

@@ -160,6 +160,7 @@ var RunnerKinds = map[event.Kind]bool{
 	// history beside its turn.started, in the batch that starts the turn
 	// (run/run.go): a kind left off here refused the turn's start.
 	event.HistoryMissing: true,
+	event.ToolOutside:    true,
 	event.ToolRefused:    true, event.CallRefused: true, event.VendorCalled: true,
 	// A runner reads the writes a turn's wall refused once its command ends
 	// and records each before run.ended (run/run.go); a kind left off here
@@ -239,6 +240,16 @@ type Recorder interface {
 	// hashes they were sent under: the body's content is kept with it, and
 	// its manifest is a transport copy, never kept.
 	ForgetSent(hashes []string) error
+}
+
+// Only the start can confirm what the runner checked out. A queued
+// command would run after that checkout is gone, outside the review.
+func confirmReview(e *event.Event, spec queue.Spec) bool {
+	if e.Kind != event.TurnStarted {
+		e.ReviewRef, e.Commit = "", ""
+		return true
+	}
+	return e.ReviewRef == spec.Repository && e.Commit == spec.Commit && (spec.Commit == "" || !e.CommandsRun)
 }
 
 func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
@@ -382,16 +393,12 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		// Why the turn runs its model is the job's (queue.ModelSourceOf),
 		// on its start only, never the runner's word.
 		e.ModelSource = ""
+		if !confirmReview(&e, j.Spec) {
+			fail(w, http.StatusBadRequest, "the start must confirm the review repository and commit and refuse run_command")
+			return
+		}
 		if e.Kind == event.TurnStarted {
-			// A mismatched or missing confirmation cannot turn a requested
-			// commit into a record of what the reviewer actually saw.
-			if e.ReviewRef != j.Spec.Repository || e.Commit != j.Spec.Commit {
-				fail(w, http.StatusBadRequest, "the checkout does not match the turn's repository and commit")
-				return
-			}
 			e.ModelSource = queue.ModelSourceOf(j)
-		} else {
-			e.ReviewRef, e.Commit = "", ""
 		}
 		evs = append(evs, e)
 	}

@@ -5,7 +5,6 @@ package run
 import (
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,10 +27,7 @@ func TestTurnRunsUnderControlsSettings(t *testing.T) {
 		e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(t.TempDir()),
 			Wire: func(agent, baseURL string, _ Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
-			},
-			// agy runs in a home of the session's in a wall.
-			Homes: t.TempDir(),
-			Wall:  func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
+			}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,7 +46,7 @@ func TestTurnRunsUnderControlsSettings(t *testing.T) {
 	}
 	// The turn.started names the settings the turn ran under.
 	e, st := newEngine(t)
-	turn, err := e.Start(Request{Harness: "claude", Folder: t.TempDir(), Boxed: true, Prompt: "hi", Settings: ctl})
+	turn, err := e.Start(Request{Harness: "claude", Folder: t.TempDir(), Prompt: "hi", Settings: ctl})
 	if err != nil {
 		t.Fatal(err)
 	}

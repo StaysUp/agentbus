@@ -485,7 +485,7 @@ func TestOneRulePlacesATurn(t *testing.T) {
 				spec = `{"runner":[` + c.needs + `]}`
 			}
 			servePackage(t, e, "1", spec)
-			ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_role"},"box":"none"}`)
+			ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_role"}}`)
 			ask := func() (int, string, string) {
 				code, raw := with(t, e, token, "POST", "/api/v0/turns", `{"agent":"`+string(ag.ID)+`","prompt":"hi"}`)
 				var st Started
@@ -550,7 +550,7 @@ func TestNeedsNameAMachineOnlyToWhoMayListIt(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	servePackage(t, e, "1", `{"runner":[{"name":"claude","version":">=3","how":"h","platforms":{"darwin":{"short":"Run brew"}}}]}`)
-	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_role"},"name":"Secret keeper","box":"none"}`)
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_role"},"name":"Secret keeper"}`)
 	sess := e.newSession(t, "/tmp", false) // on the one machine there is
 	has := func(version string) {
 		t.Helper()

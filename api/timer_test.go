@@ -29,7 +29,7 @@ func newTimerEnv(t *testing.T) *timerEnv {
 	withAgents(t, x.env)
 	jobTurnTokens(x.env)
 	saveWorker(t, x.env, `{"name":"Writer","harness":"claude","access":"subscription","mode":"direct"}`)
-	saveAgent(t, x.env, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Open","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	saveAgent(t, x.env, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Open","harness":"claude","access":"subscription","mode":"direct"}`))
 	return x
 }
 

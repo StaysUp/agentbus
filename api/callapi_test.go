@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/docs"
+	"github.com/staysup/agentbus/harness"
 )
 
 // callAPI sends one call_api tools/call with tok and returns the JSON-RPC
@@ -245,6 +246,33 @@ func TestAPIToolsListed(t *testing.T) {
 		}
 		if got := slices.Contains(toolNames(t, e, tok), "ask_agent"); got != (tok == mcpWriteTok) {
 			t.Errorf("%s: ask_agent listed %v", who, got)
+		}
+	}
+}
+
+// A tool that a refusal can name asks Claude Code to load it from the start, and
+// no other tool does: each loaded tool costs tokens on every call.
+func TestToolsARefusalNamesAreAlwaysLoaded(t *testing.T) {
+	t.Parallel()
+	e := mcpEnv(t)
+	byRefusal := map[string]bool{}
+	for _, h := range harness.All() {
+		for _, r := range h.Info().Replacements {
+			byRefusal[r.By] = true
+		}
+	}
+	if len(byRefusal) == 0 {
+		t.Fatal("no harness has a replacement, so the test shows nothing")
+	}
+	for name := range byRefusal {
+		if tool := toolEntry(t, e, mcpWriteTok, name); tool == nil {
+			t.Errorf("a refusal names %s, which a turn's list has not", name)
+		}
+	}
+	for _, name := range toolNames(t, e, mcpWriteTok) {
+		meta, has := toolEntry(t, e, mcpWriteTok, name)["_meta"].(map[string]any)
+		if has != byRefusal[name] || has && meta["anthropic/alwaysLoad"] != true {
+			t.Errorf("%s: _meta %v, a refusal names it: %v", name, meta, byRefusal[name])
 		}
 	}
 }

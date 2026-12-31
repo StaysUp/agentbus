@@ -1,6 +1,6 @@
 package: run_command
 kind: tool
-version: 3
+version: 4
 title: Run a long command
 description: |
   Hand a long shell command to AgentBus, so your turn can end while it runs.
@@ -15,10 +15,10 @@ description: |
   not wait for it, except in a session with no folder. They may edit the files
   under it, so leave them alone until it ends.
 
-  It runs with your key, and in the box when your turn does, but without your
-  turn's token. It is refused, saying why, when it would get more than your turn
-  may do: when your turn runs read-only, or your harness runs your commands in its
-  own sandbox (codex with no box).
+  It runs with your key, but without your turn's token. It is refused, saying why,
+  when it would get more than your turn may do: when your turn runs read-only, or
+  your harness runs your commands in its own sandbox (codex in a folder that holds
+  AgentBus's own data).
 
   The reply names the command's turn (turn) at once. When it ends, its exit code
   and the end of its output come back to your session as a later turn: end your

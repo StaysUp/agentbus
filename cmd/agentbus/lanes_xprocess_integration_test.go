@@ -39,9 +39,6 @@ func TestXProcPersonsTurnsStartAtOnce(t *testing.T) {
 	x.spawn(t, "runner:far", []string{"runner", "-server", x.base, "-name", "far", "-capacity", "1", "-folder", folder, "-replay=false"}, runnerEnv, reRunnerReady)
 	x.waitFolders(1)
 	f := x.folders()[0]
-	// Copy turns go to a runner once it has reported its wall: what is
-	// timed below is the turns starting at once, not the runner's start.
-	waitWallReport(t, x, "far")
 	type lane struct {
 		AtOnce  int `json:"at_once"`
 		Busy    int `json:"busy"`

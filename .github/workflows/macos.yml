@@ -16,7 +16,7 @@ on:
     branches: ['land/**']
   pull_request:
     # labeled: adding ci-macos to an open pull request (one that touches
-    # Mac-only code: the wall, the Keychain) starts these jobs.
+    # Mac-only code: the Keychain) starts these jobs.
     types: [opened, synchronize, reopened, labeled]
 
 permissions:
@@ -29,11 +29,6 @@ concurrency:
 jobs:
   # The same parts as ci.yml's, in two jobs: gate-rest, and every group of
   # the grouped packages' tests one after another (gate-groups).
-  #
-  # gate-rest on macOS runs the real-wall tests of wall and run too: srt is
-  # installed and AGENTBUS_WALL_REQUIRED=1 makes a missing or broken srt
-  # fail them, not skip. In this job, not one of its own, so macOS asks for
-  # two machines and no more.
   macos-rest:
     name: macOS (advisory) rest
     if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos')
@@ -50,24 +45,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # The Node.js the tools bundle ships, and srt as packaging/srt locks
-      # it, checked against wall.Version (tools/ci-srt.sh).
-      - name: The wall's Node.js version
-        id: wallnode
-        run: echo "version=$(sh tools/ci-srt.sh node)" >> "$GITHUB_OUTPUT"
-
-      # actions/setup-node v7.2.0
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: ${{ steps.wallnode.outputs.version }}
-          package-manager-cache: false
-
-      - name: srt
-        run: sh tools/ci-srt.sh install "$RUNNER_TEMP/srt" >> "$GITHUB_PATH"
-
       - name: make gate-rest
-        env:
-          AGENTBUS_WALL_REQUIRED: "1"
         run: make gate-rest
 
   macos-groups:

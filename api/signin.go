@@ -29,14 +29,12 @@ package api
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/staysup/agentbus/event"
@@ -54,10 +52,7 @@ const SignInPath = "/api/v0/signin"
 const SignInCodesPath = "/api/v0/signin/codes"
 
 // SignInTTL is how long a sign-in code works.
-const SignInTTL = 10 * time.Minute
-
-// maxCodes bounds the codes waiting at once; the oldest goes first.
-const maxCodes = 32
+const SignInTTL = jobs.CodeTTL
 
 // SignInRequest is POST /api/v0/signin's body.
 type SignInRequest struct {
@@ -74,51 +69,18 @@ type SignInCode struct {
 	Code string `json:"code" doc:"A new one-time sign-in code: the t parameter of the cockpit's link, http://127.0.0.1:<port>/?t=<code>. It works once, for 10 minutes."`
 }
 
-// signIns are the codes not yet used, by their SHA-256.
-type signIns struct {
-	mu    sync.Mutex
-	codes map[[32]byte]signInCode
-}
-
-// signInCode is a code's expiry and who made it.
-type signInCode struct {
-	exp time.Time
-	// by made it: a key, or a Direct agent's turn; nil for up and agentbus
-	// open's socket. The sign-in made from it is of by's key, so the end of
-	// that key's tree reaches it (found in review, 2026-12-10).
-	by *queue.By
-}
-
 // NewSignInCode makes a new one-time code that no key made: it trades for a
 // sign-in of the root key. Only its hash is kept.
 func (a *API) NewSignInCode() string { return a.newCode(nil) }
 
-// newCode makes a new one-time code, made by by. Only its hash is kept.
+// newCode makes a new one-time code, made by by. Only its hash is kept. The
+// sign-in made from it is of by's key, so the end of that key's tree reaches it
+// (found in review, 2026-12-10).
 func (a *API) newCode(by *queue.By) string {
 	b := make([]byte, 24)
 	_, _ = rand.Read(b)
 	code := hex.EncodeToString(b)
-	now := a.cfg.Now()
-	a.signin.mu.Lock()
-	defer a.signin.mu.Unlock()
-	if a.signin.codes == nil {
-		a.signin.codes = map[[32]byte]signInCode{}
-	}
-	var oldest [32]byte
-	var oldestAt time.Time
-	for k, c := range a.signin.codes {
-		if !now.Before(c.exp) {
-			delete(a.signin.codes, k)
-			continue
-		}
-		if oldestAt.IsZero() || c.exp.Before(oldestAt) {
-			oldest, oldestAt = k, c.exp
-		}
-	}
-	if len(a.signin.codes) >= maxCodes {
-		delete(a.signin.codes, oldest)
-	}
-	a.signin.codes[sha256.Sum256([]byte(code))] = signInCode{exp: now.Add(SignInTTL), by: by}
+	a.signin.Keep(code, jobs.Code{By: by}, a.cfg.Now())
 	return code
 }
 
@@ -158,19 +120,6 @@ func (a *API) recordedCode(by *queue.By) string {
 	return code
 }
 
-// take uses up code: true once, while it has not expired, with who made it.
-func (a *API) take(code string) (signInCode, bool) {
-	sum := sha256.Sum256([]byte(code))
-	a.signin.mu.Lock()
-	defer a.signin.mu.Unlock()
-	c, ok := a.signin.codes[sum]
-	if !ok {
-		return signInCode{}, false
-	}
-	delete(a.signin.codes, sum)
-	return c, a.cfg.Now().Before(c.exp)
-}
-
 // signIn answers POST /api/v0/signin. ServeHTTP calls it after the Host
 // check and before CORS.
 func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
@@ -193,7 +142,7 @@ func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body must be {\"code\": \"...\"}")
 		return
 	}
-	taken, ok := a.take(req.Code)
+	taken, ok := a.signin.Take(req.Code, a.cfg.Now())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "the sign-in code is wrong, used or expired; run agentbus open for a new link")
 		return
@@ -206,7 +155,7 @@ func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
 	// code is of its key and goes with its tree; absent when up or agentbus
 	// open's socket made the code (found in review, 2026-12-09 and
 	// 2026-12-10).
-	token, err := a.makeSignIn(signInLabel(r.Header.Get("User-Agent"), a.cfg.Now()), taken.by)
+	token, err := a.makeSignIn(signInLabel(r.Header.Get("User-Agent"), a.cfg.Now()), taken.By)
 	if errors.Is(err, queue.ErrMakerRevoked) || errors.Is(err, queue.ErrRunEnded) {
 		// The code's maker is below a revoked key (queue.Live), or a stopped run: its codes
 		// trade for nothing, one stored as the revoke landed included. A

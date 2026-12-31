@@ -37,15 +37,15 @@ func sandboxEngine(t *testing.T, policy string, homes bool, script string) (*Eng
 }
 
 // A home_files entry that is not on this runner refuses the turn before
-// anything is stored, and the refusal points to Home files in Settings.
+// anything is stored, and the refusal says where to fix it.
 func TestHomeFilesRefusedBeforeStart(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	e, st := sandboxEngine(t, "home_files = [\"~/.agentbus-home-files-test-not-there\"]\n", true, "exit 0")
 	_, err := e.Start(Request{Harness: "claude", Folder: t.TempDir(), Prompt: "hi"})
 	var r *Refusal
 	if !errors.As(err, &r) || r.Status != 400 || !strings.Contains(r.Msg, "not on this runner") ||
-		!strings.Contains(r.Msg, "so the turn did not start") || !strings.Contains(r.Msg, "Home files in the cockpit's Settings") {
-		t.Fatalf("Start: %v, want a 400 refusal pointing to Home files", err)
+		!strings.Contains(r.Msg, "so the turn did not start") || !strings.Contains(r.Msg, "Fix it on this runner") {
+		t.Fatalf("Start: %v, want a 400 refusal that says where to fix it", err)
 	}
 	if snap, _ := st.Snapshot(); len(snap.Sessions) != 0 {
 		t.Errorf("%d sessions stored, want none", len(snap.Sessions))

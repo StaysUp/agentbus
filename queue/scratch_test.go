@@ -123,21 +123,17 @@ func TestScratchOfARemovedMachine(t *testing.T) {
 	}
 }
 
-// Scratch says nothing of the agent's mode: every agent may run there. The box
-// is as for any turn, and the turn works in no folder of the person's.
-func TestScratchModeAndBox(t *testing.T) {
+// Scratch says nothing of the agent's mode: every agent may run there. The turn
+// works in no folder of the person's.
+func TestScratchMode(t *testing.T) {
 	for _, mode := range []string{policy.Copy, policy.Direct} {
 		sp := scratchTurn("s1", "s1")
 		sp.AgentMode = mode
 		if no := ModeRefusal(KindTurn, sp); no != nil {
 			t.Errorf("a %s agent: %s", mode, no.Why)
 		}
-		if InFolder(KindTurn, sp) || WallOf(KindTurn, sp) != WallCopy {
-			t.Errorf("a %s agent: in a folder %v, wall %q", mode, InFolder(KindTurn, sp), WallOf(KindTurn, sp))
-		}
-		sp.AgentBox = policy.BoxNone
-		if !NoBox(KindTurn, sp) || WallOf(KindTurn, sp) != "" {
-			t.Errorf("a %s agent that asks for no box has one", mode)
+		if InFolder(KindTurn, sp) {
+			t.Errorf("a %s agent: in a folder of the person's", mode)
 		}
 	}
 }

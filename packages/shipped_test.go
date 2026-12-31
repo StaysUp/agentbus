@@ -43,10 +43,10 @@ func TestShippedAgentsAreDirect(t *testing.T) {
 	}
 }
 
-// Every agent AgentBus ships may run without the box, and nothing else that is
-// filed under permissions: no key, no agent, no secret, no machine. The word
-// box in its lines opens that one action, on any object a line can name.
-func TestShippedAgentsMayRunWithoutTheBoxAndChangeNoPermission(t *testing.T) {
+// No agent AgentBus ships may do anything that is filed under permissions, on any
+// object a line can name: no key, no agent, no secret, no machine. And every word of
+// its lines is one AgentBus knows: none is retired.
+func TestShippedAgentsChangeNoPermission(t *testing.T) {
 	s, err := Builtin()
 	if err != nil {
 		t.Fatal(err)
@@ -57,12 +57,12 @@ func TestShippedAgentsMayRunWithoutTheBoxAndChangeNoPermission(t *testing.T) {
 	}
 	for _, p := range s.List(KindAgent) {
 		lines := p.Lines()
-		if !decide(lines, policy.BoxAsk()) {
-			t.Errorf("%s: its key does not let it run without the box", p.Package)
+		if w := lines.Warnings(nil); len(w) != 0 {
+			t.Errorf("%s: its lines hold a word that matches nothing: %q", p.Package, w)
 		}
 		asked := 0
 		for action, level := range policy.Actions() {
-			if level != policy.Permissions || action == policy.BoxAsk().Action {
+			if level != policy.Permissions {
 				continue
 			}
 			asked++

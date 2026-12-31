@@ -148,5 +148,5 @@ func TestXProcASessionSaysWhyItTakesNoMoreTurns(t *testing.T) {
 		t.Fatalf("remove the machine: %d %s", code, raw)
 	}
 	tells("the machine's removal", func(e event.Event) bool { return e.Kind == event.RunnerRemoved && e.Runner == f.Machine })
-	x.wantWhy(ofMachine, `this session ran on the machine "laptop", which was removed`)
+	x.wantWhy(ofMachine, `this session belongs to the machine "laptop", which was removed`)
 }

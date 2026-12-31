@@ -259,8 +259,14 @@ func waitingNotes(tx *sql.Tx, team, session string) (int, error) {
 // belongs to every key the message does (joins), and says what became of it
 // (the Steer* words), or "" for a session with none.
 func addSteer(tx *sql.Tx, team, session, turn, id string, below carried, spec Spec, links Links, now int64) (string, error) {
+	// A review must start its own checkout. Neither side of a steer can
+	// be a review: otherwise the message could run at the wrong commit.
+	if spec.Commit != "" {
+		return "", nil
+	}
 	busy := false
-	open, err := column(tx, `SELECT id FROM jobs WHERE team = ? AND session = ? AND kind = ? AND ended IS NULL AND id != ? AND `+carriesBut(carryKey, "jobs.id")+` = ?`,
+	open, err := column(tx, `SELECT id FROM jobs WHERE team = ? AND session = ? AND kind = ? AND ended IS NULL AND id != ?
+		AND json_extract(spec, '$.commit') IS NULL AND `+carriesBut(carryKey, "jobs.id")+` = ?`,
 		team, session, KindTurn, id, below.but(carryKey))
 	if err != nil {
 		return "", err
@@ -378,6 +384,11 @@ func (q *Queue) pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 func (q *Queue) noteLive(tx *sql.Tx, seen places, to Job, job string) (bool, error) {
 	if job == "" {
 		return true, nil
+	}
+	// A steer queued behind another turn can still be waiting as the
+	// review starts. It must not be offered or claimed in the checkout.
+	if to.Spec.Commit != "" {
+		return false, nil
 	}
 	switch err := jobLive(tx, to.Team, job); {
 	case errors.Is(err, ErrTreeRevoked):

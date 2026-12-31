@@ -22,6 +22,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/adapter"
+	"github.com/staysup/agentbus/adapter/anthropic"
+	"github.com/staysup/agentbus/adapter/chatcompletions"
+	"github.com/staysup/agentbus/adapter/gemini"
+	"github.com/staysup/agentbus/adapter/openai"
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/proctag"
@@ -274,6 +280,9 @@ func fakeAgent() {
 	// back into the arguments, the prompt last (fakeReadArgs).
 	fakeArgv, fakeFiles = slices.Clone(os.Args[1:]), argFiles(os.Args[1:])
 	os.Args = append([]string{os.Args[0]}, fakeReadArgs(os.Args[1:])...)
+	if repo := os.Getenv("ABTEST_FAKE_REVIEW"); repo != "" && os.Getenv("AGENTBUS_TEST_DIR") != "" {
+		fakeReview(repo, os.Getenv("AGENTBUS_TEST_DIR"))
+	}
 	// First, so a test that sees the report knows SIGTERM is already ignored.
 	if os.Getenv("ABTEST_FAKE_IGNORE_TERM") == "1" {
 		signal.Ignore(syscall.SIGTERM)
@@ -378,6 +387,7 @@ func fakeAgent() {
 			lastBody = body
 			lastReply, _ = io.ReadAll(resp.Body)
 			resp.Body.Close()
+			fakeAct(anthropic.Adapter{}, resp, lastReply)
 		}
 		if err != nil || resp.StatusCode >= 500 {
 			callFailed = true
@@ -421,7 +431,8 @@ func fakeAgent() {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Goog-Api-Key", os.Getenv("GEMINI_API_KEY"))
 		if resp, err := http.DefaultClient.Do(req); err == nil {
-			io.Copy(io.Discard, resp.Body)
+			b, _ := io.ReadAll(resp.Body)
+			fakeAct(gemini.Adapter{}, resp, b)
 			resp.Body.Close()
 		}
 	} else if b != "" {
@@ -1126,8 +1137,71 @@ func fakeCodexCall(b string) {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	if resp, err := http.DefaultClient.Do(req); err == nil {
-		io.Copy(io.Discard, resp.Body)
+		b, _ := io.ReadAll(resp.Body)
+		fakeAct(openai.Adapter{}, resp, b)
 		resp.Body.Close()
+	}
+}
+
+// fakeAct, with ABTEST_FAKE_ACT=1, does the file tools' calls of a reply as the
+// harness would, from the reply alone: a file written whole, one text put in
+// place of another, or a patch that adds files, which codex's script hands to
+// tools.apply_patch.
+func fakeAct(a adapter.Adapter, resp *http.Response, reply []byte) {
+	if os.Getenv("ABTEST_FAKE_ACT") != "1" {
+		return
+	}
+	evs, err := a.ResponseEvents(resp.StatusCode, resp.Header.Get("Content-Type"), reply)
+	if err != nil {
+		return
+	}
+	for _, e := range evs {
+		if e.Kind != event.ToolRequested {
+			continue
+		}
+		var patch string
+		if json.Unmarshal(e.ToolInput, &patch) == nil {
+			if _, arg, ok := strings.Cut(patch, "apply_patch("); ok {
+				json.NewDecoder(strings.NewReader(arg)).Decode(&patch)
+			}
+			fakePatch(patch)
+			continue
+		}
+		var in struct {
+			FilePath string `json:"file_path"`
+			Path     string `json:"path"` // Path too
+			Content  string `json:"content"`
+			Old      string `json:"old_string"`
+			New      string `json:"new_string"`
+			Patch    string `json:"patchText"`
+		}
+		json.Unmarshal(e.ToolInput, &in)
+		p := in.FilePath + in.Path
+		switch {
+		case in.Patch != "":
+			fakePatch(in.Patch)
+		case p != "" && in.Old != "":
+			b, _ := os.ReadFile(p)
+			os.WriteFile(p, []byte(strings.Replace(string(b), in.Old, in.New, 1)), 0o644)
+		case p != "":
+			os.WriteFile(p, []byte(in.Content), 0o644)
+		}
+	}
+}
+
+// fakePatch adds the files a patch adds.
+func fakePatch(patch string) {
+	path, text := "", ""
+	for line := range strings.Lines(patch) {
+		line = strings.TrimSuffix(line, "\n")
+		if p, ok := strings.CutPrefix(line, "*** Add File: "); ok {
+			path = p
+		} else if t, ok := strings.CutPrefix(line, "+"); ok {
+			text += t
+		} else if path != "" {
+			os.WriteFile(path, []byte(text), 0o644)
+			path, text = "", ""
+		}
 	}
 }
 
@@ -1153,7 +1227,8 @@ func fakeOpencodeCall(b string) {
 			req.Header.Set("Authorization", "Bearer "+os.Getenv(strings.TrimSuffix(name, "}")))
 		}
 		if resp, err := http.DefaultClient.Do(req); err == nil {
-			io.Copy(io.Discard, resp.Body)
+			b, _ := io.ReadAll(resp.Body)
+			fakeAct(chatcompletions.Adapter{}, resp, b)
 			resp.Body.Close()
 		}
 	}

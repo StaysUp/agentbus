@@ -17,10 +17,6 @@ before:
     # same name. Tag the registry first too. REGISTRY_REPO may name a local
     # checkout.
     - sh tools/pack-registry.sh --check {{ .Tag }}
-    # AgentBus's tools bundle per platform (Node.js and srt, and on Linux
-    # bwrap, socat and ripgrep, pinned by wall/tools.lock), checked
-    # against the lock agentbus is built with. The Linux bundles need docker.
-    - sh tools/pack-tools.sh
 
 builds:
   - id: agentbus
@@ -41,11 +37,29 @@ builds:
       # agentbus version prints these (cmd/agentbus/version.go). A source
       # build keeps version "dev" and reads its commit from Go's build info.
       - -s -w -X main.version={{ .Version }} -X main.commit={{ .FullCommit }}
+  # The one-time upgrade of a record from before 0.8.0, beside agentbus and from
+  # the same commit. agentbus names it when it refuses such a record.
+  - id: upgrade080
+    main: ./tools/upgrade080
+    binary: upgrade080
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
 
 archives:
   - id: agentbus
     ids:
       - agentbus
+      - upgrade080
     formats:
       - tar.gz
     # agentbus_0.1.0_darwin_arm64.tar.gz; install.sh builds the same name.
@@ -54,38 +68,17 @@ archives:
       - LICENSE
       - README.md
       - THIRD_PARTY.md
-      # The AppArmor profile Ubuntu 24.04 needs for the session wall and
-      # [network] contain; install.sh writes the same rules.
-      - packaging/apparmor/agentbus
-      # The tools bundle for this platform, beside the binary as agentbus
-      # looks for it (../libexec/agentbus-tools/<bundle>; wall/tools.go).
-      # goreleaser takes the files' longest common folder off their paths:
-      # the README beside the bundle keeps the bundle's number in them.
-      - src: "build/tools/{{ .Os }}_{{ .Arch }}/agentbus-tools/**"
-        dst: libexec/agentbus-tools
 
 checksum:
   name_template: checksums.txt
   algorithm: sha256
-  # The GPL source assets (release.extra_files below), so checksums.txt covers them.
-  extra_files:
-    - glob: build/tools-source/upstream/*
-    - glob: build/tools-source/agentbus-tools-build.tar.gz
-      name_template: "agentbus_{{ .Version }}_tools-build.tar.gz"
 
-# The corresponding source of the GPL and LGPL tools in the bundles
-# (socat, bubblewrap), and our scripts that build them, as assets beside the
-# archives. tools/pack-tools.sh gathers them; THIRD_PARTY.md says what each is.
 release:
   # The formula's download addresses are built from this, not from the
   # checkout's remote.
   github:
     owner: StaysUp
     name: agentbus
-  extra_files:
-    - glob: build/tools-source/upstream/*
-    - glob: build/tools-source/agentbus-tools-build.tar.gz
-      name_template: "agentbus_{{ .Version }}_tools-build.tar.gz"
 
 changelog:
   sort: asc
@@ -105,12 +98,8 @@ brews:
     homepage: https://github.com/staysup/agentbus
     description: Cross-vendor middleware framework for coding agents
     license: FSL-1.1-ALv2
-    # The tools bundle goes in the keg's libexec, beside bin, where the
-    # binary looks for it (../libexec/agentbus-tools/<bundle> from the
-    # Cellar's bin).
     install: |
-      bin.install "agentbus"
-      libexec.install "libexec/agentbus-tools"
+      bin.install "agentbus", "upgrade080"
     test: |
       assert_match "usage: agentbus up", shell_output("#{bin}/agentbus 2>&1", 2)
       assert_match version.to_s, shell_output("#{bin}/agentbus version")

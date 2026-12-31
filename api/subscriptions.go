@@ -100,7 +100,7 @@ const keysGoneDoc = "Removed in 0.7.1. It answers 410, whatever is sent, with on
 // the list, so each route has one action and one reply shape, whoever calls
 // it.
 var subscriptionRoutes = []route{
-	{method: "GET", path: "/api/v0/plan-usage", op: "listPlanUsage", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/plan-usage", op: "listPlanUsage", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Settings",
 		summary: "List plan usage",
 		doc: "How much of each tool's plan is used, per window, with when each window resets and the vendor's word for it, as read from the replies of turns on the tool's own login: the usage of GET /api/v0/subscriptions and nothing else of it. " +
@@ -108,7 +108,7 @@ var subscriptionRoutes = []route{
 			"No login, token, key or account is in it.",
 		replies: []reply{ok(200, PlanUsageList{}, "The usage."), fail(404, noSubscriptions)},
 		serve:   plain((*API).listPlanUsage)},
-	{method: "GET", path: "/api/v0/subscriptions", op: "listSubscriptions", level: policy.Permissions, in: inNone,
+	{method: "GET", path: "/api/v0/subscriptions", op: "listSubscriptions", level: policy.Permissions, in: inNone, open: openShared,
 		tag:     "Settings",
 		summary: "List keys and plans",
 		doc: "What the Keys tab shows from control: whether each model key is set (api_keys, read from the secret store: the secret model/<name>, set with PUT /api/v0/secrets/model/<name>), and for each harness whose own login a plan turn uses, how much of its plan is used (usage, with usage_known false when no reading has come yet). " +
@@ -126,13 +126,13 @@ func keyRoutes() []route {
 	gone := []reply{fail(http.StatusGone, "Removed: a model key is the secret model/<name> (PUT /api/v0/secrets/model/<name>). error says what to call instead.")}
 	for _, name := range credentials.KeyNames {
 		op, p := keyOp(name), path.Join("/api/v0/subscriptions", name, "key")
-		out = append(out, route{method: "PUT", path: p, op: "set" + op + "Key", level: policy.Permissions, in: inNone,
+		out = append(out, route{method: "PUT", path: p, op: "set" + op + "Key", level: policy.Permissions, in: inNone, open: openShared,
 			tag:     "Settings",
 			summary: "Set a model key (removed)",
 			doc:     keysGoneDoc,
 			replies: gone,
 			serve:   keysRetired(name)},
-			route{method: "DELETE", path: p, op: "remove" + op + "Key", level: policy.Permissions, in: inNone,
+			route{method: "DELETE", path: p, op: "remove" + op + "Key", level: policy.Permissions, in: inNone, open: openShared,
 				tag:     "Settings",
 				summary: "Remove a model key (removed)",
 				doc:     keysGoneDoc,

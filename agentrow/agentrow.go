@@ -29,11 +29,6 @@ type Row struct {
 // a caller may belong to several keys, and an id names one.
 type Asker interface{ Asks() }
 
-// Fit is a new agent's data, decided in the write that makes its key by that key's
-// chain of links, the root first and its own last: what it says of the key is then
-// true as it is saved.
-type Fit[Link any] func(chain []Link) (json.RawMessage, error)
-
 // Change is who changes an agent, and what the record says of it.
 type Change struct {
 	// Asker is who asks; nil is the person with no key.

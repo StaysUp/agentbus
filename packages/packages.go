@@ -185,9 +185,9 @@ func Parse(data []byte) (Package, error) {
 		return Package{}, err
 	}
 	// The file as written, comments too: a release packs the file itself,
-	// so nothing in it may look like a secret, read as a value or not.
+	// so it may hold no key of AgentBus's, read as a value or not.
 	if line := secretLine(data); line > 0 {
-		return Package{}, refuse("", "line %d looks like it holds a secret (a key, a token or a password); a package holds none, in a comment neither", line)
+		return Package{}, refuse("", "line %d holds a key or a token of AgentBus; a package holds no secret, in a comment neither", line)
 	}
 	return p, nil
 }
@@ -209,23 +209,16 @@ func File(text, kind string) (Package, *Refusal) {
 	return p, nil
 }
 
-// secretLine is the first line of data that holds something shaped like a
-// secret, from 1, or 0 for none.
+// secretLine is the first line of data that holds a credential AgentBus
+// handles or issued (redact.String), from 1, or 0 for none.
 func secretLine(data []byte) int {
 	for i, line := range strings.Split(string(data), "\n") {
-		// needs.secret with a brace, as JSON has it, reads as a secret's name
-		// and its value. What its how says is checked as any text.
-		line = secretHow.ReplaceAllString(line, "need: {how")
 		if redact.String(line) != line {
 			return i + 1
 		}
 	}
 	return 0
 }
-
-// secretHow is the start of needs.secret written with a brace, its first text
-// on the same line or the next.
-var secretHow = regexp.MustCompile(`"?\bsecret"?\s*:\s*\{\s*(?:"?(?:how|short|url)\b|$)`)
 
 // notYAML is the refusal of a file YAML cannot read, with its line when the
 // parser named one. The parser's own words are never passed on.
@@ -327,7 +320,7 @@ func fromTree(tree any) (Package, error) {
 		return Package{}, refuse("", "a package is one object with %s", strings.Join(header, ", "))
 	}
 	// No field, at any depth, may hold a secret: by its name, or by a value
-	// shaped like one.
+	// that holds one of AgentBus's.
 	if r := noSecrets(m, ""); r != nil {
 		return Package{}, r
 	}
@@ -442,7 +435,7 @@ func fromTree(tree any) (Package, error) {
 }
 
 // noSecrets refuses a key that names a secret (an api_key, a token, a
-// password), and a string that looks like one, anywhere in v.
+// password), and a string that holds one of AgentBus's, anywhere in v.
 func noSecrets(v any, field string) *Refusal {
 	switch v := v.(type) {
 	case map[string]any:
@@ -464,7 +457,7 @@ func noSecrets(v any, field string) *Refusal {
 		}
 	case string:
 		if redact.String(v) != v {
-			return refuse(field, "looks like it holds a secret (a key, a token or a password); a package holds none")
+			return refuse(field, "holds a key or a token of AgentBus; a package holds no secret")
 		}
 	}
 	return nil

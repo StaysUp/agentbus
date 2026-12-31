@@ -58,7 +58,7 @@ func TestReviewRunner(t *testing.T) {
 	git("add", ".codex/config.toml")
 	b := commit("two")
 	r := &Runner{cfg: Config{Scratch: t.TempDir(), Folders: reg, Logf: t.Logf}}
-	at := &attempt{job: queue.Job{Kind: queue.KindTurn, Spec: queue.Spec{Session: "s1", Scratch: "s1", ScratchOwn: true, ScratchBoxed: true, Machine: reg.Machine(), Repository: ref}}}
+	at := &attempt{job: queue.Job{Kind: queue.KindTurn, Spec: queue.Spec{Session: "s1", Scratch: "s1", Machine: reg.Machine(), Repository: ref}}}
 	scratch := filepath.Join(r.cfg.Scratch, "s1")
 	check := func(id, text string) {
 		t.Helper()
@@ -71,7 +71,7 @@ func TestReviewRunner(t *testing.T) {
 		if no != nil {
 			t.Fatal(no.Refused)
 		}
-		if at.folder != scratch || rev.Ref != ref || rev.Commit != id || rev.Dir == scratch || rev.ProjectConfig != (id == b) {
+		if rev.Scratch != scratch || at.folder != scratch || rev.Ref != ref || rev.Commit != id || rev.Dir == scratch || rev.ProjectConfig != (id == b) {
 			t.Fatalf("wrong review or session folder: %+v %s", rev, at.folder)
 		}
 		if got, err := os.ReadFile(filepath.Join(rev.Dir, "file")); err != nil || string(got) != text {
@@ -103,10 +103,10 @@ func TestReviewRunner(t *testing.T) {
 	}
 	check(b, "two")
 	for _, spec := range []queue.Spec{
-		{Session: "s1", Scratch: "s1", ScratchOwn: true, ScratchBoxed: true, Machine: reg.Machine(), Repository: ref, Commit: strings.Repeat("0", 40)},
-		{Session: "s1", Scratch: "s1", ScratchOwn: true, Machine: reg.Machine(), Repository: ref, Commit: a, AgentBox: "none"},
-		{Session: "s1", Scratch: "s1", ScratchOwn: true, ScratchBoxed: true, Machine: "elsewhere", Repository: ref, Commit: a},
-		{Session: "s1", Scratch: "s2", ScratchOwn: true, ScratchBoxed: true, Machine: reg.Machine(), Repository: ref, Commit: a},
+		{Session: "s1", Scratch: "s1", Machine: reg.Machine(), Repository: ref, Commit: strings.Repeat("0", 40)},
+		{Session: "s1", Scratch: "s1", Machine: reg.Machine(), Repository: ref, Commit: a, FolderRef: ref},
+		{Session: "s1", Scratch: "s1", Machine: "elsewhere", Repository: ref, Commit: a},
+		{Session: "s1", Scratch: "s2", Machine: reg.Machine(), Repository: ref, Commit: a},
 	} {
 		at.job.Spec = spec
 		if rev, _, no := r.review(t.Context(), at); rev != nil || no == nil {

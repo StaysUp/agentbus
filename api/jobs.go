@@ -60,11 +60,14 @@ var runnerRoutes = []route{
 		summary: "Ask to join a machine",
 		doc: "agentbus join (agentbus login does the same): a machine asks to become a runner, with no token. The reply holds a code for the machine to show and its runner token, this once. " +
 			"The token works for nothing but GET /api/v0/runner/login until the person types the code to approve the machine (POST /api/v0/runners/pending/{id}/approve). " +
-			"A request to join waits 15 minutes; at most 20 wait at once (429). The body is the same as register's, as application/json. " +
+			"A request to join waits 15 minutes; at most 20 wait at once (429). The body is the same as register's, as application/json, and may carry a join code (join_code, POST /api/v0/runners/codes): the machine is then approved at once, and the reply's code is empty. " +
 			"It is taken only from a program: a request that carries Origin, or a Sec-Fetch-Site other than none, as a web page's does, is refused (403), and the reply never carries Access-Control-Allow-Origin. " +
 			"When it names a machine whose runner is online, its waiting row says so (machine_online).",
-		body: jobs.EnrollRequest{Protocol: jobs.ProtocolVersion},
-		replies: []reply{ok(201, jobs.LoginStarted{}, "Waiting for the person."), badRequest,
+		body: jobs.LoginRequest{EnrollRequest: jobs.EnrollRequest{Protocol: jobs.ProtocolVersion}},
+		replies: []reply{ok(201, jobs.LoginStarted{}, "Waiting for the person, or, with a join code, approved."), badRequest,
+			fail(401, "The join code is wrong, used or expired, or its maker may no longer approve a machine."),
+			fail(403, "The join code was made for another machine, or a web page asked."),
+			fail(409, "Control knows the machine, and the join code was not made for it."),
 			fail(415, "The body is not application/json."), fail(429, "Too many machines wait."), storeFailed},
 		public: true, self: true, serve: jobsRoute},
 	{method: "GET", path: "/api/v0/runner/login", op: "loginState",
@@ -93,9 +96,10 @@ var runnerRoutes = []route{
 			"A job of a kind the runner does not run ends as a setup failure with a one-sentence refused. " +
 			"A folder job (spec.folder) names a path a person typed for that machine: the runner checks it is a directory it can read, registers it, and answers its reference in result.folder_ref, or refused. " +
 			"The server never stores the path: it hands it out with the job from memory, so a job taken after the server restarted has none and is refused. A folder job no runner took within 15 seconds ends. " +
-			"Control never reads or writes a folder; it knows one by its reference.",
+			"Control never reads or writes a folder; it knows one by its reference. " +
+			"A take that names agents, the mark of the last homes it got (0 for none), is also answered 200 with no job when the saved agents have changed since: agents is the new mark, and homes every agent that needs a login of its own on the machine. The runner makes each one's home where the tool is installed, and reports it in logins with the line that logs it in.",
 		body:    jobs.TakeRequest{Protocol: jobs.ProtocolVersion},
-		replies: []reply{ok(200, jobs.TakenWork{}, "A job."), {status: 204, doc: "Nothing to do.", empty: true}, badRequest, noAttempt, storeFailed},
+		replies: []reply{ok(200, jobs.TakenWork{}, "A job, or the homes to make."), {status: 204, doc: "Nothing to do.", empty: true}, badRequest, noAttempt, storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/heartbeat", op: "runnerHeartbeat",
 		tag:     "Runners",
@@ -103,7 +107,7 @@ var runnerRoutes = []route{
 		doc: "Mark the runner seen and set its capacity, and say which report generation it holds. A restarted runner sends it with generation 0 to check the identity it saved, and counts on from the generation in the reply. " +
 			"The runner probes its CLIs every probe_ms (from register and from every reply) and beats after each probe. It sends capabilities, its whole report, when the report changed, when the reply asks (report), and at least every 5 probe intervals; each whole report is a new generation, 1 more than the last, and a report the reply asked for is the body of the generation its beat named. " +
 			"A restarted runner sends its first report, with no wall and no CLIs yet, before it takes any work. " +
-			"A report replaces the one control holds; control stamps it reported by its own clock, and moves each row's since only when its login changed. Only a beat marked probed, sent right after the runner probed its CLIs, stamps the report reported; a report the wall loop or a folder job sends replaces it and leaves its age, so a stuck probe goes stale. " +
+			"A report replaces the one control holds; control stamps it reported by its own clock, and moves each row's since only when its login changed. Only a beat marked probed, sent right after the runner probed its CLIs, stamps the report reported; a report another loop or a folder job sends replaces it and leaves its age, so a stuck probe goes stale. " +
 			"A report not newer than control's, or a beat of an older generation, gets 409 with the generation control holds, and nothing of it is kept. " +
 			"A row named neither from the harness registry nor CUSTOM_ gets 400, and so does a known login (yes or no) for a harness whose entry has no status command. " +
 			"A runner of an older protocol is answered 200 and kept seen; its take and register are refused, and the take keeps the refusal on its row (GET /api/v0/runners older_protocol).",
@@ -196,14 +200,14 @@ var runnerRoutes = []route{
 		doc: "A runner of a server sends its own record of the attempt's turn, while it runs and at its end, so the server's record holds the turn: " +
 			"its session, prompt, model calls and how it ended. Each event keeps its id, and one already held is not stored again. " +
 			"An event's folder (its path on the runner) is dropped; folder_ref stays. " +
-			"Only the kinds a runner writes for a turn are taken: turn.started, model.*, tool.requested, tool.completed, tool.refused, turn.completed, " +
+			"Only the kinds a runner writes for a turn are taken: turn.started, model.*, tool.requested, tool.completed, tool.refused, tool.outside, turn.completed, " +
 			"run.started, run.ended, context.added, history.missing, network.refused, schema.unexpected, replay.failed, call.refused and vendor.called; " +
 			"and plan.usage, only for an attempt on its tool's own login (attempt.own_login from start), with plan.account absent or 64 hex digits: control sets plan.runner to the sending runner and drops plan.connection. " +
 			"A batch with any other kind (control's own, such as tools.listed or session.renamed, a plan.usage of any other attempt, or a program's x.*) is refused whole with 400; so are turn.changed and turn.applied, which control writes from a finish. " +
 			"Each event names the job's turn as turn, or, only on a probe (the harness's own check, such as Claude Code's quota call), no turn and the job's turn as run. " +
 			"At most 500 events a call. One rule decides who records a call: the gateway that sends it to the vendor. " +
 			"For an attempt on its tool's own login, the runner's gateway sent every call, so the runner sends every event of them, plan readings and probes included. " +
-			"For any other attempt, control's relay carried the calls and recorded them, so a runner that holds no secret leaves out every event of a model call (one with an exchange) except the few only its own gateway makes: tool.refused, replay.failed, history.shortened, history.compacted and call.refused. " +
+			"For any other attempt, control's relay carried the calls and recorded them, so a runner that holds no secret leaves out every event of a model call (one with an exchange) except the few only its own gateway makes: tool.refused, tool.outside, replay.failed, history.shortened, history.compacted and call.refused. " +
 			"A runner keeps sending the attempt's record until control holds it all, after the attempt ended too (a call that outlasted the turn's end, or a runner that stopped mid-turn and started again): control takes a batch from the runner that ran the attempt, current or ended; another runner's gets 404, a wrong number 409. " +
 			"Once the attempt ended, control holds the turn's run and its end, so it stores only a call's events (those with an exchange) and leaves the rest of the batch out: a run.ended sent after the end is not stored. " +
 			"Every event must be of the session control assigned the job: a turn job's session, or for a review the one control named when it made the job. " +

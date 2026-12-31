@@ -24,15 +24,7 @@ A source build prints `agentbus dev` and the commit Go read from git, with `, mo
 tree had changes. Release builds set the version and commit through the ldflags in
 `.goreleaser.yaml` (`main.version`, `main.commit`).
 
-Releases build with `CGO_ENABLED=0`; a plain `go build` with gcc installed uses cgo. Both must run
-`up` and `runner` in their own user namespace on Linux. The namespace child must clear its ambient
-capabilities on every thread before it starts an agent. Go's `AllThreadsSyscall` cannot do that in a
-cgo build, so `cmd/agentbus/userns_cgo_linux.go` clears them in a C constructor, before Go starts a
-second thread, and `clearAmbient` reads every thread's set back in both builds.
-
-As it starts on Linux, that child mounts one small overlay in a folder of its own under the
-runner's `work/`, to see that its namespace can mount, and takes it away again
-(`cmd/agentbus/overlayprobe_linux.go`). Nothing else mounts one.
+Releases build with `CGO_ENABLED=0`; a plain `go build` with gcc installed uses cgo.
 
 ## Tests and the gate
 
@@ -132,7 +124,7 @@ and every review checks against it. The rules below say how they apply to this c
   folders by path. `runner/` checks, lists and makes one through `folders/` alone, and `run/` never
   imports `folders/`. The runner's own code writes in a person's folder nothing but the new, empty
   folder they asked for (`folders.Make`). Every other write there is the agent's, in a turn on that
-  folder. Three tests hold it: no control package imports `folders/`, `runner/` or `wall/`; no
+  folder. Three tests hold it: no control package imports `folders/` or `runner/`; no
   control package calls a function that touches files
   or starts a program (`os.Stat`, `os.OpenRoot`, `filepath.EvalSymlinks`, `exec.Command` and the
   like), but the few its own data folder needs, listed in `controlAllowed`; and
@@ -142,8 +134,9 @@ and every review checks against it. The rules below say how they apply to this c
   - These import nothing of the module, so every package may use them, but for the two rules on
     `folders/` below: `harness/`, `settings/`, `tokenshape/` (the shapes of AgentBus's tokens, which
     the gateway's guard and the secret store's Sender both check), `agentrow/`, `integrationrow/`,
-    `folders/`, `runner/owndirs/` (the scratches and caches a runner makes for itself), `notice/`,
-    `models/`, `netjail/`, `homefiles/`, `proctag/`, `brand/`, `redact/`, `clock/`,
+    `folders/`, `runner/owndirs/` (the scratches and caches a runner makes for itself),
+    `runner/checkout/` and `reviewbox/` (one review's checkout and filesystem), `notice/`,
+    `models/`, `homefiles/`, `proctag/`, `brand/`, `redact/`, `clock/`,
     `needs/` (what a package needs of a machine, and the one rule that says whether it has it), and for tests
     `testwait/`, `proctest/`, `racetest/` and `testchild/`.
   - `gateway/`, `adapter/`, `event/`, `cost/`, `replay/`, `store/`, `body/` and `logfile/` import
@@ -156,8 +149,7 @@ and every review checks against it. The rules below say how they apply to this c
     queue side. `queue/` may use `run/` and `workspace/`, never the reverse.
   - `queue/` never uses `jobs/`, `runner/` or `api/`; `jobs/` never `runner/` or `api/`; `runner/`
     never `api/`.
-  - No control package imports `folders/`, `runner/` or `wall/`.
-  - `wall/` uses `proctag/` and nothing of control, the queue side, `run/` or `folders/`.
+  - No control package imports `folders/` or `runner/`.
   - `credentials/` uses `redact/`, `clock/` and `tokenshape/` only. `integration/` uses
     `credentials/`, `redact/` and `policy/`, and nothing of the turn, queue, record or folder side.
   - No package imports a library that reads git's formats. Only tests use `racetest/`.

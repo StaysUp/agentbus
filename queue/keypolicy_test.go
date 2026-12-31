@@ -66,7 +66,7 @@ func lines(actions ...string) []policy.Rule {
 
 func mayDo(t *testing.T, q *Queue, ref, action, on string) bool {
 	t.Helper()
-	return policy.Decide(mustChain(t, q, ref), policy.Ask{Action: action, On: on}).Allow
+	return policy.Decide(mustChain(t, q, ref), policy.Ask{Action: action, On: on, Made: &policy.Made{Own: true}}).Allow
 }
 
 // allow absent, allow [] and allow with lines stay three things in the store:
@@ -232,7 +232,7 @@ func TestTheAgentsKeyDecidesWhateverTheAskersIs(t *testing.T) {
 	r := runner(t, q, 5)
 	root := testRoot(t, q)
 	narrow := madeKey(t, q, "narrow", root.ID, policy.Spec{Allow: []policy.Rule{{Action: "startTurn"}}})
-	setLines(t, q, agentKey(t, q, "a_1"), 1, policy.Spec{Allow: lines("read", "box")})
+	setLines(t, q, agentKey(t, q, "a_1"), 1, policy.Spec{Allow: lines("read")})
 	for _, c := range []struct {
 		name, agent string
 		asker       Key
@@ -280,7 +280,7 @@ func TestANarrowingReachesTheNextTurn(t *testing.T) {
 	if !writes(running.Turn) || !writes(own) {
 		t.Fatal("the turn and its key write before the change")
 	}
-	setLines(t, q, own, 1, policy.Spec{Allow: lines("read", "box")})
+	setLines(t, q, own, 1, policy.Spec{Allow: lines("read")})
 	if writes(own) {
 		t.Error("the key writes after it was narrowed")
 	}
@@ -353,7 +353,7 @@ func TestAnAgentsKeyTakesItsLines(t *testing.T) {
 	q, _ := open(t)
 	reader := madeKey(t, q, "reader", testRoot(t, q).ID, policy.Spec{Allow: lines("read", "createAgent")})
 	add := func(id string, spec policy.Spec) error {
-		_, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), spec, agentrow.Change{Asker: byRef(reader.ID), Keys: []string{id}}, nil)
+		_, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), spec, agentrow.Change{Asker: byRef(reader.ID), Keys: []string{id}})
 		return err
 	}
 	var gap *policy.Gap
@@ -417,6 +417,7 @@ func TestAnOnAsksWithItsOwnKey(t *testing.T) {
 	} {
 		q, _ := open(t)
 		root := testRoot(t, q)
+		sharesAgents(t, q)
 		key := madeKey(t, q, "key", root.ID, policy.Spec{})
 		asking, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "a_1", AgentBox: "none", Folder: "/x", Prompt: "p"}, Links{KeyID: root.ID})
 		if err != nil {
@@ -453,7 +454,7 @@ func TestMadeBelow(t *testing.T) {
 	a := madeKey(t, q, "a", root.ID, policy.Spec{})
 	b := madeKey(t, q, "b", a.ID, policy.Spec{})
 	other := madeKey(t, q, "other", root.ID, policy.Spec{})
-	if _, err := q.AddAgent("a_below", json.RawMessage(`{"id":"a_below"}`), policy.Spec{}, agentrow.Change{Asker: byRef(b.ID), Keys: []string{"a_below"}}, nil); err != nil {
+	if _, err := q.AddAgent("a_below", json.RawMessage(`{"id":"a_below"}`), policy.Spec{}, agentrow.Change{Asker: byRef(b.ID), Keys: []string{"a_below"}}); err != nil {
 		t.Fatal(err)
 	}
 	turn := func(agent, folder string) Job {
@@ -623,5 +624,15 @@ func TestStoredLinesThatAreNoPolicyAllowNothing(t *testing.T) {
 	k, err := q.Key(DefaultTeam, key.ID)
 	if err != nil || k.Policy == nil || !mayDo(t, q, key.ID, "getVersion", "") || len(k.Policy.Warnings(nil)) != 2 {
 		t.Errorf("a line with an unknown name: %+v %v, want kept, with its warnings", k.Policy, err)
+	}
+}
+
+// sharesAgents has the root share the agents it made, to be asked, with every key below.
+func sharesAgents(t *testing.T, q *Queue) {
+	t.Helper()
+	root, all := testRoot(t, q), policy.Root()
+	all.Allow = append(all.Allow, policy.Rule{Action: "startTurn", On: "Agent::**"})
+	if _, err := q.UpdateKey(DefaultTeam, root.ID, byRef(root.ID), root.Version, all, nil, time.Unix(1_800_000_000, 0)); err != nil {
+		t.Fatal(err)
 	}
 }

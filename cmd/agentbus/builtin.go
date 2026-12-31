@@ -9,7 +9,8 @@ package main
 // another machine does: its record, identity, folders and log in state/, its
 // copies and homes in work/. Nothing of it is in up's data folder but
 // logs/runner.out, the child's output, which up opens. up starts it with its
-// data folder on the runner's hide list (-hide), so no walled turn reads it.
+// data folder on the runner's hide list (-hide), so its turns are kept from
+// control's files.
 //
 // up starts it and watches it (superviseRunner): when none runs, up starts one
 // from its own binary. A runner already running, from an earlier up, is kept:
@@ -78,8 +79,8 @@ type builtinRunner struct {
 }
 
 // builtinConfig is the config of up's built-in runner, for control at server:
-// a runner in the runner's own folder root (its real path), hiding up's data
-// folder from its walled turns.
+// a runner in the runner's own folder root (its real path), told of up's data
+// folder (-hide), so a turn in a folder that holds it keeps its tool's limits.
 func (c config) builtinConfig(root, server, enroll, build string) config {
 	rc := c
 	rc.mode, rc.server = modeRunner, server
@@ -193,12 +194,6 @@ func (s *service) startBuiltin(c config, server, enroll string) error {
 		build = buildOf(c.self) + runnerOptions(c)
 	}
 	rc := c.builtinConfig(root, server, enroll, build)
-	if s.saved != nil && c.logf != nil {
-		if say := boxSay(s.saved.List()); say != "" {
-			c.logf("%s", say)
-		}
-	}
-	s.startWallSay(c.logf)
 	if !c.spawn {
 		in, err := start(rc)
 		if err != nil {
@@ -350,12 +345,16 @@ func held(path string) bool {
 	return false
 }
 
-// spawnRunner starts the built-in runner from this program, in a session of
-// its own, so the person's Ctrl-C to up and the terminal closing reach up
-// only. Its own lines go to logs/runner.out.
-func (s *service) spawnRunner(rc config) error {
+// builtinArgs is the command line of up's built-in runner, rc.
+func builtinArgs(rc config) []string {
 	// Its turns at once is its machine's row's on control, as for any runner.
 	args := []string{modeRunner, "-server", rc.server}
+	// up's -name, which the runner uses only when it registers. One
+	// argument, so a name that reads like a flag is never taken for one by
+	// the runner's scan of its arguments (parse: -enroll-token-file).
+	if rc.runnerName != "" {
+		args = append(args, "-name="+rc.runnerName)
+	}
 	if rc.noReplay {
 		args = append(args, "-replay=false")
 	}
@@ -365,7 +364,14 @@ func (s *service) spawnRunner(rc config) error {
 	for _, h := range rc.hide {
 		args = append(args, "-hide", h)
 	}
-	cmd := exec.Command(rc.self, args...)
+	return args
+}
+
+// spawnRunner starts the built-in runner from this program, in a session of
+// its own, so the person's Ctrl-C to up and the terminal closing reach up
+// only. Its own lines go to logs/runner.out.
+func (s *service) spawnRunner(rc config) error {
+	cmd := exec.Command(rc.self, builtinArgs(rc)...)
 	// The runner works its folder out by the rule (runnerFolder), from the
 	// environment up has, and never reads AGENTBUS_HOME: it is not passed on.
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "AGENTBUS_HOME=") })

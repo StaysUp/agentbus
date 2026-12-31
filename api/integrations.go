@@ -125,20 +125,20 @@ const (
 var (
 	integrationMissing = fail(http.StatusNotFound, noIntegrations+", or no integration has that name.")
 	integrationRoutes  = []route{
-		{method: "GET", path: "/api/v0/integrations", op: "listIntegrations", level: policy.Read, in: inNone,
+		{method: "GET", path: "/api/v0/integrations", op: "listIntegrations", level: policy.Read, in: inNone, open: openShared,
 			tag:     "Settings",
 			summary: "List integrations",
 			doc:     "The integrations control keeps, each with its tools and their kinds, its http form's paths, the name of its secret (never its value), the package it was made from, and whether it is ready or why not. packages are the ones not added yet, each with what it needs and how to get it. " + integrationDoc + "No body is read.",
 			replies: []reply{ok(200, IntegrationList{}, "The integrations."), badRequest, fail(404, noIntegrations)},
 			serve:   plain((*API).listIntegrations)},
-		{method: "GET", path: "/api/v0/integrations/{id}", op: "getIntegration", level: policy.Read, in: inNone,
+		{method: "GET", path: "/api/v0/integrations/{id}", op: "getIntegration", level: policy.Read, in: inNone, open: openShared,
 			idDoc:   "An integration's name, such as github. Another shape gets 404.",
 			tag:     "Settings",
 			summary: "Read an integration",
 			doc:     "One integration, with remote, when it has a git form: the path its git repositories are served at, which a turn joins to $AGENTBUS_URL. No body is read.",
 			replies: []reply{ok(200, IntegrationView{}, "The integration."), badRequest, integrationMissing},
 			serve:   (*API).getIntegration},
-		{method: "POST", path: "/api/v0/integrations", op: "createIntegration", level: policy.Permissions, in: inNone, res: policy.Integration,
+		{method: "POST", path: "/api/v0/integrations", op: "createIntegration", level: policy.Permissions, in: inNone, open: openShared, res: policy.Integration,
 			tag:     "Settings",
 			summary: "Add an integration",
 			doc: "Add the integration of a package. It asks for no secret: the integration is not ready, and nothing is sent to its service, until PUT /api/v0/secrets/integration/<name> sets it. " + integrationDoc +
@@ -150,7 +150,7 @@ var (
 			replies: []reply{ok(201, IntegrationView{}, "Added; ready says whether it can be used yet."), badRequest, fail(404, noIntegrations),
 				fail(http.StatusConflict, "An integration of that name is kept, a tool has one of its names, or there are too many; error says which."), storeFailed},
 			serve: plain((*API).createIntegration)},
-		{method: "POST", path: "/api/v0/integrations/{id}/tools", op: "refreshIntegration", level: policy.Permissions, in: inNone, res: policy.Integration,
+		{method: "POST", path: "/api/v0/integrations/{id}/tools", op: "refreshIntegration", level: policy.Permissions, in: inNone, open: openShared, res: policy.Integration,
 			idDoc:   "An integration's name, such as github. Another shape gets 404.",
 			tag:     "Settings",
 			summary: "Read an integration's tools again",
@@ -163,7 +163,7 @@ var (
 			replies: []reply{ok(200, IntegrationView{}, "Read, or not, and how the integration stands: ready and why say what happened."), badRequest, integrationMissing,
 				fail(http.StatusConflict, "It has no MCP server, its package is not in this release, or its server is on a runner's machine; error says which. Nothing was sent."), storeFailed},
 			serve: (*API).refreshIntegration},
-		{method: "DELETE", path: "/api/v0/integrations/{id}", op: "removeIntegration", level: policy.Permissions, in: inNone, res: policy.Integration,
+		{method: "DELETE", path: "/api/v0/integrations/{id}", op: "removeIntegration", level: policy.Permissions, in: inNone, open: openShared, res: policy.Integration,
 			idDoc:   "An integration's name, such as github. Another shape gets 404.",
 			tag:     "Settings",
 			summary: "Remove an integration",
@@ -175,27 +175,27 @@ var (
 	// routes.
 	integrationHTTPDoc = "A path of the integration's http form, a request/response API, passed through to its service as it is, with the integration's secret added by control. Never git's smart HTTP: that is the git form (/api/v0/integrations/{id}/git/{path}). " +
 		"Send the turn's own token as a bearer token. Only the paths the integration lists are passed, each decided by the caller's key: use on Integration::<name>, at the level of the path's kind. A key also needs getting here at all: integrationGet or integrationPost, at read. " +
-		"Only the request's Content-Type, Accept and Content-Encoding go on. Of the answer only a Content-Type of application/json or text/plain comes back, with Cache-Control: no-cache; the answer is read whole and passes the redactor, and one that holds what looks like a credential, or is git's own, gets 502; a non-2xx answer gets its status with fixed words, which say when the service refused the token (401) or the request (403), never the service's body. " +
+		"Only the request's Content-Type, Accept and Content-Encoding go on. Of the answer only a Content-Type of application/json or text/plain comes back, with Cache-Control: no-cache; the answer is read whole and passes the redactor, and one that holds a credential AgentBus handles, or is git's own, gets 502; a non-2xx answer gets its status with fixed words, which say when the service refused the token (401) or the request (403), never the service's body. " +
 		"Recorded as integration.requested and integration.completed. The body is at most 256 MiB."
 	integrationHTTPReplies = []reply{{status: 200, doc: "The service's answer, passed through.", raw: true}, badRequest,
 		fail(http.StatusForbidden, "The caller's key does not let it use the integration at the path's level: rule names the line. Or the service refused the request."),
 		fail(http.StatusNotFound, "No such integration, or it passes no such path."),
 		fail(http.StatusBadGateway, "The integration is not ready, such as with no secret set, and nothing was sent; or the service could not be reached. error says which.")}
 	integrationHTTPRoutes = []route{
-		{method: "GET", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationGet", level: policy.Read, in: inNone, perCall: true,
+		{method: "GET", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationGet", level: policy.Read, in: inNone, open: openCarries, perCall: true,
 			idDoc: "An integration's name, such as github. Another shape gets 404.",
 			tag:   "Service", summary: "Pass GET through an integration", doc: integrationHTTPDoc,
 			replies: integrationHTTPReplies, serve: (*API).integrationHTTP},
-		{method: "POST", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationPost", level: policy.Read, in: inNone, perCall: true,
+		{method: "POST", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationPost", level: policy.Read, in: inNone, open: openCarries, perCall: true,
 			idDoc: "An integration's name, such as github. Another shape gets 404.",
 			tag:   "Service", summary: "Pass POST through an integration", doc: integrationHTTPDoc,
 			body: map[string]any{}, bodyOpt: true,
 			replies: integrationHTTPReplies, serve: (*API).integrationHTTP},
-		{method: "GET", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitGet", level: policy.Read, in: inNone, perCall: true,
+		{method: "GET", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitGet", level: policy.Read, in: inNone, open: openCarries, perCall: true,
 			idDoc: "An integration's name, such as github. Another shape gets 404.",
 			tag:   "Service", summary: "Read an integration's git repository", doc: integrationGitDoc,
 			replies: integrationGitReplies, serve: (*API).integrationGit},
-		{method: "POST", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitPost", level: policy.Read, in: inNone, perCall: true,
+		{method: "POST", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitPost", level: policy.Read, in: inNone, open: openCarries, perCall: true,
 			idDoc: "An integration's name, such as github. Another shape gets 404.",
 			tag:   "Service", summary: "Fetch or push a repository", doc: integrationGitDoc,
 			body: map[string]any{}, bodyOpt: true,
@@ -332,7 +332,7 @@ func (a *API) addable(c *caller) []IntegrationPackage {
 // seesSecrets says c may know which secrets are set: one whose policy lets it
 // list them (GET /api/v0/secrets), so one that
 // may not is not told here either.
-func seesSecrets(c *caller) bool { return c.Decide(policy.Ask{Action: "listSecrets"}).Allow }
+func seesSecrets(c *caller) bool { return c.keeps("listSecrets", object{}) }
 
 func shown(b bool) *bool { return &b }
 
@@ -389,7 +389,7 @@ func (a *API) createIntegration(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "from.package: no integration package named "+strconv.Quote(req.From.Package)+"; GET /api/v0/packages?kind=integration lists them")
 		return
 	}
-	if !callerOf(r).decide(a, w, "createIntegration", policy.Named(policy.Integration, rec.Name)) {
+	if !callerOf(r).decide(a, w, "createIntegration", open(policy.Integration, rec.Name, "")) {
 		return
 	}
 	rec.Added = a.cfg.Now().UTC()
@@ -1030,8 +1030,8 @@ func integrationAnnotations(kind string) map[string]any {
 // useOf is what a call of kind through the integration name asks of policy.Decide,
 // and what the tool list asks before it shows the tool: one question, so the list
 // and the call read a line the same way.
-func useOf(name, kind string) policy.Ask {
-	return policy.Ask{Action: policy.Use, Level: integration.Level(kind), On: policy.Named(policy.Integration, name)}
+func useOf(name, kind string) question {
+	return question{do: policy.Use, level: integration.Level(kind), of: open(policy.Integration, name, "")}
 }
 
 // mayUse decides a call of tool, of kind, through rec by c's key. A refusal is

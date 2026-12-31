@@ -49,6 +49,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/staysup/agentbus/ids"
 )
 
 // What work id carries: a job, by its id and not its turn's, or an on. A run's
@@ -273,7 +275,7 @@ func makeWork(tx *sql.Tx, id string, below carried, insert string, args ...any) 
 // or is stopped by another in between, and work asked for after it is refused
 // (runsFor). Should control stop between the two commits, the record holds the stop,
 // and the reactor does it again from there: it is safe to repeat.
-func (q *Queue) Stop(team string, by *By, automation string, record func() (runs []string, err error)) error {
+func (q *Queue) Stop(team string, by *By, automation ids.AutomationID, record func() (runs []string, err error)) error {
 	q.watchMu.Lock()
 	defer q.watchMu.Unlock()
 	defer q.tell()
@@ -283,7 +285,7 @@ func (q *Queue) Stop(team string, by *By, automation string, record func() (runs
 		}
 		if automation != "" {
 			if _, err := tx.Exec(`UPDATE ons SET off = ?, off_why = ? WHERE team = ? AND off IS NULL AND action IS NOT NULL AND json_extract(action, '$.automation') = ?`,
-				nanos(q.now()), OnWithdrawn, team, automation); err != nil {
+				nanos(q.now()), OnWithdrawn, team, string(automation)); err != nil {
 				return fmt.Errorf("queue: end an automation's ons: %w", err)
 			}
 		}

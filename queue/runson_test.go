@@ -23,8 +23,9 @@ func TestRunsOnCarriesTheWholeAgent(t *testing.T) {
 		if f.Type.Kind() != reflect.String {
 			continue
 		}
-		// AgentKey is the key the turn's own request named, no field of the agent.
-		agents := f.Name != "AgentKey" && (strings.HasPrefix(f.Name, "Agent") || f.Name == "Harness" || f.Name == "Access" || f.Name == "KeyEnv")
+		// Two are no field of the agent: AgentKey is the key the turn's own request
+		// named, and AgentBox is the queue's own word (unboxed).
+		agents := f.Name != "AgentKey" && f.Name != "AgentBox" && (strings.HasPrefix(f.Name, "Agent") || f.Name == "Harness" || f.Name == "Access" || f.Name == "KeyEnv")
 		if carried := !g.Field(i).IsZero(); carried != agents {
 			t.Errorf("%s: carried %v, want %v", f.Name, carried, agents)
 		}

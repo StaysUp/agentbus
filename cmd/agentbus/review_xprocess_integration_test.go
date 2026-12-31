@@ -5,19 +5,28 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/testwait"
 )
 
-// Control and a separate runner, with the usual stand-ins for the agent
-// and srt. A new review sent while the first is running cannot be a note.
+// A real server, runner and isolated stand-in. The second commit in the same
+// session must queue as a turn even when the first is still running.
 func TestXProcReviewCommit(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux review isolation")
+	}
+	if _, err := exec.LookPath("bwrap"); err != nil {
+		t.Skip("bubblewrap is not installed")
+	}
 	repo := realTemp(t)
 	gitRun(t, repo, "init", "-q")
 	commit := func(text string) string {
@@ -36,11 +45,15 @@ func TestXProcReviewCommit(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	a, b := commit("one"), commit("two")
-	log, release := filepath.Join(t.TempDir(), "walls.jsonl"), filepath.Join(t.TempDir(), "go")
-	x := startServerEnv(t, nil, "claude")
-	x.setAgentEnv("ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_WALL_LOG="+log)
+	if err := os.WriteFile(filepath.Join(repo, "file"), []byte("dirty"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	x := startServerEnv(t, nil, "codex")
+	x.setModelKey("openai", "sk-fake-openai-0123456789abcdef")
+	x.setAgentEnv("ABTEST_FAKE_REVIEW="+repo, "REVIEW_PRIVATE=not-for-the-agent")
 	x.addRunner("one", repo)
-	agent, ref := boxAgent(t, x, "Reader", ""), x.folders()[0].Ref
+	agent := agentOf(t, x, map[string]any{"name": "Reader", "harness": "codex", "access": "api", "home": "agent", "description": "Find mistakes."})
+	ref := x.folders()[0].Ref
 	start := func(session, sha string) turnStart {
 		t.Helper()
 		body := map[string]any{"agent": agent, "prompt": "review", "repository": ref, "commit": sha}
@@ -49,41 +62,145 @@ func TestXProcReviewCommit(t *testing.T) {
 		}
 		code, raw := x.post("/api/v0/turns", body)
 		var st turnStart
-		if code != 202 || json.Unmarshal(raw, &st) != nil || st.Turn == "" || st.State == "pending" {
-			t.Fatalf("review: %d %s", code, raw)
+		if code != 202 || json.Unmarshal(raw, &st) != nil || st.Turn == "" || st.State == "pending" || session != "" && st.Session != session {
+			t.Fatalf("review submission: status %d", code)
 		}
 		return st
 	}
-	first := start("", a)
-	waitFor(t, "review running", func() bool { return len(wallLines(t, log)) == 1 })
-	dir := wallLines(t, log)[0].In
-	next := start(first.Session, b)
-	if got, err := os.ReadFile(filepath.Join(dir, "file")); err != nil || string(got) != "one" {
-		t.Fatalf("first review moved: %q %v", got, err)
+	type live struct {
+		turnStart
+		sha, scratch, dir string
 	}
-	if err := os.WriteFile(release, nil, 0o600); err != nil {
-		t.Fatal(err)
+	ready := func(st turnStart, sha string) live {
+		t.Helper()
+		scratch, _ := scratchOn(x, "one", st.Session)
+		var dir string
+		waitFor(t, "review in the checkout", func() bool {
+			data, err := os.ReadFile(filepath.Join(scratch, sha+".ready"))
+			if err == nil && len(data) > 0 {
+				dir = string(data)
+				return true
+			}
+			if state, why := x.turnOf(st.Turn); state != "" && state != queue.TurnSubmitted && state != queue.TurnWorking {
+				t.Fatalf("premature end: %s %s", state, why)
+			}
+			return false
+		})
+		return live{st, sha, scratch, dir}
 	}
-	for st, sha := range map[turnStart]string{first: a, next: b} {
-		if state, why := waitEndedState(t, x, st.Turn); state != queue.TurnCompleted {
-			t.Fatalf("%s: %s %s", st.Turn, state, why)
+	release := func(r live, other string) {
+		t.Helper()
+		path := filepath.Join(r.scratch, r.sha+".go")
+		if err := os.WriteFile(path+".tmp", []byte(other), 0600); err != nil {
+			t.Fatal(err)
 		}
-		code, data := x.get("/api/v0/turns/" + st.Turn)
+		if err := os.Rename(path+".tmp", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ended := func(r live, want string) {
+		t.Helper()
+		if state, why := waitEndedState(t, x, r.Turn); state != want {
+			t.Fatalf("%s: %s %s", r.Turn, state, why)
+		}
+		code, data := x.get("/api/v0/turns/" + r.Turn)
 		var v struct {
 			Turn struct{ Session, Repository, Commit string }
 		}
-		if code != 200 || json.Unmarshal(data, &v) != nil || v.Turn.Session != first.Session || v.Turn.Repository != ref || v.Turn.Commit != sha {
-			t.Errorf("wrong record: %d %s", code, data)
+		if code != 200 || json.Unmarshal(data, &v) != nil || v.Turn.Session != r.Session || v.Turn.Repository != ref || v.Turn.Commit != r.sha {
+			t.Fatalf("wrong record: status %d", code)
 		}
+		waitFor(t, "checkout removed", func() bool { _, err := os.Lstat(r.dir); return errors.Is(err, os.ErrNotExist) })
 	}
-	lines := wallLines(t, log)
-	if len(lines) != 2 || lines[0].In == lines[1].In || lines[1].In == "" {
-		t.Fatalf("want two separate checkouts, got %d walls", len(lines))
+
+	first := ready(start("", a), a)
+	other := ready(start("", b), b)
+	if first.dir == other.dir || first.scratch == other.scratch {
+		t.Fatal("reviews shared a folder")
 	}
-	for _, line := range lines {
-		waitFor(t, "checkout removed", func() bool {
-			_, err := os.Lstat(line.In)
-			return errors.Is(err, os.ErrNotExist)
-		})
+	next := start(first.Session, b)
+	release(first, other.dir)
+	release(other, first.dir)
+	ended(first, queue.TurnCompleted)
+	ended(other, queue.TurnCompleted)
+	again := ready(next, b)
+	if again.scratch != first.scratch || again.dir == first.dir {
+		t.Fatal("wrong session or checkout on repeat")
+	}
+	if _, err := os.Stat(filepath.Join(again.scratch, a+".ready")); err != nil {
+		t.Fatal("test files disappeared")
+	}
+	release(again, repo)
+	ended(again, queue.TurnCompleted)
+	stopped := ready(start("", a), a)
+	if code, _ := x.post("/api/v0/turns/"+stopped.Turn+"/stop", nil); code != 202 {
+		t.Fatalf("stop: status %d", code)
+	}
+	ended(stopped, queue.TurnCanceled)
+	bad := start("", strings.Repeat("0", 40))
+	if state, _ := waitEndedState(t, x, bad.Turn); state != queue.TurnFailed {
+		t.Fatalf("missing SHA: %s", state)
+	}
+	code, data := x.get("/api/v0/turns/" + bad.Turn)
+	var rejected struct {
+		Turn struct{ Session, Repository, Commit string }
+	}
+	if code != 200 || json.Unmarshal(data, &rejected) != nil || rejected.Turn.Session != bad.Session || rejected.Turn.Commit != "" || rejected.Turn.Repository != "" {
+		t.Fatalf("refused checkout reported a verified revision or missing session (status %d)", code)
+	}
+	if data, err := os.ReadFile(filepath.Join(repo, "file")); err != nil || string(data) != "dirty" {
+		t.Fatal("source changed")
+	}
+	gitRun(t, repo, "diff-index", "--cached", "--quiet", b, "--")
+}
+
+// The real child proves what its view allows before reporting readiness.
+// The controller sends the live sibling's path through this session's scratch.
+func fakeReview(repo, scratch string) {
+	fail := func(why string) { fmt.Fprintln(os.Stderr, why); os.Exit(1) }
+	dir, err := os.Getwd()
+	if err != nil || dir == scratch || dir == repo || os.Getenv("REVIEW_PRIVATE") != "" {
+		fail("unexpected review environment")
+	}
+	if _, err := os.Stat(repo); !errors.Is(err, os.ErrNotExist) {
+		fail("source accessible")
+	}
+	git := func(args ...string) string {
+		raw, err := exec.Command("git", args...).Output()
+		if err != nil {
+			fail("git failed in checkout")
+		}
+		return strings.TrimSpace(string(raw))
+	}
+	sha := git("rev-parse", "HEAD")
+	file, err := os.ReadFile("file")
+	if err != nil || string(file) != git("show", "HEAD:file") || git("status", "--porcelain") != "" {
+		fail("not the exact clean tree")
+	}
+	if os.Chmod("file", 0600) == nil || os.WriteFile("file", nil, 0600) == nil || os.WriteFile(".git/HEAD", nil, 0600) == nil || os.WriteFile("new", nil, 0600) == nil {
+		fail("checkout writable")
+	}
+	ready := filepath.Join(scratch, sha+".ready")
+	if os.WriteFile(ready+".tmp", []byte(dir), 0600) != nil || os.Rename(ready+".tmp", ready) != nil {
+		fail("scratch not writable")
+	}
+	goFile := filepath.Join(scratch, sha+".go")
+	testwait.Until(reviewChild{}, "the probe", func() bool {
+		_, err := os.Stat(goFile)
+		return err == nil
+	})
+	other, err := os.ReadFile(goFile)
+	if err != nil {
+		fail("missing probe")
+	}
+	if _, err := os.Stat(string(other)); !errors.Is(err, os.ErrNotExist) {
+		fail("another checkout visible")
 	}
 }
+
+// In the PID namespace the parent is PID 1, which ForFile treats as
+// the parent having exited. Bubblewrap ends this child with the runner.
+type reviewChild struct{}
+
+func (reviewChild) Name() string { return "review child" }
+func (reviewChild) Helper()      {}

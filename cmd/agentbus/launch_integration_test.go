@@ -159,13 +159,6 @@ func TestLaunchGolden(t *testing.T) {
 		)
 	}
 	cases = append(cases,
-		// In the box, AgentBus's wall (a stand-in here, which runs the command
-		// line as it is): each harness with its own sandbox and checks off. Codex cannot
-		// keep a file unedited there, so it does not start over one of AgentBus's.
-		launchCase{name: "claude in the box, in the folder", turns: []engine.Request{with(first("claude"), func(r *engine.Request) { r.Boxed = true })}},
-		launchCase{name: "codex in the box", turns: []engine.Request{with(first("codex"), func(r *engine.Request) { r.Boxed = true })}},
-		launchCase{name: "agy in the box", turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Boxed = true })}},
-		launchCase{name: "codex in the box, folder holds the data folder", dataInside: true, turns: []engine.Request{with(first("codex"), func(r *engine.Request) { r.Boxed = true })}},
 		launchCase{name: "agy subscription, then resume", turns: []engine.Request{first("agy"), next("t_2")}},
 		launchCase{name: "agy model",
 			turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Model = "gemini-3.8-flash-medium" })}},
@@ -203,8 +196,6 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "opencode api key, relayed", turns: []engine.Request{with(first("opencode"), apiKey)}},
 		launchCase{name: "opencode openrouter, then resume", env: orKey,
 			turns: []engine.Request{with(first("opencode"), ocOR), next("t_2")}},
-		launchCase{name: "opencode in the box", env: orKey,
-			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); r.Boxed = true })}},
 		launchCase{name: "opencode openrouter replay", replay: true, env: orKey,
 			turns: []engine.Request{with(first("opencode"), ocOR), next("t_2")}},
 		launchCase{name: "opencode openrouter, key not set", turns: []engine.Request{with(first("opencode"), ocOR)}},
@@ -472,13 +463,8 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	var logs, replayAsked []string
 	lastTurn := map[string]string{}
 	cfg := engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", Wire: runWire(getenv, func() []string { return environ }, lookPath, func(string) string { return "2.0.0" }),
-		Settings: settings.NewFiles(data), WallFiles: filepath.Join(data, "walls"), ToolsFiles: filepath.Join(data, "tools"), TurnTempRoot: turnTempRoot, TurnTempOwner: data,
+		Settings: settings.NewFiles(data), ToolsFiles: filepath.Join(data, "tools"), TurnTempRoot: turnTempRoot, TurnTempOwner: data,
 		Protect: []string{permPath, filepath.Join(data, "agents.json")},
-		// The wall's stand-in runs the command line as it is, so the golden
-		// shows what the harness is started with inside the wall.
-		Wall: func(w engine.Wall, argv []string) ([]string, string, error) {
-			return argv, "golden", os.Mkdir(w.Dir, 0o700)
-		},
 		Logf: func(f string, a ...any) {
 			l := fmt.Sprintf(f, a...)
 			if strings.HasPrefix(l, "run.edit") || strings.HasPrefix(l, "run.hint") || strings.HasPrefix(l, "run.refused") || strings.HasPrefix(l, "run.doc") {
@@ -496,8 +482,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		cfg.Homes = homes
 	} else {
 		// agentbus up: the personal runner, whose ordinary turns run in the
-		// person's home, with homes for the sessions that need one (agy in
-		// a wall).
+		// person's home, with homes for the sessions that need one.
 		cfg.Personal, cfg.Homes = true, homes
 	}
 	if c.replay {
@@ -532,11 +517,6 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	for _, req := range c.turns {
 		if req.Session == "" {
 			req.Folder = folder
-		}
-		// The agent's cache, as the runner hands it to every turn in the
-		// box.
-		if req.Boxed {
-			req.Cache = filepath.Join(data, "caches", "key_1")
 		}
 		fmt.Fprintf(&b, "--- turn %s harness=%q access=%q model=%q\n", req.Turn, req.Harness, req.Access, req.Model)
 		// Every turn names its agent: a next turn that names none here runs

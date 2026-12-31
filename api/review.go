@@ -24,6 +24,14 @@ func (b TurnRequest) validReview() bool {
 // but never opens one: a review writes only in a scratch of its own. Two
 // reviews of one folder therefore have independent places in the queue.
 func (a *API) reviewMachine(w http.ResponseWriter, r *http.Request, ref, on string) (string, bool) {
+	who := callerOf(r)
+	if !who.decide(a, w, "listFolders", object{}) {
+		return "", false
+	}
+	if who.Turn != "" && !who.InFolder {
+		writeError(w, http.StatusForbidden, agentNoWorkspace)
+		return "", false
+	}
 	_, machine, status, msg, err := a.namedFolder(r, "", ref, on)
 	if err != nil {
 		a.internal(w)
@@ -33,5 +41,5 @@ func (a *API) reviewMachine(w http.ResponseWriter, r *http.Request, ref, on stri
 		writeError(w, status, msg)
 		return "", false
 	}
-	return machine, callerOf(r).limits.makes(a, w, &WorkspaceRequest{FolderRef: ref, Machine: machine})
+	return machine, who.limits.makes(a, w, &WorkspaceRequest{FolderRef: ref, Machine: machine})
 }

@@ -17,15 +17,15 @@ import (
 // scratch, so no turn can write it or read another attempt's checkout.
 func (r *Runner) review(ctx context.Context, at *attempt) (*run.Review, func() error, *queue.Result) {
 	sp := at.job.Spec
-	if !r.boxed(at) || !sp.ScratchOwn || !sp.ScratchBoxed || sp.Scratch == "" || sp.Scratch != sp.Session || sp.Repository == "" {
-		return nil, nil, &queue.Result{Status: http.StatusConflict, Refused: "a review needs a boxed agent with its own scratch on the repository's machine"}
+	if sp.Machine == "" || sp.Folder != "" || sp.FolderRef != "" || sp.Scratch == "" || sp.Scratch != sp.Session || sp.Repository == "" {
+		return nil, nil, &queue.Result{Status: http.StatusConflict, Refused: "a review needs an agent with its own scratch on the repository's machine"}
 	}
 	repo, ok := r.folderPath("", sp.Repository, sp.Machine)
 	if !ok {
 		return nil, nil, &queue.Result{Status: http.StatusBadRequest, Refused: folderUnknown}
 	}
 	repo, err := filepath.EvalSymlinks(repo)
-	if err != nil || r.inScratch(repo) {
+	if err != nil || within(r.cfg.Scratch, repo) {
 		return nil, nil, &queue.Result{Status: http.StatusBadRequest, Refused: "review a registered repository outside the runner's scratch folders"}
 	}
 	setup, cancel := context.WithCancel(ctx)
@@ -47,7 +47,7 @@ func (r *Runner) review(ctx context.Context, at *attempt) (*run.Review, func() e
 		return nil, nil, r.reviewFailure(at, err)
 	}
 	job := at.job.ID
-	return &run.Review{Dir: dir, Source: repo, Ref: sp.Repository, Commit: sp.Commit, ProjectConfig: project.MayOverride}, func() error {
+	return &run.Review{Dir: dir, Source: repo, Scratch: at.folder, Ref: sp.Repository, Commit: sp.Commit, ProjectConfig: project.MayOverride}, func() error {
 		if cleanup() != nil {
 			r.cfg.Logf("review cleanup failed for job %s", job)
 			return checkout.ErrCleanup
@@ -85,16 +85,6 @@ func (at *attempt) releaseReviewAfter(done <-chan struct{}) {
 	}
 }
 
-func (at *attempt) reviewDiagnostic(msg string) string {
-	if at.reviewCleanupFailed {
-		if msg == "" {
-			return "review cleanup failed"
-		}
-		return msg + ". Review cleanup failed"
-	}
-	return msg
-}
-
 // Report removal separately before setupStopped can replace a refusal
 // or discard a stale attempt. Neither Git nor filesystem errors are public.
 func (r *Runner) reviewFailure(at *attempt, err error) *queue.Result {
@@ -103,5 +93,5 @@ func (r *Runner) reviewFailure(at *attempt, err error) *queue.Result {
 		at.reviewCleanupFailed = true
 		r.cfg.Logf("review cleanup failed for job %s", at.job.ID)
 	}
-	return &queue.Result{Status: http.StatusBadRequest, Refused: at.reviewDiagnostic(msg)}
+	return &queue.Result{Status: http.StatusBadRequest, Refused: msg, ReviewCleanupFailed: at.reviewCleanupFailed}
 }

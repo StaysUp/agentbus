@@ -18,6 +18,9 @@ type Result struct {
 	Stopped   bool   `json:"stopped,omitempty"`
 	Unsettled bool   `json:"unsettled,omitempty"`
 	Error     string `json:"error,omitempty"`
+	// ReviewCleanupFailed is reported separately so the original error
+	// and its author survive a subsequent failure to remove the checkout.
+	ReviewCleanupFailed bool `json:"review_cleanup_failed,omitempty"`
 	// ErrorOf is who wrote Error, as the record's error_of. Absent, as from an
 	// older runner: AgentBus.
 	ErrorOf    json.RawMessage `json:"error_of,omitempty"`

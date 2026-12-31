@@ -24,18 +24,10 @@ package main
 // It offers one action: POST /code, a new one-time sign-in code and the
 // link with it. Everything else on it is refused.
 //
-// Why the proof (found 2026-12-09, a real srt 0.0.83 wall on macOS): a turn in
-// the box runs as the person's user, so the uid check lets it in,
-// and its wall cannot shut one Unix path. With no network filter srt's
-// macOS profile is (allow network*), which takes in connect() to every Unix
-// socket path; hiding the data folder (deny file-read*) does not cover a
-// connect. srt has no setting for a denied socket path. What the wall does
-// keep is reads: the data folder is hidden whole from turns in the box
-// on every platform (the same rule that keeps turn_keys and settings.db from
-// them), so a turn can connect but cannot read the proof, and gets no code.
-//
-// A Direct agent runs as the person's user, outside any wall, and could
-// read the proof too: Direct is the person (a guard, not a boundary).
+// Why the proof: until 0.8 a turn in the box could connect to any Unix socket
+// but could not read the data folder. No turn runs in the box now. An agent on
+// this machine runs as the person's user and can read the proof, as it can the
+// rest of the folder (SECURITY.md, "What AgentBus does not protect").
 //
 // Windows has no such socket yet (opensock_other.go): up says so, and the
 // link up prints at its start is the way in there.

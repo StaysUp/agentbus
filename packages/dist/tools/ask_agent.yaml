@@ -1,6 +1,6 @@
 package: ask_agent
 kind: tool
-version: 4
+version: 5
 title: Ask an agent
 description: |
   Ask a saved AgentBus agent, of any vendor, to do work.
@@ -14,10 +14,9 @@ description: |
   - scratch own: a new, empty folder of its own, on your machine, so a path you
     name means the same there. It sees none of your files, and none of the work
     you have not pushed. If your machine cannot run the agent (its tool is not
-    installed or not signed in, or the wall is missing), the asked turn fails
-    and says what is missing; no other machine is tried. When the agent runs in
-    the box, everything in that folder runs in the box from then on, and git
-    works there as in any folder: clone, config, hooks and commit.
+    installed or not signed in), the asked turn fails and says what is missing;
+    no other machine is tried. Git works there as in any folder: clone, config,
+    hooks and commit.
   - scratch asker: your own scratch, shared with you; refused when your turn
     works in a folder.
   - folder: the folder of that name, as GET /api/v0/folders lists it. It works
@@ -26,7 +25,8 @@ description: |
     checkout. Write tests in $AGENTBUS_TEST_DIR. The checkout goes away
     after the turn. For another look send both fields again with session.
     Each review gets a turn, never a note. Without them the session works in
-    its own scratch. Requires a boxed agent and an asker working in a folder.
+    its own scratch. Requires an asker working in a folder with listFolders,
+    an agent on a model key and a Linux runner with bubblewrap.
 
   To share work you have not pushed, name your folder, send scratch asker, or
   push a branch and name it in the prompt.
@@ -84,7 +84,7 @@ inputs:
     scratch:
       type: string
       enum: [own, asker]
-      description: "Optional, for a new session: own, a new empty folder of its own on your machine, where git works when the agent runs in the box; asker, your own scratch (refused when you work in a folder). Absent: own. Not with session or folder."
+      description: "Optional, for a new session: own, a new empty folder of its own on your machine, where git works; asker, your own scratch (refused when you work in a folder). Absent: own. Not with session or folder."
     folder:
       type: string
       description: "Optional, for a new session: a folder's name as GET /api/v0/folders lists it, for the agent to work on. Not with session or scratch."

@@ -9,6 +9,233 @@ Versions 0.2.0, 0.5.3, 0.6.8, 0.6.9 and 0.6.13 were never released. 0.2.0 was
 tagged but shipped as 0.3.0. 0.7.2 was tagged but never published: its work
 ships in 0.7.3.
 
+## 0.8.0 (2026-12-31)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.8.0)
+
+### Security
+
+- **AgentBus's own keys are hidden when they are stuck to other text,** such as
+  after an underscore, a URL escape or a colour code, also by a process that
+  never handled them. Thanks to koliader, ww1049282751, syw1516 and
+  ronakagarwal3434, who found these cases.
+
+### Breaking
+
+- **No agent runs in the box any more.** The notes of 0.7.8 named 0.7.9 for this.
+  There is no 0.7.9: it is in this release. The box was a wall round an agent that
+  limited where it could write. An agent you saved with it runs without it from
+  its first turn on 0.8. It keeps its id, key, sessions, home and scratches.
+  It can then read and change what your user account can on its machine. Before
+  you update, look at the agents you kept in the box on purpose: move them to a
+  machine that holds nothing they may not reach, or remove them.
+- **An agent has no `box` setting any more.** `POST` and `PUT /api/v0/agents`
+  refuse a request that sends it, with 400 that names `box`, whatever its value:
+  leave it out. No
+  reply has it. An agent you saved with one still loads and runs.
+- **`box` is no word of a key's policy any more.** No key can stop an agent for
+  running without the box. Before, each such turn ended failed. Now the agent
+  runs. A key or a package that names `box` still loads. That line matches
+  nothing, and `except: ["box"]` skips nothing. A new line that names it is saved
+  with a warning. Nothing else a key allows or forbids changes.
+- **Agents can now change AgentBus's own files** on their machine, also those that
+  never had the box. With control there, that is its keys, its settings and its
+  record. 0.7.8 told the file tools of an agent that reads your own setup to stay
+  out of them. Run control on a machine with no agents if that matters to you.
+- **A key no longer sees what another key made.** Before 0.8.0 a key that might
+  read, read everything. Now it sees and acts on what it and the keys below it
+  made, and on nothing else. **With one key nothing changes for you**, and your
+  agents still see, ask, review and stop each other: an agent also sees the
+  agents, sessions, automations and keys made by the key that made it. What stops
+  working until you share it:
+  - An agent no longer sees what another agent made by itself: a session that
+    one opened, or an agent it made. Nor does it see what a key above its maker
+    made.
+  - On a control with several keys, a person's key no longer lists, reads,
+    sends to or stops the agents, sessions, turns, events, costs, workspaces
+    and automations of another key. By name or id they are answered as things
+    that are not there (404).
+  - The same holds for the keys themselves. `GET /api/v0/keys` lists the caller's
+    own key and those below it, and any other key, one above it too, answers 404.
+    A key still reads the ids of the keys above it on its own row. A refusal by a
+    line of one of those names its id, and no longer quotes the line. Events and
+    lists leave out a key the reader does not see.
+  - An automation or a timer that starts an agent its key does not see is
+    refused.
+- **To share, name the thing on the key that made it.** An allow line with an
+  `on`, such as `startTurn` on `Agent::Codex`, shows that agent to every key
+  below that key, for the actions it names. A line with no `on`, or on another
+  key, shares nothing. A key is shared with `getKey` on `Key::<name>`. A key with no allow list may do everything; its first
+  line ends that, and the reply says so in `warnings`.
+- **Sharing to read shares nothing else.** A key that may only read a session
+  sends no turn and no timer to it. Share `startTurn` on it for that, and
+  `runShell` for commands.
+- **Sessions from 0.7.8 and before** are shared by the key that opened them, as
+  the record shows it. Where the record cannot show which of a session's keys
+  opened it, no line shares it. Its own keys, and those above them, still see it.
+- **An agent's name may no longer look like an agent's id**, `a_` and 16 hex
+  digits. Making or renaming one so is refused. An agent that already has such a
+  name keeps it and works. Name it by its own id in requests, automations and
+  timers, or rename it.
+- The root key sees everything, so a person who signs in with it sees what they
+  saw before.
+- **A large record takes about half the room, and is upgraded once.** Stop
+  AgentBus, install, and run `upgrade080` on the data folder and the runner's
+  folder. 0.8 does not start on an older record: it says what to run and writes
+  nothing. The old record stays beside the new one, as `events.db.before-0.8.0`.
+- **AgentBus no longer guesses what a secret looks like.** It never stores the
+  credentials it handles or issues. What agents and tools print themselves is
+  recorded as they print it, in errors too. Before, an error or an integration's
+  answer also lost what looked like a key, and what followed words such as
+  `password:`. A package or an answer is no longer refused for its look.
+
+### Added
+
+- **The guide covers machines** (`/docs/llms.txt`): an assistant with a key that
+  may approve machines can add one from the guide alone, with a join code, then
+  choose it for work and label it.
+- **A machine can join with a code made ahead**, so nobody approves it while it
+  waits. Make one with `POST /api/v0/runners/codes`, with a key that may approve
+  a machine. On the machine, run `agentbus join URL -code-stdin` and give it the
+  code, or set `AGENTBUS_JOIN_CODE`. A code works once, for 10 minutes, and
+  gives the machine a runner's token and nothing more. A plain code adds a new
+  machine only: one control knows joins again with a code made for it. The
+  record says who made the code.
+- **The record says when a file tool names a path outside the turn's folders.**
+  A new event, `tool.outside`, names the call, for Claude Code, Codex, OpenCode
+  and Antigravity, and `GET /api/v0/turns/{id}/tools` shows the call with
+  `outside: true`. The turn's folders are the folder it works in and its own
+  temp folder. Nothing is refused, and the agent is not told. A shell command
+  is not marked: the record keeps the command. A Codex script is marked only
+  when it is plain which patch it applies.
+- **Each machine records the key it joined with**: the one that made its join
+  code, the one that approved it, or the root key for `agentbus up`'s own
+  runner. `GET /api/v0/runners` and the `runner.enrolled` event say it as
+  `key_id`. Nothing acts on it yet.
+- **Each machine says which AgentBus it runs** (#24). `GET /api/v0/runners`
+  has `version` on each row, as its runner reported it. A machine on 0.7.8 or
+  before reports none, so its row has no `version`.
+- **A session names its agent, a removed one too.** `GET /api/v0/sessions` and
+  `/sessions/{id}` give `agent_name`, which stays after the agent is removed. A
+  key that may not read the agent does not get it.
+- **`agentbus up -name NAME` names this machine** on the Machines page, as
+  `agentbus join -name` names a machine that joins; without it the name is
+  the host name, as before. It counts when the machine registers: one that
+  is registered keeps its name.
+
+### Changed
+
+- **A machine needs no srt, Node.js or AppArmor profile** to take a turn. No
+  turn waits for the box or is refused for it. `install.sh` offers the profile
+  only with a release before 0.8, and `agentbus up` no longer asks for it.
+- **The tool's own sandbox and permission checks are off for agents saved before
+  0.7.8 too,** also with `home: person`. They stay on when the turn's working
+  folder holds AgentBus's own data, and for Claude Code where the runner runs as
+  root.
+- **Update control first, then each machine soon after.** A machine on 0.8
+  waits for control to be updated, and says so. On a machine still on 0.7.8, an
+  agent saved with the box runs without it but keeps its tool's own limits, and a
+  Codex agent there cannot hand over commands (`run_command`).
+- **An agent uses your account's build caches.** The cache each agent had in the
+  box, up to 1.3 GB each, is cleared by its runner a day after its last use, or
+  sooner when the disk is short, and the space comes back. If one is left,
+  remove the runner's `work/caches` folder yourself.
+- **An agent has replies delivered only where it may send a turn:** to its own
+  session and those that belong to its key. Before 0.8.0 an agent in a folder
+  could name any session it may read (`session` in `POST /api/v0/ons`), such as
+  its person's own. A delivery an agent made there earlier now starts no turn,
+  and the session's record says why (`delivery.refused`). What `ask_agent`
+  delivers, and what a person's key delivers, does not change.
+- **`agentbus join` checks `-name` before it asks control**: a name over 128
+  bytes, not in UTF-8, or with an ASCII control character exits 2 and makes
+  nothing.
+- **A new Codex or Antigravity agent shows its login command at once**, on every
+  machine that has the tool and runs 0.8.0. Run it, and the agent's first
+  message works. Before, the command showed only after a first message had
+  failed. Removing such an agent now removes its home from every machine.
+- **A missing login says where to find its line in the cockpit:** the agent's
+  page, under Logins. The error no longer names an API address. A caller of
+  the API finds the line in `logins` of `GET /api/v0/runners`, as its
+  description says.
+- **A login that ran out says what to do.** The turn's error first names the
+  tool, the machine and how to log in there, and then gives the tool's own
+  message. An agent with a login of its own is sent to the login line on its
+  page. One on a key the vendor refused is told to set the key again. A plan
+  limit and a network error still read as before.
+- **A refused call names a tool the agent can use at once.** The refusal is one
+  line that says what did not run and what to use, by the name the agent's own
+  tool list has, such as `mcp__agentbus__run_command`. Claude Code loads the
+  tools a refusal can name from the start, with no search first.
+- **A session opens only on a machine that has what its agent needs.** Before, it
+  opened there and every turn was refused. It now gets 409 with the turn's words.
+  An agent's new `cannot_run_on` lists those machines and why, and the cockpit's
+  New session and login commands on the agent's page show only the others.
+- **Every turn has a temp folder of its own,** with no box too, and so has a
+  command it hands over. `$TMPDIR` names it. Two turns at once no longer meet in
+  one temp folder, and nothing is left there: it goes when the turn ends. A turn
+  with no box that kept files in `$TMPDIR` for its next turn, or for a command
+  it hands over, must keep them in its working folder. The folders are in
+  `/tmp`, or in the `TMPDIR` you set for the runner. A `GOTMPDIR` you set for it
+  stays as it is for a turn with no box.
+
+### Removed
+
+- **A release carries no tools for the box,** so its download is smaller: no
+  srt, Node.js or, on Linux, bubblewrap, socat and ripgrep, and no AppArmor
+  profile. The install script and Homebrew install the binary alone. The tools
+  an earlier install script put in `libexec/agentbus-tools`, beside the binary's
+  folder, stay, so a runner of 0.7.8 that still runs keeps them: remove that
+  folder once none does. `install.sh` still installs 0.7.8 with its tools
+  (`AGENTBUS_VERSION=0.7.8`), and `install.sh apparmor` still writes its profile.
+- **On Linux, `agentbus up` and `agentbus runner` no longer start in a user
+  namespace of their own.** `AGENTBUS_USERNS` does nothing now, and they no
+  longer say at start why they run outside one. systemd sees the service as its
+  one main process. Its agents can now do what any program of your account can
+  there: run `sudo` and other set-user-ID programs, and read the environment of
+  your other processes. A runner still finds and stops what an earlier one left
+  running, also in such a namespace.
+- **A folder its mode keeps closed (`chmod 000`) is refused on Linux too,** as
+  on macOS: the runner's namespace could read it, and its agents could not.
+
+### Fixed
+
+- **An agent whose key has ended reads as not ready**, with why, in the
+  words its turns are refused with, instead of ready until a turn fails.
+- **A message of only spaces or line breaks is refused** (400). It was taken, and
+  every later turn of a Claude session then failed.
+- **After a crash, the old agent no longer works beside the session's next
+  turn.** When AgentBus was killed and started again, the agent of the turn it
+  cut off could still work while the next turn ran, for up to a minute. The
+  runner now stops it before that turn starts.
+- **The install script says when another `agentbus` comes first on your PATH,**
+  such as an older one in `/usr/local/bin`, and what to do. Before, you went on
+  running the older one and nothing told you.
+- **The login command works in a shell with another `PATH`.** It names the tool by
+  its full path and gives it the `PATH` AgentBus runs it with. Before, such a
+  shell answered `No such file or directory`.
+- **OpenCode's file tools stay in the folder** for an agent that keeps its
+  tool's own limits. OpenCode 2.1.1 wrote outside it too. It still reads
+  outside, and a command can still write anywhere. A write that names the
+  folder through another link to it is refused too.
+- **Messages name the cockpit pages that are there:** `agentbus join` says to
+  approve a machine on the Machines page, a missing model key is set under Keys,
+  Models, and a `home_files` entry that cannot be used is fixed on the runner.
+- **Removing a machine ends a session's first turn too** (#650). A first turn
+  that waited for the machine stayed `submitted`, and ran if the machine joined
+  again. It now ends `failed` and says the machine was removed, as later turns
+  do. A new turn to that session gets 409 with the same words, and
+  `GET /api/v0/sessions` says why. Once the machine joins again, the session
+  takes new turns.
+- **An event stream closes when its turn ends.** One opened with a turn's token
+  went on after the turn had ended, so a process the turn left behind could
+  still read new events (#274).
+- **A refused take says why** (#142). A runner that control refuses for
+  speaking an older runner protocol now logs control's own line, "run the same
+  agentbus release on both". It logged only the status.
+- **From 0.7.5 or older, AgentBus names the first step first.** It sent you to
+  `upgrade080`, which sent you to 0.7.8, which sent you to 0.7.6. Now it says at
+  once: 0.7.6 and its upgrade program, then 0.7.8, then this release.
+
 ## 0.7.8 (2026-12-30)
 
 [Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.7.8)

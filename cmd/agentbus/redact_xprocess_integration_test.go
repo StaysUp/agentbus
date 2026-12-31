@@ -24,9 +24,7 @@ import (
 // the credential control's relay sent. Both are made up.
 func TestXProcRefusalQuotingAKeyReachesNoRecord(t *testing.T) {
 	t.Parallel()
-	const key = "sk-ant-api03-FAKEfake0123456789FAKEfake0123456789FAKExprocKEY"
-	// It also echoes the credential it got, control's subscription, which
-	// has no prefix a shape would know. Only its model path counts: under
+	// The vendor echoes the credential it got, control's subscription. Only its model path counts: under
 	// the gate's load another test's runner, whose control had stopped,
 	// polled that control's port after this vendor was given it, with its
 	// runner token (0.6.14 gate: "abr_" and 64 hex, on no model path).
@@ -44,7 +42,7 @@ func TestXProcRefusalQuotingAKeyReachesNoRecord(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
-		io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key `+key+`; you sent `+sent+`"}}`)
+		io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key; you sent `+sent+`"}}`)
 	}))
 	defer vendor.Close()
 
@@ -91,13 +89,13 @@ func TestXProcRefusalQuotingAKeyReachesNoRecord(t *testing.T) {
 	for _, where := range []struct{ name, body string }{
 		{"the session's events", record}, {"the turn", string(turn)}, {"every event", all},
 	} {
-		for _, part := range []string{key[:8], key[len(key)-8:], "FAKEfake0123456789", fakeSubscription} {
+		for _, part := range []string{fakeSubscription[:8], fakeSubscription} {
 			if strings.Contains(where.body, part) {
 				t.Errorf("%s holds %q of the key:\n%s", where.name, part, where.body)
 			}
 		}
 	}
-	if !strings.Contains(record, "invalid x-api-key [hidden]; you sent [hidden]") {
+	if !strings.Contains(record, "invalid x-api-key; you sent [hidden]") {
 		t.Errorf("the refusal's reason is not kept with the key hidden:\n%s", record)
 	}
 }

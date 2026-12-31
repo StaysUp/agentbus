@@ -37,8 +37,12 @@ func Covered(chain []Link, spec Spec) *Gap {
 }
 
 // covered says lines hold everything n names: a line of the same action
-// does, or, for each level the action can be asked at, a line of that level.
+// does, or, for each level the action can be asked at, a line of that level. A
+// line on a retired word names nothing, so any lines hold it.
 func covered(lines []Rule, n Rule) bool {
+	if isRetired(n.Action) || isRetired(n.On) {
+		return true
+	}
 	has := func(action string) bool {
 		for _, m := range lines {
 			if m.Action == action && m.holds(n) {
@@ -60,13 +64,13 @@ func covered(lines []Rule, n Rule) bool {
 
 // holds says m, a line of n's action or of a level n's action is filed
 // under, matches whatever n matches: its on is as wide, and what it skips, n
-// skips too or cannot name.
+// skips too or cannot name. A retired word skips nothing.
 func (m Rule) holds(n Rule) bool {
 	if m.On != "" && (n.On == "" || !within(n.On, m.On)) {
 		return false
 	}
 	for _, x := range m.Except {
-		if !n.skips(x) {
+		if !isRetired(x) && !n.skips(x) {
 			return false
 		}
 	}

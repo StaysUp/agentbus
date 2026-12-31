@@ -189,16 +189,16 @@ func TestClaudeSettingsPinBypassVectors(t *testing.T) {
 	}
 }
 
-// In AgentBus's wall (a Copy turn) Claude Code's own sandbox is off, by a
-// --settings that the person's settings.json and a project's cannot undo, and
-// folds into the gateway's one. Outside the wall Claude Code gets no sandbox
-// setting of AgentBus's at all.
-func TestClaudeWalledSandboxOff(t *testing.T) {
+// With its limits off Claude Code's own sandbox is off, by a --settings that
+// the person's settings.json and a project's cannot undo, and folds into the
+// gateway's one. With them on Claude Code gets no sandbox setting of
+// AgentBus's at all.
+func TestClaudeSandboxOffWithLimitsOff(t *testing.T) {
 	var c claude
-	args := c.Args(Turn{InWall: true, Prompt: "hi"})
+	args := c.Args(Turn{NoLimits: true, Writes: Writes{Edit: []string{"/f"}}, Prompt: "hi"})
 	i := slices.Index(args, "--settings")
 	if i < 0 || args[i+1] != `{"sandbox":{"enabled":false}}` {
-		t.Fatalf("a walled turn's args %q do not turn Claude Code's sandbox off", args)
+		t.Fatalf("a turn with its limits off has args %q, which do not turn Claude Code's sandbox off", args)
 	}
 	_, wire := c.Wire("http://127.0.0.1:1/s/s/t/t")
 	all := c.CombineSettings(append(wire, args...))
@@ -213,24 +213,7 @@ func TestClaudeWalledSandboxOff(t *testing.T) {
 		t.Fatalf("folded settings %v, want the gateway env and the sandbox off", merged)
 	}
 	if slices.Contains(c.Args(Turn{Prompt: "hi"}), "--settings") {
-		t.Fatal("a turn outside the wall got a --settings of its own")
-	}
-}
-
-// In the wall Claude Code saves no session, or it drops each summary of a long
-// conversation: the wall refuses its projects folder (#877). Outside the wall
-// it saves them as it always has.
-func TestClaudeWalledSavesNoSession(t *testing.T) {
-	const flag = "--no-session-persistence"
-	var c claude
-	for _, turn := range []Turn{{Prompt: "hi"}, {Prompt: "hi", ResumeID: "r-1"}} {
-		if slices.Contains(c.Args(turn), flag) {
-			t.Errorf("a turn outside the wall got %s (resume %q)", flag, turn.ResumeID)
-		}
-		turn.InWall = true
-		if !slices.Contains(c.Args(turn), flag) {
-			t.Errorf("a walled turn has no %s (resume %q)", flag, turn.ResumeID)
-		}
+		t.Fatal("a turn with its limits on got a --settings of its own")
 	}
 }
 

@@ -23,8 +23,8 @@
 // (Tidy): one no longer there is marked missing, and leaves the file once it
 // has been missing for MissingFor, so a disk unplugged for a weekend keeps
 // its folders. List leaves out a folder not used for IdleAfter, but it stays
-// in the file, since the file is also the wall's list of the person's
-// folders (Paths). Only a missing folder ever leaves the file; registered
+// in the file, which holds every folder of the person's (Paths). Only a
+// missing folder ever leaves the file; registered
 // again, it gets the same reference, which is its path's hash.
 //
 // It imports nothing of the module. Control packages never import it
@@ -288,8 +288,8 @@ func (r *Registry) Use(refs ...string) error {
 
 // Tidy checks that each folder is still there. One that is not is marked
 // missing from now; one there again is no longer missing; one missing for
-// MissingFor leaves the file, and so the wall's list (Paths), as it is no
-// longer there to protect. A folder that cannot be read is not missing: only
+// MissingFor leaves the file, and so Paths, as it is no longer there. A
+// folder that cannot be read is not missing: only
 // a path that is not there is. The runner calls it at each report.
 func (r *Registry) Tidy() error {
 	r.mu.Lock()
@@ -439,8 +439,7 @@ func (r *Registry) List(max int) []Folder {
 var ErrUnread = errors.New("folders: the list of folders could not be read")
 
 // Paths are the paths of every folder registered, listed or not. They are for
-// showing and tidying only: no wall reads them, since a walled turn writes only its
-// own folders, wherever the person's are. It reads the file again when another
+// showing and tidying only. It reads the file again when another
 // process changed it, and fails when that read fails, so a list missing a folder is
 // never answered (found in review 2026-11-28).
 func (r *Registry) Paths() ([]string, error) {

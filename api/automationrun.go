@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
@@ -22,12 +23,12 @@ import (
 	"github.com/staysup/agentbus/toolreg"
 )
 
-func automationAddedID(id string) string    { return "evt_aa_" + id }
-func automationRemovedID(id string) string  { return "evt_ax_" + id }
-func runStartedID(run string) string        { return "evt_ar_" + run }
-func stepStartedID(run, step string) string { return "evt_as_" + run + "_" + step }
-func stepEndedID(run, step string) string   { return "evt_ae_" + run + "_" + step }
-func runEndedID(run string) string          { return "evt_az_" + run }
+func automationAddedID(id ids.AutomationID) string   { return "evt_aa_" + string(id) }
+func automationRemovedID(id ids.AutomationID) string { return "evt_ax_" + string(id) }
+func runStartedID(run string) string                 { return "evt_ar_" + run }
+func stepStartedID(run, step string) string          { return "evt_as_" + run + "_" + step }
+func stepEndedID(run, step string) string            { return "evt_ae_" + run + "_" + step }
+func runEndedID(run string) string                   { return "evt_az_" + run }
 
 // stepIdem is the idempotency key of a step's call: the run's id, a dot and
 // the step's, the same each time the call is made.
@@ -223,7 +224,7 @@ func (a *API) endRun(of *event.Automation, state, step string, why reason, outpu
 // why, and those of the open runs below them, all by by. open is asked in the hold: what
 // it finds is what the stop reaches, and by is the author of the first stop when
 // this one repeats it.
-func (a *API) stopRuns(asker *queue.By, automation, why string, open func() (first, runs []event.Event, by *event.By, err error)) error {
+func (a *API) stopRuns(asker *queue.By, automation ids.AutomationID, why string, open func() (first, runs []event.Event, by *event.By, err error)) error {
 	err := a.cfg.Queue.Stop(queue.DefaultTeam, asker, automation, func() (stopped []string, err error) {
 		evs, runs, by, err := open()
 		if err != nil {
@@ -345,6 +346,7 @@ type StoppedRun struct {
 
 // RunFacts is one run as the list sends it.
 type RunFacts struct {
+	Viewed     viewed     `json:"-"`
 	ID         string     `json:"id"`
 	Automation string     `json:"automation" doc:"The automation's name."`
 	Version    int        `json:"version"`
@@ -455,20 +457,17 @@ func (a *API) runAutomation(w http.ResponseWriter, r *http.Request, name string)
 		of.Trigger, of.KeyID, of.Origin = byStep, c.step.key, event.StepOrigin(s.Automation, s.Run, s.Step, c.Session, c.Turn)
 		e.IdempotencyKey = runKey("", turnScope(c), body.IdempotencyKey)
 	}
-	m, found, err := a.liveAutomation(name)
-	if err != nil {
-		a.internal(w)
-		return
-	}
-	if !found {
+	m := c.at
+	if m == nil {
 		writeError(w, http.StatusNotFound, noAutomation)
 		return
 	}
+	found := true
 	if m.file.On.Call == nil {
 		writeError(w, http.StatusConflict, noCall)
 		return
 	}
-	vals, why, err := runInputs(m, body.Inputs)
+	vals, why, err := runInputs(*m, body.Inputs)
 	if err == nil {
 		of.Inputs, err = json.Marshal(vals)
 	}
@@ -484,10 +483,15 @@ func (a *API) runAutomation(w http.ResponseWriter, r *http.Request, name string)
 		return
 	}
 	of.ID, of.Version, of.Digest = m.ID, m.Version, m.Digest
-	e.RequestHash = requestHash("automation run", m.ID, string(of.Inputs))
+	e.RequestHash = requestHash("automation run", string(m.ID), string(of.Inputs))
 	// made answers the run the caller's key started before.
 	made := func(run, hash string) {
-		if hash != e.RequestHash {
+		start, err := a.startOfRun(run)
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		if hash != e.RequestHash || start == nil || !c.sees(c.run(start)) {
 			writeError(w, http.StatusConflict, runKeyUsed)
 			return
 		}
@@ -569,10 +573,10 @@ func ownKey(c *caller) string {
 
 func runFacts(start event.Event, end *event.Event) RunFacts {
 	of := start.Automation
-	f := RunFacts{ID: of.Run, Automation: of.Name, Version: of.Version, State: queue.TurnWorking, Trigger: of.Trigger, Started: start.Time}
+	f := RunFacts{Viewed: viewOf(of), ID: of.Run, Automation: of.Name, Version: of.Version, State: queue.TurnWorking, Trigger: of.Trigger, Started: start.Time}
 	if end != nil {
 		f.State, f.Error, f.FailedStep, f.Ended = end.State, end.Error, end.Automation.Step, &end.Time
-		f.Kept = kept{of: end.ErrorOf, key: of.KeyID, automation: of.Name}
+		f.Kept = kept{of: end.ErrorOf, key: of.KeyID, automation: of.ID}
 	}
 	return f
 }
@@ -584,10 +588,18 @@ func (a *API) listRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, c := r.URL.Query().Get("automation"), callerOf(r)
-	reads := func(name string) bool { return c.keeps("getRun", policy.Named(policy.Automation, name)) }
-	out := RunList{Runs: []RunFacts{}, RunsHidden: name != "" && !reads(name)}
+	out := RunList{Runs: []RunFacts{}}
+	if name != "" {
+		// One the caller does not see has no runs for it, as one that is not there.
+		_, of, err := a.automationCalled(c, name)
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		out.RunsHidden = !c.decideNamed(question{do: "getRun", of: of}).Allow
+	}
 	if !out.RunsHidden {
-		runs, more, err := a.cfg.Store.RunPage(name, before, limit, reads)
+		runs, more, err := a.cfg.Store.RunPage(name, before, limit, c.keepsRun)
 		if err != nil {
 			a.internal(w)
 			return
@@ -637,7 +649,7 @@ func (a *API) runView(st *runState) (RunView, error) {
 		}
 		if e := s.ended; e != nil {
 			x.State, x.Error, x.Ended, x.Result, x.Turn, x.Session = e.State, e.Error, &e.Time, e.Automation.Answer, e.Automation.Turn, e.Automation.Session
-			x.Run, x.Kept = e.Automation.Started, kept{of: e.ErrorOf, key: of.KeyID, automation: of.Name}
+			x.Run, x.Kept = e.Automation.Started, kept{of: e.ErrorOf, key: of.KeyID, automation: of.ID}
 		} else if s.started != nil {
 			j, found, err := a.cfg.Queue.StepTurn(queue.DefaultTeam, queue.Step{Run: st.id(), Step: s.def.ID}, stepIdem(st.id(), s.def.ID))
 			if err != nil {
@@ -683,13 +695,14 @@ func (a *API) postRunStop(w http.ResponseWriter, r *http.Request, id string) {
 	writeJSON(w, http.StatusOK, StoppedRun{Run: id, State: queue.TurnCanceled})
 }
 
-// automationOfRun is the name of the automation run is of, for the door.
-func (a *API) automationOfRun(run string) (name string, found bool, err error) {
+// startOfRun is what the start of run says of it: its automation, by its id, and the key
+// it acts with. nil for one that is not there.
+func (a *API) startOfRun(run string) (*event.Automation, error) {
 	evs, err := a.cfg.Store.EventsByID(runStartedID(run))
 	if err != nil || len(evs) == 0 {
-		return "", false, err
+		return nil, err
 	}
-	return evs[0].Automation.Name, true, nil
+	return evs[0].Automation, nil
 }
 
 var qAutomation = param{name: "automation", doc: "Only the runs of the automation of this name."}

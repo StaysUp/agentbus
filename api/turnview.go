@@ -17,6 +17,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -24,6 +25,7 @@ import (
 // Turn is one turn: what the record says of it, and what its job adds.
 type Turn struct {
 	store.Turn
+	ReviewCleanupFailed bool `json:"review_cleanup_failed,omitempty" doc:"The runner could not remove the review checkout after the turn. This also reports a cleanup failure when the turn already had an error."`
 	// Prompt and Reply are the whole text, served only by GET /api/v0/turns/{id}
 	// (the single turn), read from the record at request time. The turn list
 	// leaves them empty: it carries facts only.
@@ -123,13 +125,16 @@ func (a *API) view(t store.Turn, j *queue.Job) Turn {
 		// Refused. Keep the record's error (or the fixed timeout reason).
 		if j.Spec.Commit != "" && (j.State == queue.Cancelled || j.State == queue.Failed) {
 			res, _ := queue.ReadResult(j.Result)
-			const suffix = ". Review cleanup failed"
-			cleanup := func(msg string) bool {
-				return msg == "review cleanup failed" || strings.HasSuffix(msg, suffix)
-			}
 			v.Error = firstNonEmpty(v.Error, firstNonEmpty(res.Error, res.Refused))
-			if !cleanup(v.Error) && (cleanup(res.Refused) || res.Error != t.Error && cleanup(res.Error)) {
-				v.Error += suffix
+			v.ReviewCleanupFailed = res.ReviewCleanupFailed
+			if v.ReviewCleanupFailed {
+				const suffix = ". Review cleanup failed"
+				switch {
+				case v.Error == "":
+					v.Error = "review cleanup failed"
+				case v.Error != "review cleanup failed" && !strings.HasSuffix(v.Error, suffix) && len(v.Error)+len(suffix) <= event.ErrorLineMax:
+					v.Error += suffix
+				}
 			}
 		}
 	}
@@ -208,6 +213,34 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		}
 		tq.Limit = n
 	}
+	// Each turn is asked of the caller's policy in its session, before the page is cut,
+	// so a page is full of what the caller may read. The door asked the session query's,
+	// when sent.
+	c := callerOf(r)
+	may := func(session string) bool { return c.keepsIn("listTurns", session) }
+	if tq.Session == "" && !(policy.SeesAll(c.Chain) && policy.Everything(c.Chain)) {
+		reads, kept := 0, make(map[string]bool)
+		tq.Keep = func(sessions []string) (map[string]bool, error) {
+			// A first read tells most callers all they need. One of few turns goes on, over
+			// others', and who made every session is kept with the session list.
+			var err error
+			if reads++; reads == 2 {
+				_, err = a.cfg.Store.Sessions(-1, 0, 1, func(all []store.Session) ([]store.Session, error) { return nil, c.knowRows(all) })
+			}
+			if err == nil {
+				err = c.know(sessions)
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, s := range sessions {
+				if _, asked := kept[s]; !asked {
+					kept[s] = may(s)
+				}
+			}
+			return kept, c.failed()
+		}
+	}
 	list, err := a.cfg.Store.Turns(tq)
 	if err != nil {
 		a.internal(w)
@@ -262,12 +295,18 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 	for _, j := range never {
 		out.Turns = append(out.Turns, a.waiting(j))
 	}
-	// Each turn is asked of the caller's policy in its session: one it may
-	// not read is left out (the door asked the session query's, when sent).
-	c := callerOf(r)
+	// Those that did not start are the queue's, and asked here.
+	in := make([]string, len(out.Turns))
+	for i, t := range out.Turns {
+		in[i] = t.Session
+	}
+	if err := c.know(in); err != nil {
+		a.internal(w)
+		return
+	}
 	kept := out.Turns[:0]
 	for _, t := range out.Turns {
-		if c.keepsIn("listTurns", t.Session) {
+		if may(t.Session) {
 			kept = append(kept, t)
 		}
 	}
@@ -387,7 +426,7 @@ func (a *API) withTitles(c *caller, origins []**event.Origin) error {
 	see := a.seenBy(c)
 	for _, o := range origins {
 		told := **o
-		told.Title = titles[told.Run]
+		told.Title, see.ranOf[told.Run] = titles[told.Run].Title, titles[told.Run].Automation
 		see.shows(&told, "getTurn")
 		*o = &told
 	}
@@ -658,6 +697,10 @@ func (a *API) getSession(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	out.Session.State, out.Session.Runner = states[id], runners[rec.Scratch]
 	if err := a.sessionWhys(callerOf(r), []*Session{&out.Session}); err != nil {
+		a.internal(w)
+		return
+	}
+	if err := a.withAgentNames(callerOf(r), []*Session{&out.Session}); err != nil {
 		a.internal(w)
 		return
 	}

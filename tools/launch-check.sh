@@ -3,7 +3,9 @@
 # first session through the public API only. One PASS or FAIL line per step.
 #
 #   tools/launch-check.sh              install with install.sh (the GitHub release)
-#   tools/launch-check.sh --brew       install with Homebrew (staysup/tap), macOS
+#   tools/launch-check.sh --brew       install with Homebrew (staysup/tap), macOS, or upgrade
+#                                      the one it has; it updates Homebrew and trusts the
+#                                      formula first, as the README says to
 #   tools/launch-check.sh --vm         run it in the Lima VM agentbus-dev (--vm=NAME for another);
 #                                      the VM must be running: this never starts it
 #   tools/launch-check.sh --real       real agents: claude on your Claude subscription,
@@ -26,7 +28,7 @@
 # Everything goes in one scratch folder: the install (install.sh), the data
 # folder and the runner's folder (its own AGENTBUS_HOME and
 # AGENTBUS_RUNNER_HOME, never yours), the project folder and the
-# logs. Homebrew installs where Homebrew does, and the install stays. The check
+# logs. Homebrew installs where Homebrew does, and the install and the trust stay. The check
 # stops what it started and checks that nothing of it still runs. It needs sh,
 # curl and tar; --real also needs claude on PATH, and --remote-runner limactl.
 #
@@ -337,11 +339,29 @@ get_install_sh() {
   esac
 }
 
+# brew_install puts the tap's newest agentbus in place. Homebrew 7 loads a
+# formula of a tap only once it is trusted; an older one has no brew trust. A
+# formula already there is upgraded: brew install may leave it as it is, and a tap
+# not updated still names the last release. brew_step is what ran last.
+brew_step=
+brew_install() {
+  formula=staysup/tap/agentbus
+  brew_step=update
+  brew update || return 1
+  if brew help trust > /dev/null 2>&1; then
+    brew_step=trust
+    brew trust --formula "$formula" || return 1
+  fi
+  brew_step=install
+  if brew list --formula "$formula" > /dev/null 2>&1; then brew_step=upgrade; fi
+  brew "$brew_step" "$formula"
+}
+
 step_install() {
   case "$install" in
     brew)
       command -v brew >/dev/null 2>&1 || { why="brew is not installed"; return 1; }
-      brew install staysup/tap/agentbus > "$tmp/install.log" 2>&1 || { why="brew install failed; see $tmp/install.log"; return 1; }
+      brew_install > "$tmp/install.log" 2>&1 < /dev/null || { why="brew $brew_step failed; see $tmp/install.log"; return 1; }
       ab="$(brew --prefix)/bin/agentbus" ;;
     script)
       get_install_sh || return 1
@@ -352,6 +372,14 @@ step_install() {
   v=$("$ab" version 2>&1) || { why="$ab version failed: $v"; return 1; }
   ab_version=$v
   say "  $v"
+  # The one-time upgrade comes beside it: agentbus names it when it refuses an
+  # older record. Here it is given a folder that holds none.
+  mkdir -p "$tmp/nodata"
+  up=$("$(dirname "$ab")/upgrade080" "$tmp/nodata" 2>&1) || :
+  case "$up" in
+    *"holds no record"*) ;;
+    *) why="upgrade080 is not installed beside agentbus, or does not run: $up"; return 1 ;;
+  esac
   # With AGENTBUS_VERSION set, the build installed must be that one: a tap or
   # a release that still names the last version would pass every step.
   if [ -n "${AGENTBUS_VERSION:-}" ]; then

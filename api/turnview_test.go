@@ -17,16 +17,18 @@ func TestReviewStoppedView(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	for _, c := range []struct {
-		state, reason, record, result, want string
+		state, reason, record string
+		cleanup               bool
+		want                  string
 	}{
-		{queue.Cancelled, "", "", "review cleanup failed", "review cleanup failed"},
-		{queue.Cancelled, "", "stopped", "stopped. Review cleanup failed", "stopped. Review cleanup failed"},
-		{queue.Failed, "runner_stopped", "stopped", "stopped. Review cleanup failed", "stopped. Review cleanup failed"},
-		{queue.Failed, queue.ReasonTimeout, "stopped", "stopped. Review cleanup failed", queue.TimedOutWhy(30) + ". Review cleanup failed"},
-		{queue.Failed, queue.ReasonTimeout, "stopped", "stopped", queue.TimedOutWhy(30)},
+		{queue.Cancelled, "", "", true, "review cleanup failed"},
+		{queue.Cancelled, "", "stopped", true, "stopped. Review cleanup failed"},
+		{queue.Failed, "runner_stopped", "stopped", true, "stopped. Review cleanup failed"},
+		{queue.Failed, queue.ReasonTimeout, "stopped", true, queue.TimedOutWhy(30) + ". Review cleanup failed"},
+		{queue.Failed, queue.ReasonTimeout, "stopped", false, queue.TimedOutWhy(30)},
 	} {
 		by := &event.ErrorOf{Author: event.ErrorTurn}
-		raw, err := json.Marshal(queue.Result{Error: c.result})
+		raw, err := json.Marshal(queue.Result{Error: c.record, ReviewCleanupFailed: c.cleanup})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -35,9 +37,37 @@ func TestReviewStoppedView(t *testing.T) {
 		for _, state := range []string{queue.TurnWorking, queue.TurnCanceled, queue.TurnFailed} {
 			record := store.Turn{State: state, Error: c.record, ErrorOf: by}
 			got := (&API{}).view(record, &j)
-			if got.State != queue.TurnState(c.state) || got.Error != c.want || got.ErrorOf != by {
+			if got.State != queue.TurnState(c.state) || got.Error != c.want || got.ErrorOf != by || got.ReviewCleanupFailed != c.cleanup {
 				t.Errorf("%s to %s: state %q error %q, want %q", state, c.state, got.State, got.Error, c.want)
 			}
+		}
+	}
+}
+
+// The record ends when the child exits. Its job ends after the runner
+// removes the checkout, and can fail even after a successful exit.
+func TestReviewCleanupView(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	by := &event.ErrorOf{Author: event.ErrorTurn}
+	for _, c := range []struct {
+		exit                        int
+		state, original, diagnostic string
+		author                      *event.ErrorOf
+	}{
+		{0, queue.TurnCompleted, "", "review cleanup failed", nil},
+		{1, queue.TurnFailed, "agent failed", "agent failed. Review cleanup failed", by},
+		{1, queue.TurnFailed, strings.Repeat("x", event.ErrorLineMax), strings.Repeat("x", event.ErrorLineMax), by},
+	} {
+		raw, err := json.Marshal(queue.Result{ExitCode: &c.exit, State: queue.TurnFailed, Error: firstNonEmpty(c.original, "review cleanup failed"), ReviewCleanupFailed: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := queue.Job{Kind: queue.KindTurn, State: queue.Failed, Reason: queue.ReasonReviewCleanup, Ended: &now, Result: raw, Spec: queue.Spec{Commit: strings.Repeat("a", 40)}}
+		record := store.Turn{State: c.state, Error: c.original, ErrorOf: c.author, Commit: j.Spec.Commit}
+		got := (&API{}).view(record, &j)
+		if got.State != queue.TurnFailed || got.Error != c.diagnostic || got.ErrorOf != c.author || got.Commit != record.Commit || !got.ReviewCleanupFailed {
+			t.Errorf("exit %d: state %q, error %q, author %+v, commit %q", c.exit, got.State, got.Error, got.ErrorOf, got.Commit)
 		}
 	}
 }
@@ -51,14 +81,14 @@ func TestReviewRefusedView(t *testing.T) {
 		if failed {
 			want += suffix
 		}
-		raw, err := json.Marshal(queue.Result{Refused: want})
+		raw, err := json.Marshal(queue.Result{Refused: "start refused", ReviewCleanupFailed: failed})
 		if err != nil {
 			t.Fatal(err)
 		}
 		j := queue.Job{Kind: queue.KindTurn, State: queue.Failed, Reason: queue.ReasonSetup, Ended: &now,
 			Result: raw, Spec: queue.Spec{Commit: strings.Repeat("a", 40)}}
 		a := &API{}
-		if got := a.waiting(j); got.State != queue.TurnFailed || got.Error != want {
+		if got := a.waiting(j); got.State != queue.TurnFailed || got.Error != want || got.ReviewCleanupFailed != failed {
 			t.Errorf("before turn.started: state %q error %q", got.State, got.Error)
 		}
 		by := &event.ErrorOf{Author: event.ErrorAgentBus}
@@ -72,7 +102,7 @@ func TestReviewRefusedView(t *testing.T) {
 				} else if failed && msg == "child failed" {
 					expected += suffix
 				}
-				if got.Error != expected || got.ErrorOf != by || got.State != queue.TurnFailed {
+				if got.Error != expected || got.ErrorOf != by || got.State != queue.TurnFailed || got.ReviewCleanupFailed != failed {
 					t.Errorf("after turn.started: %s, error %q, want %q", state, got.Error, expected)
 				}
 			}

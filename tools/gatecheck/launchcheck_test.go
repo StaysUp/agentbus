@@ -50,7 +50,7 @@ func TestCIRunsTheLaunchCheck(t *testing.T) {
 			}
 			// The shell's own exit is the step's: nothing may follow it.
 			lines := strings.Split(strings.TrimSpace(s.Run), "\n")
-			if last := lines[len(lines)-1]; !strings.HasSuffix(last, "make launch-check'") {
+			if last := lines[len(lines)-1]; !strings.HasSuffix(strings.TrimSuffix(last, "'"), "make launch-check") {
 				t.Errorf("ci.yml's launch check step ends with %q, want the check itself", last)
 			}
 		}

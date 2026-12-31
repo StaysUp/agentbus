@@ -24,12 +24,13 @@ import (
 func TestXProcReplaceKeySecret(t *testing.T) {
 	t.Parallel()
 	x := startServerEnv(t, nil, "claude")
+	x.sharesAll()
 	release := filepath.Join(t.TempDir(), "release")
 	x.setAgentEnv("ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_WAIT_PROMPT=hold", `ABTEST_FAKE_STDOUT={"type":"result","session_id":"rot","result":"done"}`)
 	x.addRunner("far", t.TempDir())
 	f := x.folders()[0]
 	session, _ := sessionIn(t, x, f)
-	agent := saveAgentOf(t, x, "Worker", "boxed")
+	agent := saveAgentOf(t, x, "Worker", "narrow")
 
 	// Parent key -> child key.
 	code, raw := x.post("/api/v0/keys", map[string]any{"name": "parent"})

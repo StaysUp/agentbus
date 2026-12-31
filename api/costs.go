@@ -13,13 +13,11 @@ package api
 
 import (
 	"cmp"
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -168,6 +166,14 @@ func (a *API) costs(w http.ResponseWriter, r *http.Request) {
 	}
 	c := callerOf(r)
 	reads := costReads(c)
+	in := slices.Clone(lost)
+	for _, t := range turns {
+		in = append(in, t.Session)
+	}
+	if err := c.know(in); err != nil {
+		a.internal(w)
+		return
+	}
 	row, err := a.costRows(c, by)
 	if err != nil {
 		a.internal(w)
@@ -286,35 +292,16 @@ func (a *API) costRows(c *caller, by string) (func(id string) (CostRow, bool), e
 			return CostRow{ID: id, Name: k.Name, Removed: k.Ended}, id == own || c.readsKey(queue.Key{ID: id, Name: k.Name})
 		}, nil
 	case costsByAgent:
-		type agent struct {
-			name    string
-			removed bool
-		}
-		known := map[string]agent{}
-		if a.cfg.Queue != nil {
-			rows, err := a.cfg.Queue.Agents()
-			if err != nil {
-				return nil, err
-			}
-			for _, r := range rows {
-				var d struct {
-					Name string `json:"name"`
-				}
-				// One whose data cannot be read is known by its id.
-				_ = json.Unmarshal(r.Data, &d)
-				known[r.ID] = agent{d.Name, r.State == agentrow.Removed}
-			}
+		of, err := a.namedAgents(c)
+		if err != nil {
+			return nil, err
 		}
 		return func(id string) (CostRow, bool) {
 			if id == "" {
 				return plain(id)
 			}
-			g := known[id]
-			ask := policy.Ask{Action: "listAgents", On: policy.Named(policy.Agent, cmp.Or(g.name, id))}
-			if g.removed {
-				ask.Also = policy.Named(policy.Agent, id)
-			}
-			return CostRow{ID: id, Name: g.name, Removed: g.removed}, c.Decide(ask).Allow
+			g := of(id)
+			return CostRow{ID: id, Name: g.name, Removed: g.removed}, g.told
 		}, nil
 	}
 	return plain, nil

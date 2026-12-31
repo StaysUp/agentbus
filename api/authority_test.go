@@ -248,7 +248,7 @@ const (
 )
 
 // agentRefusals is every 403 this package answers, by the limit it keeps. A
-// new one fails TestAgentRefusalsAreTheThree until it is named here, and a
+// new one fails TestAgentTextusalsAreTheThree until it is named here, and a
 // refusal no limit covers does not belong: an agent may do what its owner may,
 // narrowed by the three only (his call, 2026-11-25).
 var agentRefusals = map[string]string{
@@ -259,8 +259,8 @@ var agentRefusals = map[string]string{
 	`API.runnerLogin: "a machine asks to join only with agentbus join, not from a web page"`:   limNoAgent,
 	`API.askOf: turnSessionTwice`:                                                              limNoAgent, // a turn named in two sessions at once
 	// A copy that is not the turn's own: where its edits land.
-	`API.mayWorkIn: why`:                    limWhere,
-	`agentLimits.watch: turnDeliverRefused`: limWhere,
+	`API.mayWorkIn: why`:                       limWhere,
+	`agentLimits.delivers: turnDeliverRefused`: limWhere,
 	// A key's policy, changed by a key that may not, or to more than there is
 	// to give (DESIGN_policy.md, section 6), a turn's too: its key's.
 	`API.updateKey: "a key only narrows itself: " + widens.Why`:                   limOwn,
@@ -268,9 +268,10 @@ var agentRefusals = map[string]string{
 	`API.updateKey: "only the key itself, or a key above it, changes its policy"`: limOwn,
 	`API.updateKey: "only the root key changes its own policy"`:                   limOwn,
 	// Asking and its results.
-	`API.askChecks: msg`:      limPass,
-	`API.askChecks: why`:      limPass, // sendRefusal's
-	`API.checkTimerTurn: why`: limPass, // sendRefusal's, on a timer a turn makes
+	`API.askChecks: msg`:        limPass,
+	`API.askChecks: why`:        limPass, // sendRefusal's
+	`API.checkTimerTurn: why`:   limPass, // sendRefusal's, on a timer a turn makes
+	`agentLimits.delivers: why`: limPass, // sendRefusal's, on an on a turn makes
 	// Its own session, and its key's (sendRefusal): each says the one rule.
 	`API.sendRefusal: turnSendRefused`:             limWhere,
 	`API.sendRefusal: turnSendNoSession`:           limWhere,
@@ -295,6 +296,7 @@ var agentRefusals = map[string]string{
 	`API.updateSession: turnArchiveRefused`:                                    limWhere,
 	`API.folderPlace: agentPathRefused`:                                        limWhere, // a typed folder, as a folder.check
 	`agentLimits.home: "a turn token has no workspace to create a session in"`: limWhere,
+	`API.reviewMachine: agentNoWorkspace`:                                      limWhere, // a turn in scratch cannot open a review on a person's folder
 	`API.workspaceAuthority: agentNoWorkspace`:                                 limWhere,
 	`API.homeFiles: homeRefused`:                                               limWhere,
 	`API.startMachineAction: agentPathRefused`:                                 limWhere, // a machine acts only for a reach of the whole machine
@@ -310,7 +312,7 @@ var agentRefusals = map[string]string{
 // 403 added anywhere in this package, a class withheld from agents that is not
 // admin, or a route an agent holds the class for but can never reach, fails
 // here until it names its limit, or goes.
-func TestAgentRefusalsAreTheThree(t *testing.T) {
+func TestAgentTextusalsAreTheThree(t *testing.T) {
 	t.Parallel()
 	sites := forbiddenSites(t)
 	for site, at := range sites {

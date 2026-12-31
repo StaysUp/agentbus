@@ -29,7 +29,7 @@ type Rule struct {
 	Action string `json:"action" doc:"A level (read, write, delete, send or permissions), which covers every action filed under it, or one action: an operation's name such as startTurn, or use, a call of an integration's tool, filed under the level of the call."`
 	// On is the object, Type::name. Empty is absent, any object: an on that
 	// is present and empty is refused (SpecOf), so "" never comes from one.
-	On string `json:"on,omitempty" doc:"The object, Type::name, with Type one of Agent, Session, Key, Integration, Model, Folder, Box and Automation. An agent, an integration, a model and an automation are named by name, a session by its id, a key by its id or its name. In a name * matches any run of characters but /, and ** any run. Absent: any object, and the only way to name what has no type (settings, runners, tools, secrets, workspaces). A line on a session holds for everything in it. A name that does not exist yet is kept and matches nothing until it does."`
+	On string `json:"on,omitempty" doc:"The object, Type::name, with Type one of Agent, Session, Key, Integration, Model, Folder and Automation. An agent, an integration, a model and an automation are named by name, a session by its id, a key by its id or its name. In a name * matches any run of characters but /, and ** any run. Absent: any object, and the only way to name what has no type (settings, runners, tools, secrets, workspaces). A line on a session holds for everything in it, but one on startTurn: a turn is decided by its agent, so such a line is asked only in a session another key shares, where a forbid refuses. An allow line with an on, on the key that made an agent, a session or an automation, shares it with every key below. A name that does not exist yet is kept and matches nothing until it does."`
 	// Except lists what the line skips: objects, or, for a line on a level,
 	// action names filed under it.
 	Except []string `json:"except,omitempty" doc:"What the line skips: objects (Type::name), or, when action is a level, names of actions under it, such as createAgent under permissions."`
@@ -272,10 +272,6 @@ func (s Spec) Warnings(exists Exists) []string {
 		case typ == Integration && !onIntegration(action):
 			warn(field, action+" is decided on no Integration: use, a level, createIntegration, refreshIntegration and removeIntegration are; the line is kept and not applied")
 		case typ == Integration && (action == "createIntegration" || action == Permissions.String()): // for one not added yet too
-		case typ == Box:
-			if !matches(x, Named(Box, BoxNone)) {
-				warn(field, "the only box a line names is "+Named(Box, BoxNone)+"; it matches nothing")
-			}
 		case typ == Model || typ == Folder:
 			warn(field, "this release decides nothing on "+typ+" yet; it is kept and not applied")
 		case hasStar(parts(name, true)) || exists == nil:

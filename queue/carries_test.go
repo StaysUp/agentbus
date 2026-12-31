@@ -433,6 +433,7 @@ func TestAStopEndsItsOns(t *testing.T) {
 		}
 	}
 	// A delivery under way as the on went off is refused, and makes no turn.
+	sharesAgents(t, x.q)
 	if _, why, err := x.q.deliverResult(DefaultTeam, ends["a step's on"].ID, to.Session, Maker{Key: x.key}, from, nil, nil, nil, nil); err != nil || !strings.Contains(why, "was stopped") {
 		t.Errorf("a delivery of the run's on: %q %v", why, err)
 	}

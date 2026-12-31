@@ -287,7 +287,7 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		if ferr != nil {
 			return "", "", ferr
 		}
-		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Machine: first.Machine, NotUsable: first.NotUsable, Scratch: first.Scratch, ScratchOwn: first.ScratchOwn}
+		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Machine: first.Machine, NotUsable: first.NotUsable, Scratch: first.Scratch}
 		if dt.Workspace == "" {
 			// The delivery session's first turn named no workspace, so the session
 			// is its own workspace: take that from the resolver (workspaceID), never
@@ -296,7 +296,7 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		}
 	}
 	spec := Spec{Session: ids.SessionID(toSession), Workspace: ids.WorkspaceID(dt.Workspace), FolderRef: dt.FolderRef, Machine: dt.Machine,
-		NotUsable: dt.NotUsable, Scratch: dt.Scratch, ScratchOwn: dt.ScratchOwn, Prompt: d.prompt}
+		NotUsable: dt.NotUsable, Scratch: dt.Scratch, Prompt: d.prompt}
 	// A session whose place runs no turns hears nothing more: said before its agent
 	// is read, so none is made the session's for it.
 	if no, err := q.turnRefusal(q.db, team, KindTurn, Spec{Workspace: spec.Workspace, NotUsable: spec.NotUsable, Scratch: spec.Scratch}, ids.SessionID(toSession)); err != nil {
@@ -344,8 +344,8 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		// session's workspace), so it can refuse an agent that workspace gives
 		// more room than its mode before it becomes the session's.
 		where := from
-		where.Workspace, where.FolderRef, where.Machine, where.NotUsable, where.Scratch, where.ScratchOwn =
-			spec.Workspace, spec.FolderRef, spec.Machine, spec.NotUsable, spec.Scratch, spec.ScratchOwn
+		where.Workspace, where.FolderRef, where.Machine, where.NotUsable, where.Scratch =
+			spec.Workspace, spec.FolderRef, spec.Machine, spec.NotUsable, spec.Scratch
 		where.Folder = ""
 		as, why, err := agent(ids.SessionID(toSession), where)
 		if err != nil {

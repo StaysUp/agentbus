@@ -124,6 +124,8 @@ type Due struct {
 	// Machine is the machine id of a runner.gone's or runner.back's row (ID
 	// is the row's own, run_...), or of an approved join.ended's runner.
 	Machine string
+	// RunnerKey is the key that machine was born with (Runner.Key), when it enrolled.
+	RunnerKey string
 	// APIKey is the key of a key.made, a key.updated or a key.revoked, with
 	// when (At) and who (Actor, the record's by in JSON). Its Policy and
 	// Version are what the fact set: as made, or as that one change left them. Change is an agent.changed's, with
@@ -132,6 +134,7 @@ type Due struct {
 	// SignIn is a signin.made's or a signin.ended's, with when (At) and who
 	// (Actor).
 	SignIn SignIn
+	// Actor is also who made the code of a join.ended, if it joined with one.
 	Actor  json.RawMessage
 	Change agentrow.Change
 	// Integration is an integration.changed's: an add or a removal, with
@@ -392,14 +395,19 @@ func (q *Queue) dueLogin(d *Due) error {
 	if d.Login.State == LoginApproved && d.Login.Caps != nil {
 		d.Machine = d.Login.Caps.Machine
 	}
-	return q.rd.QueryRow(`SELECT COALESCE(decided, 0) FROM logins WHERE id = ?`, d.ID).Scan(&d.At)
+	var by string
+	if err := q.rd.QueryRow(`SELECT COALESCE(l.decided, 0), l.actor, COALESCE(r.key, '') FROM logins l LEFT JOIN runners r ON r.id = l.runner WHERE l.id = ?`, d.ID).Scan(&d.At, &by, &d.RunnerKey); err != nil {
+		return err
+	}
+	d.Actor = json.RawMessage(by)
+	return nil
 }
 
 // dueRunner fills d's machine, when control found it gone, and when it
 // asked again, or, for a runner.named, when it named its machine.
 func (q *Queue) dueRunner(d *Due) error {
-	return q.rd.QueryRow(`SELECT `+machineCol+`, COALESCE(went, 0), CASE WHEN ? THEN COALESCE(named, 0) ELSE COALESCE(back, 0) END
-		FROM runners WHERE id = ?`, d.What == DueRunnerNamed, d.ID).Scan(&d.Machine, &d.Off, &d.At)
+	return q.rd.QueryRow(`SELECT `+machineCol+`, key, COALESCE(went, 0), CASE WHEN ? THEN COALESCE(named, 0) ELSE COALESCE(back, 0) END
+		FROM runners WHERE id = ?`, d.What == DueRunnerNamed, d.ID).Scan(&d.Machine, &d.RunnerKey, &d.Off, &d.At)
 }
 
 // dueAgent fills d's change of a saved agent.

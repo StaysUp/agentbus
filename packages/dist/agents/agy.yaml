@@ -1,6 +1,6 @@
 package: agy
 kind: agent
-version: 3
+version: 4
 title: Antigravity
 description: |
   A general agent on the Antigravity CLI, with no special role.
@@ -8,7 +8,6 @@ needs:
   policy:
     forbid:
       - action: permissions
-        except: [box]
   runner:
     - os: linux
       short: Connect a Linux machine

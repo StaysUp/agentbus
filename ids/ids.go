@@ -29,8 +29,17 @@ type FolderName string
 // Its kind determines which namespace the value belongs to.
 type CallerID string
 
-// AgentID names a saved agent, rather than the harness it runs.
+// AgentID names a saved agent, rather than the harness it runs. It is never the agent's
+// name: a name is used again, and may even read like another agent's id.
 type AgentID string
+
+// AgentText is what a request says for an agent: an id or a name, as the person typed it.
+// It is read as the id it means once, at the way in (the API's agentOf), and nothing
+// else is asked of it.
+type AgentText string
+
+// AutomationID names an automation, the same one after another took its name.
+type AutomationID string
 
 // OwnerID names the owner whose authority and subscription an agent uses.
 type OwnerID string
