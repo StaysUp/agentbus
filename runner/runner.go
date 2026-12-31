@@ -850,7 +850,9 @@ type attempt struct {
 	// of the probe that allowed the turn (wallReading).
 	wallNoSockets bool
 
-	cancel, stale chan struct{} // closed when a heartbeat hears it
+	cancel, stale       chan struct{} // closed when a heartbeat hears it
+	reviewRelease       func() error
+	reviewCleanupFailed bool
 	// signin is control's word that the turn's agent can get no
 	// credential from it now (jobs.AttemptStarted.Signin).
 	signin string
@@ -1614,8 +1616,21 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		at.ran = c.Ran
 	}
 	req := r.request(ctx, at)
+	if sp := at.job.Spec; sp.Commit != "" || sp.Repository != "" {
+		review, release, refused := r.review(ctx, at)
+		at.reviewRelease = release
+		if r.setupStopped(ctx, at) {
+			return
+		}
+		if refused != nil {
+			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(refused)})
+			return
+		}
+		req.Review = review
+	}
 	turn, err := r.cfg.Engine.Start(req)
 	if err != nil {
+		res := at.refusedStart(err)
 		// What the engine recorded of the refused start (its run.ended and
 		// the reason) goes to control's record, as a started turn's does.
 		session := req.Session
@@ -1628,11 +1643,6 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		if r.setupStopped(ctx, at) {
 			return
 		}
-		res := queue.Result{Refused: "the turn could not be started", Status: http.StatusInternalServerError}
-		var rf *run.Refusal
-		if errors.As(err, &rf) {
-			res.Refused, res.Status = rf.Msg, rf.Status
-		}
 		at.event("turn.refused", map[string]any{"status": res.Status})
 		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(res)})
 		return
@@ -1644,9 +1654,17 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// The turn's record reaches control while it runs (record.go).
 	go at.live(ctx, done)
 	r.follow(ctx, at, turn)
-	// B15: no review teardown here. A review is a normal turn; its session and
-	// copy follow the same lifecycle as any asked turn's (the ask app closes an
-	// asked session when it is safe, later in milestone C).
+}
+
+func (at *attempt) refusedStart(err error) queue.Result {
+	at.releaseReview()
+	res := queue.Result{Refused: "the turn could not be started", Status: http.StatusInternalServerError}
+	var rf *run.Refusal
+	if errors.As(err, &rf) {
+		res.Refused, res.Status = rf.Msg, rf.Status
+	}
+	res.Refused = at.reviewDiagnostic(res.Refused)
+	return res
 }
 
 // setupStopped ends an attempt whose setup a stop ended, as the stop asks
@@ -1659,9 +1677,9 @@ func (r *Runner) setupStopped(ctx context.Context, at *attempt) bool {
 	// first turn whose start was recorded still claims its workspace
 	// (claim; Fable 2026-12-23: cleared first, control never learned the
 	// session had a copy on this runner).
-	res := mustJSON(queue.Result{Error: "the turn was stopped before it started"})
 	select {
 	case <-at.stale:
+		at.releaseReview()
 		at.ws = nil
 		r.cfg.Logf("job %s attempt %d is no longer current; its setup was stopped", at.job.ID, at.a.Number)
 		return true
@@ -1670,16 +1688,21 @@ func (r *Runner) setupStopped(ctx context.Context, at *attempt) bool {
 	select {
 	case <-at.cancel:
 		at.ws = nil
-		at.finish(ctx, queue.Finish{Status: queue.Cancelled, Result: res})
+		at.finish(ctx, queue.Finish{Status: queue.Cancelled, Result: mustJSON(at.stoppedSetupResult())})
 		return true
 	default:
 	}
 	if ctx.Err() != nil {
 		at.ws = nil
-		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: ReasonRunnerStopped, Result: res})
+		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: ReasonRunnerStopped, Result: mustJSON(at.stoppedSetupResult())})
 		return true
 	}
 	return false
+}
+
+func (at *attempt) stoppedSetupResult() queue.Result {
+	at.releaseReview()
+	return queue.Result{Error: at.reviewDiagnostic("the turn was stopped before it started")}
 }
 
 // errStartNotSent: a turn's start could not be sent to control's record.
@@ -1950,6 +1973,7 @@ wait:
 			case <-turn.Done():
 			case <-time.After(r.cfg.StopWait):
 			}
+			at.releaseReviewAfter(turn.Done())
 			r.cfg.Logf("job %s attempt %d is no longer current; its turn was stopped", at.job.ID, at.a.Number)
 			return
 		case <-stopWait:
@@ -1958,7 +1982,8 @@ wait:
 			// says so; the turn ends on its own.
 			agentEnded()
 			at.event("turn.unended", map[string]any{"turn": turn.ID})
-			res := queue.Result{Session: turn.Session, Error: "the turn was stopped and had not ended in time"}
+			at.releaseReviewAfter(turn.Done())
+			res := queue.Result{Session: turn.Session, Error: at.reviewDiagnostic("the turn was stopped and had not ended in time")}
 			f := queue.Finish{Status: queue.Failed, Reason: ReasonRunnerStopped, Result: mustJSON(res)}
 			if cancelled && !shutdown {
 				f = queue.Finish{Status: queue.Cancelled, Result: mustJSON(res)}
@@ -1967,6 +1992,7 @@ wait:
 			return
 		}
 	}
+	at.releaseReview()
 	agentEnded()
 	// A harness that keeps its own list of models in the session's home
 	// may have just written it: control hears of it now, not at the next
@@ -1998,11 +2024,20 @@ wait:
 		// Its error line is its own stderr, already at the end of its output.
 		res.Error, res.ErrorOf = "", nil
 	}
+	at.event("turn.ended", map[string]any{"state": res.State, "exit_code": end.ExitCode})
+	at.finish(ctx, at.turnFinish(res, cancelled, shutdown, timedOut, noModel))
+}
+
+func (at *attempt) turnFinish(res queue.Result, cancelled, shutdown, timedOut, noModel bool) queue.Finish {
 	res.TimedOut = timedOut
+	// Keep the author's error and its provenance. Cleanup is the runner's
+	// own fixed suffix, even when the child already explained the stop.
+	if cancelled || shutdown || timedOut || res.Stopped {
+		res.Error = at.reviewDiagnostic(res.Error)
+	}
 	// The turn's reply is not copied into the result: it lives once in the
 	// record (its model.responded event). Control reads a review's verdict,
 	// and an asked result's reply, from there by the turn (store.TurnText).
-	at.event("turn.ended", map[string]any{"state": res.State, "exit_code": end.ExitCode})
 	f := queue.Finish{Result: mustJSON(res)}
 	switch {
 	case shutdown:
@@ -2022,7 +2057,7 @@ wait:
 	default:
 		f.Status, f.Reason = queue.Failed, queue.ReasonAgent
 	}
-	at.finish(ctx, f)
+	return f
 }
 
 func mustJSON(v any) json.RawMessage {

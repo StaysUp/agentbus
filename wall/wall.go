@@ -474,6 +474,9 @@ func findTools(look func(string) (string, error)) (Tools, error) {
 
 // Spec is one turn's wall.
 type Spec struct {
+	// StartIn, for a review in a boxed scratch, starts the command in
+	// this read-only sibling of Dir. The scratch itself stays writable.
+	StartIn string
 	// Level is the wall's level: Copy.
 	Level string
 	// Dir is the folder the turn works in, its copy. srt anchors its
@@ -978,7 +981,7 @@ func (s Spec) Settings() (map[string]any, error) {
 // or the folder of the tools bundle its node and srt are from (Root): the
 // allow-list holds neither, and Check says so of the bytes srt is handed.
 // Start the command in s.Dir; with s.Lift, in dir, and the starter changes
-// into s.Dir (InArg, Start). The caller removes dir when the command has ended; on
+// into s.Dir or the review's s.StartIn (InArg, Start). The caller removes dir when the command has ended; on
 // macOS the launcher leaves the wall's refused writes in it (Refusals).
 func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, error) {
 	if !Builds(s.Level) {
@@ -995,10 +998,22 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	if s.Lift != "" && !liftable(s.Lift, s.Dir) {
 		return nil, "", ErrScratchPath
 	}
+	start := s.Dir
+	if s.StartIn != "" {
+		if s.Lift == "" || !liftable(s.Lift, s.StartIn) || !slices.Contains(s.Read, s.StartIn) || s.StartIn == s.Dir {
+			return nil, "", ErrScratchPath
+		}
+		start = s.StartIn
+	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return nil, "", ErrFiles
 	}
 	whole := []string{dir}
+	if s.StartIn != "" {
+		// Check the final write list too: no keep, state or cache entry
+		// may grant the checkout itself or anything inside it.
+		whole = append(whole, s.StartIn)
+	}
 	if w.Root != "" {
 		// The folder of bundles, whole: this build's and any other's.
 		whole = append(whole, filepath.Dir(w.Root))
@@ -1031,7 +1046,7 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	sum := sha256.Sum256(b)
 	line := []string{w.Node, launch, w.Lib, settings, self}
 	if s.Lift != "" {
-		line = append(line, InArg, s.Dir)
+		line = append(line, InArg, start)
 	}
 	return append(append(line, "--"), argv...), hex.EncodeToString(sum[:]), nil
 }

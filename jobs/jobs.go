@@ -291,7 +291,9 @@ const (
 // copy (queue's turnRefusal, in Start), so a runner of 27 has no such check of its
 // own. A control of 26 has none at the start, so it must hand a runner of 27
 // nothing: it would run that job in the person's folder.
-const ProtocolVersion = 27
+// 28: a review starts in a read-only checkout of the job's commit.
+// Control refuses such a start on a runner that would ignore the commit.
+const ProtocolVersion = 28
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is
 // refused at its take and its sign-in, and its row says to update AgentBus there
@@ -1352,7 +1354,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 		fail(w, http.StatusBadRequest, "the body must be one JSON object with number")
 		return
 	}
-	a, c, err := s.cfg.Queue.Start(rn.ID, r.PathValue("id"), b.Number, s.cfg.Lease)
+	a, c, err := s.cfg.Queue.StartOn(rn.ID, r.PathValue("id"), b.Number, s.cfg.Lease, b.Protocol >= 28)
 	if err != nil {
 		s.queueError(w, err)
 		return

@@ -1996,7 +1996,7 @@ func copyWall(look func(string) (string, error)) func(engine.Wall, []string) ([]
 // wallSpec is the wall of a turn, as the engine describes it: the one place
 // both the wall (copyWall) and its allow-list (wallWritable) read it from.
 func wallSpec(w engine.Wall) wall.Spec {
-	return wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, State: wallState(w.State), Home: w.Home, Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets, Lift: w.Lift}
+	return wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, State: wallState(w.State), Home: w.Home, Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets, Lift: w.Lift, StartIn: w.StartIn}
 }
 
 // wallWritable is what the wall of a turn lets it write (wall.Spec.Writable),

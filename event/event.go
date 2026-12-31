@@ -965,6 +965,8 @@ type Event struct {
 	// in place of the vendor's own resume. Empty when the turn continues by
 	// the vendor's resume, or is a session's first.
 	ReplayFrom string `json:"replay_from,omitempty" doc:"On turn.started: the session's earlier turn whose history the gateway replays in front of every model request of this turn, in place of the vendor's resume. Absent for a first turn and for a turn continued by the vendor's resume."`
+	ReviewRef  string `json:"review_ref,omitempty" doc:"On turn.started: the registered folder_ref the runner checked out for reading."`
+	Commit     string `json:"commit,omitempty" doc:"On turn.started: the full Git commit id the runner checked out and verified for this review."`
 	// Unsettled, only on a run's run.ended: the gateway could not
 	// confirm that all of the turn's model calls were stored (it gave up
 	// waiting, or a queue was full), so the turn may be missing calls.

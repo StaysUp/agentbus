@@ -113,7 +113,7 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 	case body.Scratch != "" && (body.Session != "" || named):
 		writeError(w, http.StatusBadRequest, scratchBeside)
 		return
-	case body.On != "" && !named && body.Scratch != ScratchOwn:
+	case body.On != "" && !named && body.Scratch != ScratchOwn && body.Repository == "":
 		writeError(w, http.StatusBadRequest, turnOnNoScratch)
 		return
 	case body.Session != "":
@@ -178,6 +178,13 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 		return
 	}
 	req := SessionRequest{Agent: body.Agent, Report: body.Report, Scratch: body.Scratch}
+	if body.Repository != "" {
+		machine, ok := a.reviewMachine(w, r, body.Repository, body.On)
+		if !ok {
+			return
+		}
+		req.Scratch, req.Machine = ScratchOwn, machine
+	}
 	if k.Key != "" {
 		req.IdempotencyKey = "turn/" + k.Scoped()
 	}
@@ -229,7 +236,7 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 			return
 		}
 	}
-	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session)}
+	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session), Repository: body.Repository, Commit: body.Commit}
 	placeOn(&spec, wsp, plan.scratch)
 	// The agent's mode is checked by the job write (queue.ModeRefusal), after
 	// its key lookup: a retry of a key that made a turn gets that turn, even
@@ -332,18 +339,23 @@ func (a *API) recordPlan(p *sessionPlan) error {
 // encoding, so no tag can drop a field from it; a test walks TurnRequest's
 // fields so a new one cannot be forgotten (TestTurnFingerprintTakesEveryField).
 func turnFingerprint(b TurnRequest) string {
-	return requestHash("turn request",
-		"session="+strconv.Quote(b.Session),
-		"agent="+strconv.Quote(string(b.Agent)),
-		"prompt="+strconv.Quote(b.Prompt),
-		"model="+strconv.Quote(b.Model),
-		"timeout_minutes="+strconv.Itoa(b.TimeoutMinutes),
-		"folder="+strconv.Quote(b.Folder),
-		"folder_ref="+strconv.Quote(b.FolderRef),
-		"on="+strconv.Quote(b.On),
-		"report="+strconv.Quote(b.Report),
-		"command="+strconv.Quote(b.Command),
-		"scratch="+strconv.Quote(b.Scratch))
+	fields := []string{"turn request",
+		"session=" + strconv.Quote(b.Session),
+		"agent=" + strconv.Quote(string(b.Agent)),
+		"prompt=" + strconv.Quote(b.Prompt),
+		"model=" + strconv.Quote(b.Model),
+		"timeout_minutes=" + strconv.Itoa(b.TimeoutMinutes),
+		"folder=" + strconv.Quote(b.Folder),
+		"folder_ref=" + strconv.Quote(b.FolderRef),
+		"on=" + strconv.Quote(b.On),
+		"report=" + strconv.Quote(b.Report),
+		"command=" + strconv.Quote(b.Command),
+		"scratch=" + strconv.Quote(b.Scratch)}
+	// Keep the fingerprint of every request made before reviews.
+	if b.Repository != "" || b.Commit != "" {
+		fields = append(fields, "repository="+strconv.Quote(b.Repository), "commit="+strconv.Quote(b.Commit))
+	}
+	return requestHash(fields...)
 }
 
 // turnScope is the scope of a turn request's idempotency key: a key belongs

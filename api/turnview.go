@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/staysup/agentbus/event"
@@ -115,6 +116,21 @@ func (a *API) view(t store.Turn, j *queue.Job) Turn {
 		// its agent said as it was stopped.
 		if j.State == queue.Failed && j.Reason == queue.ReasonTimeout {
 			v.State, v.Error = queue.TurnFailed, queue.TimedOutWhy(j.Spec.TimeLimit)
+		}
+		// The runner removes a review after run.ended. Its finish can add
+		// a cleanup diagnostic even when the record already says canceled
+		// or failed. A start refused after turn.started reports it in
+		// Refused. Keep the record's error (or the fixed timeout reason).
+		if j.Spec.Commit != "" && (j.State == queue.Cancelled || j.State == queue.Failed) {
+			res, _ := queue.ReadResult(j.Result)
+			const suffix = ". Review cleanup failed"
+			cleanup := func(msg string) bool {
+				return msg == "review cleanup failed" || strings.HasSuffix(msg, suffix)
+			}
+			v.Error = firstNonEmpty(v.Error, firstNonEmpty(res.Error, res.Refused))
+			if !cleanup(v.Error) && (cleanup(res.Refused) || res.Error != t.Error && cleanup(res.Error)) {
+				v.Error += suffix
+			}
 		}
 	}
 	return v

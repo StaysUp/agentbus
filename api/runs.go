@@ -53,11 +53,13 @@ const badRun = "the body must be one JSON object with prompt, and with agent or 
 // folder (folder or folder_ref, and on): the session is then opened on it, as
 // POST /api/v0/sessions opens one.
 type TurnRequest struct {
-	Session string      `json:"session,omitempty" doc:"The session the turn runs in, from POST /api/v0/sessions. Its workspace is where the turn runs (the folder and the mode), and its earlier turns are the conversation this turn continues. Absent: a new session, opened by this turn on the folder it names. With none, a turn token's opens where the asking turn works, as POST /api/v0/sessions from that turn would, and an API key's in scratch. Sending session with a folder is 400."`
-	Agent   ids.AgentID `json:"agent,omitempty" doc:"A saved agent's id, from GET /api/v0/agents, or its name, ignoring case, as GET /api/v0/agents lists it: an id is used first, so an agent named like another agent's id is reached by its own id. Neither is 400, naming the agent asked for. The turn and the session record the agent's id. A session has one agent, which answers every turn in it: the session's first turn on an agent names it (400 without it), and that agent becomes the session's (event session.agent). A later turn may leave agent out, or name the session's agent; naming another is refused with 409, which names the session's agent. Each turn runs on the session's agent as it is when the turn is asked for: its harness, access and model, so editing the agent changes every one of its sessions from the next turn. A session a command opened has agent shell, and takes commands only (400 for a turn that names no agent, 409 for one that names another). A removed agent is refused with 403. An agent of any mode but direct, as releases before 0.7.7 saved some, is refused with 409 in a session on a folder. shell is no saved agent: a turn that names it with prompt is the same as one that sends command. On the same harness as the latest turn the conversation continues by own replay, on a new model too; on another harness the turn gets the earlier turns as plain text (continuity transcript)."`
-	Prompt  string      `json:"prompt,omitempty" doc:"Required without command. From 1 byte to 256 KiB, no NUL byte. Always passed after --."`
-	Command string      `json:"command,omitempty" doc:"In place of agent and prompt: one shell command line, run by /bin/sh -c, from 1 byte to 16 KiB, no NUL byte. The turn has no model and names no agent. It runs in the caller's own space, with the caller's key and in the caller's box: from a turn, in a new session where that turn works, once that turn has ended, and its end comes back to that turn's session; from an API key, in the session named, or with none in a new one in scratch. Sent with agent, prompt, model or a folder it is 400."`
-	Model   string      `json:"model,omitempty" doc:"Passed only as the value of --model, for this turn only. Absent: the session's agent's model, as it is when the turn is asked for; an agent with none runs on its harness's own default."`
+	Repository string      `json:"repository,omitempty" doc:"With commit, the registered Git repository's folder_ref from GET /api/v0/folders. No URL or path. The agent starts in a fresh read-only checkout. Its own writable scratch (AGENTBUS_TEST_DIR) is on the same machine and lasts across turns. Omit folder, folder_ref, command and scratch. A turn with no folder cannot request a repository."`
+	Commit     string      `json:"commit,omitempty" doc:"With repository, the exact commit to read, 40 or 64 lowercase hex digits. It must exist on that machine. Requires a boxed agent and runner protocol 28 or later. Each such ask runs its own turn, never a note. For another look, send session, repository and commit again. With neither, a follow-up works in scratch. The checkout goes away after the turn."`
+	Session    string      `json:"session,omitempty" doc:"The session the turn runs in, from POST /api/v0/sessions. Its workspace is where the turn runs (the folder and the mode), and its earlier turns are the conversation this turn continues. Absent: a new session, opened by this turn on the folder it names. With none, a turn token's opens where the asking turn works, as POST /api/v0/sessions from that turn would, and an API key's in scratch. Sending session with a folder is 400."`
+	Agent      ids.AgentID `json:"agent,omitempty" doc:"A saved agent's id, from GET /api/v0/agents, or its name, ignoring case, as GET /api/v0/agents lists it: an id is used first, so an agent named like another agent's id is reached by its own id. Neither is 400, naming the agent asked for. The turn and the session record the agent's id. A session has one agent, which answers every turn in it: the session's first turn on an agent names it (400 without it), and that agent becomes the session's (event session.agent). A later turn may leave agent out, or name the session's agent; naming another is refused with 409, which names the session's agent. Each turn runs on the session's agent as it is when the turn is asked for: its harness, access and model, so editing the agent changes every one of its sessions from the next turn. A session a command opened has agent shell, and takes commands only (400 for a turn that names no agent, 409 for one that names another). A removed agent is refused with 403. An agent of any mode but direct, as releases before 0.7.7 saved some, is refused with 409 in a session on a folder. shell is no saved agent: a turn that names it with prompt is the same as one that sends command. On the same harness as the latest turn the conversation continues by own replay, on a new model too; on another harness the turn gets the earlier turns as plain text (continuity transcript)."`
+	Prompt     string      `json:"prompt,omitempty" doc:"Required without command. From 1 byte to 256 KiB, no NUL byte. Always passed after --."`
+	Command    string      `json:"command,omitempty" doc:"In place of agent and prompt: one shell command line, run by /bin/sh -c, from 1 byte to 16 KiB, no NUL byte. The turn has no model and names no agent. It runs in the caller's own space, with the caller's key and in the caller's box: from a turn, in a new session where that turn works, once that turn has ended, and its end comes back to that turn's session; from an API key, in the session named, or with none in a new one in scratch. Sent with agent, prompt, model or a folder it is 400."`
+	Model      string      `json:"model,omitempty" doc:"Passed only as the value of --model, for this turn only. Absent: the session's agent's model, as it is when the turn is asked for; an agent with none runs on its harness's own default."`
 	// IdempotencyKey makes a retry safe: a client whose request timed out
 	// sends it again with the same key and gets the same turn.
 	TimeoutMinutes int    `json:"timeout_minutes,omitempty" doc:"The most minutes the turn may run, from 1 to 240. Past it the turn is stopped (SIGTERM, then SIGKILL after 5 seconds) and ends failed with reason timeout. Absent: for a turn a turn token sends, 180; 30 for a command; no limit for a turn an API key sends (the person's)."`
@@ -132,6 +134,12 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, badRun)
 		return
 	}
+	if body.Repository != "" || body.Commit != "" || sentField(data, "repository") || sentField(data, "commit") {
+		if !body.validReview() {
+			writeError(w, http.StatusBadRequest, badReview)
+			return
+		}
+	}
 	if msg := checkIdempotencyKey(body.IdempotencyKey); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
@@ -169,7 +177,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, scratchBeside)
 		return
 	}
-	if body.Folder != "" || body.FolderRef != "" || body.Scratch != "" || (body.On == "" && !sentField(data, "session")) {
+	if body.Folder != "" || body.FolderRef != "" || body.Scratch != "" || ((body.On == "" || body.Repository != "") && !sentField(data, "session")) {
 		a.firstTurn(w, r, &body, k)
 		return
 	}
@@ -256,6 +264,16 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	}
 	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session), Awaits: awaits}
 	placeOn(&spec, wsp, scratch)
+	if body.Repository != "" {
+		if !spec.ScratchOwn || spec.Scratch != spec.Session || spec.Machine == "" {
+			writeError(w, http.StatusConflict, reviewPlace)
+			return
+		}
+		if _, ok := a.reviewMachine(w, r, body.Repository, spec.Machine); !ok {
+			return
+		}
+		spec.Repository, spec.Commit = body.Repository, body.Commit
+	}
 	// A command line is no agent's: it runs in any session as named. Every
 	// other turn runs on the session's agent (DESIGN_roles, 2026-12-06), held
 	// to its mode in this session's workspace (spec).

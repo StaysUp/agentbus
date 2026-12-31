@@ -383,7 +383,15 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		// on its start only, never the runner's word.
 		e.ModelSource = ""
 		if e.Kind == event.TurnStarted {
+			// A mismatched or missing confirmation cannot turn a requested
+			// commit into a record of what the reviewer actually saw.
+			if e.ReviewRef != j.Spec.Repository || e.Commit != j.Spec.Commit {
+				fail(w, http.StatusBadRequest, "the checkout does not match the turn's repository and commit")
+				return
+			}
 			e.ModelSource = queue.ModelSourceOf(j)
+		} else {
+			e.ReviewRef, e.Commit = "", ""
 		}
 		evs = append(evs, e)
 	}

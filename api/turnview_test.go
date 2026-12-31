@@ -13,6 +13,73 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
+func TestReviewStoppedView(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	for _, c := range []struct {
+		state, reason, record, result, want string
+	}{
+		{queue.Cancelled, "", "", "review cleanup failed", "review cleanup failed"},
+		{queue.Cancelled, "", "stopped", "stopped. Review cleanup failed", "stopped. Review cleanup failed"},
+		{queue.Failed, "runner_stopped", "stopped", "stopped. Review cleanup failed", "stopped. Review cleanup failed"},
+		{queue.Failed, queue.ReasonTimeout, "stopped", "stopped. Review cleanup failed", queue.TimedOutWhy(30) + ". Review cleanup failed"},
+		{queue.Failed, queue.ReasonTimeout, "stopped", "stopped", queue.TimedOutWhy(30)},
+	} {
+		by := &event.ErrorOf{Author: event.ErrorTurn}
+		raw, err := json.Marshal(queue.Result{Error: c.result})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := queue.Job{Kind: queue.KindTurn, State: c.state, Reason: c.reason, Ended: &now, Result: raw,
+			Spec: queue.Spec{Commit: strings.Repeat("a", 40), TimeLimit: 30}}
+		for _, state := range []string{queue.TurnWorking, queue.TurnCanceled, queue.TurnFailed} {
+			record := store.Turn{State: state, Error: c.record, ErrorOf: by}
+			got := (&API{}).view(record, &j)
+			if got.State != queue.TurnState(c.state) || got.Error != c.want || got.ErrorOf != by {
+				t.Errorf("%s to %s: state %q error %q, want %q", state, c.state, got.State, got.Error, c.want)
+			}
+		}
+	}
+}
+
+func TestReviewRefusedView(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const suffix = ". Review cleanup failed"
+	for _, failed := range []bool{false, true} {
+		want := "start refused"
+		if failed {
+			want += suffix
+		}
+		raw, err := json.Marshal(queue.Result{Refused: want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := queue.Job{Kind: queue.KindTurn, State: queue.Failed, Reason: queue.ReasonSetup, Ended: &now,
+			Result: raw, Spec: queue.Spec{Commit: strings.Repeat("a", 40)}}
+		a := &API{}
+		if got := a.waiting(j); got.State != queue.TurnFailed || got.Error != want {
+			t.Errorf("before turn.started: state %q error %q", got.State, got.Error)
+		}
+		by := &event.ErrorOf{Author: event.ErrorAgentBus}
+		for _, state := range []string{queue.TurnWorking, queue.TurnFailed} {
+			for _, msg := range []string{"", "child failed", "child failed" + suffix, "review cleanup failed"} {
+				record := store.Turn{State: state, Error: msg, ErrorOf: by}
+				got := a.view(record, &j)
+				expected := msg
+				if msg == "" {
+					expected = want
+				} else if failed && msg == "child failed" {
+					expected += suffix
+				}
+				if got.Error != expected || got.ErrorOf != by || got.State != queue.TurnFailed {
+					t.Errorf("after turn.started: %s, error %q, want %q", state, got.Error, expected)
+				}
+			}
+		}
+	}
+}
+
 // getJSON GETs path with the main token into v, and answers the status.
 func getJSON(t *testing.T, e *env, path string, v any) int {
 	t.Helper()

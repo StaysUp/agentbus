@@ -433,8 +433,17 @@ type History interface {
 	Transcript(session string) ([]store.TranscriptTurn, error)
 }
 
+// Review is the runner's verified checkout for this turn only. Neither
+// local path is part of the session or sent to control.
+type Review struct {
+	Dir, Source   string
+	Ref, Commit   string
+	ProjectConfig bool // the commit may set its own instructions
+}
+
 // Request is one turn to start.
 type Request struct {
+	Review *Review
 	// Session continues that session. Empty starts a new one, which needs
 	// Harness and Folder.
 	Session string
@@ -667,6 +676,9 @@ func PromptOK(prompt string) bool {
 // returns once the turn's run.started and turn.started are stored and its
 // child has started, or a *Refusal saying why nothing ran.
 func (e *Engine) Start(req Request) (*Turn, error) {
+	if req.Review != nil && (!req.Boxed || req.Scratch == "") {
+		return nil, refuse(http.StatusConflict, "a review needs a boxed scratch")
+	}
 	if msg := CheckPrompt(req.Prompt, req.Model); msg != "" {
 		return nil, refuse(http.StatusBadRequest, msg)
 	}
@@ -715,7 +727,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 			return nil, readFailed(err)
 		}
 	}
-	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, walled: req.Boxed, boxedScratch: req.BoxedScratch, scratch: req.Scratch, wallNoSockets: req.WallNoSockets, cache: req.Cache, session: id, id: req.Turn,
+	return e.start(turn{review: req.Review, harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, walled: req.Boxed, boxedScratch: req.BoxedScratch, scratch: req.Scratch, wallNoSockets: req.WallNoSockets, cache: req.Cache, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
 		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, memory: req.Memory, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, recorded: req.Recorded, toolNames: req.ToolNames,
@@ -966,7 +978,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 			return "folder is not this session's folder" + folder + "; leave folder out to use the session's"
 		})))
 	}
-	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, walled: req.Boxed, boxedScratch: req.BoxedScratch, scratch: req.Scratch, wallNoSockets: req.WallNoSockets, cache: req.Cache, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
+	t := turn{next: true, review: req.Review, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, walled: req.Boxed, boxedScratch: req.BoxedScratch, scratch: req.Scratch, wallNoSockets: req.WallNoSockets, cache: req.Cache, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
 		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, memory: req.Memory, access: access, keyEnv: keyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
@@ -1082,6 +1094,7 @@ const notMadeInBox = "this session cannot be continued in the box: it was starte
 
 // turn is one start of an agent: a new session's first, or a session's next.
 type turn struct {
+	review                   *Review
 	settings                 *settings.RunnerSettings // the settings control took for the turn (Request.Settings)
 	rulesErr                 *settings.Error          // or why it has none
 	harness, folder, session string
@@ -1138,6 +1151,14 @@ type turn struct {
 // stored, gets its run.ended with the reason. The slot is freed when
 // nothing started, or once the child's run.ended is stored.
 func (e *Engine) start(t turn) (*Turn, error) {
+	// A review changes only the child's working folder. The session keeps
+	// its scratch, including for a continuation without another checkout.
+	sessionFolder := t.folder
+	var review Review
+	if t.review != nil {
+		review = *t.review
+		t.folder = review.Dir
+	}
 	h, _ := harness.Get(t.harness) // Start and next checked it (KnownHarness)
 	if h.Info().NoModel {
 		// A first turn too: the record says it ran no model, so the
@@ -1395,56 +1416,13 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// turn's own temp folder, else the runner's ToolsFiles.
 	toolsAt := toolsPlace{base: e.cfg.ToolsFiles}
 	toolsURL := strings.TrimSuffix(apiURL, "/") + ToolPath
-	// The turn is told where it works. A session's workspace never changes, so
-	// neither does the text. A turn in scratch has no folder of the person's, so
-	// none is named.
-	place := t.folder
-	if t.scratch != "" {
-		place = ""
-	}
 	runnerName := e.runnerName()
-	// Its saved agent's name and role come first, then the turn's own facts.
-	hint := joinText(agentText(t.agentName, t.agentDescription), turnText(t.session, placeText(place, runnerName), tools))
-	// Every walled turn is told where its scratch files go: the shared /tmp
-	// is not writable in the wall, and its own temp folder is.
-	if t.walled {
-		hint = joinText(hint, WallScratchLine)
-	}
-	hint = contextText(hint)
-	// The folder's AGENTS.md, then the instructions, then who asked: the same for
-	// every harness, each once, and each a notice of its own.
-	doc, why := folderDoc(h, t.folder)
-	if why != "" {
-		e.cfg.Logf("run.doc session=%s turn=%s left_out=%s", t.session, t.id, why)
-	}
-	doc = contextText(doc)
-	askText := contextText(joinText(stepLine(t.origin), askedLine(asked, tools, t.scratch != "" && t.scratch != t.session, t.scratch != "" && t.scratch == t.session)))
-	// It changes from turn to turn, so it goes after the history: a note
-	// the turn's first model call carries (notes), where own replay
-	// keeps it at its place for the rest of the turn and in the session's
-	// next turns' history. In the system prompt it changed the start of
-	// every request, and the prompt cache read nothing of the conversation
-	// (2026-12-14). A harness own replay does not serve keeps it in its
-	// instructions: nothing there carries a note.
-	var notes []string
-	if askText != "" && t.note != nil && e.Continuity(t.harness) == ByReplay && replayLayout(t.harness, t.access) {
-		notes, askText = append(notes, askText), ""
-	}
-	// A note is recorded where a call carries it (context.added, kind note),
-	// so the turn's start records it only when its instructions hold it.
-	added := addedContext(doc, hint, askText)
-	hint = joinText(doc, hint, askText)
+	hint, added, notes := e.turnInstructions(t, h, cmd.Env, tools, asked, runnerName)
 	// With the tool server, on every turn, the gateway refuses a call of a
 	// tool, or a mode of one, an AgentBus tool replaces, and names the
 	// replacement (Info.Replacements; Args hides the whole tools).
 	if tools {
 		e.replaced.set(t.session, t.id, h.Info().Replacements)
-	}
-	if hint != "" {
-		if why := h.OwnInstructions(cmd.Env, t.folder); why != "" {
-			hint, added = "", nil
-			e.cfg.Logf("run.hint session=%s turn=%s left_out=%s", t.session, t.id, why)
-		}
 	}
 	// The tool server gives its own instructions when the agent connects.
 	if tools {
@@ -1564,6 +1542,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 		walled = &Wall{Level: WallCopy, Folder: t.folder, Keep: keep, Own: own, Data: data, Hide: hide, NoSockets: t.wallNoSockets,
 			State: state, Home: envValue(cmd.Env, "HOME"), Lift: t.boxedScratch}
+		if t.review != nil {
+			review.wall(walled, sessionFolder)
+			cmd.Env = setEnv(cmd.Env, []string{"AGENTBUS_TEST_DIR=" + sessionFolder, "GIT_OPTIONAL_LOCKS=0"})
+		}
 		// In the wall the harness's own sandbox and its permission checks are
 		// off (harness.Turn.InWall): the wall is the limit.
 		spec.InWall = true
@@ -1613,7 +1595,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// What a command this turn hands to AgentBus may do, from the very spec
 	// the harness starts with, kept on turn.started for control to decide
 	// the command by.
-	commandLimit := commandLimit(h, spec)
+	commandLimit := t.commandLimit(h, spec)
 	args := h.Args(spec)
 	// The settings the harness takes in its environment rather than its
 	// command line (harness.TurnEnver).
@@ -1751,7 +1733,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// Before the child starts, so its first model call finds the agent and
 	// folder, and a store that cannot write starts nothing.
 	if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunStarted,
-		Time: e.cfg.Now().UTC(), Session: t.session, Turn: t.id, Hold: holdID, Harness: t.harness, Folder: t.folder, FolderRef: t.folderRef,
+		Time: e.cfg.Now().UTC(), Session: t.session, Turn: t.id, Hold: holdID, Harness: t.harness, Folder: sessionFolder, FolderRef: t.folderRef,
 		AgentID: t.agentID, Access: t.access, KeyEnv: t.keyEnv, Model: t.model, Continuity: runContinuity, OwnLogin: t.ownLogin, SessionHome: inWallHome, AgentHome: agentHomeID(agentHome, t.agentID), Login: builtLogin(builtHome, t.agentLogin, t.ownLogin), HomeWritten: homeWritten, Origin: t.origin}); err != nil {
 		return nil, storeFailed
 	}
@@ -1780,7 +1762,8 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// turn.started the gateway reads from the child's first model call is the
 	// same (session, turn), so the store keeps this one only.
 	if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.TurnStarted,
-		Time: e.cfg.Now().UTC(), Session: t.session, Turn: t.id, Text: t.prompt, Harness: t.harness, Folder: t.folder, FolderRef: t.folderRef, Workspace: t.workspace,
+		Time: e.cfg.Now().UTC(), Session: t.session, Turn: t.id, Text: t.prompt, Harness: t.harness, Folder: sessionFolder, FolderRef: t.folderRef, Workspace: t.workspace,
+		ReviewRef: review.Ref, Commit: review.Commit,
 		ReplayFrom: t.replayFrom, Continuity: t.continuity, RecoveredFrom: t.recoveredFrom,
 		RecoveredReason: t.recoveredWhy, IdempotencyKey: t.key, AgentID: t.agentID, Access: t.access, KeyEnv: t.keyEnv,
 		Context: t.context, Model: t.model, Origin: t.origin, SettingsVersion: snap.Revision, RulesVersion: string(snap.PolicyVersion), HistoryBudget: budget, Unkept: unkept,
@@ -2176,10 +2159,20 @@ func turnSpec(hint, resumeID, model string, w Writes, prompt string) harness.Tur
 // the folder of scratches Folder is plain under (Request.BoxedScratch): the
 // command line then starts in Dir (wall.Spec.Lift).
 type Wall struct {
+	StartIn                        string // for a review, the read-only checkout beside the writable scratch
 	Level, Dir, Folder, Home, Lift string
 	Keep, Own, Data, Read, Hide    []string
 	State                          []harness.StatePath
 	NoSockets                      bool
+}
+
+// The wall lets the agent read only its checkout inside the runner's work
+// tree besides the usual scratch, temp, cache and home. Hide the original
+// repository whole. Keep the scratch's path check and start in the checkout.
+func (r Review) wall(w *Wall, scratch string) {
+	w.Folder, w.StartIn = scratch, r.Dir
+	w.Read = append(w.Read, r.Dir)
+	w.Data = append(slices.Clone(w.Data), r.Source)
 }
 
 // wallPath is path with the machine's folders (Config.WallPath) just ahead
@@ -2314,7 +2307,107 @@ const noTemp = "the turn's own temp folder could not be made, so the turn did no
 // noWall is why a walled turn did not start: its runner cannot build the wall.
 const noWall = "this turn runs in a wall, and this runner cannot build one now"
 
-// commandLimit is the one rule for a command AgentBus runs for turn t (the
+// Never ask the host to discover a review checkout's configuration. In
+// particular, an instruction flag could override the person's own settings.
+// Only a runner note can carry the checkout facts, never the person's prompt.
+func (e *Engine) turnInstructions(t turn, h harness.Harness, env []string, tools bool, asked *event.Origin, runnerName string) (hint string, added []event.Added, notes []string) {
+	askText := contextText(joinText(stepLine(t.origin), askedLine(asked, tools, t.scratch != "" && t.scratch != t.session, t.scratch != "" && t.scratch == t.session)))
+	canNote := t.note != nil && e.Continuity(t.harness) == ByReplay && replayLayout(t.harness, t.access)
+	if t.review != nil {
+		role := contextText(agentText(t.agentName, t.agentDescription))
+		if canNote {
+			if role != "" {
+				notes = append(notes, role)
+			}
+			facts := "You are reading Git commit " + t.review.Commit + " in a read-only checkout. Write your own test files in $AGENTBUS_TEST_DIR, your session's scratch. Run tests during this turn. The checkout goes away afterwards, so run_command is unavailable."
+			notes = append(notes, contextText(facts))
+			if askText != "" {
+				notes = append(notes, askText)
+			}
+			return "", nil, notes
+		}
+		// Without replay use the ordinary instruction flag for the role
+		// alone. Check the trusted parent and home, never the checkout.
+		// A relative home would be resolved inside the checkout.
+		if role == "" {
+			return "", nil, nil
+		}
+		// An append-only hint cannot replace the person's instructions.
+		// Ask the harness how it passes a hint, without probing any files.
+		if slices.Contains(h.Args(harness.Turn{InWall: true, Hint: "role"}), "--append-system-prompt") {
+			return role, addedContext("", role, ""), nil
+		}
+		home := envValue(env, h.Info().ConfigEnv)
+		if home == "" {
+			home = envValue(env, "HOME")
+		}
+		rel, err := filepath.Rel(t.review.Dir, home)
+		if t.review.ProjectConfig || home != "" && (!filepath.IsAbs(home) || err == nil && filepath.IsLocal(rel)) {
+			e.cfg.Logf("run.hint session=%s turn=%s left_out=review_project_config", t.session, t.id)
+			return "", nil, nil
+		}
+		if why := h.OwnInstructions(env, filepath.Dir(t.review.Dir)); why != "" {
+			e.cfg.Logf("run.hint session=%s turn=%s left_out=%s", t.session, t.id, why)
+			return "", nil, nil
+		}
+		return role, addedContext("", role, ""), nil
+	}
+	// The turn is told where it works. A session's workspace never changes, so
+	// neither does the text. A turn in scratch has no folder of the person's, so
+	// none is named.
+	place := t.folder
+	if t.scratch != "" {
+		place = ""
+	}
+	// Its saved agent's name and role come first, then the turn's own facts.
+	where := placeText(place, runnerName)
+	hint = joinText(agentText(t.agentName, t.agentDescription), turnText(t.session, where, tools))
+	// Every walled turn is told where its scratch files go: the shared /tmp
+	// is not writable in the wall, and its own temp folder is.
+	if t.walled {
+		hint = joinText(hint, WallScratchLine)
+	}
+	hint = contextText(hint)
+	// The folder's AGENTS.md, then the instructions, then who asked: the same for
+	// every harness, each once, and each a notice of its own.
+	doc, why := folderDoc(h, t.folder)
+	if why != "" {
+		e.cfg.Logf("run.doc session=%s turn=%s left_out=%s", t.session, t.id, why)
+	}
+	doc = contextText(doc)
+	// It changes from turn to turn, so it goes after the history: a note
+	// the turn's first model call carries (notes), where own replay
+	// keeps it at its place for the rest of the turn and in the session's
+	// next turns' history. In the system prompt it changed the start of
+	// every request, and the prompt cache read nothing of the conversation
+	// (2026-12-14). A harness own replay does not serve keeps it in its
+	// instructions: nothing there carries a note.
+	if askText != "" && canNote {
+		notes, askText = append(notes, askText), ""
+	}
+	// A note is recorded where a call carries it (context.added, kind note),
+	// so the turn's start records it only when its instructions hold it.
+	added = addedContext(doc, hint, askText)
+	hint = joinText(doc, hint, askText)
+	if hint != "" {
+		if why := h.OwnInstructions(env, t.folder); why != "" {
+			hint, added = "", nil
+			e.cfg.Logf("run.hint session=%s turn=%s left_out=%s", t.session, t.id, why)
+		}
+	}
+	return hint, added, notes
+}
+
+// A queued shell turn would inherit the session's scratch after the
+// checkout went away. Record the refusal on this turn alone.
+func (t turn) commandLimit(h harness.Harness, spec harness.Turn) string {
+	if t.review != nil {
+		return "a review command would run in scratch without the commit checkout. Run tests inside the review turn"
+	}
+	return commandLimit(h, spec)
+}
+
+// commandLimit is the harness rule for a command AgentBus runs for turn t (the
 // shell turn run_command asks for, and POST /api/v0/commands): why it would
 // get more than t itself may do, in words fit for the agent, or "" when it
 // would not. t is the turn as the launch builds it, the same one its harness

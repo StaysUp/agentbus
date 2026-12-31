@@ -1,11 +1,14 @@
 package: run_command
 kind: tool
-version: 2
+version: 3
 title: Run a long command
 description: |
   Hand a long shell command to AgentBus, so your turn can end while it runs.
 
   Use it for work such as a 10 to 15 minute test gate.
+
+  A commit review cannot use run_command. Run tests inside the review turn,
+  while its read-only checkout still exists.
 
   It runs where your turn works, on the same files, and starts once your turn has
   ended. A second command there waits for the first. Your session's next turns do

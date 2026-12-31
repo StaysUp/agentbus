@@ -181,6 +181,41 @@ func TestRealSrtBoxedScratchStartsInTheScratch(t *testing.T) {
 	}
 }
 
+// A review starts in the checkout, writes in the scratch, and cannot
+// change the checkout or read the original repository or another checkout.
+func TestRealSrtReview(t *testing.T) {
+	w, here := realWall(t)
+	if !here {
+		return
+	}
+	l := newBoxedLayout(t)
+	source := filepath.Join(l.root, "repo")
+	review, other := filepath.Join(l.scratches, "review-a"), filepath.Join(l.scratches, "review-b")
+	for _, d := range []string{source, review, other} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "file"), []byte(d), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := l.spec(l.scratch, true)
+	s.StartIn, s.Read, s.Data = review, []string{review}, append(s.Data, source)
+	script := `set -e
+		test "$PWD" = "$1" && test "$(pwd -P)" = "$1" || exit 1
+		test "$(cat file)" = "$1"
+		if (echo changed > file) 2>/dev/null; then exit 2; fi
+		if cat "$2/file" || cat "$3/file"; then exit 3; fi
+		echo mine > "$4/test"`
+	out, err := l.run(t, w, s, "wall", nil, script, review, source, other, l.scratch)
+	if err != nil {
+		t.Fatalf("the review wall: %v\n%s", err, out)
+	}
+	if b, err := os.ReadFile(filepath.Join(l.scratch, "test")); err != nil || string(b) != "mine\n" {
+		t.Fatalf("test file: %q %v", b, err)
+	}
+}
+
 // A starter that cannot enter the scratch starts nothing, anywhere: the
 // scratch is gone once the wall is built, the command never runs (it would
 // write its mark in a folder of its own it may write), and the end is a

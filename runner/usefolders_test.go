@@ -10,8 +10,8 @@ import (
 )
 
 // A job that works in a folder stamps it used (folders.Use), so a folder in
-// use stays listed past 30 days: a turn, a copy of several folders, an apply.
-// A close, and a job of another machine, stamp nothing.
+// use stays listed past 30 days: a turn, a review or a command. Only a
+// turn on this machine can stamp a review's repository.
 func TestJobsStampFolderUse(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	reg, err := folders.Open(filepath.Join(t.TempDir(), "folders.json"))
@@ -44,6 +44,9 @@ func TestJobsStampFolderUse(t *testing.T) {
 		stamp bool
 	}{
 		{"turn", queue.Job{Kind: queue.KindTurn, Spec: queue.Spec{FolderRef: one, Machine: mine}}, []string{one}, true},
+		{"review", queue.Job{Kind: queue.KindTurn, Spec: queue.Spec{Repository: one, Machine: mine}}, []string{one}, true},
+		{"review on another machine", queue.Job{Kind: queue.KindTurn, Spec: queue.Spec{Repository: one, Machine: "con_0000000000000000"}}, []string{one}, false},
+		{"repository on a command", queue.Job{Kind: queue.KindExec, Spec: queue.Spec{Repository: one, Machine: mine}}, []string{one}, false},
 		{"command", queue.Job{Kind: queue.KindExec, Spec: queue.Spec{FolderRef: two, Machine: mine}}, []string{two}, true},
 		{"removal", queue.Job{Kind: queue.KindRemove, Spec: queue.Spec{FolderRef: one, Machine: mine}}, []string{one}, false},
 		{"another machine", queue.Job{Kind: queue.KindTurn, Spec: queue.Spec{FolderRef: one, Machine: "con_0000000000000000"}}, []string{one}, false},

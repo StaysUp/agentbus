@@ -388,6 +388,10 @@ type Spec struct {
 	// still hold a path; the runner that takes it registers it.
 	Folder    string `json:"folder,omitempty"`
 	FolderRef string `json:"folder_ref,omitempty"`
+	// Repository is a folder reference on Machine to read at Commit.
+	// The session's writable place remains its own scratch.
+	Repository string `json:"repository,omitempty"`
+	Commit     string `json:"commit,omitempty"`
 	// Machine is the id of the machine whose runner takes the job.
 	Machine string `json:"machine,omitempty"`
 	// Labels: a runner takes the job only if it has every one.
@@ -1980,7 +1984,9 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		// A message to a session whose turn has not ended is also a note,
 		// for that turn when it runs on the same agent (notes.go).
 		// A step's turn is a turn of its own: its reply is the step's result.
-		if kind == KindTurn && session != "" && turn != nil && links.Step == nil {
+		// A review must start its own checkout. A note would deliver its
+		// prompt in another turn's folder, potentially at another commit.
+		if kind == KindTurn && session != "" && turn != nil && links.Step == nil && spec.Commit == "" {
 			if links.Steer, err = addSteer(tx, team, session, turn.(string), job.ID, below, spec, links, now); err != nil {
 				return err
 			}
@@ -2967,11 +2973,20 @@ func (q *Queue) RenewLeases(lease time.Duration) (int, error) {
 // A turn that asks for no box its key does not allow never starts: it ends
 // failed here, and the runner, of any version, hears ErrStale and drops it.
 func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duration) (att Attempt, cancel bool, err error) {
+	return q.StartOn(runnerID, attemptID, number, lease, false)
+}
+
+// StartOn refuses a review before the attempt starts if its runner would
+// ignore the checkout fields. Ordinary turns on older runners still work.
+func (q *Queue) StartOn(runnerID, attemptID string, number int, lease time.Duration, reviews bool) (att Attempt, cancel bool, err error) {
 	err = q.tx(func(tx *sql.Tx) error {
 		now := q.txNow()
 		a, j, err := current(tx, now, runnerID, attemptID, number)
 		if err != nil {
 			return err
+		}
+		if j.Kind == KindTurn && j.Spec.Commit != "" && !reviews {
+			return refuseStart(tx, a, j, ReasonSetup, http.StatusConflict, "this runner cannot check out a commit for review: update AgentBus on that machine", now)
 		}
 		if a.State == Taken {
 			// The turn keeps the lines it starts with (live.go), and its box is
