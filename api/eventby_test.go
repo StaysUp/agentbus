@@ -134,7 +134,7 @@ func TestWhoDidItIsToldAsTheyAreRead(t *testing.T) {
 		return event.Event{ID: "evt_by", Kind: kind, Session: session, JobSession: x.s1, Turn: x.t1, Workspace: x.ws1,
 			KeyID: shown.ID, KeyName: shown.Name, Sessions: []string{x.s1}, Runner: "con_00000000000000cc", Label: "gpu",
 			On: &event.On{ID: "on_1"}, Automation: &event.Automation{ID: "au_1", Name: "nightly"},
-			Origin: &event.Origin{Kind: event.OriginAsked, Session: x.s1}}
+			Origin: &event.Origin{Kind: event.OriginAsked, Session: x.s1}, By: read}
 	}
 	for _, k := range event.Kinds {
 		for _, session := range []string{"", x.s1} {

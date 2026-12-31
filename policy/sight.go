@@ -31,8 +31,9 @@ type Made struct {
 	Own bool
 }
 
-// held are the types of object whose maker is asked.
-var held = map[string]bool{Agent: true, Session: true, Automation: true}
+// held are the types of object whose maker is asked. A key is one: it belongs to itself and
+// to every key above it.
+var held = map[string]bool{Agent: true, Session: true, Automation: true, KeyType: true}
 
 // Held says on names one thing of a type whose maker Decide asks: not every one of
 // the type, nor one with no name yet.

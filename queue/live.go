@@ -291,7 +291,7 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 		return "", err
 	}
 	if d := policy.Decide(chain, policy.Ask{Action: "startTurn", On: policy.Named(policy.Agent, name), Made: made}); !d.Allow {
-		return "the policy refuses startTurn: " + d.Line(), nil
+		return "the policy refuses startTurn: " + d.Line(key), nil
 	}
 	if q.runs.Sends != nil {
 		if may, err := q.runs.Sends(key, string(spec.Session)); err != nil || !may {

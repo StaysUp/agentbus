@@ -59,7 +59,7 @@ func keysIn(q *queue.Queue, key string) queueKeys {
 func sharesAll() policy.Spec {
 	s := policy.Root()
 	for _, l := range policy.Levels() {
-		for _, typ := range []string{policy.Agent, policy.Session, policy.Automation} {
+		for _, typ := range []string{policy.Agent, policy.Session, policy.Automation, policy.KeyType} {
 			s.Allow = append(s.Allow, policy.Rule{Action: l.String(), On: typ + "::**"})
 		}
 	}

@@ -146,6 +146,7 @@ const (
 	// badKeyPatch: PATCH /api/v0/keys/{id}'s body is not its shape.
 	badKeyPatch = "the body must be {\"version\": n, \"policy\": {...}}: the version the key was read at, and its whole new policy"
 	noKey       = "no such key, or it is revoked"
+	noSignIn    = "no such sign-in of this key, or it has ended"
 )
 
 // KeyRequest is POST /api/v0/keys's body, for the description. The body is
@@ -194,7 +195,7 @@ type MadeKey struct {
 
 // KeyList is GET /api/v0/keys's reply.
 type KeyList struct {
-	Keys []KeyView `json:"keys" doc:"The keys not revoked, oldest first, those the caller's policy may read. Never a value or a hash."`
+	Keys []KeyView `json:"keys" doc:"The keys not revoked, oldest first, those the caller sees and its policy may read. Never a value or a hash."`
 }
 
 // KeyMade is GET /api/v0/keys/{id}/made's reply: two groups, kept apart.
@@ -245,10 +246,13 @@ type KeyStale struct {
 var noKeys = fail(http.StatusServiceUnavailable, "This service keeps no keys: it is not control.")
 
 // keyReadDoc is what every read of a key says of the reply.
-const keyReadDoc = "Its own policy, the version of it, the key above it (made_by) and every key above that (inherits): name, when made and when last used (to the minute). Never a value or a hash. "
+const keyReadDoc = "Its own policy, the version of it, the key above it (made_by) and every key above that (inherits), by their ids alone: name, when made and when last used (to the minute). Never a value or a hash. "
+
+// noKeyDoc describes the 404 of a key, one the caller does not see too (sight.go).
+const noKeyDoc = "No such key, or it is revoked, or the caller does not see it."
 
 var apiKeyRoutes = []route{
-	{method: "POST", path: "/api/v0/keys", op: "createKey", level: policy.Permissions, in: inNone, open: openKey, res: policy.KeyType,
+	{method: "POST", path: "/api/v0/keys", op: "createKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
 		tag:     "API keys",
 		summary: "Create an API key",
 		doc: "Make an API key. It starts with everything the key that makes it may do, and policy only takes away: allow absent keeps every line of its maker, allow present keeps only those, allow [] keeps none, and forbid takes away. made_by is the key this was sent with, through a cockpit sign-in of it too; for a key an agent's turn makes, that agent's own key (by_turn then names the turn). A key made by a turn keeps working after that turn ends. Every request with the new key must pass every key up that chain too, so narrowing a key above narrows it, and revoking one ends it. " +
@@ -261,37 +265,37 @@ var apiKeyRoutes = []route{
 			fail(403, "The caller's policy refuses createKey, or a key above the new one does not cover a line of its policy: rule names it. Or the caller is a turn whose agent's key has ended: error names that key to a caller that may read it."),
 			fail(409, "There are too many keys: 200 keys work. Revoke one first; a key below a revoked key counts for nothing."), noKeys, storeFailed},
 		serve: plain((*API).createKey)},
-	{method: "GET", path: "/api/v0/keys", op: "listKeys", level: policy.Permissions, in: inNone, open: openKey, res: policy.KeyType,
+	{method: "GET", path: "/api/v0/keys", op: "listKeys", level: policy.Permissions, in: inNone, res: policy.KeyType,
 		tag:     "API keys",
 		summary: "List API keys",
-		doc: "The keys not revoked, those the caller's policy may read. " + keyReadDoc +
+		doc: "The keys not revoked that the caller sees and its policy may read. " + sightDoc + " " + keyReadDoc +
 			"The cockpit's sign-ins are not keys and are not here: GET /api/v0/keys/{id}/signins lists those of a key. " +
 			"So is each agent's own key: agent names the agent. It has no value, so nothing can be sent with it; the agent's turns act with it. " +
 			"The caller's policy must allow listKeys, an action at permissions.",
 		replies: []reply{ok(200, KeyList{}, "The keys."), fail(403, "The caller's policy refuses listKeys: rule names the line."), noKeys, storeFailed},
 		serve:   plain((*API).listKeys)},
-	{method: "GET", path: "/api/v0/keys/me", op: "getOwnKey", action: "getKey", always: true, level: policy.Permissions, in: inNone, open: openKey, res: policy.KeyType,
+	{method: "GET", path: "/api/v0/keys/me", op: "getOwnKey", action: "getKey", always: true, level: policy.Permissions, in: inNone, res: policy.KeyType,
 		tag:     "API keys",
 		summary: "Get the calling key",
 		doc:     "The key this was sent with, or a cockpit sign-in of, or, for an agent's turn, the key it acts with, as it is now; the turn itself keeps the lines it started with. " + keyReadDoc + "Sent through a sign-in, signin names it. Always allowed, whatever the caller's policy says.",
 		replies: []reply{ok(200, KeyView{}, "The key."), fail(404, "The turn acts with no key."), noKeys, storeFailed},
 		serve:   plain((*API).getOwnKey)},
-	{method: "GET", path: "/api/v0/keys/{id}", op: "getKey", level: policy.Permissions, in: inNone, open: openKey, res: policy.KeyType,
+	{method: "GET", path: "/api/v0/keys/{id}", op: "getKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",
 		summary: "Get an API key",
-		doc:     "One key. " + keyReadDoc + "Send its version with a change (PATCH /api/v0/keys/{id}).",
-		replies: []reply{ok(200, KeyView{}, "The key."), fail(404, "No such key, or it is revoked."), noKeys, storeFailed},
+		doc:     "One key: the caller's own, one below it, or one shared with it. " + keyReadDoc + "Send its version with a change (PATCH /api/v0/keys/{id}).",
+		replies: []reply{ok(200, KeyView{}, "The key."), fail(404, noKeyDoc), noKeys, storeFailed},
 		serve:   (*API).getKey},
-	{method: "GET", path: "/api/v0/keys/{id}/made", op: "getKeyMade", action: "getKey", level: policy.Permissions, in: inNone, open: openKey, res: policy.KeyType,
+	{method: "GET", path: "/api/v0/keys/{id}/made", op: "getKeyMade", action: "getKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",
 		summary: "List what a key made",
 		doc: "What a revoke of the key would end, and apart from it, what it would not. ends holds the keys and the agents below it, their automations, the ons that belong to one of them, and how many cockpit sign-ins of them end. goes_on holds the turns the record names this key on that run, which may finish but send nothing more through AgentBus: what to stop yourself if it should not go on. A turn that waits is in neither: it does not start. " +
 			"Reading it stops nothing. It answers for a revoked key too. An item the caller's policy may not read is left out. Decided as getKey on the key.",
-		replies: []reply{ok(200, KeyMade{}, "What it made, in two groups."), fail(404, "No such key."), noKeys, storeFailed},
+		replies: []reply{ok(200, KeyMade{}, "What it made, in two groups."), fail(404, "No such key, or one the caller does not see."), noKeys, storeFailed},
 		serve:   (*API).getKeyMade},
-	{method: "PATCH", path: "/api/v0/keys/{id}", op: "updateKey", level: policy.Permissions, in: inNone, open: openKey, res: policy.KeyType,
+	{method: "PATCH", path: "/api/v0/keys/{id}", op: "updateKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",
 		summary: "Change a key's policy",
@@ -301,9 +305,9 @@ var apiKeyRoutes = []route{
 		body: KeyPatch{},
 		replies: []reply{ok(200, KeyView{}, "Changed: the key, with its new version."), badRequest,
 			fail(403, "The caller's policy refuses updateKey, the key asks for more than it holds, the caller is not above the key, or a key above does not cover a line: rule says which."),
-			fail(404, "No such key, or it is revoked."), ok(409, KeyStale{}, "The key's policy changed since: version is the one in force."), noKeys, storeFailed},
+			fail(404, noKeyDoc), ok(409, KeyStale{}, "The key's policy changed since: version is the one in force."), noKeys, storeFailed},
 		serve: (*API).updateKey},
-	{method: "POST", path: "/api/v0/keys/{id}/secret", op: "replaceKeySecret", action: "updateKey", level: policy.Permissions, in: inNone, open: openKey, res: policy.KeyType,
+	{method: "POST", path: "/api/v0/keys/{id}/secret", op: "replaceKeySecret", action: "updateKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",
 		summary: "Replace a key's secret",
@@ -311,7 +315,7 @@ var apiKeyRoutes = []route{
 			"The old secret gets 401 from its next use, on every route, and an event stream open with it closes before its next event, or at its next ping. " +
 			"The key keeps its id, name, policy, version and parent. The keys below it, agents' own among them, its cockpit sign-ins, sessions, automations, timers and running turns all go on. " +
 			"So does whatever somebody made with the leaked secret, such as a key or a sign-in: look for it with GET /api/v0/keys, GET /api/v0/keys/{id}/signins and GET /api/v0/keys/{id}/made, or revoke the key to end all of it. " +
-			"A key replaces its own secret and those of the keys below it, the root key its own too; any other is refused with 403. A cockpit sign-in asks as its key, and a turn as its agent's key. The caller's policy must allow updateKey on the key. " +
+			"A key replaces its own secret and those of the keys below it, the root key its own too; one shared with it is refused with 403, and any other is not there (404). A cockpit sign-in asks as its key, and a turn as its agent's key. The caller's policy must allow updateKey on the key. " +
 			"Of two calls a key makes at once on itself with one secret, one replaces it and the other gets 401. A key above it, or a cockpit sign-in, still works after a replace, so two such calls can both answer 200: the secret of the later one is in force, and the other's gets 401. " +
 			"If the reply is lost, so is the new secret: call this again with a key above it or a cockpit sign-in of the key. For the root key, agentbus open on control's machine gives such a sign-in. " +
 			"The data folder's token file is not changed: if it held this key's secret, it now holds one that no longer works. " +
@@ -320,9 +324,9 @@ var apiKeyRoutes = []route{
 			fail(400, "The key has no secret: it is an agent's own key, or a root key made by a sign-in after the first was revoked."),
 			fail(401, "No valid token, or the caller's own secret or sign-in was replaced or ended while this call was under way: nothing was changed."),
 			fail(403, "The caller's policy refuses updateKey, or the key is neither the caller's own nor below it: rule says which."),
-			fail(404, "No such key, or it is revoked."), noKeys, storeFailed},
+			fail(404, noKeyDoc), noKeys, storeFailed},
 		serve: (*API).replaceKeySecret},
-	{method: "DELETE", path: "/api/v0/keys/{id}", op: "revokeKey", level: policy.Permissions, in: inNone, open: openKey, res: policy.KeyType,
+	{method: "DELETE", path: "/api/v0/keys/{id}", op: "revokeKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",
 		summary: "Revoke an API key",
@@ -332,29 +336,29 @@ var apiKeyRoutes = []route{
 			"A turn that belongs to an ended key makes, changes and ends nothing: a turn it asks for, a folder job such as a folder's check, an on, a run, a key or an agent, and a stop, a rename or a removal, is refused with 403, which names the ended key to a caller that may read it (getKey). So is a new turn on an agent whose key has ended. A turn or folder job that still waits is cancelled, with reason revoked, when a runner would take it. " +
 			"Its cockpit sign-ins, and those of every key below it, end with it. A sign-in is a credential of its key: what is made or asked for through it belongs to the key, so ending a sign-in alone (DELETE /api/v0/keys/{id}/signins/{signin}) ends none of it. " +
 			"The ons that belong to the key, or to one below it, end with it: timers, watches, and what starts an automation. So do the automations it or they added: nothing starts one again. An automation that a turn added belongs to that turn's agent's key; when only the key that asked for the turn ends, its schedule and event end, and it can still be called. A run that belongs to an ended key ends canceled and starts no further step; its turns that run are held as any other. " +
-			"A key revokes itself and the keys below it; any other is refused with 403. What was done stays in the record under each key's name, and one key.revoked event says who revoked this key. " +
+			"A key revokes itself and the keys below it; one shared with it is refused with 403, and any other is not there (404). What was done stays in the record under each key's name, and one key.revoked event says who revoked this key. " +
 			"Any key may be revoked, the last one and the root key included, the root key by itself, so a leaked key can always be shut off. To shut off only its secret and end nothing else, POST /api/v0/keys/{id}/secret. The root key is the first one, and made_by leads every other key to it: revoking it ends them all, the agents' too. What stays: the machines it approved, and what its turns did. After a leak, look for what the key did: the record names it on the turns it started and the keys it made, and the service log names it on every call it made. GET /api/v0/keys/{id}/made lists the turns that run on. With every key revoked, run agentbus open on the machine: its sign-in link needs no key. No body is read. " +
 			"The caller's policy must allow revokeKey on the key, an action at permissions.",
-		replies: []reply{{status: 204, doc: "Revoked.", empty: true}, fail(403, "The caller's policy refuses revokeKey, or the key is neither the caller's own nor below it: rule says which."), fail(404, "No such key, or it is already revoked."),
+		replies: []reply{{status: 204, doc: "Revoked.", empty: true}, fail(403, "The caller's policy refuses revokeKey, or the key is neither the caller's own nor below it: rule says which."), fail(404, noKeyDoc),
 			noKeys, storeFailed},
 		serve: (*API).revokeKey},
-	{method: "GET", path: "/api/v0/keys/{id}/signins", op: "listSignIns", action: "getKey", level: policy.Permissions, in: inNone, open: openKey, res: policy.KeyType,
+	{method: "GET", path: "/api/v0/keys/{id}/signins", op: "listSignIns", action: "getKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",
 		summary: "List a key's sign-ins",
 		doc: "The key's cockpit sign-ins not ended, oldest first: each a browser that holds the key without its value, made by the one-time sign-in link (POST /api/v0/signin) from a code the key made, or, from a link agentbus up or agentbus open made, of the root key. A sign-in has no policy and owns nothing: what it asks is asked by its key, which the record names, with by.signin. " +
 			"A key has at most 10: its eleventh ends the one used longest ago (a signin.ended with reason limit). The end of the key, or of one above it, ends them all. Never a secret or a hash. " +
-			"The caller must be the key itself or a key above it, as for revoking it, else 403; a turn asks as its agent's key. Decided as getKey on the key.",
-		replies: []reply{ok(200, SignInList{}, "The sign-ins."), fail(403, "The caller's policy refuses getKey, or the caller is neither the key nor above it: rule says which."), fail(404, "No such key, or it is revoked."), noKeys, storeFailed},
+			"The caller must be the key itself or a key above it, as for revoking it, else 403, or 404 when it does not see the key; a turn asks as its agent's key. Decided as getKey on the key.",
+		replies: []reply{ok(200, SignInList{}, "The sign-ins."), fail(403, "The caller's policy refuses getKey, or the caller is neither the key nor above it: rule says which."), fail(404, noKeyDoc), noKeys, storeFailed},
 		serve:   (*API).listSignIns},
-	{method: "DELETE", path: "/api/v0/keys/{id}/signins/{signin}", op: "endSignIn", action: "revokeKey", always: true, level: policy.Permissions, in: inNone, open: openKey, res: policy.KeyType,
+	{method: "DELETE", path: "/api/v0/keys/{id}/signins/{signin}", op: "endSignIn", action: "revokeKey", always: true, level: policy.Permissions, in: inNone, res: policy.KeyType,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",
 		summary: "End a sign-in",
 		doc: "End a cockpit sign-in of the key: that browser's next call gets 401, and an event stream it holds open closes before its next event, or at its next ping. Only that sign-in ends: the key, its other sign-ins and everything the key made are untouched, turns asked for through it included. " +
-			"A sign-in may end itself, whatever its key's policy says: that is signing out (GET /api/v0/keys/me names it). Any other caller must be the key itself or a key above it, and its policy must allow revokeKey on the key; a turn asks as its agent's key, so an agent's turn ends a person's sign-in only when its agent's key is above that key. " +
+			"A sign-in may end itself, whatever its key's policy says: that is signing out (GET /api/v0/keys/me names it). Any other caller must be the key itself or a key above it, and its policy must allow revokeKey on the key; a turn asks as its agent's key, so an agent's turn ends a person's sign-in only when its agent's key is above that key. A key the caller does not see is answered as a sign-in that is not there. " +
 			"A signin.ended event says who ended it. No body is read.",
-		replies: []reply{{status: 204, doc: "Ended.", empty: true}, fail(403, "The caller's policy refuses revokeKey, or the caller is neither the sign-in, nor the key, nor above it: rule says which."), fail(404, "No such sign-in of this key, or it has ended."),
+		replies: []reply{{status: 204, doc: "Ended.", empty: true}, fail(403, "The caller's policy refuses revokeKey, or the caller is neither the sign-in, nor the key, nor above it: rule says which."), fail(404, "No such sign-in of this key, or it has ended, or the caller does not see the key."),
 			noKeys, storeFailed},
 		serve: (*API).endSignIn},
 }
@@ -440,8 +444,9 @@ func (a *API) createKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// The door decided createKey on some key; here it is on this one's name.
-	c, ask := callerOf(r), question{do: "createKey", of: open(policy.KeyType, body.Name, "")}
+	// The door decided createKey on some key; here it is on this one's name. Another may have
+	// it: a name is no key's own, so nothing says so.
+	c, ask := callerOf(r), question{do: "createKey", of: making(policy.KeyType, body.Name)}
 	if !c.decideAsk(a, w, ask) {
 		return
 	}
@@ -520,7 +525,7 @@ func (a *API) existsFor(c *caller) policy.Exists {
 			m, of, err := a.automationCalled(c, name)
 			return m != nil, err == nil && reads("getAutomation", of)
 		case policy.KeyType:
-			if a.cfg.Keys == nil || !reads("getKey", open(typ, name, "")) {
+			if a.cfg.Keys == nil || !reads("getKey", absent(typ, name)) {
 				return false, false
 			}
 			ks, err := a.cfg.Keys.Keys(queue.DefaultTeam)
@@ -530,10 +535,8 @@ func (a *API) existsFor(c *caller) policy.Exists {
 	}
 }
 
-// readsKey says c's policy lets it read key k, for a list.
-func (c *caller) readsKey(k queue.Key) bool {
-	return c.Decide(question{do: "getKey", of: open(policy.KeyType, k.ID, k.Name)}).Allow
-}
+// readsKey says c sees key k and its policy lets it read it.
+func (c *caller) readsKey(k queue.Key) bool { return c.keeps("getKey", c.key(k.ID, k.Name)) }
 
 // keyViews are ks as the API answers them, each with the keys above it.
 func (a *API) keyViews(ks []queue.Key) ([]KeyView, error) {
@@ -650,7 +653,7 @@ func (a *API) listSignIns(w http.ResponseWriter, r *http.Request, id string) {
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noKey)
 		return
-	case a.notAbove(w, r, question{do: "getKey", of: open(policy.KeyType, id, "")}, err):
+	case a.notAbove(w, r, question{do: "getKey", of: callerOf(r).key(id, "")}, err):
 		return
 	case err != nil:
 		a.internal(w)
@@ -673,8 +676,8 @@ func (a *API) endSignIn(w http.ResponseWriter, r *http.Request, id string) {
 		a.internal(w)
 		return
 	}
-	ask := question{do: "revokeKey", of: open(policy.KeyType, id, name)}
-	if c.SignIn != signIn && !c.decideAsk(a, w, ask) {
+	ask := question{do: "revokeKey", of: c.key(id, name)}
+	if c.SignIn != signIn && !c.decideOr(a, w, ask, noSignIn) {
 		return
 	}
 	actor, _ := json.Marshal(jobs.EventBy(c.actor()))
@@ -683,7 +686,7 @@ func (a *API) endSignIn(w http.ResponseWriter, r *http.Request, id string) {
 	case a.writeKeyEnded(w, r, err):
 		return
 	case errors.Is(err, queue.ErrNotFound):
-		writeError(w, http.StatusNotFound, "no such sign-in of this key, or it has ended")
+		writeError(w, http.StatusNotFound, noSignIn)
 		return
 	case a.notAbove(w, r, ask, err):
 		return
@@ -829,7 +832,7 @@ func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {
 	was, wasErr := a.cfg.Keys.Key(queue.DefaultTeam, id) // the change is of this one: its version is checked
 	k, err := a.cfg.Keys.UpdateKey(queue.DefaultTeam, id, c.actor(), *body.Version, spec, actor, a.cfg.Now())
 	refused := func(why string) {
-		a.refuse(w, c, question{do: "updateKey", of: open(policy.KeyType, id, "")}, policy.Decision{Rule: why})
+		a.refuse(w, c, question{do: "updateKey", of: c.key(id, "")}, policy.Decision{Rule: why})
 	}
 	var stale *queue.KeyVersionError
 	var widens *queue.KeyWidens
@@ -911,7 +914,7 @@ func (a *API) replaceKeySecret(w http.ResponseWriter, r *http.Request, id string
 	case errors.Is(err, queue.ErrNoSecret):
 		writeError(w, http.StatusBadRequest, noSecret)
 		return
-	case a.notAbove(w, r, question{do: "updateKey", of: open(policy.KeyType, id, "")}, err):
+	case a.notAbove(w, r, question{do: "updateKey", of: c.key(id, "")}, err):
 		return
 	case err != nil:
 		a.internal(w)
@@ -941,7 +944,7 @@ func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, id string) {
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, "no such key, or it is already revoked")
 		return
-	case a.notAbove(w, r, question{do: "revokeKey", of: open(policy.KeyType, id, "")}, err):
+	case a.notAbove(w, r, question{do: "revokeKey", of: callerOf(r).key(id, "")}, err):
 		return
 	case err != nil:
 		a.internal(w)

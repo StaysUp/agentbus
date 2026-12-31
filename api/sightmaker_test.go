@@ -25,12 +25,14 @@ func newMakerEnv(t *testing.T) *makerEnv {
 	t.Helper()
 	x := &makerEnv{sightEnv: newSightEnv(t)}
 	x.root = x.madeBy(t, token, "root", "Rook", "ocelot")
+	x.root.key.ID = x.keyID(t)
 	x.easelID = string(x.agentBy(t, x.alice.key.Key, "Easel"))
 	x.agentBy(t, x.bob.key.Key, "Trowel")
 	a, b := x.alice.key.Key, x.bob.key.Key
 	x.rook, x.painter, x.easel = x.turnIn(t, token, "Rook"), x.turnIn(t, a, "Painter"), x.turnIn(t, a, "Easel")
 	x.mason, x.trowel = x.turnIn(t, b, "Mason"), x.turnIn(t, b, "Trowel")
 	x.easels = x.madeBy(t, "tok_"+x.easel.Turn, "easel", "Sketch", "narwhal")
+	x.easels.key = keyWith(t, x.env, "tok_"+x.easel.Turn, "easels own", "")
 	x.sketch = x.turnIn(t, "tok_"+x.easel.Turn, "Sketch")
 	return x
 }
@@ -135,7 +137,8 @@ func TestEveryRouteTellsAnAgentOfItsMakersThings(t *testing.T) {
 	reads, acts := 0, 0
 	of := x.alice
 	of.workspace = x.workspaceOf(t, x.painter.Session) // a scratch is no workspace to read
-	for _, read := range []bool{true, false} {         // the acts change what is read
+	of.key = keyWith(t, x.env, x.alice.key.Key, "alices ci", "")
+	for _, read := range []bool{true, false} { // the acts change what is read
 		for _, rt := range routes {
 			id, _ := thingOf(rt, of)
 			if rt.public || rt.self || rt.op == "streamEvents" || id == "" || (rt.level == policy.Read) != read {
@@ -147,7 +150,7 @@ func TestEveryRouteTellsAnAgentOfItsMakersThings(t *testing.T) {
 			} else {
 				acts++
 			}
-			if part := strings.Contains(rt.path, "{call}") || strings.Contains(rt.path, "{message}"); code == http.StatusNotFound && !part {
+			if part := strings.Contains(rt.path, "{call}") || strings.Contains(rt.path, "{message}") || strings.Contains(rt.path, "{signin}"); code == http.StatusNotFound && !part {
 				t.Errorf("%s %s (%s): %d %.200s", rt.method, rt.path, rt.op, code, raw)
 			}
 		}

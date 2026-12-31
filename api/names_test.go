@@ -813,8 +813,9 @@ func TestContentOfAnErrorIsUnchanged(t *testing.T) {
 	x := newAutoEnv(t)
 	x.add(t, gapScan)
 	const said = "Error: request t_0123456789abcdef was rejected by key_0123456789abcdef"
-	readers := []string{token, madeWith(t, x, `{"forbid":[{"action":"removeOn"}]}`), madeWith(t, x, `{"forbid":[{"action":"getKey"},{"action":"getTurn"}]}`)}
-	run := x.run(t, token, "gap_scan", `{}`)
+	own := keyWith(t, x.env, token, "laptop", `"policy":`+sharesAllJSON()).Key // with the readers, below it
+	readers := []string{token, makeKeyWith(t, x, own, `{"forbid":[{"action":"removeOn"}]}`).Key, makeKeyWith(t, x, own, `{"forbid":[{"action":"getKey"},{"action":"getTurn"}]}`).Key}
+	run := x.run(t, own, "gap_scan", `{}`)
 	x.ends(t, run, "scan", "", said)
 	for _, bearer := range readers {
 		for at, text := range x.errorsOf(t, bearer, "gap_scan", run) {
@@ -824,7 +825,7 @@ func TestContentOfAnErrorIsUnchanged(t *testing.T) {
 		}
 	}
 	x.unsigned = true
-	run = x.run(t, token, "gap_scan", `{}`)
+	run = x.run(t, own, "gap_scan", `{}`)
 	x.ends(t, run, "scan", "", said)
 	for i, bearer := range readers {
 		for at, text := range x.errorsOf(t, bearer, "gap_scan", run) {

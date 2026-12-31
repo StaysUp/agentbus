@@ -49,9 +49,28 @@ type Decision struct {
 	Hidden bool
 }
 
-// Line is Rule without the key that holds it, for a text that is kept: who reads that
-// may not read the key.
-func (d Decision) Line() string { return strings.TrimLeft(strings.TrimPrefix(d.Rule, d.Key), ": ") }
+// Line is Rule without the key that holds it, for a text that is kept of what key acting
+// did. Who reads that text may read acting, and not a key above it: the line of one is not
+// quoted.
+func (d Decision) Line(acting string) string {
+	rule := d.Rule
+	if d.Key != acting {
+		rule = d.Unquoted()
+	}
+	return strings.TrimLeft(strings.TrimPrefix(rule, d.Key), ": ")
+}
+
+// Unquoted is Rule for who may not read the key that holds it: that key's id, and not the
+// words of its line.
+func (d Decision) Unquoted() string { return Unquoted(d.Rule, d.Key) }
+
+// Unquoted is rule, a Decision's or as the record keeps it, without the line of key.
+func Unquoted(rule, key string) string {
+	if key != "" && strings.HasPrefix(rule, key+" forbid ") {
+		return key + " forbids it"
+	}
+	return rule
+}
 
 // Root is the root key's lines: every level, on anything. Every action has a
 // level, so it holds everything. up writes the person's first key with it.

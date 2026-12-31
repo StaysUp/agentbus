@@ -23,8 +23,8 @@ func TestOnlySightSaysWhatAnObjectIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	only := map[string][]string{
-		// a new agent or its new name, a new automation, and the turn that asked for this one
-		"making": {"createAgent", "updateSaved", "addAutomation", "askOf"},
+		// a new agent or its new name, a new automation, a new key, and the turn that asked for this one
+		"making": {"createAgent", "updateSaved", "addAutomation", "createKey", "askOf"},
 		// {id} of a route, the record's own ids, and a text that is one already
 		"ids.AgentID": {"agentOf", "getSaved", "updateSaved", "removeSaved", "askOf", "openSession", "readsAgentName", "eventGuards", "namedAgents", "sessionWhys", "readAgents"},
 	}

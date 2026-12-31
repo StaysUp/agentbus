@@ -65,9 +65,11 @@ func tellDue(t *testing.T, e *env) {
 	}
 }
 
-func machinesOf(t *testing.T, e *env) RunnerList {
+func machinesOf(t *testing.T, e *env) RunnerList { return machinesAs(t, e, token) }
+
+func machinesAs(t *testing.T, e *env, bearer string) RunnerList {
 	t.Helper()
-	code, raw := with(t, e, token, "GET", "/api/v0/runners", "")
+	code, raw := with(t, e, bearer, "GET", "/api/v0/runners", "")
 	var l RunnerList
 	if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil {
 		t.Fatalf("list: %d %s", code, raw)

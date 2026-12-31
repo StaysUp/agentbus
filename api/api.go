@@ -605,7 +605,7 @@ type Error struct {
 	// The rest is a policy's refusal alone (refuse).
 	Action string   `json:"action,omitempty" doc:"On a 403 a policy gave: the action refused, such as startTurn."`
 	On     string   `json:"on,omitempty" doc:"On a 403 a policy gave: the object it was asked on, Type::name. Absent for an action on no typed object."`
-	Rule   string   `json:"rule,omitempty" doc:"On a 403 a policy gave: the line that refused, with the key that holds it, such as key_ab12 forbid send."`
+	Rule   string   `json:"rule,omitempty" doc:"On a 403 a policy gave: the line that refused, with the key that holds it, such as key_ab12 forbid send. When the caller may not read that key, its id alone: key_ab12 forbids it."`
 	Side   string   `json:"side,omitempty" doc:"On a 403 a policy gave: asker, a key acting for itself or a turn asking for a turn; agent, a turn's own action."`
 	Chain  []string `json:"chain,omitempty" doc:"On a 403 a policy gave: the acting key, then each key above it."`
 }

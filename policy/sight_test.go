@@ -48,7 +48,8 @@ func TestSight(t *testing.T) {
 		{"sight gives no right a line refuses", below(team, "key_bob", spec(nil, []Rule{{Action: "read"}})), with(get, of("key_team", "key_root")), false, false},
 		{"every one of a type is the lines' alone", below(team, "key_bob", none), Ask{Action: "listAgents", On: Every(Agent)}, true, false},
 		{"one with no name yet too", below(team, "key_bob", none), Ask{Action: "createSession", On: New(Session)}, true, false},
-		{"a type that is not held too", below([]Link{top}, "key_bob", none), Ask{Action: "getKey", On: "Key::x"}, true, false},
+		{"a type that is not held too", below([]Link{top}, "key_bob", none), Ask{Action: "getIntegration", On: "Integration::x"}, true, false},
+		{"a key is held", below([]Link{top}, "key_bob", none), Ask{Action: "getKey", On: "Key::x"}, false, true},
 		{"by its name's other spelling", below(team, "key_bob", none), with(Ask{Action: "getAgent", On: `Agent::"A"`}, of(alice...)), false, true},
 	} {
 		if d := Decide(c.chain, c.ask); d.Allow != c.allow || d.Hidden != c.hidden {

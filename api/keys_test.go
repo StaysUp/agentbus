@@ -657,7 +657,11 @@ func TestNothingEndsAKeyAboveIt(t *testing.T) {
 	mid := makeKeyAs(t, e, token, "mid")
 	low := makeKeyAs(t, e, mid.Key, "low")
 	beside := makeKeyAs(t, e, token, "beside")
-	for name, id := range map[string]string{"the root": root.Keys[0].ID, "the one above": mid.ID, "one beside": beside.ID} {
+	// The first key shares what it made; the root itself nobody shares.
+	if code, raw := with(t, e, low.Key, "DELETE", "/api/v0/keys/"+root.Keys[0].ID, ""); code != http.StatusNotFound {
+		t.Errorf("low revoking the root: %d %s, want 404", code, raw)
+	}
+	for name, id := range map[string]string{"the one above": mid.ID, "one beside": beside.ID} {
 		if code, raw := with(t, e, low.Key, "DELETE", "/api/v0/keys/"+id, ""); code != http.StatusForbidden || !strings.Contains(raw, "its own or below it") {
 			t.Errorf("low revoking %s: %d %s, want 403", name, code, raw)
 		}
@@ -1765,7 +1769,8 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 
 	// Seed a spare key to revoke, and a sign-in to end.
 	spareKey := makeKeyAs(t, e, token, "spare-target")
-	signIn, _, err := e.q.CreateSignIn(queue.DefaultTeam, "cockpit", nil, "h-route-signin", nil, time.Now())
+	holder := makeKeyAs(t, e, token, "holds a sign-in") // one the first key shares: its own is not there for another
+	signIn, _, err := e.q.CreateSignIn(queue.DefaultTeam, "cockpit", queue.PersonBy(queue.Cause{}, holder.ID, holder.Name, ""), "h-route-signin", nil, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

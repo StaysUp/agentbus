@@ -26,10 +26,9 @@ type person struct {
 	run, runTurn, runSession, onRow string
 }
 
-// words are what tells of p's things in an answer. Its agent's id is on the agent's
-// key too, which lines alone hide.
+// words are what tells of p's things in an answer. word is in a line of its key too.
 func (p person) words() []string {
-	return []string{p.agentName, p.autoName, p.word, p.session, p.turn, p.run, p.runTurn, p.runSession, p.onRow}
+	return []string{p.key.ID, string(p.agent), p.agentName, p.autoName, p.word, p.session, p.turn, p.run, p.runTurn, p.runSession, p.onRow}
 }
 
 type sightEnv struct {
@@ -63,7 +62,7 @@ func (x *sightEnv) lines(t *testing.T, id string, spec policy.Spec) KeyView {
 
 func (x *sightEnv) person(t *testing.T, name, agent, word string) person {
 	t.Helper()
-	k := keyWith(t, x.env, token, name, "")
+	k := keyWith(t, x.env, token, name, `"policy":{"forbid":[{"action":"getSession","on":"Session::`+word+`"}]}`)
 	p := x.madeBy(t, k.Key, name, agent, word)
 	p.key = k
 	return p
@@ -162,6 +161,8 @@ func thingOf(rt route, p person) (id, none string) {
 		return string(p.agent), "a_0000000000000000"
 	case rt.res == policy.Automation && strings.Contains(rt.path, "{id}"):
 		return p.autoName, "nobody_scan"
+	case rt.res == policy.KeyType && strings.Contains(rt.path, "{id}"):
+		return p.key.ID, "key_0000000000000000"
 	}
 	return "", ""
 }
@@ -202,6 +203,11 @@ func TestNoRouteTellsOfAnothersThings(t *testing.T) {
 	walks["alice's agent, of the other's"], walks["the other's, of alice's"] = walk{"tok_" + x.painter.Turn, x.easels}, walk{"tok_" + x.sketch.Turn, a}
 	for who, w := range walks {
 		bearer, a := w.bearer, w.of
+		// It knows the ids of the keys above it, from its own row and from a refusal.
+		var me KeyView
+		if _, raw := with(t, x.env, bearer, "GET", "/api/v0/keys/me", ""); json.Unmarshal([]byte(raw), &me) != nil {
+			t.Fatalf("%s: its own key: %s", who, raw)
+		}
 		wide := bearer == x.bob.key.Key || strings.HasPrefix(bearer, "tok_") || w.of.word != x.alice.word
 		for _, rt := range routes {
 			if rt.public || rt.self || rt.op == "streamEvents" { // a stream does not end: TestTheStreamTellsNothingOfAnothers
@@ -213,12 +219,9 @@ func TestNoRouteTellsOfAnothersThings(t *testing.T) {
 				_, raw := with(t, x.env, bearer, rt.method, pathOf(rt, "x"), body)
 				listed++
 				for _, w := range a.words() {
-					if w != "" && strings.Contains(raw, w) {
+					if w != "" && !slices.Contains(me.Inherits, w) && strings.Contains(raw, w) {
 						t.Errorf("%s: %s %s tells of %q: %.300s", who, rt.method, rt.path, w, raw)
 					}
-				}
-				if rt.open != openKey && strings.Contains(raw, string(a.agent)) {
-					t.Errorf("%s: %s %s names their agent: %.300s", who, rt.method, rt.path, raw)
 				}
 				continue
 			}

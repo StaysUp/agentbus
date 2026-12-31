@@ -239,16 +239,22 @@ func notThere(ask question) string {
 		return noAgent
 	case policy.Automation:
 		return noAutomation
+	case policy.KeyType:
+		return noKey
 	}
 	return noSuchSession
 }
 
-// refusalOf is the body of refuse's answer.
+// refusalOf is the body of refuse's answer. The line of a key c may not read is not quoted:
+// only that key's id is told. The record keeps it (recordRefusal).
 func (a *API) refusalOf(c *caller, ask question, d policy.Decision) Error {
 	what := ask.do
 	if what == policy.Use {
 		_, name, _ := strings.Cut(ask.of.words, "::")
 		what = "use " + name + " at level " + ask.level.String()
+	}
+	if d.Key != "" && !a.seenBy(c).names("key", d.Key, "") {
+		d.Rule = d.Unquoted()
 	}
 	why := d.Rule
 	switch {
@@ -308,9 +314,9 @@ func (a *API) recordRefusal(c *caller, ask question, d policy.Decision, tool str
 		kind = "tool:" + ask.level.String()
 	}
 	a.refused.note(a.cfg.Now(), func(left int) error {
-		return a.recordChanged(event.Event{Kind: event.ActionRefused, Action: r.Action, Resource: r.On, Rule: r.Rule, PolicySide: r.Side, PolicyChain: r.Chain, ToolName: tool, IntegrationKind: kind, Repeats: left, By: jobs.EventBy(c.actor())},
+		return a.recordChanged(event.Event{Kind: event.ActionRefused, Action: r.Action, Resource: r.On, Rule: d.Rule, PolicySide: r.Side, PolicyChain: r.Chain, ToolName: tool, IntegrationKind: kind, Repeats: left, By: jobs.EventBy(c.actor())},
 			"action.refused action=%s", ask.do)
-	}, who, r.Action, r.On, r.Rule, tool, kind)
+	}, who, r.Action, r.On, d.Rule, tool, kind)
 }
 
 // lists says a tool on rt is in the list c sees: a route c's policy may
@@ -653,16 +659,15 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 			return ask, false
 		}
 	case rt.res == policy.KeyType:
-		if policy.Everything(c.Chain) {
-			ask.of = open(rt.res, id, "")
-		} else {
-			name, err := a.keyName(id)
-			if err != nil {
+		name := ""
+		if !policy.Everything(c.Chain) {
+			var err error
+			if name, err = a.keyName(id); err != nil {
 				a.internal(w)
 				return ask, false
 			}
-			ask.of = open(rt.res, id, name)
 		}
+		ask.of = c.key(id, name)
 	default:
 		ask.of = open(rt.res, id, "")
 	}

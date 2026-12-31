@@ -73,18 +73,19 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 	var of struct {
 		Session string     `json:"session"`
 		Kind    event.Kind `json:"kind"`
+		keysTold
 	}
 	if json.Unmarshal(data, &of) != nil {
 		return nil, false
 	}
 	var e event.Event
 	if of.Session != "" && of.Kind != event.SessionCreated {
-		// The session's, whole, but for who did it (hideBy): read only when
-		// it may say so.
+		// The session's, whole, but for who did it (hideBy) and the keys it names
+		// (hideKeys): read only when it may say so.
 		if !r.session(of.Session) {
 			return nil, false
 		}
-		if !bytes.Contains(data, []byte(`"by":`)) {
+		if !bytes.Contains(data, []byte(`"by":`)) && r.readsAll(of.keysTold) {
 			return data, true
 		}
 		if json.Unmarshal(data, &e) != nil {
@@ -92,6 +93,7 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 		}
 		clear(r.sent)
 		r.hideBy(reflect.ValueOf(&e), "")
+		r.hideKeys(&e)
 		return r.resend(data)
 	}
 	if json.Unmarshal(data, &e) != nil {
@@ -106,12 +108,61 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 		return nil, false
 	}
 	r.hideBy(reflect.ValueOf(&e), "")
+	r.hideKeys(&e)
 	if e.Error != "" && (e.On != nil || e.Automation != nil) {
 		if text := r.reason(e.Error, r.keptOf(&e)); text != e.Error {
 			r.sent["error"] = text
 		}
 	}
 	return r.resend(data)
+}
+
+// keysTold are the keys an event of a turn names beside its by: the one that asked for the
+// turn, on the event and in from, and the one that sent a message it was given.
+type keysTold struct {
+	KeyID string `json:"key_id"`
+	From  struct {
+		KeyID string `json:"key_id"`
+	} `json:"from"`
+	Added []struct {
+		From struct {
+			KeyID string `json:"key_id"`
+		} `json:"from"`
+	} `json:"added"`
+}
+
+func (r *eventReader) readsAll(k keysTold) bool {
+	for _, a := range k.Added {
+		if !r.tellsKey(a.From.KeyID) {
+			return false
+		}
+	}
+	return r.tellsKey(k.KeyID) && r.tellsKey(k.From.KeyID)
+}
+
+// tellsKey says the caller may be told of key id, its own too, or that there is none.
+func (r *eventReader) tellsKey(id string) bool { return id == "" || r.names("key", id, "") }
+
+// hideKeys takes out of e each key of keysTold the caller may not read: its id, its name
+// and its sign-in. That a person asked stays.
+func (r *eventReader) hideKeys(e *event.Event) {
+	leave := func(paths ...string) {
+		for _, p := range paths {
+			r.sent[p] = nil
+		}
+	}
+	if !r.tellsKey(e.KeyID) {
+		leave("key_id", "key_name", "signin")
+	}
+	if e.From != nil && !r.tellsKey(e.From.KeyID) {
+		leave("from.key_id", "from.key_name")
+	}
+	for i := range e.Added {
+		if by := e.Added[i].From; by != nil && !r.tellsKey(by.KeyID) {
+			by.KeyID, by.KeyName, by.SignIn = "", "", ""
+			r.sent["added"] = e.Added
+		}
+	}
 }
 
 // resend is data with the fields r.sent names told as it says.
@@ -178,25 +229,19 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.SignInCreated:     byKey,
 	event.SignInEnded:       byKey,
 	// It quotes a line of a key's policy and names the keys above the one that
-	// asked, so it is read as those keys are; and it names an object, so that
+	// asked, so it is read as those keys are (chain); and it names an object, so that
 	// one's own read is asked too. No route lists refusals: GET /keys/{id} is
 	// where the line it quotes is read.
 	event.ActionRefused: func(r *eventReader, e *event.Event) bool {
 		if e.By != nil && e.By.KeyID != "" && !r.key(e.By.KeyID, e.By.KeyName) {
 			return false
 		}
-		if len(e.PolicyChain) == 0 && !r.may("listKeys", every(policy.KeyType)) {
-			return false
-		}
-		for _, id := range e.PolicyChain {
-			if strings.HasPrefix(id, "key_") && !r.key(id, "") {
-				return false // any other link is no key: a mode's, in a record from 0.7.3
-			}
-		}
-		return r.object(e.Resource)
+		return r.chain(e) && r.object(e.Resource)
 	},
-	// The code makes a key.
-	event.SignInCodeMade: asks("listKeys", every(policy.KeyType)),
+	// Who made the code reads of it. One made with no key is a sign-in of the root's.
+	event.SignInCodeMade: func(r *eventReader, e *event.Event) bool {
+		return r.may("listKeys", every(policy.KeyType)) && (policy.SeesAll(r.c.Chain) || e.By != nil && r.readsBy(e.By))
+	},
 
 	event.SettingsChanged: func(r *eventReader, e *event.Event) bool {
 		switch e.Setting {
@@ -540,18 +585,45 @@ func (r *eventReader) session(session string) bool {
 func (r *eventReader) key(id, name string) bool {
 	if name == "" {
 		var ok bool
-		if name, ok = r.keys[id]; !ok {
-			if r.a.cfg.Keys == nil {
-				return false
-			}
-			var err error
-			if name, err = r.a.cfg.Keys.KeyName(queue.DefaultTeam, id); err != nil {
-				return false
-			}
-			r.keys[id] = name
+		if name, ok = r.keyName(id); !ok {
+			return false
 		}
 	}
 	return r.c.readsKey(queue.Key{ID: id, Name: name})
+}
+
+// keyName is the name of key id, ok false when it is not known.
+func (r *eventReader) keyName(id string) (name string, ok bool) {
+	if name, ok = r.keys[id]; ok || r.a.cfg.Keys == nil {
+		return name, ok
+	}
+	name, err := r.a.cfg.Keys.KeyName(queue.DefaultTeam, id)
+	if err != nil {
+		return "", false
+	}
+	r.keys[id] = name
+	return name, true
+}
+
+// chain says the caller reads the refusal e: the key that was refused, the first of its
+// chain, and each key above that, but for those it does not see. Of these it is told the
+// id, as on the row of its own key, and not the line.
+func (r *eventReader) chain(e *event.Event) bool {
+	if len(e.PolicyChain) == 0 {
+		return r.may("listKeys", every(policy.KeyType))
+	}
+	for i, id := range e.PolicyChain {
+		if !strings.HasPrefix(id, "key_") || r.key(id, "") {
+			continue // any other link is no key: a mode's, in a record from 0.7.3
+		}
+		if name, ok := r.keyName(id); !ok || i == 0 || r.c.sees(r.c.key(id, name)) {
+			return false
+		}
+		if rule := policy.Unquoted(e.Rule, id); rule != e.Rule {
+			r.sent["rule"] = rule
+		}
+	}
+	return true
 }
 
 // agent says the caller reads agent id, a removed one by the name it had. One
@@ -590,7 +662,9 @@ func (r *eventReader) object(on string) bool {
 		if strings.HasPrefix(name, "key_") {
 			return r.key(name, "")
 		}
-		return r.may("getKey", open(typ, name, ""))
+		// A name is of a key that was refused to be made: whoever reads who asked is told
+		// it, but for a line of their own on that name.
+		return r.c.decideNamed(question{do: "getKey", of: absent(typ, name)}).Allow
 	}
 	return true
 }

@@ -64,6 +64,24 @@ func TestARunnerIsBornWithAKey(t *testing.T) {
 		t.Errorf("%d joins are recorded, want 3", told)
 	}
 
+	// Bob reads the keys that are his and his agent's, and is told of the others' machines
+	// without whose they are, in the list and in the events.
+	for _, m := range machinesAs(t, e, x.bob.key.Key).Runners {
+		if his := m.ID == byCode || m.ID == byTurn; (m.KeyID != "") != his || his && m.KeyID != want[m.ID] {
+			t.Errorf("%s to Bob: key %q", m.ID, m.KeyID)
+		}
+	}
+	bobs := e.api.eventsFor(x.callerWith(t, x.bob.key.Key), "streamEvents")
+	for _, rec := range recorded(t, e, event.RunnerEnrolled) {
+		in, _ := json.Marshal(rec)
+		out, ok := bobs.serves(in)
+		var ev event.Event
+		if !ok || json.Unmarshal(out, &ev) != nil {
+			t.Errorf("Bob is not told of the join of %s: %s", rec.Runner, out)
+		} else if his := ev.Runner == byCode || ev.Runner == byTurn; (ev.KeyID != "") != his {
+			t.Errorf("the event of %s to Bob: key %q", ev.Runner, ev.KeyID)
+		}
+	}
 	// One that may not read the key is told of the machine, and not whose it is.
 	blind := makeKeyWith(t, x.autoEnv, token, `{"forbid":[{"action":"getKey"}]}`).Key
 	var list RunnerList

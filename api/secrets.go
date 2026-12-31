@@ -39,7 +39,7 @@ type SecretStatus struct {
 	Set      bool       `json:"set" doc:"A value is kept. Its value is never sent."`
 	Unusable bool       `json:"unusable,omitempty" doc:"A file is kept under the name but cannot be read as a secret. Set it again."`
 	SetAt    *time.Time `json:"set_at,omitempty" doc:"When it was set."`
-	SetBy    *event.By  `json:"set_by,omitempty" doc:"Who set it: the person (through a key, named) or an agent's turn."`
+	SetBy    *event.By  `json:"set_by,omitempty" doc:"Who set it: the person (through a key, named) or an agent's turn. Absent when the caller may not read that key or turn."`
 	Source   string     `json:"source,omitempty" doc:"The store that keeps it: control, its own store, plain files in its data folder."`
 	Version  string     `json:"version,omitempty" doc:"The secret's version: it changes with every set. Send it quoted in If-Match to replace or remove this value."`
 }
@@ -161,8 +161,8 @@ func secretExpect(w http.ResponseWriter, r *http.Request, none bool) (credential
 	return credentials.Expect{}, false
 }
 
-// secretStatus is s as the API shows it.
-func secretStatus(s credentials.Status) SecretStatus {
+// secretStatus is s as the API shows it to see: who set it is left out as any by is.
+func secretStatus(see *eventReader, s credentials.Status) SecretStatus {
 	out := SecretStatus{Name: s.Name.String(), Set: s.Set, Unusable: s.Unusable, Source: s.Source, Version: s.Version}
 	if s.Set {
 		at := s.SetAt
@@ -170,7 +170,7 @@ func secretStatus(s credentials.Status) SecretStatus {
 	}
 	if len(s.SetBy) > 0 {
 		var by event.By
-		if json.Unmarshal(s.SetBy, &by) == nil && by.Kind != "" {
+		if json.Unmarshal(s.SetBy, &by) == nil && by.Kind != "" && see.readsBy(&by) {
 			out.SetBy = &by
 		}
 	}
@@ -211,9 +211,10 @@ func (a *API) listSecrets(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
+	see := a.seenBy(callerOf(r))
 	out := SecretList{Secrets: make([]SecretStatus, 0, len(list))}
 	for _, s := range list {
-		out.Secrets = append(out.Secrets, secretStatus(s))
+		out.Secrets = append(out.Secrets, secretStatus(see, s))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -306,7 +307,7 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 		a.secretWriteFailed(w, r, err)
 		return
 	}
-	out := SecretSaved{SecretStatus: secretStatus(s)}
+	out := SecretSaved{SecretStatus: secretStatus(a.seenBy(callerOf(r)), s)}
 	if rec, kept := a.cfg.Integrations.Get(integ); isInteg && kept {
 		// After the set is made and recorded, and with no lock held: the
 		// service may take its time, and nothing here undoes the set.

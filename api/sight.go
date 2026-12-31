@@ -42,8 +42,6 @@ const (
 	// openShared: a machine, a folder, a setting, a tool, a package, a model, a secret or
 	// an integration. No key is recorded as its maker, or nothing acts on it yet.
 	openShared = "one for the whole control"
-	// openKey: a key. Its change and end follow the tree in the queue (queue.Rules).
-	openKey = "a key, which lines name"
 	// openCarries: a transport, whose calls are routes or name an integration.
 	openCarries = "each call it carries is decided on its own"
 	// openNothing: it holds nothing any key made.
@@ -52,19 +50,19 @@ const (
 
 // What the routes' descriptions say of sight and of a share.
 const (
-	sightDoc = "A key sees what it and the keys below it made, and nothing else: another key's is left out here, and by its id it is answered as one that is not there (404). An agent also sees what the key that made it made itself, so the agents of one key see each other. The key that made a thing shares it with the keys below by an allow line with an on that names it. The root key sees everything."
-	shareDoc = "An allow line with an on, on the key that made an agent, a session or an automation, also shares it with every key below, for the action it names: read on Agent::Codex shows Codex, and startTurn on Agent::Codex lets it be asked. A line with no on shares nothing, and on any other key a line with an on only narrows. "
+	sightDoc = "A key sees what it and the keys below it made, and nothing else: another key's, and that key itself, is left out here, and by its id it is answered as one that is not there (404). An agent also sees what the key that made it made itself, so the agents of one key see each other. The key that made a thing shares it with the keys below by an allow line with an on that names it. The root key sees everything."
+	shareDoc = "An allow line with an on, on the key that made an agent, a session, an automation or a key, also shares it with every key below, for the action it names: read on Agent::Codex shows Codex, and startTurn on Agent::Codex lets it be asked. A line with no on shares nothing, and on any other key a line with an on only narrows. "
 )
 
-// checkOpen says why rt is refused, or "": a route of an agent, a session or an
-// automation is held by its maker and is never open, and any other says why it is.
+// checkOpen says why rt is refused, or "": a route of an agent, a session, an automation
+// or a key is held by its maker and is never open, and any other says why it is.
 func checkOpen(rt route) string {
 	held := policy.Held(policy.Named(rt.res, "x")) || rt.in != inNone
 	switch {
 	case held && rt.open != "":
 		return "is held by who made its thing, and says it is open"
 	case !held && rt.open == "":
-		return "must say why it is open: it names no agent, session or automation"
+		return "must say why it is open: it names no agent, session, automation or key"
 	}
 	return ""
 }
@@ -101,8 +99,8 @@ func making(typ, name string) object { return object{words: policy.Named(typ, na
 // other is answered that it is not there.
 func absent(typ, name string) object { return object{words: policy.Named(typ, name)} }
 
-// open is a thing whose maker is not asked (openShared, openKey), with its other name:
-// a key or an integration. One of a type that is held is as one that is absent.
+// open is a thing whose maker is not asked (openShared), with its other name: an
+// integration. One of a type that is held is as one that is absent.
 func open(typ, name, also string) object {
 	o := object{words: policy.Named(typ, name)}
 	if also != "" {
@@ -160,6 +158,25 @@ func (c *caller) agent(id ids.AgentID) object {
 		o.made = c.rootMade()
 	}
 	return c.told(o, policy.Agent, string(id))
+}
+
+// key is key id, one that has ended too: by its id to a line, and by name, which is its
+// own. A key belongs to itself and to every key above it.
+func (c *caller) key(id, name string) object {
+	o := object{words: policy.Named(policy.KeyType, id)}
+	if name != "" {
+		o.also = policy.Named(policy.KeyType, name)
+	}
+	switch {
+	case policy.SeesAll(c.Chain):
+	case id != "" && id == ownKey(c):
+		o.made = own
+	case c.kept():
+		o.made = c.sight.key(id)
+	default:
+		o.made = c.rootMade()
+	}
+	return c.told(o, policy.KeyType, id)
 }
 
 // automation is the automation of, as the record or a request's name gave it, there or
@@ -621,6 +638,19 @@ func (s *sight) keysOfRuns(runs []string) (map[string]string, error) {
 	return out, nil
 }
 
+// key is who made key id, an ended one too: it belongs to itself, and the key that made it
+// shares it. One that is not there is nobody's.
+func (s *sight) key(id string) *policy.Made {
+	m, err := s.of("", id)
+	if err != nil {
+		s.fail(err)
+		return nil
+	}
+	m.By = s.tree.By(id)
+	m.Agents = s.tree.Agents(m.By)
+	return m
+}
+
 // agent is who made agent id, a removed one too. An agent sees itself, as it is below its
 // own key, and the other agents of its maker.
 func (s *sight) agent(id ids.AgentID) *policy.Made {
@@ -649,13 +679,10 @@ func (s *sight) readAgents() bool {
 	}
 	s.agents, s.hadAgent = map[ids.AgentID]*policy.Made{}, map[string][]ids.AgentID{}
 	for _, r := range rows {
-		m, err := s.of("", r.Key)
-		if err != nil {
-			s.fail(err)
+		m := s.key(r.Key) // an agent is seen as its key is
+		if m == nil {
 			return false
 		}
-		m.By = s.tree.By(r.Key)
-		m.Agents = s.tree.Agents(m.By)
 		id := ids.AgentID(r.ID)
 		s.agents[id] = m
 		var d struct {

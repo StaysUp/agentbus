@@ -162,7 +162,7 @@ func TestXProcAKeySeesOnlyItsOwn(t *testing.T) {
 	bob := person("bob", "Mason", "axolotl")
 
 	lists := []string{"/api/v0/agents", "/api/v0/sessions?limit=100", "/api/v0/turns?limit=100", "/api/v0/costs?by=session",
-		"/api/v0/costs?by=agent", "/api/v0/workspaces", "/api/v0/search?q=quokka", "/api/v0/search?q=axolotl"}
+		"/api/v0/costs?by=agent", "/api/v0/costs?by=starting_key", "/api/v0/keys", "/api/v0/workspaces", "/api/v0/search?q=quokka", "/api/v0/search?q=axolotl"}
 	of := func(p sightKey) []string {
 		return []string{"/api/v0/agents/" + p.agent, "/api/v0/sessions/" + p.session, "/api/v0/sessions/" + p.session + "/events",
 			"/api/v0/sessions/" + p.session + "/search?q=o", "/api/v0/turns?session=" + p.session, "/api/v0/turns/" + p.turn,
@@ -172,7 +172,7 @@ func TestXProcAKeySeesOnlyItsOwn(t *testing.T) {
 		who         string
 		mine, other sightKey
 	}{{"alice", alice, bob}, {"bob", bob, alice}} {
-		words := []string{c.other.agent, c.other.name, c.other.session, c.other.turn}
+		words := []string{c.other.agent, c.other.name, c.other.session, c.other.turn, c.other.id, "team a"}
 		clean := func(what, text string) {
 			t.Helper()
 			for _, w := range words {
@@ -199,7 +199,8 @@ func TestXProcAKeySeesOnlyItsOwn(t *testing.T) {
 					t.Errorf("%s, %s, GET %s: %d %s", c.who, how, path, code, raw)
 				}
 			}
-			for _, path := range of(c.other) {
+			// Nor the other's key, nor the team's above both.
+			for _, path := range append(of(c.other), "/api/v0/keys/"+c.other.id, "/api/v0/keys/"+c.other.id+"/made", "/api/v0/keys/"+teamID) {
 				if code, raw := doAs(t, x, bearer, "GET", path, nil); code != 404 {
 					t.Errorf("%s, %s, GET %s: %d %s", c.who, how, path, code, raw)
 				}
