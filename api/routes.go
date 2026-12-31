@@ -630,7 +630,7 @@ var routes = slices.Concat([]route{
 	{method: "GET", path: "/api/v0/agents", op: "listAgents", level: policy.Read, in: inNone, res: policy.Agent,
 		tag:     "Agents",
 		summary: "List agents",
-		doc: "The saved agents, in the order they were made. A turn names one in agent, by its id or its name. " + sightDoc + " An agent sees itself. " +
+		doc: "The saved agents, in the order they were made. A turn names one in agent, by its id or its name. " + sightDoc + " " +
 			"ready says whether all that the package an agent was made from needs is met, and why names the first need that is not, with how to meet it. No turn is refused or held for it: one on a machine without its program ends failed, and says how to install it.\n\n" +
 			"A new data folder starts with none, under agentbus up as under agentbus server: make one from a package (GET /api/v0/packages?kind=agent lists them, claude and codex among them), or from a package file of your own. A harness's name alone is no agent. " +
 			"A data folder that already had agents keeps them.",

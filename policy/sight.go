@@ -6,7 +6,9 @@ import (
 )
 
 // Sight: a key sees what it and the keys below it made, and nothing else, unless the
-// key that made a thing names it in an allow line. Decide asks it before any line, of
+// key that made a thing names it in an allow line. An agent's key sees one thing more: what
+// the very key that made the agent made itself. So the agents of one key work together, and
+// a person's or a team's key sees nothing of the key above it. Decide asks it before any line, of
 // the types of thing that are held, so it takes sight away and gives no right that a
 // line refuses.
 //
@@ -21,6 +23,9 @@ type Made struct {
 	By string
 	// Of are the keys it belongs to, each with every key above it. Each sees it.
 	Of []string
+	// Agents are the keys of the agents that By made itself. Each sees it, and it is not
+	// theirs: every line that names it holds for them.
+	Agents []string
 	// Own says no key is asked: the asker's own session or a thing it is making, or a
 	// thing that is no key's.
 	Own bool
@@ -64,7 +69,7 @@ func SeesAll(chain []Link) bool { return len(chain) == 1 }
 // allow list that does not name it refuses nothing.
 //
 // In a session that is the acting key's own, no line on it is asked: a turn there never
-// was. One that another key shares is a line's gift, so a forbid that names it holds.
+// was. In any other, one of an agent's maker too, a forbid that names it holds.
 func DecideIn(chain []Link, ask Ask) Decision {
 	level, ok := ActionLevel(ask.Action)
 	if !ok || len(chain) == 0 {
@@ -105,7 +110,7 @@ func unseen(chain []Link, ask Ask, level Level) (d Decision, ok bool) {
 	if m == nil {
 		return d, false
 	}
-	if m.own(chain) {
+	if m.own(chain) || slices.Contains(m.Agents, chain[len(chain)-1].Key) {
 		return Decision{}, true
 	}
 	for _, k := range chain[:len(chain)-1] {

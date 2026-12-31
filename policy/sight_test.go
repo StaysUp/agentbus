@@ -31,6 +31,9 @@ func TestSight(t *testing.T) {
 		{"its own needs no key", below(team, "key_bob", none), with(get, own), true, false},
 		{"another key does not", below(team, "key_bob", none), with(get, of(alice...)), false, true},
 		{"a key below the maker does not", below(below(team, "key_alice", none), "key_agent", none), with(get, of(alice...)), false, true},
+		{"an agent of the maker does", below(below(team, "key_alice", none), "key_agent", none), with(get, &Made{By: "key_alice", Of: alice, Agents: []string{"key_other", "key_agent"}}), true, false},
+		{"a line of its own that forbids it holds", below(below(team, "key_alice", none), "key_agent", spec(nil, []Rule{{Action: "read", On: "Agent::A"}})), with(get, &Made{By: "key_alice", Of: alice, Agents: []string{"key_agent"}}), false, false},
+		{"a key below that agent does not", below(below(below(team, "key_alice", none), "key_agent", none), "key_low", none), with(get, &Made{By: "key_alice", Of: alice, Agents: []string{"key_agent"}}), false, true},
 		{"one that says no maker is refused", below(team, "key_bob", none), get, false, true},
 		{"one no key made is no key's", below(team, "key_bob", none), with(get, &Made{}), false, true},
 		{"a line with an on, on the maker, shares", below(team, "key_bob", none), with(get, of("key_team", "key_root")), true, false},
@@ -116,6 +119,7 @@ func TestDecideIn(t *testing.T) {
 	shares := func(r ...Rule) Spec { s := Root(); s.Allow = append(s.Allow, r...); return s }
 	agents := Spec{Allow: []Rule{{Action: "startTurn", On: "Agent::A"}}}
 	theirs, own := &Made{By: "top", Of: []string{"top"}}, &Made{By: "low", Of: []string{"low", "top"}}
+	makers := &Made{By: "top", Of: []string{"top"}, Agents: []string{"low"}}
 	for name, c := range map[string]struct {
 		top, low      Spec
 		made          *Made
@@ -128,6 +132,8 @@ func TestDecideIn(t *testing.T) {
 		"shared, the key forbids it":      {shares(on("write")), Spec{Forbid: []Rule{on("startTurn")}}, theirs, false, false},
 		"its own, lines name only agents": {all, agents, own, true, false},
 		"its own, a forbid names it":      {all, Spec{Forbid: []Rule{on("startTurn")}}, own, true, false},
+		"its maker's":                     {all, agents, makers, true, false},
+		"its maker's, a forbid names it":  {all, Spec{Forbid: []Rule{on("startTurn")}}, makers, false, false},
 		"nothing says whose":              {shares(on("write")), Spec{}, nil, false, true},
 	} {
 		chain := []Link{{Key: "root", Spec: &all}, {Key: "top", Spec: &c.top}, {Key: "low", Spec: &c.low}}

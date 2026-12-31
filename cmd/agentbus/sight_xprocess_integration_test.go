@@ -39,6 +39,87 @@ func agentAs(t *testing.T, x *xproc, bearer, name string) string {
 	return a.ID
 }
 
+// runningTurns makes agents and starts a turn of each, one at a time, as each writes the
+// same report: of an agent it makes with p's key, and waits until it runs.
+func runningTurns(t *testing.T, x *xproc, report string) func(p sightKey, agent, prompt string) sightKey {
+	last := ""
+	return func(p sightKey, agent, prompt string) sightKey {
+		t.Helper()
+		p.name, p.agent = agent, agentAs(t, x, p.key, agent)
+		code, raw := doAs(t, x, p.key, "POST", "/api/v0/turns", map[string]any{"agent": agent, "prompt": prompt})
+		var st turnStart
+		if code != 202 || json.Unmarshal(raw, &st) != nil {
+			t.Fatalf("a turn of %s: %d %s", agent, code, raw)
+		}
+		p.session, p.turn = st.Session, st.Turn
+		waitFor(t, agent+" runs", func() bool {
+			var rep fakeReport
+			b, _ := os.ReadFile(report)
+			if json.Unmarshal(b, &rep) != nil || rep.ToolsToken == "" || rep.ToolsToken == last {
+				return false
+			}
+			p.tools = rep.ToolsToken
+			return true
+		})
+		last = p.tools
+		return p
+	}
+}
+
+// The agents of one person work together with no line that says so, through the tools a
+// running agent calls: one reviews the turn its person names, asks the other agent, and
+// stops that turn. An agent of another person on the same control finds none of it.
+func TestXProcTheAgentsOfOneKeySeeEachOther(t *testing.T) {
+	t.Parallel()
+	x := startServer(t, "claude")
+	dir := t.TempDir()
+	report, release := filepath.Join(dir, "report"), filepath.Join(dir, "go")
+	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release,
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
+	x.addRunner("far")
+	runs := runningTurns(t, x, report)
+	key := func(name string) sightKey {
+		id, k := keyBelow(t, x, x.tok, name)
+		return sightKey{id: id, key: k}
+	}
+	ann, ben := key("ann"), key("ben")
+	author, other := runs(ann, "Author", "write"), runs(ben, "Other", "hi")
+	reviewer := runs(ann, "Reviewer", "review "+author.turn)
+	for _, c := range []struct {
+		who  sightKey
+		sees bool
+	}{{other, false}, {reviewer, true}} { // the last one stops the turn
+		for path, want := range map[string]string{"/api/v0/agents": author.agent, "/api/v0/sessions?limit=100": author.session} {
+			if refused, text := mcpTool(t, x, c.who.tools, "read_api", map[string]any{"path": path}); refused || strings.Contains(text, want) != c.sees {
+				t.Errorf("%s, read_api %s: %s", c.who.name, path, text)
+			}
+		}
+		for _, path := range []string{"/api/v0/turns/" + author.turn, "/api/v0/turns/" + author.turn + "/record", "/api/v0/sessions/" + author.session + "/events", "/api/v0/agents/" + author.agent} {
+			if refused, text := mcpTool(t, x, c.who.tools, "read_api", map[string]any{"path": path}); refused == c.sees {
+				t.Errorf("%s, read_api %s: %s", c.who.name, path, text)
+			}
+		}
+		if refused, text := mcpTool(t, x, c.who.tools, "ask_agent", map[string]any{"agent": "Author", "prompt": "why"}); refused == c.sees {
+			t.Errorf("%s asks Author: %s", c.who.name, text)
+		}
+		if refused, text := mcpTool(t, x, c.who.tools, "call_api", map[string]any{"method": "POST", "path": "/api/v0/turns/" + author.turn + "/stop"}); refused == c.sees {
+			t.Errorf("%s stops Author's turn: %s", c.who.name, text)
+		}
+		if !c.sees && x.turnState(author.turn) != "working" {
+			t.Errorf("Author's turn is %s after what %s did", x.turnState(author.turn), c.who.name)
+		}
+	}
+	if t.Failed() {
+		return // the turn was not stopped, so nothing below ends
+	}
+	x.waitTurnEnd(author.turn, "canceled")
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	x.waitTurnEnd(reviewer.turn, "completed")
+	x.waitTurnEnd(other.turn, "completed")
+}
+
 // Two people on one control, with a runner that is a process of its own: neither lists,
 // reads, sends to, stops, searches or streams what the other's key made, by name or by
 // id, with their own key or through a running agent's tools. The key above both shares
@@ -55,30 +136,11 @@ func TestXProcAKeySeesOnlyItsOwn(t *testing.T) {
 
 	teamID, team := keyBelow(t, x, x.tok, "team a")
 	agentAs(t, x, team, "Shared")
-	// person starts a turn that runs until release is there, and reads its tools' token
-	// from what the agent was handed. One at a time: both agents write the same file.
-	last := ""
+	// person starts a turn that runs until release is there.
+	runs := runningTurns(t, x, report)
 	person := func(name, agent, prompt string) sightKey {
-		p := sightKey{name: agent}
-		p.id, p.key = keyBelow(t, x, team, name)
-		p.agent = agentAs(t, x, p.key, agent)
-		code, raw := doAs(t, x, p.key, "POST", "/api/v0/turns", map[string]any{"agent": agent, "prompt": prompt})
-		var st turnStart
-		if code != 202 || json.Unmarshal(raw, &st) != nil {
-			t.Fatalf("%s's turn: %d %s", name, code, raw)
-		}
-		p.session, p.turn = st.Session, st.Turn
-		waitFor(t, name+"'s agent runs", func() bool {
-			var rep fakeReport
-			b, _ := os.ReadFile(report)
-			if json.Unmarshal(b, &rep) != nil || rep.ToolsToken == "" || rep.ToolsToken == last {
-				return false
-			}
-			p.tools = rep.ToolsToken
-			return true
-		})
-		last = p.tools
-		return p
+		id, key := keyBelow(t, x, team, name)
+		return runs(sightKey{id: id, key: key}, agent, prompt)
 	}
 	alice := person("alice", "Painter", "quokka")
 	// Before a line shares it, Alice may not ask the team's agent. A turn keeps the

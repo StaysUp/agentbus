@@ -52,7 +52,7 @@ const (
 
 // What the routes' descriptions say of sight and of a share.
 const (
-	sightDoc = "A key sees what it and the keys below it made, and nothing else: another key's is left out here, and by its id it is answered as one that is not there (404). The key that made a thing shares it with the keys below by an allow line with an on that names it. The root key sees everything."
+	sightDoc = "A key sees what it and the keys below it made, and nothing else: another key's is left out here, and by its id it is answered as one that is not there (404). An agent also sees what the key that made it made itself, so the agents of one key see each other. The key that made a thing shares it with the keys below by an allow line with an on that names it. The root key sees everything."
 	shareDoc = "An allow line with an on, on the key that made an agent, a session or an automation, also shares it with every key below, for the action it names: read on Agent::Codex shows Codex, and startTurn on Agent::Codex lets it be asked. A line with no on shares nothing, and on any other key a line with an on only narrows. "
 )
 
@@ -429,10 +429,8 @@ func (s *sight) keys() (queue.KeyTree, error) {
 }
 
 // of is a thing by made, and seen by each of owners too. An owner made since the tree
-// was read, on a stream, has it read again.
-//
-// Every maker is worked out here and in queue.agentMade. Should an agent come to see what
-// the key that made it made itself, that rule is one more line on m.Of in each.
+// was read, on a stream, has it read again. The agents that by made see it too: an agent
+// sees what the key that made it made itself. queue.agentMade says the same of an agent.
 func (s *sight) of(by string, owners ...string) (*policy.Made, error) {
 	t, err := s.keys()
 	if err != nil {
@@ -454,6 +452,7 @@ func (s *sight) of(by string, owners ...string) (*policy.Made, error) {
 			}
 		}
 	}
+	m.Agents = t.Agents(by)
 	return m, nil
 }
 
@@ -622,8 +621,8 @@ func (s *sight) keysOfRuns(runs []string) (map[string]string, error) {
 	return out, nil
 }
 
-// agent is who made agent id, a removed one too. An agent sees itself: it is below its
-// own key.
+// agent is who made agent id, a removed one too. An agent sees itself, as it is below its
+// own key, and the other agents of its maker.
 func (s *sight) agent(id ids.AgentID) *policy.Made {
 	if s.agents[id] == nil && !s.readAgents() {
 		return nil
@@ -656,6 +655,7 @@ func (s *sight) readAgents() bool {
 			return false
 		}
 		m.By = s.tree.By(r.Key)
+		m.Agents = s.tree.Agents(m.By)
 		id := ids.AgentID(r.ID)
 		s.agents[id] = m
 		var d struct {
@@ -717,7 +717,7 @@ func (s *sight) byKey(key string) (*policy.Made, error) {
 
 // run is who the run whose start is of belongs to: the key it acts with, and the one
 // that added its automation. It holds what its steps answered, so the lines of the first
-// alone share it.
+// alone share it, and the agents of the first alone see it.
 func (s *sight) run(of *event.Automation) *policy.Made {
 	if s.runs[of.Run] != nil {
 		return s.runs[of.Run]

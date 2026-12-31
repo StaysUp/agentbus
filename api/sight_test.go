@@ -63,22 +63,40 @@ func (x *sightEnv) lines(t *testing.T, id string, spec policy.Spec) KeyView {
 
 func (x *sightEnv) person(t *testing.T, name, agent, word string) person {
 	t.Helper()
-	p := person{key: keyWith(t, x.env, token, name, ""), agentName: agent, autoName: name + "_scan", word: word}
-	p.agent = x.agentBy(t, p.key.Key, agent)
-	st := x.turnBy(t, p.key.Key, `{"agent":"`+agent+`","prompt":"`+word+`"}`)
+	k := keyWith(t, x.env, token, name, "")
+	p := x.madeBy(t, k.Key, name, agent, word)
+	p.key = k
+	return p
+}
+
+// madeBy is one of each thing, made by who holds bearer: a key, or the turn of an agent.
+func (x *sightEnv) madeBy(t *testing.T, bearer, name, agent, word string) person {
+	t.Helper()
+	p := person{agentName: agent, autoName: name + "_scan", word: word}
+	p.agent = x.agentBy(t, bearer, agent)
+	st := x.turnBy(t, bearer, `{"agent":"`+agent+`","prompt":"`+word+`"`+x.place(bearer)+`}`)
 	p.session, p.turn = st.Session, st.Turn
 	p.workspace = x.workspaceOf(t, p.session)
 	file := strings.NewReplacer("gap_scan", p.autoName, "[Scout, Steward]", "["+agent+"]", "Scout", agent, "Steward", agent, "Daily gap scan", word).Replace(gapScan)
-	x.added(t, p.key.Key, file, nil)
-	p.run = x.run(t, p.key.Key, p.autoName, `{}`)
+	x.added(t, bearer, file, nil)
+	p.run = x.run(t, bearer, p.autoName, `{}`)
 	step := x.theTurn(t, p.run, "scan")
 	p.runTurn, p.runSession = step.Turn, step.Session
-	code, on, raw := x.register(t, p.key.Key, `{"event":"turn.completed","filter":{"session":"`+p.session+`"},"session":"`+p.runSession+`"}`)
+	code, on, raw := x.register(t, bearer, `{"event":"turn.completed","filter":{"session":"`+p.session+`"},"session":"`+p.runSession+`"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("on: %d %s", code, raw)
 	}
 	p.onRow = on.ID
 	return p
+}
+
+// place is where a first turn asked by bearer runs: for a turn's, which no runner took, the
+// machine is named. It must work in a folder to name one.
+func (x *sightEnv) place(bearer string) string {
+	if !strings.HasPrefix(bearer, "tok_") {
+		return ""
+	}
+	return `,"scratch":"own","on":"` + x.fr.Machine() + `"`
 }
 
 func (x *autoEnv) agentBy(t *testing.T, bearer, name string) ids.AgentID {
@@ -126,48 +144,71 @@ func (x *sightEnv) narrowed(t *testing.T) map[string]string {
 	return out
 }
 
+// thingOf is p's thing that the path of rt names, and one of that kind that is not there;
+// "" when it names none.
+func thingOf(rt route, p person) (id, none string) {
+	switch {
+	case rt.at == atRun:
+		return p.run, "ar_0000000000000000"
+	case rt.in == inPath:
+		return p.session, "0000000000000000"
+	case rt.in == inTurn:
+		return p.turn, "t_0000000000000000"
+	case rt.in == inWorkspace:
+		return p.workspace, "ws_0000000000000000"
+	case rt.op == "removeOn":
+		return p.onRow, "on_0000000000000000"
+	case rt.res == policy.Agent && strings.Contains(rt.path, "{id}"):
+		return string(p.agent), "a_0000000000000000"
+	case rt.res == policy.Automation && strings.Contains(rt.path, "{id}"):
+		return p.autoName, "nobody_scan"
+	}
+	return "", ""
+}
+
+// bodyFor is a body rt takes as far as its thing is asked for.
+func bodyFor(rt route) string {
+	switch {
+	case rt.op == "updateSession":
+		return `{"title":"mine now"}`
+	case rt.method != http.MethodGet:
+		return `{}`
+	}
+	return ""
+}
+
 // Every route of the table, asked by Bob: of Alice's thing it answers what it answers
 // of a thing that is not there, to the letter, and a list holds none of her words. The
 // same holds for the turn of Bob's agent, and for keys whose lines are narrower
-// (narrowed), whatever they are answered. So a route added to the table is asked too.
+// (narrowed), whatever they are answered, and for each other pair an agent's sight of its
+// maker's things stops short of. So a route added to the table is asked too.
 func TestNoRouteTellsOfAnothersThings(t *testing.T) {
 	t.Parallel()
-	x := newSightEnv(t)
+	x := newMakerEnv(t)
 	a := x.alice
 	asked, listed := 0, 0
 	keys := x.narrowed(t)
-	narrower := len(keys)
 	keys["bob"], keys["bob's agent"] = x.bob.key.Key, "tok_"+x.bob.turn
+	type walk struct {
+		bearer string
+		of     person
+	}
+	walks := map[string]walk{}
 	for who, bearer := range keys {
-		wide := bearer == x.bob.key.Key || strings.HasPrefix(bearer, "tok_")
+		walks[who] = walk{bearer, a}
+	}
+	// What a key above the maker made, and what another agent of the maker made by itself.
+	walks["alice, of the root's"], walks["alice's agent, of the root's"] = walk{a.key.Key, x.root}, walk{"tok_" + x.painter.Turn, x.root}
+	walks["alice's agent, of the other's"], walks["the other's, of alice's"] = walk{"tok_" + x.painter.Turn, x.easels}, walk{"tok_" + x.sketch.Turn, a}
+	for who, w := range walks {
+		bearer, a := w.bearer, w.of
+		wide := bearer == x.bob.key.Key || strings.HasPrefix(bearer, "tok_") || w.of.word != x.alice.word
 		for _, rt := range routes {
 			if rt.public || rt.self || rt.op == "streamEvents" { // a stream does not end: TestTheStreamTellsNothingOfAnothers
 				continue
 			}
-			id, none := "", ""
-			switch {
-			case rt.at == atRun:
-				id, none = a.run, "ar_0000000000000000"
-			case rt.in == inPath:
-				id, none = a.session, "0000000000000000"
-			case rt.in == inTurn:
-				id, none = a.turn, "t_0000000000000000"
-			case rt.in == inWorkspace:
-				id, none = a.workspace, "ws_0000000000000000"
-			case rt.op == "removeOn":
-				id, none = a.onRow, "on_0000000000000000"
-			case rt.res == policy.Agent && strings.Contains(rt.path, "{id}"):
-				id, none = string(a.agent), "a_0000000000000000"
-			case rt.res == policy.Automation && strings.Contains(rt.path, "{id}"):
-				id, none = a.autoName, "nobody_scan"
-			}
-			body := ""
-			if rt.method != http.MethodGet {
-				body = `{}`
-			}
-			if rt.op == "updateSession" {
-				body = `{"title":"mine now"}`
-			}
+			id, none := thingOf(rt, a)
+			body := bodyFor(rt)
 			if id == "" {
 				_, raw := with(t, x.env, bearer, rt.method, pathOf(rt, "x"), body)
 				listed++
@@ -177,7 +218,7 @@ func TestNoRouteTellsOfAnothersThings(t *testing.T) {
 					}
 				}
 				if rt.open != openKey && strings.Contains(raw, string(a.agent)) {
-					t.Errorf("%s: %s %s names Alice's agent: %.300s", who, rt.method, rt.path, raw)
+					t.Errorf("%s: %s %s names their agent: %.300s", who, rt.method, rt.path, raw)
 				}
 				continue
 			}
@@ -185,11 +226,11 @@ func TestNoRouteTellsOfAnothersThings(t *testing.T) {
 			code, raw := with(t, x.env, bearer, rt.method, pathOf(rt, id), body)
 			noCode, noRaw := with(t, x.env, bearer, rt.method, pathOf(rt, none), body)
 			if code != noCode || strings.ReplaceAll(raw, id, none) != noRaw || wide && (raw != noRaw || code != http.StatusNotFound) {
-				t.Errorf("%s: %s %s of Alice's: %d %.200s\nof none: %d %.200s", who, rt.method, rt.path, code, raw, noCode, noRaw)
+				t.Errorf("%s: %s %s of theirs: %d %.200s\nof none: %d %.200s", who, rt.method, rt.path, code, raw, noCode, noRaw)
 			}
 		}
 	}
-	if asked < 25*(narrower+2) || listed < 30*(narrower+2) {
+	if asked < 25*len(walks) || listed < 30*len(walks) {
 		t.Fatalf("%d asked, %d listed: the table changed under this test", asked, listed)
 	}
 	// All of it is there still, and the first key sees it.

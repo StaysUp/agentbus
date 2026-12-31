@@ -302,7 +302,7 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 }
 
 // agentMade is who made agent id: the key that made its own, which sees it and shares
-// it, as do its own key and those above. nil for one that has no row.
+// it, as do its own key and those above. The other agents of that maker see it too. nil for one that has no row.
 func (q *Queue) agentMade(team, id string) (*policy.Made, error) {
 	key, err := keyOfAgent(q.rd, Spec{AgentID: ids.AgentID(id)})
 	if errors.Is(err, ErrNoAgentKey) {
@@ -315,7 +315,8 @@ func (q *Queue) agentMade(team, id string) (*policy.Made, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &policy.Made{By: t.By(key), Of: t.Up(key)}, nil
+	by := t.By(key)
+	return &policy.Made{By: by, Of: t.Up(key), Agents: t.Agents(by)}, nil
 }
 
 // specOfColumn is a key's own lines as its policy column holds them, written
