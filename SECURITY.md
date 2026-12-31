@@ -582,7 +582,7 @@ make one of them worse is.
   too, in control's `blobs` folder and the runner's `state/blob-cache`. What a
   copy holds, a secret file of your project say, stays there until you delete it.
 - **Removing a saved agent removes its own home,** with the files in it, from
-  every machine it ran on.
+  every machine that holds one.
 - **No session is archived by itself.** Only you archive one.
 - **A machine that is off removes the files when it is back.** Until then they
   stay on its disk.
