@@ -91,7 +91,7 @@ and it reaches one step:
 - So your agents and another person's never see each other.
 - It reads, and does not send, to a session of that key: a turn sends only into
   its own session and those of its agent's key. It asks the agent instead.
-- It holds for every agent, one made before 0.8.1 too. Who made it is kept with
+- It holds for every agent, one made before 0.8.0 too. Who made it is kept with
   its key.
 - When the maker's key is revoked, its agents' keys end with it and they take no
   new turn. One that still finishes sees what it saw.

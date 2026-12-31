@@ -20,17 +20,17 @@ import (
 
 // The findings of the second review of sight at 729311c7, each as it was found.
 
-// agentFrom080 is agentBy of a name that 0.8.0 took and no agent is given now: it is
+// agentFrom078 is agentBy of a name that 0.7.8 took and no agent is given now: it is
 // stored so, and the agents are read again, as by a control that starts.
-func (x *sightEnv) agentFrom080(t *testing.T, bearer, name string) ids.AgentID {
+func (x *sightEnv) agentFrom078(t *testing.T, bearer, name string) ids.AgentID {
 	t.Helper()
 	id := x.agentBy(t, bearer, "Before "+name)
-	x.nameAs080(t, id, name)
+	x.nameAs078(t, id, name)
 	return id
 }
 
-// nameAs080 gives agent id a name as 0.8.0 stored it.
-func (x *env) nameAs080(t *testing.T, id ids.AgentID, name string) {
+// nameAs078 gives agent id a name as 0.7.8 stored it.
+func (x *env) nameAs078(t *testing.T, id ids.AgentID, name string) {
 	t.Helper()
 	ag, err := x.api.cfg.Agents.Get(id)
 	if err != nil {
@@ -49,13 +49,13 @@ func (x *env) nameAs080(t *testing.T, id ids.AgentID, name string) {
 	}
 }
 
-// An agent of 0.8.0 may be named as another's id reads. Whose it is, is asked by its own id.
+// An agent of 0.7.8 may be named as another's id reads. Whose it is, is asked by its own id.
 func TestAnAgentNamedAsAnothersIDIsItsMakers(t *testing.T) {
 	t.Parallel()
 	x := newSightEnv(t)
 	a, b := x.alice, x.bob
-	hers := string(x.agentFrom080(t, a.key.Key, string(b.agent)))
-	his := string(x.agentFrom080(t, b.key.Key, string(a.agent)))
+	hers := string(x.agentFrom078(t, a.key.Key, string(b.agent)))
+	his := string(x.agentFrom078(t, b.key.Key, string(a.agent)))
 	if _, list := with(t, x.env, b.key.Key, "GET", "/api/v0/agents", ""); strings.Contains(list, hers) || !strings.Contains(list, his) {
 		t.Errorf("Bob lists: %s", list)
 	}
@@ -172,9 +172,9 @@ func TestATimerNamesNoAgentItsReaderMayNotRead(t *testing.T) {
 	}
 }
 
-// 0.8.0 wrote the session of a timer that a key registered for one below it with both
+// 0.7.8 wrote the session of a timer that a key registered for one below it with both
 // keys, and no origin. The timer asked with the lower one, whose lines share it.
-func TestASessionOfAKeysTimerFromBefore081(t *testing.T) {
+func TestASessionOfAKeysTimerFromBefore080(t *testing.T) {
 	t.Parallel()
 	x := newSightEnv(t)
 	sub := keyWith(t, x.env, x.alice.key.Key, "sub", "")

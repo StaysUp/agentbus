@@ -1,4 +1,4 @@
-- **A key no longer sees what another key made.** Before 0.8.1 a key that might
+- **A key no longer sees what another key made.** Before 0.8.0 a key that might
   read, read everything. Now it sees and acts on what it and the keys below it
   made, and on nothing else. **With one key nothing changes for you**, and your
   agents still see, ask, review and stop each other: an agent also sees the
@@ -21,7 +21,7 @@
 - **Sharing to read shares nothing else.** A key that may only read a session
   sends no turn and no timer to it. Share `startTurn` on it for that, and
   `runShell` for commands.
-- **Sessions from 0.8.0 and before** are shared by the key that opened them, as
+- **Sessions from 0.7.8 and before** are shared by the key that opened them, as
   the record shows it. Where the record cannot show which of a session's keys
   opened it, no line shares it. Its own keys, and those above them, still see it.
 - **An agent's name may no longer look like an agent's id**, `a_` and 16 hex

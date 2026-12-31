@@ -109,7 +109,7 @@ func TestAnAgentSeesWhatItsMakerMade(t *testing.T) {
 			if !strings.HasPrefix(a.bearer, "tok_") || c.maker == a.bearer {
 				want("send", "POST", "/api/v0/turns", send, http.StatusAccepted, http.StatusNotFound)
 			} else {
-				// A turn sends into no session but its own agent's, as before 0.8.1: it asks
+				// A turn sends into no session but its own agent's, as before 0.8.0: it asks
 				// the agent instead. It is told why of one it sees alone.
 				_, raw := with(t, x.env, a.bearer, "POST", "/api/v0/turns", send)
 				if _, none := with(t, x.env, a.bearer, "POST", "/api/v0/turns", `{"session":"0000000000000000","prompt":"and"}`); (raw == none) == sees || sees && !strings.Contains(raw, "belongs to other keys") {

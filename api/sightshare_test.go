@@ -63,7 +63,7 @@ func TestASessionSharedToReadTakesNoTurn(t *testing.T) {
 	}
 }
 
-// In a session of its own a key's turns are decided by its agent alone, as before 0.8.1: a
+// In a session of its own a key's turns are decided by its agent alone, as before 0.8.0: a
 // key whose lines name only agents sends there, and a line on startTurn that names a
 // session does nothing.
 func TestAKeysOwnSessionTakesItsTurns(t *testing.T) {
@@ -346,7 +346,7 @@ func TestAnOnOfNoSessionIsItsKeys(t *testing.T) {
 	}
 }
 
-// A session as 0.8.0 wrote it names the keys it belongs to, sorted, and not which opened
+// A session as 0.7.8 wrote it names the keys it belongs to, sorted, and not which opened
 // it. The record says that by its origin: the turn that asked, the run whose step did, or
 // the timer. That key's lines share it, and no other's.
 func TestASessionFromBeforeItsOpenerWasRecorded(t *testing.T) {

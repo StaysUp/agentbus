@@ -497,8 +497,8 @@ const unrecorded = "?"
 // keep keeps who made each session: the keys on its session.created; for one from
 // before they were recorded, the key that asked for its first turn; for one from
 // before there were keys, the first key. The same order as withMine. One that 0.7.6 to
-// 0.8.0 recorded names its keys and not which opened it: openers says, and when the record
-// cannot, each of its keys sees it and nobody's line shares it.
+// 0.7.8, or a trial build of 0.8, recorded names its keys and not which opened it: openers
+// says, and when the record cannot, each of its keys sees it and nobody's line shares it.
 func (s *sight) keep(made map[string]store.SessionMade) error {
 	var older []string
 	for id, m := range made {

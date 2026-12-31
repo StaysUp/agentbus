@@ -30,12 +30,12 @@ One release, when it is solid. There is no 0.7.9: what was planned for it ships 
 - **Attach a machine:** one command and a code made ahead, so nobody has to approve it while it waits.
   It is attached while its runner runs: stop the runner and nothing is left running there.
 - **The guide covers machines:** how to join one, approve it and label it, so your assistant can do it.
+- **Each key sees only its own work** and that of the keys below it, unless a policy line shares more.
+  So two people can work on one control without mixing.
 
 Smaller releases follow when they are needed, with fixes and polish. The first is planned:
 
-- **0.8.1, each key sees only its own work** and that of the keys below it, unless a policy line shares
-  more. So two people can work on one control without mixing. And a spend limit on a key, checked when a
-  turn starts.
+- **0.8.1, a spend limit on a key,** checked when a turn starts.
 
 ## Then
 

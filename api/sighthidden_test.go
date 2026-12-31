@@ -95,7 +95,7 @@ func TestAnIDIsNeverReadAsAName(t *testing.T) {
 	s := x.turnBy(t, token, `{"agent":"`+secret+`","prompt":"hi"}`).Session
 	x.made(t, token, `{"every":"1h","key":"`+root+`","turn":{"session":"`+s+`","agent":"`+secret+`","prompt":"ping"}}`)
 	x.lines(t, root, allowing(policy.Rule{Action: "read", On: "Session::" + s}))
-	decoy := x.agentFrom080(t, bob, secret)
+	decoy := x.agentFrom078(t, bob, secret)
 	if _, raw := with(t, x.env, bob, "GET", "/api/v0/ons", ""); !strings.Contains(raw, `"ping"`) || strings.Contains(raw, secret) {
 		t.Errorf("Bob, with an agent of that name: %s", raw)
 	}
@@ -279,8 +279,8 @@ func TestNoNewNameReadsAsAnID(t *testing.T) {
 	}
 	// A line may hold an id, as before.
 	keyWith(t, x.env, bob, "by id", `"policy":{"forbid":[{"action":"read","on":"Agent::a_0000000000000000"}]}`)
-	// One of 0.8.0 is reached by its id, keeps its name through a change, and may lose it.
-	old := string(x.agentFrom080(t, bob, string(x.alice.agent)))
+	// One of 0.7.8 is reached by its id, keeps its name through a change, and may lose it.
+	old := string(x.agentFrom078(t, bob, string(x.alice.agent)))
 	x.turnBy(t, bob, `{"agent":"`+old+`","prompt":"hi"}`)
 	for _, name := range []string{string(x.alice.agent), "Plain"} {
 		if code, raw := with(t, x.env, bob, "PUT", "/api/v0/agents/"+old, `{"name":"`+name+`",`+fields); code != http.StatusOK {

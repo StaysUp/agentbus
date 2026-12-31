@@ -5,8 +5,9 @@ import (
 	"fmt"
 )
 
-// Who opened a session that 0.8.0 or before recorded, by what its origin names: a turn,
-// whose agent's key it was, or a timer, whose own. Each is one read, however many it names.
+// Who opened a session that 0.7.8 or before recorded, or a trial build of 0.8, by what its
+// origin names: a turn, whose agent's key it was, or a timer, whose own. Each is one read,
+// however many it names.
 const (
 	turnKeysSQL = `SELECT j.turn, COALESCE(json_extract(j.spec, '$.agent_key'), '') FROM json_each(?2) t CROSS JOIN jobs j INDEXED BY jobs_turn ON j.turn = t.value WHERE j.team = ?1`
 	onKeysSQL   = `SELECT o.id, COALESCE(json_extract(o.timer, '$.key'), '') FROM json_each(?2) t CROSS JOIN ons o ON o.id = t.value WHERE o.team = ?1`

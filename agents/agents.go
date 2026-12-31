@@ -595,7 +595,7 @@ var madeID = regexp.MustCompile(`(?i)^a_[0-9a-f]{16}$`)
 // idName is why name cannot be a new one of an agent, or "": where an agent is named, an id
 // is read first, so an agent called as another's id could not be reached by its name. It
 // goes by the shape alone, and so tells nobody which ids there are. An agent that had such
-// a name before 0.8.1 keeps it. A policy's line may hold an id, so NameWhy allows one.
+// a name before 0.8.0 keeps it. A policy's line may hold an id, so NameWhy allows one.
 func idName(name string) string {
 	if !madeID.MatchString(name) {
 		return ""
