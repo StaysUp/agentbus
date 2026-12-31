@@ -11,6 +11,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // Stop during a launch: StopAll() must wait until run.ended is stored
@@ -55,11 +56,7 @@ func TestStopDuringLaunch(t *testing.T) {
 		close(result)
 	}()
 
-	select {
-	case <-launched:
-	case <-time.After(5 * time.Second):
-		t.Fatal("startCmd never launched")
-	}
+	testwait.Recv(t, "startCmd to launch", launched)
 
 	// Trigger shutdown during launch
 	rs.mu.Lock()
@@ -68,11 +65,7 @@ func TestStopDuringLaunch(t *testing.T) {
 	close(proceed)
 
 	// start() must return without hanging
-	select {
-	case <-result:
-	case <-time.After(5 * time.Second):
-		t.Fatal("start() did not return on shutdown-during-launch path")
-	}
+	testwait.Recv(t, "start() to return", result)
 
 	// The startup count is still held (Engine.start releases it after
 	// storing run.ended). Calling Done() once must not panic.
