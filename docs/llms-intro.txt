@@ -186,7 +186,7 @@ A refused call is an error that starts with its status, such as `HTTP 403 Forbid
 |---|---|
 | 400 | The body is wrong, and `error` names the field. Fix it. |
 | 401 | The key ended. Stop, and tell the person. |
-| 403 | You may not, and `error` says why. When a key's line refused it, `rule` is the line, `side` whose act it was, `chain` the keys that decided. Tell the person which call and why. Never look for a way round it. |
+| 403 | You may not: `error` says why. When a line refused it, `rule` is the line or its key, `side` whose act it was, `chain` the keys that decided. Tell the person which call and why. Never look for a way round. |
 | 404 | No such thing, or not there yet. |
 | 409 | It conflicts with how things stand, and `error` says how. Read, then decide. |
 | 410 | That field or route is gone, and `error` names what replaced it. |

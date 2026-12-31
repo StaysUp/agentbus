@@ -73,21 +73,21 @@ belongs to a key: an agent, an automation or an on is changed or removed with a
 key it belongs to, or one above it.
 
 **A key sees what it and the keys below it made, and nothing else.** Another
-key's agents, sessions and automations are not listed. By their id they are
-answered as ones that are not there (404), so an answer does not tell that one
-exists, nor what it is called: no refusal, warning or dry run names it. This
+key, and its agents, sessions and automations, are not listed. By their id they
+are answered as ones that are not there (404), so an answer does not tell that
+one exists, nor what it is called: no refusal, warning or dry run names it. This
 holds for reading, sending, stopping, searching and the event stream alike,
 through the API and through an agent's tools. The root key sees everything.
 
 **An agent also sees what the key that made it made itself:** that key's agents,
-sessions and automations. So the agents of one key read, ask, review and stop
-each other, as far as their own lines let them. This is for an agent's key alone,
-and it reaches one step:
+sessions, automations and other keys. So the agents of one key read, ask, review
+and stop each other, as far as their own lines let them. This is for an agent's
+key alone, and it reaches one step:
 
 - It does not see what another agent of that key made: a session that agent
   opened, or an agent it made.
-- It does not see what a key above its maker made. A person's or a team's key
-  sees nothing of the key above it either.
+- It does not see its maker's own key, nor what a key above its maker made. A
+  person's or a team's key sees nothing of the key above it either.
 - So your agents and another person's never see each other.
 - It reads, and does not send, to a session of that key: a turn sends only into
   its own session and those of its agent's key. It asks the agent instead.
@@ -96,17 +96,24 @@ and it reaches one step:
 - When the maker's key is revoked, its agents' keys end with it and they take no
   new turn. One that still finishes sees what it saw.
 
+**Of a key it does not see, a key is told the id at most.** Its own row lists the
+ids of the keys above it, and a refusal by one of their lines names that key by
+its id. Neither gives its name, and the refusal does not quote the line. A turn
+or a message by a key you do not see is told without that key. The record keeps
+all of it, for who may read the key.
+
 Two answers do say that something is there. An agent's or an automation's name
 is its own on the whole control, so making one with a name that is taken is
-refused. So is an idempotency key that is used.
+refused. So is an idempotency key that is used. A key's name is not its own: two
+keys may have one, and nothing says so.
 
 **A key shares by a line.** An allow line with an `on`, on the key that made the
 thing, shows it to every key below that one, for the action it names. A line
 with no `on` shares nothing. It never gives a right that another line refuses.
 
-What sight does not hold yet: keys, machines and their folders, integrations,
+What sight does not hold yet: machines and their folders, integrations,
 settings, the names of secrets, plan usage, and a workspace no session works in.
-Lines alone decide those. A key's row names its agent by id. Two keys whose
+Lines alone decide those. Two keys whose
 agents run on one machine still share that machine: see below what an agent can
 reach there.
 
@@ -177,9 +184,9 @@ have the same name; name a key by its id when it matters. `Agent::*` does not
 match a name with a `/` in it; `Agent::**` matches every name.
 
 **Refusals are recorded.** Each one, a refused read too, answers 403 with the
-line that refused and writes an `action.refused` event. The same refusal again
-within a minute is counted, not written: the next one says how many were left
-out, in `repeats`. A refused refresh of a models list, and a save of a secret
+line that refused, or with that key's id alone when you do not see it, and
+writes an `action.refused` event. The same refusal again within a minute is
+counted, not written: the next one says how many were left out, in `repeats`. A refused refresh of a models list, and a save of a secret
 that may not add its integration, answer 200 without that part, and are recorded
 too.
 
@@ -193,7 +200,8 @@ key's policy holds on a stream that is open already. A revoke closes it.
 the lines a turn started with.
 
 **Making a key.** AgentBus shows a key once and keeps only its hash. `GET
-/api/v0/keys` lists each key's name, its policy and the key it was made from.
+/api/v0/keys` lists the caller's own key and those below it, each with its name,
+its policy and the id of the key it was made from. The root key lists them all.
 The record names the key on the turns it starts and the keys it makes. The service log has a line for every call it makes,
 reads included.
 

@@ -386,8 +386,8 @@ with all that one may do. Its policy only takes away:
   every agent.
 
 **A key sees what it and the keys below it made, and nothing else.** Give two
-people a key each and neither sees the other's agents, sessions or automations.
-Your root key sees all of them. To share, name the thing on the key that made it:
+people a key each and neither sees the other's key, agents, sessions or
+automations. Your root key sees all of them. To share, name the thing on the key that made it:
 
 ```json
 {"allow": [
@@ -401,14 +401,16 @@ Your root key sees all of them. To share, name the thing on the key that made it
 - The first five lines keep what the key could do. A list is all a key may do, so
   a key that had none loses the rest without them. The reply warns you.
 - An agent has a key too, below the one that made it. Your agents need no such
-  line to see each other: an agent also sees the agents, sessions and automations
-  that the key that made it made itself. Its own lines decide what it does with
+  line to see each other: an agent also sees the agents, sessions, automations and
+  keys that the key that made it made itself. Its own lines decide what it does with
   them. It does not see what another agent made by itself, nor what a key above
   its maker made.
 - `read` on `Session::*` shares every session the key opened, to read. Nobody
   sends to one, runs a command in it or opens another beside it with that alone.
   Share `startTurn` too to let the keys below send, and `runShell` to let them
   run commands there.
+- A key is shared as an agent is, with `getKey` on `Key::ci`. That shows its name
+  and its lines. Reading a key is at `permissions`, so `read` does not share it.
 - A timer that names no session cannot be shared: only its key, and those above
   it, see it.
 - `forbid startTurn` on a session holds where another key shares it. In a key's
