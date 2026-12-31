@@ -10,6 +10,9 @@ description: |
   and no more. It cannot use an integration, ask an agent, run a command
   through AgentBus, or change anything.
 
+  It reads the sessions that the key which made it opened, and its own. It does
+  not see sessions that your other agents opened themselves.
+
   The record holds your private work, so know this limit: its key closes every
   way out through AgentBus, not the shell of the program it runs on. Run it on a
   machine that holds none of your keys.

@@ -11,8 +11,9 @@ description: |
   the owner of the GitHub token, and nobody is asked first.
 
   To have it only report, add the line forbid send to its own key. The key's id
-  is key_id at GET /api/v0/agents/{id}. PATCH /api/v0/keys/{id} takes the key's
-  whole policy, so send the lines it has and this one. It then publishes
+  is key_id at GET /api/v0/agents/{id}. Read the key at GET /api/v0/keys/{id}.
+  PATCH /api/v0/keys/{id} takes the version you read and the key's whole
+  policy: send the lines it has and this one. It then publishes
   nothing, and its reply holds what it would have written.
 
   It reads what strangers wrote, so know this limit too: its key closes the
