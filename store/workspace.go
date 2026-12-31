@@ -17,7 +17,7 @@ import (
 //
 // All of it comes from the single workspace.created.
 type Workspace struct {
-	ID        string `json:"workspace" names:"workspace,seen"`
+	ID        string `json:"workspace"`
 	Folder    string `json:"folder,omitempty" doc:"The person's folder the workspace runs in, for a workspace made before 0.6.11. Absent since: control keeps no path, and GET /api/v0/folders names the folder of folder_ref and machine."`
 	FolderRef string `json:"folder_ref,omitempty" doc:"The folder's reference (fld_ and 16 hex digits), as its connector issued it."`
 	Machine   string `json:"machine,omitempty" doc:"The machine that owns the folder (con_ and 16 hex digits). Absent only on a workspace recorded before machines were named."`

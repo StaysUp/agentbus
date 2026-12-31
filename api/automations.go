@@ -142,7 +142,7 @@ func (a *API) keyEnded(key string) bool {
 
 // automationView is m whole, as c may read it.
 func (a *API) automationView(c *caller, m automation) (AutomationView, error) {
-	v := AutomationView{ID: m.ID, Digest: m.Digest, Added: m.added, File: m.file, With: m.With, Key: m.KeyID}
+	v := AutomationView{Viewed: viewOf(&m.Automation), ID: m.ID, Digest: m.Digest, Added: m.added, File: m.file, With: m.With, Key: m.KeyID}
 	if a.cfg.Queue == nil {
 		return v, nil
 	}
@@ -379,7 +379,7 @@ func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
 			!strings.Contains(strings.ToLower(m.Name+"\n"+m.file.Title+"\n"+m.file.Description), q) {
 			continue
 		}
-		f := AutomationFacts{Name: m.Name, Version: m.Version, Title: m.file.Title, Summary: m.file.FirstLine(), On: m.file.On, Added: m.added, RunsHidden: !c.keeps("getRun", on)}
+		f := AutomationFacts{Viewed: viewOf(&m.Automation), Name: m.Name, Version: m.Version, Title: m.file.Title, Summary: m.file.FirstLine(), On: m.file.On, Added: m.added, RunsHidden: !c.keeps("getRun", on)}
 		if !f.RunsHidden {
 			runsOf = append(runsOf, m.Name)
 		}

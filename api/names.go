@@ -3,9 +3,8 @@ package api
 // What an answer names, and who is told. A field that names a thing says so where
 // it is declared, by its tag names (event.Automation says how it is written), and
 // shows is the one place that asks for them: an event of an on or an automation as
-// the record holds it, and the API's views of ons, automations and runs. What the
-// thing itself is about, the automation of a run or the session an on delivers to,
-// its route or its event's guard has asked before.
+// the record holds it, and the API's views (viewed). Whether the caller's lines let it
+// do what it asks with the thing itself, its route or its event's guard has asked before.
 
 import (
 	"net/http"
@@ -13,29 +12,89 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/store"
 )
 
 // named reads f's tag: the kind of what it names, the field that names it when f
 // itself does not, and whether f alone is left out for who may not read that. The
-// kind reason is of why something failed, whose Kept is beside it. seen is of what the
-// view itself is about: its route asked the caller's lines of it, for the act it is, and
-// here only whether the caller sees it is asked.
+// kind reason is of why something failed, whose Kept is beside it.
 func named(f reflect.StructField) (kind, by string, leave bool) {
 	kind, opt, _ := strings.Cut(f.Tag.Get("names"), ",")
 	kind, by, _ = strings.Cut(kind, ":")
 	return kind, by, opt == "leave"
 }
 
-// viewed is on each view that may hold what another key made, as the field Viewed. shows
-// alone sets it, once the view's caller has been asked of all it names, and no answer
-// goes out with a view that lacks it (encodeJSON). So a route that forgets to ask
-// answers nothing, instead of too much.
-type viewed struct{ asked bool }
+// viewed is on each view of a thing a key made, and of a machine, as the field Viewed. What
+// makes the view says of what it is (viewOf). shows alone sets asked, once it has asked
+// whether the caller sees that thing, and may read all the view names. No answer goes out
+// with a view that was not asked for (writeJSON), nor with a thing itself where its view
+// should be (rawThings). So a route that forgets to ask answers nothing, instead of too
+// much. The route asks its caller's lines, for the act it is: here only sight is asked of
+// the thing itself.
+//
+// It holds for the types that have a Viewed and those in rawThings, and no others. A turn,
+// a session and a cost are asked by their own routes, which
+// TestNoRouteTellsOfAnothersThings drives, each one of the table.
+type viewed struct {
+	of    any
+	asked bool
+}
+
+// viewOf is of a view of the thing of: an agent, a workspace, an on, an automation, or,
+// with its Run, a run, each as sightOf knows it, or everyones.
+func viewOf(of any) viewed { return viewed{of: of} }
+
+// everyones is what no key's sight hides: a machine (openShared).
+type everyones struct{}
+
+// sightOf says the caller sees the thing a view is of. One that says nothing it knows is
+// seen by nobody, the root too.
+func (r *eventReader) sightOf(of any) bool {
+	switch of := of.(type) {
+	case everyones:
+		return true
+	case ids.AgentID:
+		return r.c.sees(r.c.agent(of))
+	case *event.Automation:
+		if of.Run != "" {
+			return r.c.sees(r.c.run(of))
+		}
+		return r.c.sees(r.c.automation(of))
+	case queue.On:
+		return r.seesOn(of)
+	case ids.WorkspaceID:
+		in, known := r.inside[string(of)]
+		if !known {
+			var err error
+			if in, err = r.a.cfg.Store.SessionsIn(of); err != nil {
+				r.c.fail(err)
+				return false
+			}
+		}
+		return r.c.seesWorkspace(in)
+	}
+	return false
+}
 
 var viewedType = reflect.TypeFor[viewed]()
+
+// rawThings are the things themselves, as the queue, the record and the agents hold them,
+// each of which has a view: none is an answer. One is let through inside its own view
+// alone, embedded in it.
+var rawThings = map[reflect.Type]bool{
+	reflect.TypeFor[store.Workspace](): true,
+	reflect.TypeFor[queue.On]():        true,
+	reflect.TypeFor[queue.Runner]():    true,
+	reflect.TypeFor[agents.Agent]():    true,
+	reflect.TypeFor[automation]():      true,
+}
+
+// isView says a value of ty is asked for before it is sent.
+func isView(ty reflect.Type) bool { return ty == viewedType || rawThings[ty] }
 
 // views says, by type, whether a value of it can hold a view, or an any that might.
 var views sync.Map
@@ -43,7 +102,7 @@ var views sync.Map
 func holdsView(ty reflect.Type) bool {
 	has, ok := views.Load(ty)
 	if !ok {
-		has = typeHas(ty, func(ty reflect.Type) bool { return ty == viewedType || ty.Kind() == reflect.Interface }, map[reflect.Type]bool{})
+		has = typeHas(ty, func(ty reflect.Type) bool { return isView(ty) || ty.Kind() == reflect.Interface }, map[reflect.Type]bool{})
 		views.Store(ty, has)
 	}
 	return has.(bool)
@@ -93,12 +152,19 @@ func unasked(v reflect.Value) string {
 			}
 		}
 	case reflect.Struct:
+		if rawThings[v.Type()] {
+			return v.Type().String()
+		}
+		stamp := stampOf(v)
+		if stamp.IsValid() && !stamp.FieldByName("asked").Bool() {
+			return v.Type().Name()
+		}
 		for i := range v.NumField() {
-			if v.Type().Field(i).Type == viewedType {
-				if !v.Field(i).Field(0).Bool() {
-					return v.Type().Name()
-				}
-			} else if name := unasked(v.Field(i)); name != "" {
+			f := v.Type().Field(i)
+			if f.Type == viewedType || stamp.IsValid() && f.Anonymous && rawThings[f.Type] {
+				continue
+			}
+			if name := unasked(v.Field(i)); name != "" {
 				return name
 			}
 		}
@@ -106,8 +172,18 @@ func unasked(v reflect.Value) string {
 	return ""
 }
 
-// shows says the caller may be told v, a pointer to a struct: it may read each
-// thing v names. A field tagged leave that names one it may not read is taken out
+// stampOf is the Viewed of v, a struct, the zero Value when it has none of its own.
+func stampOf(v reflect.Value) reflect.Value {
+	for i := range v.NumField() {
+		if v.Type().Field(i).Type == viewedType {
+			return v.Field(i)
+		}
+	}
+	return reflect.Value{}
+}
+
+// shows says the caller may be told v, a pointer to a struct: it sees what each view in v
+// is of (viewed), and may read each thing v names. A field tagged leave that names one it may not read is taken out
 // of v in place, and of a list the items that do, and a reason is told as it may be
 // (reason); r.sent says which, by its path from v. A session or a turn is asked by action, which reads
 // the like of v in that session.
@@ -133,11 +209,13 @@ func (r *eventReader) walk(v reflect.Value, action, at string) bool {
 	default:
 		return true
 	}
-	stamp := reflect.Value{}
+	stamp := stampOf(v)
+	if stamp.IsValid() && !r.sightOf(stamp.Interface().(viewed).of) {
+		return false
+	}
 	for i := range v.NumField() {
 		f := v.Type().Field(i)
 		if f.Type == viewedType {
-			stamp = v.Field(i)
 			continue
 		}
 		if !f.IsExported() && !f.Anonymous { // the fields of an embedded one are sent
@@ -195,7 +273,7 @@ func (r *eventReader) walk(v reflect.Value, action, at string) bool {
 		r.sent[at+jsonName(f)] = nil
 	}
 	if stamp.IsValid() {
-		stamp.Set(reflect.ValueOf(viewed{asked: true}))
+		stamp.Set(reflect.ValueOf(viewed{of: stamp.Interface().(viewed).of, asked: true}))
 	}
 	return true
 }
@@ -216,23 +294,11 @@ func (r *eventReader) reads(f reflect.StructField, x reflect.Value, action strin
 	if x.Len() == 0 {
 		return true
 	}
-	seen := strings.HasSuffix(f.Tag.Get("names"), ",seen")
-	switch id := x.Interface().(type) {
-	case ids.AgentID:
-		if seen {
-			return r.c.sees(r.c.agent(id))
-		}
+	if id, ok := x.Interface().(ids.AgentID); ok {
 		return r.agent(id)
 	}
 	if kind == "workspace" {
-		in, known := r.inside[x.String()]
-		if !known {
-			var err error
-			if in, err = r.a.cfg.Store.SessionsIn(ids.WorkspaceID(x.String())); err != nil {
-				return false
-			}
-		}
-		return r.c.seesWorkspace(in)
+		return r.sightOf(ids.WorkspaceID(x.String()))
 	}
 	return r.names(kind, x.String(), action)
 }
@@ -242,6 +308,7 @@ func (r *eventReader) folder(machine, ref string) bool {
 	if r.reach == nil {
 		reach, err := r.c.limits.machines(r.a)
 		if err != nil {
+			r.c.fail(err) // not a folder out of reach: the answer is that it cannot be read
 			return false
 		}
 		r.reach = &reach
@@ -354,10 +421,10 @@ func (r *eventReader) names(kind, value, action string) bool {
 	return false
 }
 
-// writeShown answers with v, a pointer to an answer that holds a view of an on, an
-// automation or a run, as c is shown it (shows). Each such answer is written here.
+// writeShown answers with v, a pointer to an answer that holds a view (viewed), as c is
+// shown it (shows).
 func (a *API) writeShown(w http.ResponseWriter, c *caller, status int, v any, action string) {
-	if !a.seenBy(c).shows(v, action) {
+	if !a.seenBy(c).shows(v, action) || c.failed() != nil {
 		a.internal(w) // what it is about was asked before, and is read again here
 		return
 	}

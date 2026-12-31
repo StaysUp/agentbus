@@ -344,7 +344,7 @@ func (a *API) getWorkspace(w http.ResponseWriter, r *http.Request, id string) {
 	case !found:
 		writeError(w, http.StatusNotFound, noWorkspace)
 	case check == "":
-		a.writeShown(w, callerOf(r), http.StatusOK, &Workspace{Workspace: ws}, "getWorkspace")
+		a.writeShown(w, callerOf(r), http.StatusOK, &Workspace{Workspace: ws, Viewed: viewOf(ids.WorkspaceID(ws.ID))}, "getWorkspace")
 	case refused == queue.AwaitsGone:
 		writeError(w, http.StatusNotFound, refused)
 	case refused != "":
@@ -453,7 +453,7 @@ func (a *API) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 	}
 	out := WorkspacesPage{Workspaces: make([]Workspace, 0, len(ws))}
 	for _, x := range ws {
-		if v := (Workspace{Workspace: x}); c.keepsWorkspace("listWorkspaces", see.inside[x.ID]) && see.shows(&v, "listWorkspaces") {
+		if v := (Workspace{Workspace: x, Viewed: viewOf(ids.WorkspaceID(x.ID))}); c.keepsWorkspace("listWorkspaces", see.inside[x.ID]) && see.shows(&v, "listWorkspaces") {
 			out.Workspaces = append(out.Workspaces, v)
 		}
 	}

@@ -2,13 +2,20 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/queue"
 )
 
 // The findings of the third review of sight, at ab4b8044, each as it was found, and those
@@ -102,6 +109,115 @@ func TestAnIDIsNeverReadAsAName(t *testing.T) {
 	}
 }
 
+// No answer goes out with the thing itself where its view should be, nor with a view of
+// a thing its reader does not see, nor with one that does not say what it is of.
+func TestTheWriterSendsNoThingItsReaderDoesNotSee(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	a := x.alice
+	x.made(t, a.key.Key, `{"every":"1h","key":"`+a.key.ID+`","turn":{"agent":"Painter","prompt":"quokka"}}`)
+	ws, _, err := x.store.Workspace(ids.WorkspaceID(a.workspace))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, err := x.api.cfg.Agents.Get(a.agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := x.api.liveAutomation(a.autoName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := x.api.runState(a.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ons, err := x.q.ListOns(queue.DefaultTeam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []any{ws, ag, m, queue.On{}, queue.Runner{}} {
+		for _, v := range []any{raw, map[string]any{"it": []any{raw}}} {
+			if unasked(reflect.ValueOf(v)) == "" {
+				t.Errorf("a %T would be sent as it is", raw)
+			}
+		}
+	}
+	bob, alice := x.callerWith(t, x.bob.key.Key), x.callerWith(t, a.key.Key)
+	views := map[string]func(c *caller) any{
+		"agent":     func(c *caller) any { v := x.api.saved(c, ag, x.api.onRunners()); return &v },
+		"workspace": func(*caller) any { return &Workspace{Workspace: ws, Viewed: viewOf(ids.WorkspaceID(ws.ID))} },
+		"automation": func(c *caller) any {
+			v, err := x.api.automationView(c, m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &v
+		},
+		"run": func(*caller) any {
+			v, err := x.api.runView(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &v
+		},
+		"facts": func(*caller) any { return &RunList{Runs: []RunFacts{runFacts(st.start, st.end)}} },
+	}
+	for i, on := range ons {
+		if on.Timer != nil || on.ID == a.onRow {
+			views["on "+on.Event+string(rune('0'+i))] = func(*caller) any { v := onView(on); return &v }
+		}
+	}
+	if len(views) != 7 {
+		t.Fatalf("%d views, and two are ons", len(views))
+	}
+	for name, view := range views {
+		for c, want := range map[*caller]int{bob: http.StatusInternalServerError, alice: http.StatusOK} {
+			w := httptest.NewRecorder()
+			x.api.writeShown(w, c, http.StatusOK, view(c), "getTurn")
+			if w.Code != want {
+				t.Errorf("%s of Alice's, to %s: %d %s", name, c.KeyName, w.Code, w.Body)
+			}
+		}
+	}
+	if x.api.seenBy(x.callerWith(t, token)).shows(&OnView{}, "listOns") {
+		t.Error("a view that is of nothing is shown")
+	}
+}
+
+// Every view says of what it is as it is made, whoever reads it: the root's is held to it.
+func TestEveryViewSaysWhatItIsOf(t *testing.T) {
+	t.Parallel()
+	of := &event.Automation{ID: "am_1", Run: "ar_1"}
+	for _, v := range []viewed{onView(queue.On{}).Viewed, runFacts(event.Event{Automation: of}, nil).Viewed, runnerInfo(queue.Runner{}, time.Now()).Viewed} {
+		if v.of == nil || v.asked {
+			t.Errorf("%+v", v)
+		}
+	}
+}
+
+// A run and a workspace that are hidden are decided as ones that are not there, and an on
+// that watches a hidden session is not there, though it delivers to one that is shared.
+func TestAnOnOfAHiddenSessionIsNotThere(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	shared, private := x.turnBy(t, token, `{"agent":"Writer","prompt":"hi"}`).Session, x.turnBy(t, token, `{"agent":"Writer","prompt":"hi"}`).Session
+	x.lines(t, x.keyID(t), allowing(policy.Rule{Action: "read", On: "Session::" + shared}))
+	code, on, raw := x.register(t, token, `{"event":"turn.completed","filter":{"session":"`+private+`"},"session":"`+shared+`"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("%d %s", code, raw)
+	}
+	bob := x.bob.key.Key
+	if _, raw := with(t, x.env, bob, "GET", "/api/v0/ons", ""); strings.Contains(raw, on.ID) {
+		t.Errorf("Bob lists it: %s", raw)
+	}
+	code, raw = with(t, x.env, bob, "DELETE", "/api/v0/ons/"+on.ID, "")
+	noCode, none := with(t, x.env, bob, "DELETE", "/api/v0/ons/on_0000000000000000", "")
+	if code != noCode || raw != none || code != http.StatusNotFound {
+		t.Errorf("Bob removes it: %d %s\nof none: %d %s", code, raw, noCode, none)
+	}
+}
+
 // callerWith is the caller a request with bearer has.
 func (x *sightEnv) callerWith(t *testing.T, bearer string) *caller {
 	t.Helper()
@@ -112,4 +228,25 @@ func (x *sightEnv) callerWith(t *testing.T, bearer string) *caller {
 		t.Fatal("no key")
 	}
 	return x.api.callerFor(g)
+}
+
+// brokenReach cannot say how far a turn reaches.
+type brokenReach struct{ noLimits }
+
+func (brokenReach) machines(*API) (machineReach, error) { return machineReach{}, errors.New("no read") }
+
+// Folders whose reach cannot be read are an answer that failed, not fewer folders.
+func TestFoldersThatCannotBeAskedAreAnError(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	c := x.callerWith(t, x.bob.key.Key)
+	c.limits = brokenReach{}
+	rn := queue.Runner{Caps: &queue.Capabilities{Machine: "con_00000000000000aa", Folders: []queue.FolderInfo{{Ref: "fld_0000000000000001", Name: "f"}}}}
+	list, _, err := x.api.runnerViews(c, rn)
+	if err == nil || c.failed() == nil {
+		t.Errorf("answered %+v, %v", list, err)
+	}
+	if slices.ContainsFunc(list, func(v RunnerInfo) bool { return v.ID != "" }) {
+		t.Errorf("a row came with the error: %+v", list)
+	}
 }

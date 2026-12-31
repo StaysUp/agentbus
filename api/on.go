@@ -98,7 +98,7 @@ type OnList struct {
 
 // onView is on as the API shows it.
 func onView(on queue.On) OnView {
-	v := OnView{ID: on.ID, Event: on.Event, Turn: on.Subject, Session: on.Session, Report: on.Report, Automation: on.Action.Name, Key: on.AsksWith()}
+	v := OnView{Viewed: viewOf(on), ID: on.ID, Event: on.Event, Turn: on.Subject, Session: on.Session, Report: on.Report, Automation: on.Action.Name, Key: on.AsksWith()}
 	if f := on.Filter; f != (queue.OnFilter{}) {
 		v.Filter = &OnWatches{Session: f.Session, Agent: f.Agent, Automation: f.Automation}
 	}
@@ -317,6 +317,20 @@ func (a *API) reportBackOn(session, report, key string, c *caller, asker *event.
 		Key: key, Maker: queue.MakerOf(c.cause(), asker.Session, asker.Turn, ""), From: a.cfg.Store.Last()}
 }
 
+// seesOn says the caller sees all that on refers to: the session it delivers to, the one
+// it watches and the automation it starts, or, for one of neither, its key.
+func (r *eventReader) seesOn(on queue.On) bool {
+	for _, s := range []string{on.Session, on.Filter.Session} {
+		if s != "" && !r.c.sees(r.c.session(s)) {
+			return false
+		}
+	}
+	if id := on.Action.Automation; id != "" {
+		return r.c.sees(r.c.automation(&event.Automation{ID: id, Name: on.Action.Name}))
+	}
+	return on.Session != "" || r.c.ownsKey(on.AsksWith())
+}
+
 // onSeen is on as r's caller is shown it, seen false when it is told of none: one
 // that refers to what the caller may not read (OnView's tags).
 func (r *eventReader) onSeen(on queue.On) (v OnView, seen bool) {
@@ -382,9 +396,11 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 			writeError(w, http.StatusNotFound, noOn)
 			return
 		}
-		// One that starts an automation, or that names no session, is not there for who
-		// may not read it. Any other is refused by its session, as it always was.
-		if _, seen := a.seenBy(c).onSeen(on); !seen && (on.Action.Automation != "" || on.Session == "" && !c.ownsKey(on.AsksWith())) {
+		// One that refers to what the caller does not see is not there for it, and so is
+		// one that starts an automation it may not read. Any other is refused by its
+		// session, as it always was.
+		see := a.seenBy(c)
+		if _, seen := see.onSeen(on); !see.seesOn(on) || !seen && on.Action.Automation != "" {
 			writeError(w, http.StatusNotFound, noOn)
 			return
 		}

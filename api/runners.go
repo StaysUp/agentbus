@@ -285,7 +285,7 @@ func (a *API) withoutMachineHomes(v RunnerInfo) RunnerInfo {
 // runnerInfo is rn as a person reads it, online when seen within
 // queue.RunnerFresh of now.
 func runnerInfo(rn queue.Runner, now time.Time) RunnerInfo {
-	v := RunnerInfo{ID: rn.MachineID(), Machine: rn.MachineID(), Name: rn.Name, Role: "runner", Online: now.Sub(rn.Seen) <= queue.RunnerFresh,
+	v := RunnerInfo{Viewed: viewOf(everyones{}), ID: rn.MachineID(), Machine: rn.MachineID(), Name: rn.Name, Role: "runner", Online: now.Sub(rn.Seen) <= queue.RunnerFresh,
 		LastSeen: rn.Seen.UTC(), Enrolled: rn.Created.UTC(), Capacity: rn.Capacity, CapacitySet: rn.CapacitySet, Harnesses: []RunnerProbe{},
 		Folders: rn.FolderRows(now), Generation: rn.Generation, Traits: rn.Traits(now), OlderProtocol: rn.Protocol}
 	v.LabelsSet = append([]string{}, rn.SetLabels...)

@@ -36,7 +36,7 @@ var notNamed = map[string]string{
 	"On.ID":              "what the event is about: its guard has asked",
 	"On.Subject":         "the one turn or command of an on made before 0.6.8, asked by the session it delivers to",
 
-	"OnView.ID":        "what the view is about",
+	"OnView.ID":        "what the view is of (viewOf)",
 	"OnView.Turn":      "the one turn or command of an on made before 0.6.8, asked by the session it delivers to",
 	"OnTurn.Prompt":    "content: what the timer's maker wrote, for who may read the timer",
 	"OnTurn.Model":     "a model's name",
@@ -61,7 +61,8 @@ var notNamed = map[string]string{
 	"StorageReport":        "the machine's own report",
 	"RunnerWall":           "the machine's own report",
 
-	"SavedAgent.Name":        "what the view is about: its route has asked",
+	"SavedAgent.ID":          "what the view is of (viewOf)",
+	"SavedAgent.Name":        "what the view is of (viewOf)",
 	"SavedAgent.Description": "the agent's own words",
 	"SavedAgent.Harness":     "a tool's name",
 	"SavedAgent.Access":      "a word of a fixed list",
@@ -79,14 +80,15 @@ var notNamed = map[string]string{
 	"PackageRef":             "the agent's own package",
 	"Rule":                   "a line of the agent's own key, as it was sent",
 
+	"Workspace.ID":        "what the view is of (viewOf)",
 	"Workspace.Folder":    "the workspace's own folder",
 	"Workspace.FolderRef": "the workspace's own folder",
 	"Workspace.Machine":   "the workspace's own machine",
 	"Workspace.Mode":      "a word of a fixed list",
 	"WorkspaceFolder":     "the workspace's own folder",
 
-	"RunFacts.ID":         "what the view is about: its route has asked",
-	"RunFacts.Automation": "what the view is about: its route has asked",
+	"RunFacts.ID":         "what the view is of (viewOf)",
+	"RunFacts.Automation": "what the view is of (viewOf)",
 	"RunFacts.FailedStep": "a step of the run's own file",
 	"RunView.Session":     "the run's own",
 	"RunView.Turn":        "the run's own",
@@ -95,9 +97,9 @@ var notNamed = map[string]string{
 	"RunStep.Turn":        "the step's own turn: its result is shown beside it",
 	"RunStep.Session":     "the step's own",
 
-	"AutomationFacts.Name": "what the view is about: its route has asked",
+	"AutomationFacts.Name": "what the view is of (viewOf)",
 	"AutomationFacts.On":   "the automation's own file",
-	"AutomationView.ID":    "what the view is about: its route has asked",
+	"AutomationView.ID":    "what the view is of (viewOf)",
 	"AutomationView.File":  "the automation's own file",
 }
 
@@ -1033,7 +1035,10 @@ func TestEveryViewIsAskedOfItsReader(t *testing.T) {
 	}
 	for _, rt := range routes {
 		for _, re := range rt.replies {
-			if re.body == nil || !typeHas(reflect.TypeOf(re.body), func(ty reflect.Type) bool { return ty == viewedType }, map[reflect.Type]bool{}) {
+			if rt.self { // the runner protocol: jobs answers a runner of itself
+				continue
+			}
+			if re.body == nil || !typeHas(reflect.TypeOf(re.body), isView, map[reflect.Type]bool{}) {
 				continue
 			}
 			if len(calls[rt.op]) == 0 {
@@ -1069,7 +1074,7 @@ func TestEveryViewIsAskedOfItsReader(t *testing.T) {
 		x.api.writeShown(w, c, http.StatusOK, &struct {
 			AutomationView
 			more
-		}{more: more{to.Session}}, "getTurn")
+		}{AutomationView{Viewed: viewOf(everyones{})}, more{to.Session}}, "getTurn")
 		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), to.Session) != sees {
 			t.Errorf("sees %v: %d %s", sees, w.Code, w.Body)
 		}

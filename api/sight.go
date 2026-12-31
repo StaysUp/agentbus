@@ -373,6 +373,13 @@ func (c *caller) sees(o object) bool {
 	return policy.SeesAll(c.Chain) || !c.Decide(question{do: "read", of: o}).Hidden
 }
 
+// fail keeps the first read that failed for c, as failed answers it.
+func (c *caller) fail(err error) {
+	if c.sight != nil {
+		c.sight.fail(err)
+	}
+}
+
 // failed is the read of who made something that failed, if one did.
 func (c *caller) failed() error {
 	if c.sight == nil {

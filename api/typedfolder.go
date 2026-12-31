@@ -168,7 +168,7 @@ func (a *API) replyWorkspace(w http.ResponseWriter, r *http.Request, id string) 
 		a.internal(w)
 		return
 	}
-	v := Workspace{Workspace: out}
+	v := Workspace{Workspace: out, Viewed: viewOf(ids.WorkspaceID(out.ID))}
 	if !a.seenBy(callerOf(r)).shows(&v, "getWorkspace") {
 		writeError(w, http.StatusConflict, workspaceConflict)
 		return

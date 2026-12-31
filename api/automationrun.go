@@ -573,7 +573,7 @@ func ownKey(c *caller) string {
 
 func runFacts(start event.Event, end *event.Event) RunFacts {
 	of := start.Automation
-	f := RunFacts{ID: of.Run, Automation: of.Name, Version: of.Version, State: queue.TurnWorking, Trigger: of.Trigger, Started: start.Time}
+	f := RunFacts{Viewed: viewOf(of), ID: of.Run, Automation: of.Name, Version: of.Version, State: queue.TurnWorking, Trigger: of.Trigger, Started: start.Time}
 	if end != nil {
 		f.State, f.Error, f.FailedStep, f.Ended = end.State, end.Error, end.Automation.Step, &end.Time
 		f.Kept = kept{of: end.ErrorOf, key: of.KeyID, automation: of.ID}
