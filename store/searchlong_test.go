@@ -13,7 +13,6 @@ package store
 // measure of the reads.
 
 import (
-	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
