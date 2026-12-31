@@ -677,8 +677,15 @@ func start(c config) (*service, error) {
 	if err := checkOrigin(c.origin); err != nil {
 		return nil, err
 	}
-	// Before anything is written: this service's record, and that of the
-	// runner up starts, which would refuse on its own, each second.
+	// Before anything is written: first whether the data folder is from before
+	// 0.7.6, whose own steps come before the record's (upgraded). Then this
+	// service's record, and that of the runner up starts, which would refuse on
+	// its own, each second.
+	if c.hasQueue() {
+		if err := upgraded(c.home); err != nil {
+			return nil, err
+		}
+	}
 	records := []string{c.home}
 	if c.mode == modeUp && c.runnerRoot != "" {
 		records = append(records, stateOf(c.runnerRoot))
@@ -700,11 +707,6 @@ func start(c config) (*service, error) {
 	// (runnerfolder.go). It is never beside or inside control's.
 	if c.hasEngine() && c.work == "" {
 		return nil, errors.New("the runner has no work folder")
-	}
-	if c.hasQueue() {
-		if err := upgraded(c.home); err != nil {
-			return nil, err
-		}
 	}
 	// Control's turn keys (firstkey.go). The person's API keys are kept, by
 	// hash, in the queue: the first is made below, once the queue opens. A

@@ -217,7 +217,10 @@ func runRecordWith(args []string, home, state string, stdout, stderr io.Writer, 
 	}
 	env.floor = floor
 	p := pathsOf(home, state, *runnerFile)
-	if err = recordsUpgraded(filepath.Dir(p.record)); err != nil {
+	if err = upgraded(home); err == nil {
+		err = recordsUpgraded(filepath.Dir(p.record))
+	}
+	if err != nil {
 		// Said below: nothing is locked or written.
 	} else if args[0] == "compact" {
 		err = compactRecord(p, stdout, env)

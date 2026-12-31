@@ -147,6 +147,54 @@ func TestXProcAnOlderRecordIsRefusedAndNothingIsWritten(t *testing.T) {
 	}
 }
 
+// A data folder from before 0.7.6 has an older record too. Every command names
+// 0.7.6 and its upgrade program first, and not upgrade080, which would send the
+// person back to 0.7.8, and that one to 0.7.6. Nothing is written.
+func TestXProcAFolderFromBefore076NamesItsFirstStep(t *testing.T) {
+	t.Parallel()
+	bin := agentbusBinary(t)
+	home, runner := shortHome(t), t.TempDir()
+	if err := os.MkdirAll(stateOf(runner), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for p, name := range map[string]string{filepath.Join(home, "events.db"): "control.db", filepath.Join(stateOf(runner), "events.db"): "runner.db"} {
+		if err := os.WriteFile(p, fixture078(t, name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := sql.Open("sqlite", filepath.Join(home, "jobs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As a control of 0.7.4 and 0.7.5 left it.
+	for _, q := range []string{`PRAGMA journal_mode = WAL`, `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`, `INSERT INTO meta VALUES ('shape', '0.7.4')`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"up", "-listen", "127.0.0.1:0"},
+		{"server", "-listen", "127.0.0.1:0"},
+		{"record", "compact"},
+		{"record", "swap", "-runner"},
+	} {
+		what := strings.Join(args, " ")
+		before := []map[string]string{bytesBelow(t, home), bytesBelow(t, runner)}
+		cmd := exec.Command(bin, args...)
+		cmd.Env = append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home, runnerFolderEnv(runner))
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "is from before agentbus 0.7.6: install 0.7.6 first and run its upgrade program, upgrade076") || strings.Contains(string(out), "upgrade080") {
+			t.Errorf("%s: %v %q, want 0.7.6 and its program named first", what, err, out)
+		}
+		for i, dir := range []string{home, runner} {
+			sameBytes(t, what, bytesBelow(t, dir), before[i])
+		}
+	}
+}
+
 // Every read of the record answers the same bytes as the commit before the new
 // shape did on the same data, as 0.7.8 wrote it:
 // sessions, turns, calls and their pieces, context, search, the event pages, the
