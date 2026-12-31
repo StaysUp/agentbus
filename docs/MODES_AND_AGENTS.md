@@ -418,11 +418,14 @@ automations. Your root key sees all of them. To share, name the thing on the key
 - On a key that did not make the thing, such a line only narrows.
 
 **An integration is used by a line too.** The action is `use` on `Integration::github`. Each call is
-also at a level: a clone or a fetch is `read`, a push or a new pull request is `write`. This keeps an
-agent to reading GitHub:
+also at a level: a clone or a fetch is `read`, a push or a new pull request is `write`, and a
+new issue or a comment, which posts as you, is `send`. This keeps an agent to reading GitHub:
 
 ```json
-{"forbid": [{"action": "write", "on": "Integration::github"}]}
+{"forbid": [
+  {"action": "write", "on": "Integration::github"},
+  {"action": "send", "on": "Integration::github"}
+]}
 ```
 
 An integration may have its server on the runner's machine. The same lines decide it.

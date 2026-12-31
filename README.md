@@ -97,16 +97,19 @@ and a Claude and a ChatGPT subscription.
 2. **Add your agents.** A new AgentBus has no agents. Press **+ New** at the top of the Agents
    column, pick **Claude Code** in **From**, and press **Create agent**. Do the same for
    **Codex**, under **Harnesses**.
-3. **Log in to your harnesses.** If you have not yet, run `claude auth login` and `codex login` on
-   this machine. AgentBus uses each harness's own login, so you do this once per machine. The
-   Machines page shows whether each is logged in.
+3. **Log in to your harnesses.** Claude Code uses the login already on this machine. If there is
+   none, run `claude auth login`. A Codex agent has a login of its own, so `codex login` is not
+   enough. Start a session with it and send "hello". This first message fails and says that Codex
+   isn't logged in. Then open the agent's page, copy the login command under **Logins**, and run it
+   in a terminal on this machine. AgentBus sees the new login within a minute.
 4. **Ask Claude something.** Press **+ New** at the top of the Sessions column, pick Claude Code,
    type the full path of a project folder, or press **Browse**, and press **Start**. Send a first message, such as "what
    does this project do?".
 5. **Ask Codex about it.** In the same session, send "ask Codex what it thinks of your answer".
    Claude asks Codex, and Codex's answer comes back into the session.
 
-Every turn and every model call is now in the record, with its cost.
+Every turn and every model call is now in the record, with its cost. On a subscription, the cost is
+what the call would have cost at API prices. It is not a bill.
 
 ## Where an agent works
 
@@ -206,14 +209,16 @@ stays.
 
 ## Logins and keys
 
-- **Your harnesses' logins.** A turn on a subscription uses the harness's own login on the machine
-  that runs it (`claude auth login`, `codex login`, or `agy`). The Machines page shows each login.
+- **Your harnesses' logins.** Claude Code agents on a subscription use the login on the machine that
+  runs them (`claude auth login`). Each Codex or Antigravity agent has a login of its own on each
+  machine. Its page has the command under **Logins**, once its first message there has failed for
+  want of a login. The Machines page shows each login.
 - **Vendor keys.** An agent can use an API key instead, from OpenRouter, Anthropic, OpenAI, Gemini
   or xAI. Set it once under **Keys**, **Models**. With an OpenRouter key, Claude Code, Codex and
   OpenCode can run on the models OpenRouter offers.
 - **AgentBus API keys,** for scripts and assistants that call the API. The first `agentbus up` makes
-  your first key and saves it in the data folder's `token` file. Make and remove others under
-  **Keys**, **API keys**. A key may do what its lines allow. The first key may do everything, so
+  your first key and saves it in the data folder's `token` file. Make others under **Keys**,
+  **API keys**. To end one, call `DELETE /api/v0/keys/{id}`. A key may do what its lines allow. The first key may do everything, so
   keep it as you keep a password.
 - **If a key's secret leaks,** replace it with `POST /api/v0/keys/{id}/secret`. The old one stops
   working at once, and the key and all it made go on. This works for the first key too.

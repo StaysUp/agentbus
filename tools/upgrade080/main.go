@@ -4,7 +4,7 @@
 //
 //	upgrade080 ~/.local/share/agentbus ~/.local/share/agentbus-runner
 //
-// The record is the file events.db. From 0.8.0 it takes less than half the room:
+// The record is the file events.db. From 0.8.0 a large one takes about half the room:
 // a call's lists are kept in runs that calls share, and pieces and the large
 // fields of events are compressed. Every hash and every size stays that of the raw
 // bytes, and every event, call, reply and piece reads back byte for byte.

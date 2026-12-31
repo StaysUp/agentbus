@@ -413,8 +413,9 @@ git. Each call has a level, which the package gives it:
 
 A line on a level holds for these calls too. A key that forbids `send` calls no
 sending tool, and does not see one in its list. A key with `read` alone fetches
-and does not push. To let an agent only read at GitHub, forbid `write` on
-`Integration::github`. A key you have not narrowed uses every integration.
+and does not push. To let an agent only read at GitHub, forbid both
+`write` and `send` on `Integration::github`: with `write` alone forbidden, it can
+still post issues and comments as you. A key you have not narrowed uses every integration.
 
 A call goes or is refused at once. Nothing of an integration waits for you. Each
 refusal is an `action.refused` with the line and the tool. An agent needs `read` as well, to reach the
