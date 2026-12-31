@@ -347,7 +347,7 @@ func (r *eventReader) names(kind, value, action string) bool {
 	case "automation":
 		return r.automation(value)
 	case "agent":
-		return r.agentCalled(value)
+		return r.c.readsAgentName(value, false)
 	case "key": // the caller's own it knows
 		return value == ownKey(r.c) || r.key(value, "")
 	}

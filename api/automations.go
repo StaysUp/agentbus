@@ -232,6 +232,19 @@ func (a *API) liveAutomation(name string) (automation, bool, error) {
 	return all[i], true, nil
 }
 
+// automationCalled is the automation a request or a file calls name, as c may know: one
+// it does not see is none, and of is then what c sent, as for a name nothing has. It is
+// for automations what agentOf is for agents.
+func (a *API) automationCalled(c *caller, name string) (m *automation, of object, err error) {
+	live, found, err := a.liveAutomation(name)
+	if err == nil && found {
+		if of = c.automation(&live.Automation); c.sees(of) {
+			return &live, of, nil
+		}
+	}
+	return nil, absent(policy.Automation, name), err
+}
+
 // POST /api/v0/automations. The door asks checkAutomation, what a dry run
 // needs; an add is decided here.
 func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {

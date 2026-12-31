@@ -101,15 +101,45 @@ func (x *sightEnv) turnBy(t *testing.T, bearer, body string) Started {
 	return st
 }
 
+// narrowed are keys below bob whose lines would tell a hidden thing from one that is not
+// there, were it asked by a word they did not send: of its name, of a level, and of one
+// other name alone. Each names what is not there as it does Alice's.
+func (x *sightEnv) narrowed(t *testing.T) map[string]string {
+	t.Helper()
+	var named, others []policy.Rule
+	for _, l := range policy.Levels() {
+		for _, on := range []string{"Agent::Pain**", "Agent::Nobo**", "Automation::alice_**", "Automation::nobody_**"} {
+			named = append(named, policy.Rule{Action: l.String(), On: on})
+		}
+		others = append(others, policy.Rule{Action: l.String(), On: "Agent::Other"}, policy.Rule{Action: l.String(), On: "Automation::other"})
+	}
+	out := map[string]string{}
+	for name, spec := range map[string]policy.Spec{
+		"forbids the names": {Forbid: named},
+		"forbids a read":    {Forbid: []policy.Rule{{Action: "read"}}},
+		"forbids a write":   {Forbid: []policy.Rule{{Action: "write"}, {Action: "delete"}}},
+		"allows others":     {Allow: others},
+	} {
+		b, _ := json.Marshal(spec)
+		out[name] = keyWith(t, x.env, x.bob.key.Key, name, `"policy":`+string(b)).Key
+	}
+	return out
+}
+
 // Every route of the table, asked by Bob: of Alice's thing it answers what it answers
 // of a thing that is not there, to the letter, and a list holds none of her words. The
-// same holds for the turn of Bob's agent. So a route added to the table is asked too.
+// same holds for the turn of Bob's agent, and for keys whose lines are narrower
+// (narrowed), whatever they are answered. So a route added to the table is asked too.
 func TestNoRouteTellsOfAnothersThings(t *testing.T) {
 	t.Parallel()
 	x := newSightEnv(t)
 	a := x.alice
 	asked, listed := 0, 0
-	for who, bearer := range map[string]string{"bob": x.bob.key.Key, "bob's agent": "tok_" + x.bob.turn} {
+	keys := x.narrowed(t)
+	narrower := len(keys)
+	keys["bob"], keys["bob's agent"] = x.bob.key.Key, "tok_"+x.bob.turn
+	for who, bearer := range keys {
+		wide := bearer == x.bob.key.Key || strings.HasPrefix(bearer, "tok_")
 		for _, rt := range routes {
 			if rt.public || rt.self || rt.op == "streamEvents" { // a stream does not end: TestTheStreamTellsNothingOfAnothers
 				continue
@@ -154,12 +184,12 @@ func TestNoRouteTellsOfAnothersThings(t *testing.T) {
 			asked++
 			code, raw := with(t, x.env, bearer, rt.method, pathOf(rt, id), body)
 			noCode, noRaw := with(t, x.env, bearer, rt.method, pathOf(rt, none), body)
-			if code != noCode || raw != noRaw || code != http.StatusNotFound {
+			if code != noCode || strings.ReplaceAll(raw, id, none) != noRaw || wide && (raw != noRaw || code != http.StatusNotFound) {
 				t.Errorf("%s: %s %s of Alice's: %d %.200s\nof none: %d %.200s", who, rt.method, rt.path, code, raw, noCode, noRaw)
 			}
 		}
 	}
-	if asked < 50 || listed < 60 {
+	if asked < 25*(narrower+2) || listed < 30*(narrower+2) {
 		t.Fatalf("%d asked, %d listed: the table changed under this test", asked, listed)
 	}
 	// All of it is there still, and the first key sees it.
@@ -178,6 +208,8 @@ func TestABodyThatNamesAnothersThing(t *testing.T) {
 	t.Parallel()
 	x := newSightEnv(t)
 	a, b := x.alice, x.bob
+	keys := x.narrowed(t)
+	keys["bob"], keys["bob's agent"] = b.key.Key, "tok_"+b.turn
 	bodies := []struct{ method, path, body string }{
 		{"POST", "/api/v0/turns", `{"agent":"AGENT","prompt":"hi"}`},
 		{"POST", "/api/v0/turns", `{"agent":"NAME","prompt":"hi"}`},
@@ -199,19 +231,37 @@ func TestABodyThatNamesAnothersThing(t *testing.T) {
 		{"GET", "/api/v0/automations/runs?automation=AUTO", ""},
 		{"GET", "/api/v0/turns/" + b.turn + "/tools?session=SESSION", ""},
 	}
+	// A dry run, of a file that names one in a step or as what it needs, by a schedule and by a call.
+	for _, starts := range []string{"schedule: {every: 1h}", "call: {}"} {
+		for _, step := range []string{"uses: ask_agent\n    with: {agent: AGENT, prompt: hi}", "uses: ask_agent\n    with: {agent: NAME, prompt: hi}",
+			"uses: call_api\n    with: {method: POST, path: /api/v0/automations/AUTO/runs}", "uses: call_api\n    with: {method: POST, path: /api/v0/turns, body: {session: \"SESSION\", prompt: hi}}",
+			"uses: call_api\n    with: {method: DELETE, path: /api/v0/agents/AGENT}"} {
+			for _, needs := range []string{"AGENT", "NAME"} {
+				file, _ := json.Marshal("kind: automation\npackage: probe\nversion: 1\ntitle: Probe\ndescription: Probe\nneeds: {agents: [" + needs + "]}\non: {" + starts + "}\nsteps:\n  - id: ask\n    " + step + "\n")
+				bodies = append(bodies, struct{ method, path, body string }{"POST", "/api/v0/automations", `{"dry_run":true,"file":` + string(file) + `}`})
+			}
+		}
+	}
 	hers := strings.NewReplacer("AGENT", string(a.agent), "NAME", a.agentName, "SESSION", a.session, "PLACE", a.workspace, "AUTO", a.autoName)
 	nobodys := strings.NewReplacer("AGENT", "a_0000000000000000", "NAME", "Nobody", "SESSION", "0000000000000000", "PLACE", "ws_0000000000000000", "AUTO", "nobody_scan")
-	back := strings.NewReplacer(string(a.agent), "a_0000000000000000", a.agentName, "Nobody", a.session, "0000000000000000")
+	back := strings.NewReplacer(string(a.agent), "a_0000000000000000", a.agentName, "Nobody", a.session, "0000000000000000", a.autoName, "nobody_scan", "Pain**", "Nobo**", "alice_**", "nobody_**")
+	planned := 0
 	before := x.list(t)
 	for _, c := range bodies {
-		for who, bearer := range map[string]string{"bob": b.key.Key, "bob's agent": "tok_" + b.turn} {
+		for who, bearer := range keys {
 			code, raw := with(t, x.env, bearer, c.method, hers.Replace(c.path), hers.Replace(c.body))
 			noCode, noRaw := with(t, x.env, bearer, c.method, nobodys.Replace(c.path), nobodys.Replace(c.body))
 			// An answer may quote what was sent.
-			if code != noCode || back.Replace(raw) != noRaw || c.method == "POST" && code < 300 {
+			if code != noCode || back.Replace(raw) != noRaw || c.method == "POST" && code < 300 && !strings.Contains(c.body, "dry_run") {
 				t.Errorf("%s: %s %s %s: %d %s\nof none: %d %s", who, c.method, c.path, c.body, code, raw, noCode, noRaw)
 			}
+			if strings.Contains(raw, `"valid":true`) {
+				planned++
+			}
 		}
+	}
+	if planned < 10 {
+		t.Errorf("%d dry runs were read to their end: the files are refused before anything is asked", planned)
 	}
 	if after := x.list(t); len(after) != len(before) {
 		t.Errorf("%d ons, were %d", len(after), len(before))

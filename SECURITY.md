@@ -75,10 +75,15 @@ key it belongs to, or one above it.
 **A key sees what it and the keys below it made, and nothing else.** Another
 key's agents, sessions and automations are not listed. By their id they are
 answered as ones that are not there (404), so an answer does not tell that one
-exists. This holds for reading, sending, stopping, searching and the event
-stream alike, through the API and through an agent's tools. The root key sees
-everything. An agent sees itself and its own sessions. It does not see the
-other agents of the key that made it, until that key names them.
+exists, nor what it is called: no refusal, warning or dry run names it. This
+holds for reading, sending, stopping, searching and the event stream alike,
+through the API and through an agent's tools. The root key sees everything. An
+agent sees itself and its own sessions. It does not see the other agents of the
+key that made it, until that key names them.
+
+Two answers do say that something is there. An agent's or an automation's name
+is its own on the whole control, so making one with a name that is taken is
+refused. So is an idempotency key that is used.
 
 **A key shares by a line.** An allow line with an `on`, on the key that made the
 thing, shows it to every key below that one, for the action it names. A line

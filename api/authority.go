@@ -615,9 +615,8 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 			a.internal(w)
 			return ask, false
 		}
-		// One that is not there is asked as every automation's, and its handler
-		// answers 404.
-		if ask.of = every(policy.Automation); of != nil {
+		// One that is not there is asked as one the caller does not see is, by its id.
+		if ask.of = absent(policy.Automation, id); of != nil {
 			ask.of = c.run(of)
 		}
 		return ask, true
@@ -639,16 +638,13 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 	case rt.res == policy.Automation:
 		// Its {id} is a name. One that was removed is not there, whatever was shared
 		// of it.
-		ask.of = absent(rt.res, id)
-		if a.cfg.Store == nil {
+		if ask.of = absent(rt.res, id); a.cfg.Store == nil {
 			break
 		}
-		switch of, found, err := a.liveAutomation(id); {
-		case err != nil:
+		var err error
+		if c.at, ask.of, err = a.automationCalled(c, id); err != nil {
 			a.internal(w)
 			return ask, false
-		case found:
-			ask.of, c.at = c.automation(&of.Automation), &of
 		}
 	case rt.res == policy.KeyType:
 		if policy.Everything(c.Chain) {
@@ -701,7 +697,8 @@ func (a *API) decideWorkspace(w http.ResponseWriter, c *caller, action string, w
 		return false
 	}
 	if len(seen) == 0 {
-		return c.decideOr(a, w, question{do: action, of: c.session(sessions[0])}, missing)
+		// As of one that is not there: the lines first, which know no session of it.
+		return c.decideIn(a, w, action, "") && c.decideOr(a, w, question{do: action, of: c.session(sessions[0])}, missing)
 	}
 	for _, s := range seen {
 		if !c.decideIn(a, w, action, s) {

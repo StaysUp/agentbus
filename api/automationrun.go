@@ -591,14 +591,10 @@ func (a *API) listRuns(w http.ResponseWriter, r *http.Request) {
 	out := RunList{Runs: []RunFacts{}}
 	if name != "" {
 		// One the caller does not see has no runs for it, as one that is not there.
-		of := absent(policy.Automation, name)
-		m, found, err := a.liveAutomation(name)
+		_, of, err := a.automationCalled(c, name)
 		if err != nil {
 			a.internal(w)
 			return
-		}
-		if found {
-			of = c.automation(&m.Automation)
 		}
 		out.RunsHidden = !c.decideNamed(question{do: "getRun", of: of}).Allow
 	}

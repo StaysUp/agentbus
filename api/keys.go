@@ -493,12 +493,14 @@ func (a *API) existsFor(c *caller) policy.Exists {
 			if a.cfg.Agents == nil {
 				return false, false
 			}
-			ag, there := a.cfg.Agents.Named(name)
 			of := absent(typ, name)
-			if there = there && ag.Name == name; there { // a line's letters are exact
-				of = c.agent(ag.ID)
+			id, _ := a.agentOf(c, ids.AgentText(name))
+			ag, err := a.cfg.Agents.Get(id)
+			there := err == nil && ag.Name == name && c.sees(c.agent(id)) // a line's letters are exact
+			if there {
+				of = c.agent(id)
 			}
-			return there && c.sees(of), reads("getAgent", of)
+			return there, reads("getAgent", of)
 		case policy.Session:
 			if !reads("getSession", c.session(name)) {
 				return false, false
@@ -515,18 +517,14 @@ func (a *API) existsFor(c *caller) policy.Exists {
 			if a.cfg.Store == nil {
 				return false, false
 			}
-			m, found, err := a.liveAutomation(name)
-			of := absent(typ, name)
-			if found {
-				of = c.automation(&m.Automation)
-			}
-			return found && c.sees(of), err == nil && reads("getAutomation", of)
+			m, of, err := a.automationCalled(c, name)
+			return m != nil, err == nil && reads("getAutomation", of)
 		case policy.KeyType:
 			if a.cfg.Keys == nil || !reads("getKey", open(typ, name, "")) {
 				return false, false
 			}
 			ks, err := a.cfg.Keys.Keys(queue.DefaultTeam)
-			return slices.ContainsFunc(ks, func(k queue.Key) bool { return k.ID == name || k.Name == name }), err == nil
+			return slices.ContainsFunc(ks, func(k queue.Key) bool { return (k.ID == name || k.Name == name) && c.readsKey(k) }), err == nil
 		}
 		return false, false
 	}

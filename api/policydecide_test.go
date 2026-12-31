@@ -344,6 +344,9 @@ func TestEveryRouteIsDecided(t *testing.T) {
 	x := newSessionRuleEnv(t)
 	none := keyWith(t, x.env, token, "none", `"policy":{"allow":[]}`)
 	x.automationOf(t, "am_1", "shared")
+	if _, err := x.store.AppendOnce(event.Event{ID: runStartedID("ar_1"), Kind: event.AutomationRunStarted, Time: time.Now(), Automation: &event.Automation{ID: "am_1", Name: "shared", Run: "ar_1"}}); err != nil {
+		t.Fatal(err)
+	}
 	n := 0
 	for _, rt := range routes {
 		if rt.public || rt.self {
@@ -364,6 +367,8 @@ func TestEveryRouteIsDecided(t *testing.T) {
 			id = "claude"
 		case rt.res == policy.Automation && rt.at != atRun:
 			id = "shared"
+		case rt.at == atRun:
+			id = "ar_1"
 		}
 		code, raw := with(t, x.env, none.Key, rt.method, pathOf(rt, id), "")
 		if rt.always && rt.op != "endSignIn" {

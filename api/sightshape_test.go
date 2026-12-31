@@ -26,7 +26,7 @@ func TestOnlySightSaysWhatAnObjectIs(t *testing.T) {
 		// a new agent or its new name, a new automation, and the turn that asked for this one
 		"making": {"createAgent", "updateSaved", "addAutomation", "askOf"},
 		// {id} of a route, the record's own ids, and a text that is one already
-		"ids.AgentID": {"agentOf", "getSaved", "updateSaved", "removeSaved", "askOf", "openSession", "agentCalled", "eventGuards", "namedAgents", "sessionWhys", "readAgents"},
+		"ids.AgentID": {"agentOf", "getSaved", "updateSaved", "removeSaved", "askOf", "openSession", "readsAgentName", "eventGuards", "namedAgents", "sessionWhys", "readAgents"},
 	}
 	used := map[string][]string{}
 	for name, f := range pkgs["api"].Files {

@@ -649,7 +649,7 @@ func (s *Store) index(id ids.AgentID) int {
 func (s *Store) nameTaken(name string, except ids.AgentID) string {
 	for _, a := range s.list {
 		if a.ID != except && strings.EqualFold(a.Name, name) {
-			return "an agent named " + strconv.Quote(a.Name) + " already exists"
+			return "an agent named " + strconv.Quote(name) + " already exists" // as it was sent: that one may be hidden from who asks
 		}
 	}
 	return ""

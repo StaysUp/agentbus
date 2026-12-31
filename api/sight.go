@@ -12,7 +12,10 @@ package api
 // does so too: an ownerReference holds the owner's UID, since its name may come back.
 //
 // A policy's line names an agent or an automation by its name (Agent::Codex). That name
-// is the object's words. It is for the lines alone, and says nothing of who made it.
+// is the object's words. It is for the lines alone, and says nothing of who made it. The
+// object of a thing its reader does not see holds the id the reader sent and no name
+// (caller.told): whatever is then decided, answered or recorded of it is as of a thing
+// that is not there.
 //
 // Who made a thing is read from the record and the keys once per request, and in one
 // read for a list (sight.know), never once per row. A root is asked nothing and reads
@@ -108,6 +111,15 @@ func open(typ, name, also string) object {
 	return o
 }
 
+// told is o, or, when c does not see it, the same thing by its id alone: its name is not
+// one c sent, and c's own lines, asked about it, would tell it.
+func (c *caller) told(o object, typ, id string) object {
+	if c.sees(o) {
+		return o
+	}
+	return object{words: policy.Named(typ, id), made: o.made}
+}
+
 // session is session id, or no typed object for "": a thing of a session is asked as it.
 func (c *caller) session(id string) object {
 	if id == "" {
@@ -147,7 +159,7 @@ func (c *caller) agent(id ids.AgentID) object {
 	default:
 		o.made = c.rootMade()
 	}
-	return o
+	return c.told(o, policy.Agent, string(id))
 }
 
 // automation is the automation of, as the record or a request's name gave it, there or
@@ -163,7 +175,7 @@ func (c *caller) automation(of *event.Automation) object {
 			o.words, o.made = policy.Named(policy.Automation, m.name), m.made
 		}
 	}
-	return o
+	return c.told(o, policy.Automation, string(of.ID))
 }
 
 // run is the run whose start is of: its automation to a line, and who it belongs to.
@@ -176,7 +188,7 @@ func (c *caller) run(of *event.Automation) object {
 	default:
 		o.made = c.sight.run(of)
 	}
-	return o
+	return c.told(o, policy.Automation, of.Run)
 }
 
 // kept says there is a key tree to ask who made a thing.
@@ -267,10 +279,21 @@ func (c *caller) decideInSession(q question) policy.Decision {
 	return policy.DecideIn(c.Chain, q.policy())
 }
 
-// readsAgentName says c may be told name, which the record holds for an agent with no id:
-// it reads one that has it or had it. It decides nothing but the name, which is then one
-// c knows. With whole, the text holds more than the name, so c must read each.
+// readsAgentName says c may be told text, which the record holds for an agent: its id, or
+// a name with no id. It is the one reading of such a text, as agentOf is of a request's.
+// One that is an agent's id is that agent, and never a name, which another agent may have
+// been given to be taken for it. A name is told to who reads one that has it or had it. It
+// decides nothing but the name, which is then one c knows. With whole, more hangs on it
+// than the text, so c must read each it may mean.
 func (c *caller) readsAgentName(name string, whole bool) bool {
+	if id := ids.AgentID(name); c.sight != nil && c.sight.a.cfg.Agents != nil && c.sight.a.isAgentID(id) {
+		if !c.keeps("getAgent", c.agent(id)) {
+			return false
+		}
+		if !whole || policy.SeesAll(c.Chain) || !c.kept() || len(c.sight.agentsCalled(name)) == 0 {
+			return true
+		}
+	}
 	if policy.SeesAll(c.Chain) || !c.kept() {
 		return c.keeps("getAgent", absent(policy.Agent, name))
 	}

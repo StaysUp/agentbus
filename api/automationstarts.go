@@ -158,9 +158,10 @@ func (c stepCall) asked(of object) question {
 type ownStart struct {
 	needs  []question
 	filter *queue.OnFilter
-	// lines are needs as a plan shows them to who adds it: an agent they may not
-	// read by the word they sent for it, as one that is not there is. hidden are
-	// those words, by the agent's own. Nothing is decided by either.
+	// lines are needs as a plan shows them to who adds it: an agent they see and may
+	// not read, as one shared to be asked alone, by the word they sent for it. hidden
+	// are those words, by the agent's own. Nothing is decided by either. One they do
+	// not see has no word here but theirs (caller.told).
 	lines  policy.Spec
 	hidden map[string]string
 }
@@ -330,9 +331,8 @@ func (a *API) objectNamed(c *caller, typ, name string) (object, error) {
 			return c.agent(id), nil
 		}
 	case policy.Automation:
-		if m, found, err := a.liveAutomation(name); err != nil || found {
-			return c.automation(&m.Automation), err
-		}
+		_, of, err := a.automationCalled(c, name)
+		return of, err
 	default:
 		return open(typ, name, ""), nil
 	}

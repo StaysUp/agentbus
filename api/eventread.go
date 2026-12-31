@@ -489,12 +489,6 @@ func (r *eventReader) automation(name string) bool {
 	return r.c.readsAutomationName(name, false)
 }
 
-// agentCalled says the caller reads the agent a text names, by its name in any
-// letters or by its id.
-func (r *eventReader) agentCalled(name string) bool {
-	return r.a.isAgentID(ids.AgentID(name)) && r.agent(ids.AgentID(name)) || r.c.readsAgentName(name, false)
-}
-
 // seenBy is c's reads for an answer that names things c did not: agents, sessions,
 // automations. The rule of each: what c may not read is answered as what is not
 // there, in the same words.
@@ -515,11 +509,11 @@ func (r *eventReader) agentNamed(name string) (id ids.AgentID, seen bool) {
 
 // automationNamed is the automation of that name, alike.
 func (r *eventReader) automationNamed(name string) (automation, bool, error) {
-	of, there, err := r.a.liveAutomation(name)
-	if err != nil || !there || !r.c.readsAdded(of.ID) {
+	m, of, err := r.a.automationCalled(r.c, name)
+	if err != nil || m == nil || !r.may("getAutomation", of) {
 		return automation{}, false, err
 	}
-	return of, true, nil
+	return *m, true, nil
 }
 
 func byWorkspace(action string) eventGuard {
