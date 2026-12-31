@@ -98,6 +98,12 @@ key alone, and it reaches one step:
 - When the maker's key is revoked, its agents' keys end with it and they take no
   new turn. One that still finishes sees what it saw.
 
+**So no agent sees the whole organisation, or its whole team.** An agent made to
+watch others, such as an auditor, reads only what the key that made it made
+itself. Make it with the key whose work it should read. An automation acts with
+the key that added it, so one added with the root key or a team's key lists all
+below that key. The agents its steps ask still read with their own keys.
+
 **Of a key it does not see, a key is told the id at most.** Its own row lists the
 ids of the keys above it, and a refusal by one of their lines names that key by
 its id. Neither gives its name, and the refusal does not quote the line. A turn
