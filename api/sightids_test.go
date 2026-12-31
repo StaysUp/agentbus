@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -132,6 +134,42 @@ func TestATimerNamesNoAgentItsReaderMayNotRead(t *testing.T) {
 			t.Errorf("shared %v: %s", shared, raw)
 		}
 	}
+}
+
+// keys, and no origin. The timer asked with the lower one, whose lines share it.
+func TestASessionOfAKeysTimerFromBefore081(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	sub := keyWith(t, x.env, x.alice.key.Key, "sub", "")
+	reader := keyWith(t, x.env, sub.Key, "reader", "")
+	x.agentBy(t, sub.Key, "SubWorker")
+	x.made(t, x.alice.key.Key, `{"every":"1h","key":"`+sub.ID+`","turn":{"agent":"SubWorker","prompt":"tick"}}`)
+	x.goes(t, time.Hour)
+	events, err := x.store.WholeEvents(event.SessionCreated, 0, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const old = "aaaaaaaaaaaaaaaa"
+	e := events[len(events)-1]
+	if e.KeyID != sub.ID || len(e.Owners) != 2 || e.Origin != nil {
+		t.Fatalf("the timer's session: %+v", e)
+	}
+	e.ID, e.Session, e.Workspace, e.KeyID, e.IdempotencyKey, e.RequestHash = "sc_"+old, old, old, "", "", ""
+	if _, _, err := x.store.Append(e); err != nil {
+		t.Fatal(err)
+	}
+	read := func(want int, when string) {
+		t.Helper()
+		if code, raw := with(t, x.env, reader.Key, "GET", "/api/v0/sessions/"+old, ""); code != want {
+			t.Errorf("%s: %d %s, want %d", when, code, raw, want)
+		}
+	}
+	lines := allowing(policy.Rule{Action: "read", On: "Session::*"})
+	read(http.StatusNotFound, "with no line")
+	x.lines(t, x.alice.key.ID, lines)
+	read(http.StatusNotFound, "shared by the key that registered the timer")
+	x.lines(t, sub.ID, lines)
+	read(http.StatusOK, "shared by the key it asked with")
 }
 
 // An idempotency key hands back what it made to who may see that, and to nobody else.

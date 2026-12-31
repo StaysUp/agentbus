@@ -505,11 +505,33 @@ func (s *sight) keep(made map[string]store.SessionMade) error {
 		if by == "" && slices.Contains(owners, opened[id]) {
 			by = opened[id]
 		}
+		if by == "" && m.Origin == nil {
+			// A key's own hand opens one that is that key's alone. So this is of a timer
+			// a key registered for one below it, which is the key it asked with.
+			if by, err = s.lowest(owners); err != nil {
+				return err
+			}
+		}
 		if s.sessions[id], err = s.of(by, owners...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// lowest is the one of keys that is below all the others, "" when none is.
+func (s *sight) lowest(keys []string) (string, error) {
+	t, err := s.keys()
+	if err != nil {
+		return "", err
+	}
+	for _, k := range keys {
+		up := t.Up(k)
+		if !slices.ContainsFunc(keys, func(o string) bool { return !slices.Contains(up, o) }) {
+			return k, nil
+		}
+	}
+	return "", nil
 }
 
 // openers is the key that opened each session of made that has several and does not say:
