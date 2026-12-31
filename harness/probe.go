@@ -193,6 +193,12 @@ func find(info Info, lookPath func(string) (string, error)) (string, bool) {
 	return bin, err == nil
 }
 
+// Installed says info's program is on this machine, as Probe finds it.
+func Installed(info Info, lookPath func(string) (string, error)) bool {
+	_, ok := find(info, lookPath)
+	return ok
+}
+
 // Probe finds one harness's program and asks it its version and login
 // status: its own status command, whose exit code is the answer, 0 logged
 // in and 1 not, unless its entry reads the answer itself (Info.ReadStatus).

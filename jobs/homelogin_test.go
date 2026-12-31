@@ -9,24 +9,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
 
 // Control decides which login a plan turn runs on, and pins it on the
 // attempt (home_login). #852: a plan turn of an agent whose home is its own
 // runs on the home's login or not at all, whatever the machine's own login
-// says and whichever its tool. Its runner's report (logins) reads that home
-// signed out: the turn is refused with a sentence that names the machine and
-// where its login line is. Read signed in or unknown, or with no row of
-// its own yet, the turn goes to the runner on the home's login, which starts
-// the tool only in a home that holds one. An agent with home person is
+// says and whichever its tool. Its runner's report (logins) reads a home that was
+// signed in signed out: the turn is refused with a sentence that names the machine
+// and where its login line is. Any other turn goes to the runner on the home's
+// login, which starts the tool only in a home that holds one: a home that never was
+// signed in at the last probe may be by now (setUpAgentHome's own test, and
+// TestXProcCodexOwnLoginInItsHome, hold its refusal). An agent with home person is
 // judged by the machine's login alone.
 func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
 	const how = " Copy the login line from the agent's page in the cockpit, under Logins, and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."
-	notSignedIn := func(label string) string { return label + " isn't logged in for this agent on r." + how }
 	for _, c := range []struct {
 		name   string
 		home   string
@@ -37,7 +39,7 @@ func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 		{"home yes", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginYes}}, "", true},
 		{"home no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginNo, Home: "/r/a",
 			Line: "CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login"}},
-			notSignedIn("Claude Code"), true},
+			"", true},
 		{"home not looked at yet", queue.HomeAgent, nil, "", true},
 		{"home unknown", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginUnknown}}, "", true},
 		{"another agent's home", queue.HomeAgent, []queue.HomeLogin{{Agent: "a_fedcba9876543210", Harness: "claude", Login: harness.LoginNo}}, "", true},
@@ -47,7 +49,7 @@ func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 		// are not.
 		{"codex, not probed", queue.HomeAgent, nil, "", true},
 		{"codex, no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "codex", Login: harness.LoginNo, Home: "/r/a", Line: "CODEX_HOME=/r/a/.codex codex login"}},
-			notSignedIn("Codex"), true},
+			"", true},
 		{"codex, home person", "", nil, "", false},
 		// Round 1, P2: a home with a login of its own read no ends the turn,
 		// saying where its login line is; read unknown, it starts on the home's login.
@@ -59,7 +61,7 @@ func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 		{"agy, unknown", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginUnknown}}, "", true},
 		{"agy, yes", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginYes}}, "", true},
 		{"agy, no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginNo, Home: "/r/a", Line: "env -u SSH_TTY HOME=/r/a agy"}},
-			notSignedIn("Antigravity"), true},
+			"", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, q := newServerQ(t)
@@ -289,5 +291,36 @@ func TestAnOlderRunnerStartsNoTurnInAnAgentsHome(t *testing.T) {
 		if started.Signin != c.want {
 			t.Fatalf("home %s: signin %q, want %q", c.home, started.Signin, c.want)
 		}
+	}
+}
+
+// A take that names the mark of the homes its runner has is answered with the
+// homes to make as soon as the saved agents change, once. A runner of 0.7.8 names
+// none and is told of none.
+func TestATakeSaysWhichHomesToMake(t *testing.T) {
+	srv, q := newServerQ(t)
+	e := enroll(t, srv, 1)
+	take := func(protocol int, mark *int64) (int, TakenWork) {
+		t.Helper()
+		var got TakenWork
+		return send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: protocol, Lane: queue.LaneInteractive, Agents: mark}, &got), got
+	}
+	_, first := take(ProtocolVersion, new(int64))
+	mark := first.Agents
+	if mark == nil {
+		mark = new(int64)
+	}
+	if _, err := q.AddAgent("a_1", json.RawMessage(`{"id":"a_1","harness":"codex","login":"home"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_1"}}); err != nil {
+		t.Fatal(err)
+	}
+	code, got := take(ProtocolVersion, mark)
+	if code != 200 || got.Job != nil || got.Agents == nil || len(got.Homes) != 1 || got.Homes[0] != (queue.WantedHome{Agent: "a_1", Harness: "codex"}) {
+		t.Fatalf("the take after a new agent: %d %+v", code, got)
+	}
+	if code, again := take(ProtocolVersion, got.Agents); code != 204 {
+		t.Errorf("the take that has them: %d %+v", code, again)
+	}
+	if code, old := take(MinProtocol, nil); code != 204 {
+		t.Errorf("an older runner's take: %d %+v", code, old)
 	}
 }

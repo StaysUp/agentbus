@@ -79,6 +79,7 @@ var engineAllowed = map[string]string{
 	"HomeFolders":     "where the homes are, to measure and probe them",
 	"HomeMade":        "whether the runner made a home, to measure and probe it",
 	"MarkSignedIn":    "the probe notes an agent home's sign-in",
+	"MakeAgentHome":   "makeHomes makes the home of an agent that needs a login there before its first turn: it makes a folder and its record, and removes nothing",
 	"HoldsOwnLogin":   "the probe reads whether an agent home holds its own login",
 	"UnlinkPerson":    "the probe removes links to the person's login from an agent home: symbolic links only, by name through an os.Root at the home, never a file, a folder, a home or a link's target (run.AgentHomes.UnlinkPerson)",
 	"SavedTrees":      "the sweep reads the saved process trees",

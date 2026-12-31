@@ -332,10 +332,7 @@ func (r *Runner) probeNow() {
 	case r.kick <- struct{}{}:
 	default:
 	}
-	select {
-	case r.homeKick <- struct{}{}:
-	default:
-	}
+	r.probeHomesNow()
 }
 
 // beat sends the runner's heartbeat now, with its last probes: after each

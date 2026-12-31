@@ -96,9 +96,10 @@ var runnerRoutes = []route{
 			"A job of a kind the runner does not run ends as a setup failure with a one-sentence refused. " +
 			"A folder job (spec.folder) names a path a person typed for that machine: the runner checks it is a directory it can read, registers it, and answers its reference in result.folder_ref, or refused. " +
 			"The server never stores the path: it hands it out with the job from memory, so a job taken after the server restarted has none and is refused. A folder job no runner took within 15 seconds ends. " +
-			"Control never reads or writes a folder; it knows one by its reference.",
+			"Control never reads or writes a folder; it knows one by its reference. " +
+			"A take that names agents, the mark of the last homes it got (0 for none), is also answered 200 with no job when the saved agents have changed since: agents is the new mark, and homes every agent that needs a login of its own on the machine. The runner makes each one's home where the tool is installed, and reports it in logins with the line that logs it in.",
 		body:    jobs.TakeRequest{Protocol: jobs.ProtocolVersion},
-		replies: []reply{ok(200, jobs.TakenWork{}, "A job."), {status: 204, doc: "Nothing to do.", empty: true}, badRequest, noAttempt, storeFailed},
+		replies: []reply{ok(200, jobs.TakenWork{}, "A job, or the homes to make."), {status: 204, doc: "Nothing to do.", empty: true}, badRequest, noAttempt, storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/heartbeat", op: "runnerHeartbeat",
 		tag:     "Runners",

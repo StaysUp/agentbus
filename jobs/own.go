@@ -70,12 +70,12 @@ func (s *Server) loginChoice(rn queue.Runner, j queue.Job) queue.LoginChoice {
 // report by its own clock (queue.Runner.HomeLogin, ReadCLI).
 //
 // One rule for every harness: a turn of an agent whose home is its own runs
-// on the home's login or not at all, never on the person's. A home whose row
-// reads no is refused, saying where the tool's own login line is (the row's
-// line). Read yes or unknown, or not probed yet, the turn goes to the
-// runner, which makes the home, and starts the tool only when the home holds
-// a login of its own (run's setUpAgentHome): else it ends the turn with the
-// same words, and its next probe reports the home.
+// on the home's login or not at all, never on the person's. A home that was
+// logged in and whose row reads no is refused, saying where the tool's own
+// login line is (the row's line). Any other turn goes to the runner, which
+// starts the tool only when the home holds a login of its own (run's
+// setUpAgentHome), else ends the turn saying the same. So a home the person
+// logged in since the last probe, up to a minute ago, runs its first message.
 //
 // On the person's login, rn's row for the tool says whether it is logged in
 // there; unknown lets it start, and the tool's own error then says what
@@ -95,13 +95,10 @@ func (s *Server) loginOf(rn queue.Runner, j queue.Job) (home bool, why string) {
 	// machine's row says whether the tool is logged in there.
 	if sp.AgentHome == queue.HomeAgent && sp.AgentLogin != harness.AgentLoginMachine {
 		row, _ := rn.HomeLogin(sp.AgentID, sp.Harness, now)
-		switch {
-		case row.Login != harness.LoginNo:
-			return true, ""
-		case row.Own:
+		if row.Login == harness.LoginNo && row.Own {
 			return true, run.SignedOutHome(h.Info(), rn.Name)
 		}
-		return true, run.NotSignedInHome(h.Info(), rn.Name)
+		return true, ""
 	}
 	switch rn.ReadCLI(sp.Harness, now).Login {
 	case harness.LoginNo:

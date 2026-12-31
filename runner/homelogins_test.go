@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
@@ -69,5 +71,51 @@ func TestProbeOfAnAgyHomeWithThePersonsLinks(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(real, l)); err != nil || string(b) != "PERSON" {
 			t.Errorf("the person's %s: %q %v", l, b, err)
 		}
+	}
+}
+
+// A wanted home is made where its tool is installed, also when that is installed
+// later, and never for an agent whose removal already ran here, though a list from
+// before it still names the agent. No more are made than a report can carry.
+func TestWantedHomesAreMade(t *testing.T) {
+	r, root := storageRunner(t)
+	here := map[string]bool{"codex": true}
+	r.cfg.LookPath = func(name string) (string, error) {
+		if here[name] {
+			return "/bin/" + name, nil
+		}
+		return "", errors.New("not here")
+	}
+	const coder, agy = "a_1111111111111111", "a_2222222222222222"
+	there := func(agent string) bool { return isThere(filepath.Join(root, "work", "homes", "agents", agent)) }
+	wanted := []queue.WantedHome{{Agent: coder, Harness: "codex"}, {Agent: agy, Harness: "agy"}, {Agent: "a_3", Harness: "later-tool"}}
+	r.wantHomes(1, wanted)
+	r.makeHomes()
+	if !there(coder) || !isThere(filepath.Join(root, "work", "homes", "agents", coder, ".codex")) || there(agy) || there("a_3") {
+		t.Fatalf("codex home %v, agy home %v: want the installed tool's alone", there(coder), there(agy))
+	}
+	here["agy"] = true
+	r.makeHomes()
+	if !there(agy) {
+		t.Error("a tool installed later got no home")
+	}
+
+	if f, _ := r.removeWork(context.Background(), tried(r, removeJob(9, queue.Removal{Agent: coder}))); f.Status != queue.Finished || there(coder) {
+		t.Fatalf("the removal ended %+v", f)
+	}
+	r.wantHomes(1, wanted)
+	r.makeHomes()
+	if there(coder) {
+		t.Error("a list from before the removal made the home again")
+	}
+
+	var many []queue.WantedHome
+	for i := range queue.MaxHomeLogins + 5 {
+		many = append(many, queue.WantedHome{Agent: ids.AgentID(fmt.Sprintf("a_%016d", i)), Harness: "codex"})
+	}
+	r.wantHomes(2, many)
+	r.makeHomes()
+	if made, err := os.ReadDir(filepath.Join(root, "work", "homes", "agents")); err != nil || len(made) != queue.MaxHomeLogins {
+		t.Errorf("%d homes (%v), want %d", len(made), err, queue.MaxHomeLogins)
 	}
 }

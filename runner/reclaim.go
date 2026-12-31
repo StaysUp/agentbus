@@ -47,6 +47,7 @@ import (
 	"path/filepath"
 
 	"github.com/staysup/agentbus/clock"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 )
@@ -221,6 +222,11 @@ func (r *Runner) reclaimRecorded(ctx context.Context, c candidate) (int64, bool)
 		// write the folder again.
 		r.homesMu.Lock()
 		defer r.homesMu.Unlock()
+		// Nor may a list of homes from before the removal make it again.
+		if r.goneAgents == nil {
+			r.goneAgents = map[ids.AgentID]bool{}
+		}
+		r.goneAgents[rm.Agent] = true
 		if dir, there := r.cfg.Engine.AgentHome(rm.Agent); there {
 			done.files.HomeBytes, _ = diskBytes(dir, 0)
 			done.files.Home = true

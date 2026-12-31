@@ -26,6 +26,62 @@ import (
 	"github.com/staysup/agentbus/run"
 )
 
+// wantHomes keeps the homes control's answer to a take says to make, and its
+// mark, and asks the probe loop to make and probe them now.
+func (r *Runner) wantHomes(mark int64, homes []queue.WantedHome) {
+	r.probeMu.Lock()
+	r.agentsMark, r.wanted = mark, homes
+	r.probeMu.Unlock()
+	r.probeHomesNow()
+}
+
+// probeHomesNow asks the probe of agents' homes to probe at once.
+func (r *Runner) probeHomesNow() {
+	select {
+	case r.homeKick <- struct{}{}:
+	default:
+	}
+}
+
+// homesMark is the mark of the homes this runner was last told of.
+func (r *Runner) homesMark() *int64 {
+	r.probeMu.Lock()
+	defer r.probeMu.Unlock()
+	mark := r.agentsMark
+	return &mark
+}
+
+// makeHomes makes each wanted home that is not here yet, where its tool is
+// installed, so a person can log it in before the agent's first turn. It is
+// asked again before every probe, so a tool installed later gets its homes. It
+// makes none past queue.MaxHomeLogins, all a report can carry: such an agent's
+// first turn makes its own. The caller holds homesMu.
+func (r *Runner) makeHomes() {
+	r.probeMu.Lock()
+	wanted := r.wanted
+	r.probeMu.Unlock()
+	_, dir := r.cfg.Engine.HomeFolders()
+	if dir == "" || len(wanted) == 0 {
+		return
+	}
+	entries, _ := os.ReadDir(dir) // none yet: the first home makes it
+	n := len(entries)
+	for _, w := range wanted {
+		h, ok := harness.Get(w.Harness)
+		if !ok || h.Info().HomeLogin == nil || r.goneAgents[w.Agent] {
+			continue
+		}
+		if _, there := r.cfg.Engine.AgentHome(w.Agent); there || n >= queue.MaxHomeLogins || !harness.Installed(h.Info(), r.cfg.LookPath) {
+			continue
+		}
+		if why := r.cfg.Engine.MakeAgentHome(w.Agent, h.Info()); why != "" {
+			r.cfg.Logf("runner.home_not_made agent=%s why=%q", w.Agent, why)
+			continue
+		}
+		n++
+	}
+}
+
 // probeHomes reads the login of each agent home this runner made, at most
 // queue.MaxHomeLogins rows, sorted by agent then harness. Like
 // probeHarnesses, it leaves nothing of its commands running.
@@ -106,11 +162,12 @@ func (r *Runner) probeHomes(ctx context.Context) []queue.HomeLogin {
 	return out
 }
 
-// homesLoop probes agents' homes now, every interval and when kicked
-// (probeNow), and beats after each probe.
+// homesLoop makes the homes control wants and probes agents' homes, now, every
+// interval and when kicked (probeNow, wantHomes), and beats after each probe.
 func (r *Runner) homesLoop(ctx context.Context) {
 	r.every(ctx, r.homeKick, func() {
 		r.homesMu.RLock() // no home is removed while a tool runs in it
+		r.makeHomes()
 		ls := r.probeHomes(ctx)
 		r.homesMu.RUnlock()
 		if ctx.Err() != nil {

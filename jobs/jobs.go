@@ -1162,6 +1162,10 @@ type TakeRequest struct {
 	// (its machine's turns at once); interactive, the person's
 	// own turns and the workspace jobs, which are not counted.
 	Lane queue.Lane `json:"lane"`
+	// Agents is the mark of the last TakenWork.Homes the runner got, 0 for none.
+	// Absent, from a runner that makes no home ahead (one of 0.7.8), it is told
+	// of none.
+	Agents *int64 `json:"agents,omitempty"`
 }
 
 // protocolWhy refuses a runner of another protocol version. A newer runner
@@ -1195,6 +1199,10 @@ type TakenWork struct {
 	Job        *queue.Job     `json:"job,omitempty"`
 	Attempt    *queue.Attempt `json:"attempt,omitempty"`
 	LeaseUntil *time.Time     `json:"lease_until,omitempty"`
+	// Agents, with no job: the saved agents changed since the mark the take
+	// named. This is the new mark, and Homes every home the runner makes ahead.
+	Agents *int64             `json:"agents,omitempty"`
+	Homes  []queue.WantedHome `json:"homes,omitempty"`
 }
 
 func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
@@ -1255,6 +1263,17 @@ func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 			}
 			writeJSON(w, http.StatusOK, TakenWork{Job: &j, Attempt: &a, LeaseUntil: &a.LeaseUntil})
 			return
+		}
+		if b.Agents != nil {
+			mark, homes, err := s.cfg.Queue.WantedHomes(rn.Team, *b.Agents)
+			if err != nil {
+				s.internal(w)
+				return
+			}
+			if mark != *b.Agents {
+				writeJSON(w, http.StatusOK, TakenWork{Agents: &mark, Homes: homes})
+				return
+			}
 		}
 		select {
 		case <-notify:
