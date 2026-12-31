@@ -81,7 +81,7 @@ func (x *sightEnv) person(t *testing.T, name, agent, word string) person {
 	return p
 }
 
-func (x *sightEnv) agentBy(t *testing.T, bearer, name string) ids.AgentID {
+func (x *autoEnv) agentBy(t *testing.T, bearer, name string) ids.AgentID {
 	t.Helper()
 	code, raw := with(t, x.env, bearer, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"`+name+`","harness":"claude","access":"subscription","mode":"direct"}`))
 	var a SavedAgent

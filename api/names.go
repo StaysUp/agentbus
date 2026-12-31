@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 )
 
 // named reads f's tag: the kind of what it names, the field that names it when f
@@ -161,8 +162,9 @@ var nameKinds = []string{"session", "turn", "run", "ran", "automation", "agent",
 // 0.7.6, AgentBus), and the key the run or the start acted with and its automation,
 // by its id, "" for a timer's.
 type kept struct {
-	of              *event.ErrorOf
-	key, automation string
+	of         *event.ErrorOf
+	key        string
+	automation ids.AutomationID
 }
 
 // told are what stands for a reason of AgentBus's own for who may not read it.

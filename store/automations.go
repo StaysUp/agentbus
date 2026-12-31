@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 )
 
 // eventsByIDsSQL reads n events by their ids. It names its index: left to
@@ -84,7 +85,7 @@ func indexRun(x execer, e event.Event) error {
 	switch e.Kind {
 	case event.AutomationRunStarted:
 		_, err = x.Exec(`INSERT INTO left_runs(seq, run, hears, ended) VALUES(?, ?, ?, 0) ON CONFLICT DO NOTHING`, e.Seq, run, hears(e.Automation))
-		for _, above := range append([]string{e.Automation.ID}, e.Automation.Runs...) {
+		for _, above := range append([]string{string(e.Automation.ID)}, e.Automation.Runs...) {
 			if err == nil && above != "" {
 				_, err = x.Exec(`INSERT INTO runs_below(above, seq) VALUES(?, ?) ON CONFLICT DO NOTHING`, above, e.Seq)
 			}
@@ -262,7 +263,10 @@ const runTitlesSQL = `SELECT runs.value, json_extract(a.data, '$.automation.id')
 	CROSS JOIN events a INDEXED BY events_id ON a.session = '' AND a.turn = '' AND json_extract(a.data, '$.id') = 'evt_aa_' || json_extract(s.data, '$.automation.id')`
 
 // RunTitle is the automation a run was of: its id, and the title in its file.
-type RunTitle struct{ Automation, Title string }
+type RunTitle struct {
+	Automation ids.AutomationID
+	Title      string
+}
 
 // RunTitles are the automations of runs, by run, in one read.
 func (s *Store) RunTitles(runs []string) (map[string]RunTitle, error) {

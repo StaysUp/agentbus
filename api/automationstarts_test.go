@@ -15,6 +15,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/policy"
@@ -1732,7 +1733,7 @@ func TestAnOnIsReadByAllItRefersTo(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
 	for _, name := range []string{"A", "B"} {
-		x.automationOf(t, name, name)
+		x.automationOf(t, ids.AutomationID(name), name)
 	}
 	w := x.session(t, "Writer")
 	// Whose each on is, as the queue keeps it: the timer's is the reader's own (readerOf).

@@ -1466,10 +1466,10 @@ func StepOrigin(automation, run, step, session, turn string) *Origin {
 // Automation is what an automation.* event is of: an automation, a run of it,
 // or one step of a run.
 type Automation struct {
-	ID      string `json:"id,omitempty" doc:"The automation's id (am_ and 16 hex digits). One added again under its old name has another."`
-	Name    string `json:"name,omitempty" doc:"The automation's name."`
-	Version int    `json:"version,omitempty" doc:"Its file's version."`
-	Digest  string `json:"digest,omitempty" doc:"The SHA-256 of package_file, in hex."`
+	ID      ids.AutomationID `json:"id,omitempty" doc:"The automation's id (am_ and 16 hex digits). One added again under its old name has another."`
+	Name    string           `json:"name,omitempty" doc:"The automation's name."`
+	Version int              `json:"version,omitempty" doc:"Its file's version."`
+	Digest  string           `json:"digest,omitempty" doc:"The SHA-256 of package_file, in hex."`
 	// File is the package as control read it, JSON.
 	File json.RawMessage `json:"package_file,omitempty" doc:"On automation.added: the package, as GET /api/v0/automations/{id} shows it."`
 

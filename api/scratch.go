@@ -51,9 +51,9 @@ func scratchPlace(owner ids.SessionID, machine string) store.Workspace {
 // and an API key, which gets a scratch of its own already. false once it has
 // answered why not. With own comes where the asking turn works, for the request's
 // hash: a default adds nothing to it.
-func (a *API) askScratch(w http.ResponseWriter, c *caller, agent ids.AgentID) (scratch string, home ids.WorkspaceID, ok bool) {
+func (a *API) askScratch(w http.ResponseWriter, c *caller, agent string) (scratch string, home ids.WorkspaceID, ok bool) {
 	l, asked := c.limits.(agentLimits)
-	if !asked || c.step != nil || agent == "" || agents.IsCommand(string(agent)) {
+	if !asked || c.step != nil || agent == "" || agents.IsCommand(agent) {
 		return "", "", true
 	}
 	if home, ok = l.home(a, w); !ok {

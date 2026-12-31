@@ -48,8 +48,8 @@ const (
 	badAgentName         = "agent must be a saved agent's id or name, at most 100 bytes; GET /api/v0/agents lists them"
 )
 
-// namedAgentID is the id of the saved agent v names on POST /api/v0/turns
-// and POST /api/v0/sessions.
+// agentOf is the id of the saved agent v names, wherever a request or a file names one:
+// the one place that reads an agent's name as an id.
 // An id is used as it is, so ids keep working: an id always wins over another
 // agent's name, and a removed agent's id stays that id (resolveAgent then
 // says it was removed), never another agent's name. Else v is a saved
@@ -57,23 +57,24 @@ const (
 // shape is refused here, in the turn's own words (msg); one of an id's shape
 // goes on to resolveAgent, which says it is not a saved agent, as for every
 // route that takes an agent's id. The name of one c does not see names none.
-func (a *API) namedAgentID(c *caller, v ids.AgentID) (id ids.AgentID, msg string) {
+func (a *API) agentOf(c *caller, v ids.AgentText) (id ids.AgentID, msg string) {
+	id = ids.AgentID(v)
 	if v == "" || a.cfg.Agents == nil {
-		return v, ""
+		return id, ""
 	}
 	if len(v) > agents.MaxName {
-		return v, badAgentName
+		return id, badAgentName
 	}
-	if a.isAgentID(v) {
-		return v, ""
+	if a.isAgentID(id) {
+		return id, ""
 	}
-	if ag, ok := a.cfg.Agents.Named(string(v)); ok && a.seesAgentID(c, ag.ID) {
+	if ag, ok := a.cfg.Agents.Named(string(v)); ok && c.sees(c.agent(ag.ID)) {
 		return ag.ID, ""
 	}
 	if !sessionID.MatchString(string(v)) {
-		return v, "agent " + strconv.Quote(string(v)) + " is not a saved agent's id or name; GET /api/v0/agents lists them"
+		return id, "agent " + strconv.Quote(string(v)) + " is not a saved agent's id or name; GET /api/v0/agents lists them"
 	}
-	return v, ""
+	return id, ""
 }
 
 // isAgentID says v is a saved agent's id, a removed one's too, and no name.
@@ -151,8 +152,8 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 		return
 	}
 	who := callerOf(r)
-	var msg string
-	if body.Agent, msg = a.namedAgentID(who, body.Agent); msg != "" {
+	agent, msg := a.agentOf(who, body.Agent)
+	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -163,21 +164,21 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 		links = askedLinks(asker.g)
 	}
 	links.KeyID, links.KeyName, links.SignIn = who.KeyID, who.KeyName, who.SignIn
-	ag, ok := a.turnAgent(w, who, body.Agent, "", k)
+	ag, ok := a.turnAgent(w, who, agent, "", k)
 	if !ok {
 		return
 	}
 	// The agent is decided here, before the session is made.
-	if !who.decideTurn(a, w, "", ag) {
+	if !who.decideTurn(a, w, "", agent) {
 		return
 	}
 	// A turn that opens a session where it works needs what POST
 	// /api/v0/sessions asks of its key. One that names a folder has needed
 	// startTurn alone since 0.7.1, and goes on so.
-	if asked && !named && !who.decide(a, w, "createSession", policy.New(policy.Session)) {
+	if asked && !named && !who.decide(a, w, "createSession", fresh(policy.Session)) {
 		return
 	}
-	req := SessionRequest{Agent: body.Agent, Report: body.Report, Scratch: body.Scratch}
+	req := SessionRequest{Agent: ids.AgentText(agent), Report: body.Report, Scratch: body.Scratch}
 	if k.Key != "" {
 		req.IdempotencyKey = "turn/" + k.Scoped()
 	}

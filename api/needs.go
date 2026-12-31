@@ -160,13 +160,13 @@ func (a *API) seesAgent(c *caller, id ids.AgentID) bool {
 	if a.cfg.Agents == nil || c.saved {
 		return false
 	}
-	ag, err := a.cfg.Agents.Get(id)
-	return err == nil && (c.keeps("getAgent", agentNamed(ag)) || c.keeps("listAgents", agentNamed(ag)))
+	_, err := a.cfg.Agents.Get(id)
+	return err == nil && (c.keeps("getAgent", c.agent(id)) || c.keeps("listAgents", c.agent(id)))
 }
 
 // seesMachines says c may list the machines, so an answer about something else may
 // say a machine's name and what is on it, but for one that goes into the record.
-func seesMachines(c *caller) bool { return !c.saved && c.keeps("listRunners", "") }
+func seesMachines(c *caller) bool { return !c.saved && c.keeps("listRunners", object{}) }
 
 // turnNeeds is what all the turns of an agent made from p need, on the harness
 // p gives it. known is false while its maker picks the harness, so which of those

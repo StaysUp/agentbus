@@ -248,7 +248,7 @@ const (
 )
 
 // agentRefusals is every 403 this package answers, by the limit it keeps. A
-// new one fails TestAgentRefusalsAreTheThree until it is named here, and a
+// new one fails TestAgentTextusalsAreTheThree until it is named here, and a
 // refusal no limit covers does not belong: an agent may do what its owner may,
 // narrowed by the three only (his call, 2026-11-25).
 var agentRefusals = map[string]string{
@@ -310,7 +310,7 @@ var agentRefusals = map[string]string{
 // 403 added anywhere in this package, a class withheld from agents that is not
 // admin, or a route an agent holds the class for but can never reach, fails
 // here until it names its limit, or goes.
-func TestAgentRefusalsAreTheThree(t *testing.T) {
+func TestAgentTextusalsAreTheThree(t *testing.T) {
 	t.Parallel()
 	sites := forbiddenSites(t)
 	for site, at := range sites {

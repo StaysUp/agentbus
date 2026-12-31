@@ -994,11 +994,11 @@ func (a *API) keyAgain(r *http.Request, c *caller) (*caller, bool) {
 	}
 	now := *c
 	now.Chain = g.Chain
-	on := policy.Every(policy.Session)
+	of := every(policy.Session)
 	if q := r.URL.Query(); q.Has("session") {
-		on = inSessionOn(q.Get("session"))
+		of = c.session(q.Get("session"))
 	}
-	return &now, now.Decide(policy.Ask{Action: "streamEvents", On: on}).Allow
+	return &now, now.keeps("streamEvents", of)
 }
 
 // oneLine keeps a kind from breaking the stream's framing.

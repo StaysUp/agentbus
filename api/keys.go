@@ -49,7 +49,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/tokenshape"
 
 	"github.com/staysup/agentbus/event"
@@ -442,7 +441,7 @@ func (a *API) createKey(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The door decided createKey on some key; here it is on this one's name.
-	c, ask := callerOf(r), policy.Ask{Action: "createKey", On: policy.Named(policy.KeyType, body.Name)}
+	c, ask := callerOf(r), question{do: "createKey", of: open(policy.KeyType, body.Name, "")}
 	if !c.decideAsk(a, w, ask) {
 		return
 	}
@@ -487,38 +486,43 @@ func policyOf(raw json.RawMessage) (spec policy.Spec, msg string) {
 // (policy.Exists), and only of what c may read: no warning, for the rest,
 // tells it nothing. One c does not see is not there for it.
 func (a *API) existsFor(c *caller) policy.Exists {
-	reads := func(action string, ask policy.Ask) bool {
-		ask.Action = action
-		return c.decideNamed(ask).Allow
-	}
+	reads := func(action string, of object) bool { return c.decideNamed(question{do: action, of: of}).Allow }
 	return func(typ, name string) (exists, sure bool) {
-		ask := policy.Ask{On: policy.Named(typ, name)}
 		switch typ {
 		case policy.Agent:
-			if a.cfg.Agents == nil || !reads("getAgent", ask) {
+			if a.cfg.Agents == nil {
 				return false, false
 			}
-			return slices.ContainsFunc(a.cfg.Agents.List(), func(ag agents.Agent) bool { return ag.Name == name }) && c.sees(ask.On), true
+			ag, there := a.cfg.Agents.Named(name)
+			of := absent(typ, name)
+			if there = there && ag.Name == name; there { // a line's letters are exact
+				of = c.agent(ag.ID)
+			}
+			return there && c.sees(of), reads("getAgent", of)
 		case policy.Session:
-			if !reads("getSession", ask) {
+			if !reads("getSession", c.session(name)) {
 				return false, false
 			}
 			_, found, err := a.workspaceOf(name)
-			return found && c.sees(ask.On), err == nil
+			return found && c.sees(c.session(name)), err == nil
 		case policy.Integration:
-			if a.cfg.Integrations == nil || !reads("getIntegration", policy.Ask{}) {
+			if a.cfg.Integrations == nil || !reads("getIntegration", object{}) {
 				return false, false
 			}
 			_, kept := a.cfg.Integrations.Get(name)
 			return kept, true
 		case policy.Automation:
-			if a.cfg.Store == nil || !reads("getAutomation", ask) {
+			if a.cfg.Store == nil {
 				return false, false
 			}
-			_, found, err := a.liveAutomation(name)
-			return found && c.sees(ask.On), err == nil
+			m, found, err := a.liveAutomation(name)
+			of := absent(typ, name)
+			if found {
+				of = c.automation(&m.Automation)
+			}
+			return found && c.sees(of), err == nil && reads("getAutomation", of)
 		case policy.KeyType:
-			if a.cfg.Keys == nil || !reads("getKey", ask) {
+			if a.cfg.Keys == nil || !reads("getKey", open(typ, name, "")) {
 				return false, false
 			}
 			ks, err := a.cfg.Keys.Keys(queue.DefaultTeam)
@@ -530,7 +534,7 @@ func (a *API) existsFor(c *caller) policy.Exists {
 
 // readsKey says c's policy lets it read key k, for a list.
 func (c *caller) readsKey(k queue.Key) bool {
-	return c.Decide(policy.Ask{Action: "getKey", On: policy.Named(policy.KeyType, k.ID), Also: policy.Named(policy.KeyType, k.Name)}).Allow
+	return c.Decide(question{do: "getKey", of: open(policy.KeyType, k.ID, k.Name)}).Allow
 }
 
 // keyViews are ks as the API answers them, each with the keys above it.
@@ -648,7 +652,7 @@ func (a *API) listSignIns(w http.ResponseWriter, r *http.Request, id string) {
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noKey)
 		return
-	case a.notAbove(w, r, policy.Ask{Action: "getKey", On: policy.Named(policy.KeyType, id)}, err):
+	case a.notAbove(w, r, question{do: "getKey", of: open(policy.KeyType, id, "")}, err):
 		return
 	case err != nil:
 		a.internal(w)
@@ -666,12 +670,12 @@ func (a *API) endSignIn(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	c, signIn := callerOf(r), r.PathValue("signin")
-	ask := policy.Ask{Action: "revokeKey"}
-	var err error
-	if ask.On, ask.Also, err = a.keyNames(id); err != nil { // a line may name the key by its name
+	name, err := a.keyName(id) // a line may name the key by its name
+	if err != nil {
 		a.internal(w)
 		return
 	}
+	ask := question{do: "revokeKey", of: open(policy.KeyType, id, name)}
 	if c.SignIn != signIn && !c.decideAsk(a, w, ask) {
 		return
 	}
@@ -751,7 +755,7 @@ func (a *API) getKeyMade(w http.ResponseWriter, r *http.Request, id string) {
 			if name == "" {
 				name = string(k.Agent)
 			}
-			if c.Decide(policy.Ask{Action: "getAgent", On: policy.Named(policy.Agent, name)}).Allow {
+			if c.keeps("getAgent", c.agent(k.Agent)) {
 				agentsBelow = append(agentsBelow, KeyAgent{ID: k.Agent, Name: name, KeyID: k.ID})
 				if k.ID != id { // an agent's own key is among them (MadeBelow)
 					ending = append(ending, k.ID)
@@ -799,7 +803,7 @@ func (a *API) automationsOf(c *caller, id string, below []queue.Key) ([]string, 
 		return nil, err
 	}
 	for _, m := range all {
-		if in(m.KeyID) && c.keeps("getAutomation", policy.Named(policy.Automation, m.Name)) {
+		if in(m.KeyID) && c.keeps("getAutomation", c.automation(&m.Automation)) {
 			names = append(names, m.Name)
 		}
 	}
@@ -827,7 +831,7 @@ func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {
 	was, wasErr := a.cfg.Keys.Key(queue.DefaultTeam, id) // the change is of this one: its version is checked
 	k, err := a.cfg.Keys.UpdateKey(queue.DefaultTeam, id, c.actor(), *body.Version, spec, actor, a.cfg.Now())
 	refused := func(why string) {
-		a.refuse(w, c, policy.Ask{Action: "updateKey", On: policy.Named(policy.KeyType, id)}, policy.Decision{Rule: why})
+		a.refuse(w, c, question{do: "updateKey", of: open(policy.KeyType, id, "")}, policy.Decision{Rule: why})
 	}
 	var stale *queue.KeyVersionError
 	var widens *queue.KeyWidens
@@ -909,7 +913,7 @@ func (a *API) replaceKeySecret(w http.ResponseWriter, r *http.Request, id string
 	case errors.Is(err, queue.ErrNoSecret):
 		writeError(w, http.StatusBadRequest, noSecret)
 		return
-	case a.notAbove(w, r, policy.Ask{Action: "updateKey", On: policy.Named(policy.KeyType, id)}, err):
+	case a.notAbove(w, r, question{do: "updateKey", of: open(policy.KeyType, id, "")}, err):
 		return
 	case err != nil:
 		a.internal(w)
@@ -939,7 +943,7 @@ func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, id string) {
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, "no such key, or it is already revoked")
 		return
-	case a.notAbove(w, r, policy.Ask{Action: "revokeKey", On: policy.Named(policy.KeyType, id)}, err):
+	case a.notAbove(w, r, question{do: "revokeKey", of: open(policy.KeyType, id, "")}, err):
 		return
 	case err != nil:
 		a.internal(w)
@@ -955,7 +959,7 @@ func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, id string) {
 }
 
 // notAbove refuses ask when err is queue.ErrNotAbove, and says whether it did.
-func (a *API) notAbove(w http.ResponseWriter, r *http.Request, ask policy.Ask, err error) bool {
+func (a *API) notAbove(w http.ResponseWriter, r *http.Request, ask question, err error) bool {
 	if !errors.Is(err, queue.ErrNotAbove) {
 		return false
 	}

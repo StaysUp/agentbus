@@ -1,11 +1,10 @@
 package api
 
 import (
-	"cmp"
 	"encoding/json"
 
 	"github.com/staysup/agentbus/agentrow"
-	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/ids"
 )
 
 // namedAgent is an agent as a view of the record names it.
@@ -37,11 +36,7 @@ func (a *API) namedAgents(c *caller) (func(id string) namedAgent, error) {
 	}
 	return func(id string) namedAgent {
 		g := known[id]
-		ask := policy.Ask{Action: "listAgents", On: policy.Named(policy.Agent, cmp.Or(g.name, id))}
-		if g.removed {
-			ask.Also = policy.Named(policy.Agent, id)
-		}
-		g.told = c.Decide(ask).Allow
+		g.told = c.keeps("listAgents", c.agent(ids.AgentID(id)))
 		return g
 	}, nil
 }

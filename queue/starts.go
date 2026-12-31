@@ -24,6 +24,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/staysup/agentbus/ids"
 )
 
 // RunHooks is what the queue asks control for an on whose action is an
@@ -57,7 +59,8 @@ func CheckSchedule(every, cron, zone string, now time.Time) error {
 
 // NewAutomation is an automation to add.
 type NewAutomation struct {
-	ID, Name string
+	ID   ids.AutomationID
+	Name string
 	// Maker is who adds it, as its ons name them. Key is the key it belongs to,
 	// which that one acts with.
 	Maker Maker
@@ -139,12 +142,12 @@ const automationOnsSQL = `SELECT ` + onCols + `, COALESCE(off, 0), COALESCE(off_
 
 // AutomationOns are the ons made with the automations of ids, by automation, in one
 // read: its schedule's and its event's, those that ended too.
-func (q *Queue) AutomationOns(team string, ids []string) (map[string][]AutomationOn, error) {
-	out := map[string][]AutomationOn{}
-	if len(ids) == 0 {
+func (q *Queue) AutomationOns(team string, of []ids.AutomationID) (map[ids.AutomationID][]AutomationOn, error) {
+	out := map[ids.AutomationID][]AutomationOn{}
+	if len(of) == 0 {
 		return out, nil
 	}
-	list, _ := json.Marshal(ids)
+	list, _ := json.Marshal(of)
 	rows, err := q.rd.Query(automationOnsSQL, team, string(list))
 	if err != nil {
 		return nil, fmt.Errorf("queue: read an automation's ons: %w", err)
@@ -166,7 +169,7 @@ func (q *Queue) AutomationOns(team string, ids []string) (map[string][]Automatio
 
 // OnOwner is the key that on id asks with, a timer's or an automation's, and the id of
 // the automation it starts, of one that ended too; "" for none.
-func (q *Queue) OnOwner(team, id string) (key, automation string, err error) {
+func (q *Queue) OnOwner(team, id string) (key string, automation ids.AutomationID, err error) {
 	err = q.rd.QueryRow(`SELECT COALESCE(json_extract(action, '$.key'), json_extract(timer, '$.key'), ''), COALESCE(json_extract(action, '$.automation'), '') FROM ons WHERE id = ? AND team = ?`, id, team).Scan(&key, &automation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", nil

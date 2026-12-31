@@ -141,14 +141,14 @@ func checkFixed(s packages.AutomationStep, c stepCall) *packages.Refusal {
 // asked is step s's call as the door will ask it, for its action and the object
 // it is known to name: one not known yet is asked as every one of its type, so a
 // line that refuses them all refuses it now, and one that refuses some, then.
-func (c stepCall) asked(on string) policy.Ask {
-	ask := policy.Ask{Action: c.rt.asks(), On: on}
+func (c stepCall) asked(of object) question {
+	ask := question{do: c.rt.asks(), of: of}
 	switch {
-	case on != "" || c.rt.res == "":
+	case of != object{} || c.rt.res == "":
 	case c.rt.fresh:
-		ask.On = policy.New(c.rt.res)
+		ask.of = fresh(c.rt.res)
 	default:
-		ask.On = policy.Every(c.rt.res)
+		ask.of = every(c.rt.res)
 	}
 	return ask
 }
@@ -156,7 +156,7 @@ func (c stepCall) asked(on string) policy.Ask {
 // ownStart is what an automation that starts by itself is added with: what its
 // steps, and its ons, ask of the key that adds it.
 type ownStart struct {
-	needs  []policy.Ask
+	needs  []question
 	filter *queue.OnFilter
 	// lines are needs as a plan shows them to who adds it: an agent they may not
 	// read by the word they sent for it, as one that is not there is. hidden are
@@ -166,14 +166,14 @@ type ownStart struct {
 }
 
 // need adds ask, which a plan shows as on.
-func (own *ownStart) need(ask policy.Ask, on string) {
+func (own *ownStart) need(ask question, on string) {
 	if slices.Contains(own.needs, ask) {
 		return
 	}
 	own.needs = append(own.needs, ask)
-	r := policy.Rule{Action: ask.Action, On: on}
-	if ask.Action == policy.Use {
-		r.Action = ask.Level.String()
+	r := policy.Rule{Action: ask.do, On: on}
+	if ask.do == policy.Use {
+		r.Action = ask.level.String()
 	}
 	if !slices.ContainsFunc(own.lines.Allow, func(x policy.Rule) bool { return x.String() == r.String() }) {
 		own.lines.Allow = append(own.lines.Allow, r)
@@ -181,7 +181,7 @@ func (own *ownStart) need(ask policy.Ask, on string) {
 }
 
 // refused is the first of the needs that c's key refuses; ok is false for none.
-func (own ownStart) refused(c *caller) (ask policy.Ask, d policy.Decision, ok bool) {
+func (own ownStart) refused(c *caller) (ask question, d policy.Decision, ok bool) {
 	for _, ask := range own.needs {
 		if d := c.decideNamed(ask); !d.Allow {
 			return ask, d, true
@@ -225,31 +225,34 @@ func (a *API) needsOf(c *caller, own *ownStart, p packages.Package, vals map[str
 					return unknown("the integration " + call.run.Integration + " is not added here, or your key may not read it, so what its call asks is not known; add it first")
 				}
 				ask := useOf(call.run.Integration, call.kind)
-				own.need(ask, ask.On)
+				own.need(ask, ask.of.words)
 				continue
 			}
 			if call.rt.always {
 				continue
 			}
 			typ, name, fixed := call.object(s)
-			on := ""
+			said, of := "", object{}
 			if typ != "" && fixed {
-				on = policy.Named(typ, name)
-			}
-			said := on
-			ask := call.asked(on)
-			if ag, command := agents.Command(ids.AgentID(name)); command && call.turns() {
-				ask, said = c.turnAsk("", ag), ""
-			} else if typ == policy.Agent {
-				id, _ := a.namedAgentID(c, ids.AgentID(name))
-				if on = a.agentResource(id); on != said {
-					if _, seen := see.agentNamed(name); seen {
-						said = on
-					} else {
-						own.hidden[on] = said
-					}
+				said = policy.Named(typ, name)
+				var err error
+				if of, err = a.objectNamed(c, typ, name); err != nil {
+					return unknown("could not be checked; add the automation again")
 				}
-				ask = call.asked(on)
+			}
+			if call.turns() && agents.IsCommand(name) {
+				said = ""
+			} else if typ == policy.Agent && of.words != said {
+				if _, seen := see.agentNamed(name); seen {
+					said = of.words
+				} else {
+					own.hidden[of.words] = said
+				}
+			}
+			ask := call.asked(of)
+			if call.turns() {
+				id, _ := a.agentOf(c, ids.AgentText(name))
+				ask = c.turnDoes(id).asks(c, "", id)
 			}
 			own.need(ask, said)
 			if c.Turn != "" && call.turns() {
@@ -260,7 +263,7 @@ func (a *API) needsOf(c *caller, own *ownStart, p packages.Package, vals map[str
 				if call, bad := stepCallOf(a.routes, a.stepTools(c), filled); bad == nil && !call.opens(filled) {
 					continue
 				}
-				own.need(policy.Ask{Action: "createSession", On: policy.New(policy.Session)}, "") // as the ask of a turn that names no folder needs (firstTurn)
+				own.need(question{do: "createSession", of: fresh(policy.Session)}, "") // as the ask of a turn that names no folder needs (firstTurn)
 			}
 			if call.rt.op != "runAutomation" || seen[name] {
 				continue
@@ -287,9 +290,9 @@ func (a *API) ownStartOf(w http.ResponseWriter, c *caller, p packages.Package, v
 		return own, false
 	}
 	// Its ons are ons: who adds it may register them, as at POST /api/v0/ons.
-	watch := func(on, said string) { own.need(policy.Ask{Action: "registerOn", On: on}, said) }
+	watch := func(of object, said string) { own.need(question{do: "registerOn", of: of}, said) }
 	if p.On.Schedule != nil {
-		watch(policy.New(policy.Session), "")
+		watch(fresh(policy.Session), "")
 	}
 	if e := p.On.Event; e != nil {
 		text := func(v string) string {
@@ -300,7 +303,7 @@ func (a *API) ownStartOf(w http.ResponseWriter, c *caller, p packages.Package, v
 		if o := e.Filter.Origin; o != nil {
 			own.filter.Automation = o.Automation
 		}
-		on, said := policy.Every(policy.Session), ""
+		of, said := every(policy.Session), ""
 		switch {
 		case e.Filter.Session != "" && !sessionID.MatchString(own.filter.Session):
 			writeError(w, http.StatusBadRequest, "on.event.filter.session: must be the id of a session, as GET /api/v0/sessions lists it")
@@ -309,12 +312,31 @@ func (a *API) ownStartOf(w http.ResponseWriter, c *caller, p packages.Package, v
 			writeError(w, http.StatusBadRequest, "on.event.filter.agent: must be the name of an agent")
 			return own, false
 		case own.filter.Session != "":
-			on = policy.Named(policy.Session, own.filter.Session)
-			said = on
+			of = c.session(own.filter.Session)
+			said = of.words
 		}
-		watch(on, said)
+		watch(of, said)
 	}
 	return own, true
+}
+
+// objectNamed is the thing of typ a text calls name, read by c, as it is now.
+func (a *API) objectNamed(c *caller, typ, name string) (object, error) {
+	switch typ {
+	case policy.Session:
+		return c.session(name), nil
+	case policy.Agent:
+		if id, msg := a.agentOf(c, ids.AgentText(name)); msg == "" {
+			return c.agent(id), nil
+		}
+	case policy.Automation:
+		if m, found, err := a.liveAutomation(name); err != nil || found {
+			return c.automation(&m.Automation), err
+		}
+	default:
+		return open(typ, name, ""), nil
+	}
+	return absent(typ, name), nil
 }
 
 // withOf are the inputs of p given as it is added, checked: all of them when it
@@ -389,7 +411,7 @@ func (a *API) sends(key, session string) (bool, error) {
 		return false, err
 	}
 	c := a.callerFor(run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain))
-	return c.decideInSession(policy.Ask{Action: "startTurn", On: inSessionOn(session)}).Allow, c.failed()
+	return c.decideInSession(question{do: c.turnDoes("").do, of: c.session(session)}).Allow, c.failed()
 }
 
 // startFired is queue.RunHooks.Start: the start of a run of on's automation,
@@ -426,7 +448,7 @@ func (a *API) startFired(on queue.On, f queue.Firing) (reason, why string, err e
 		return skipped("inputs: " + why)
 	}
 	e := event.Event{ID: runStartedID(of.Run), Time: a.cfg.Now().UTC(), IdempotencyKey: f.Key()}
-	e.RequestHash = requestHash("automation run", m.ID, string(of.Inputs))
+	e.RequestHash = requestHash("automation run", string(m.ID), string(of.Inputs))
 	a.noteKeyUse(of.KeyID, "")
 	err = a.cfg.Queue.FireRun(f, of.Run, func() error {
 		// Removed since it was read.
@@ -478,7 +500,7 @@ func (a *API) mendStarts() error {
 		half := false
 		// In the hold of the queue's lock, so an add under way is over.
 		err := a.cfg.Queue.WithLive(queue.DefaultTeam, nil, func() error {
-			ons, err := a.cfg.Queue.AutomationOns(queue.DefaultTeam, []string{m.ID})
+			ons, err := a.cfg.Queue.AutomationOns(queue.DefaultTeam, []ids.AutomationID{m.ID})
 			half = len(ons) == 0
 			return err
 		})

@@ -1,12 +1,22 @@
 package api
 
-// Who made a thing, for policy.Decide (policy/sight.go). Every question a caller asks
-// goes through caller.Decide, which fills in the maker of the agent, the session or
-// the automation it is about. So no route says it, and one that names a new kind of
-// thing with no maker shows nothing.
+// What a decision is asked of, and who made it (policy/sight.go).
 //
-// It is read from the record and the keys once per request, and in one read for a
-// list (sight.know), never once per row. A root is asked nothing and reads nothing.
+// An object is made here alone, and of an agent, an automation or a session only from
+// its typed id: who made a thing is found by that id and by nothing else. A name is used
+// again, and one agent may be named as another's id reads. So a name typed in a request
+// is read as one id once, at the way in (agentOf, liveAutomation), and a name the record
+// holds with no id is read as every id that had it (agentsCalled, automationsCalled).
+// Nothing takes a name and answers a maker: the compiler refuses it, and
+// TestOnlySightSaysWhatAnObjectIs keeps the making of objects in this file. Kubernetes
+// does so too: an ownerReference holds the owner's UID, since its name may come back.
+//
+// A policy's line names an agent or an automation by its name (Agent::Codex). That name
+// is the object's words. It is for the lines alone, and says nothing of who made it.
+//
+// Who made a thing is read from the record and the keys once per request, and in one
+// read for a list (sight.know), never once per row. A root is asked nothing and reads
+// nothing.
 
 import (
 	"cmp"
@@ -16,9 +26,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/staysup/agentbus/agentrow"
+	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -60,23 +69,140 @@ func checkOpen(rt route) string {
 // own is a thing no key is asked about: the caller is making it.
 var own = &policy.Made{Own: true}
 
-// sight is what one request has read of who made things. A thing that is not there is
-// never kept, so one made meanwhile is found.
+// object is what a question is of: the words a line may call it by, and who made it, by
+// its id. The zero object is no typed one, such as the settings.
+type object struct {
+	words, also string
+	made        *policy.Made
+}
+
+// question is one act on one object, as c.Decide takes it.
+type question struct {
+	do    string
+	level policy.Level // of a use alone
+	of    object
+}
+
+func (q question) policy() policy.Ask {
+	return policy.Ask{Action: q.do, Level: q.level, On: q.of.words, Also: q.of.also, Made: q.of.made}
+}
+
+// every is each thing of typ, as a list asks before it asks of each.
+func every(typ string) object { return object{words: policy.Every(typ)} }
+
+// fresh is a thing of typ being made that has no name yet, and making one that has.
+func fresh(typ string) object        { return object{words: policy.New(typ)} }
+func making(typ, name string) object { return object{words: policy.Named(typ, name), made: own} }
+
+// absent is a thing of typ no id is known for. Only a root is told so by its lines: any
+// other is answered that it is not there.
+func absent(typ, name string) object { return object{words: policy.Named(typ, name)} }
+
+// open is a thing whose maker is not asked (openShared, openKey), with its other name:
+// a key or an integration. One of a type that is held is as one that is absent.
+func open(typ, name, also string) object {
+	o := object{words: policy.Named(typ, name)}
+	if also != "" {
+		o.also = policy.Named(typ, also)
+	}
+	return o
+}
+
+// session is session id, or no typed object for "": a thing of a session is asked as it.
+func (c *caller) session(id string) object {
+	if id == "" {
+		return object{}
+	}
+	o := object{words: policy.Named(policy.Session, id)}
+	switch {
+	case policy.SeesAll(c.Chain):
+	case c.Session != "" && id == c.Session:
+		o.made = own // a turn's own
+	case c.kept():
+		o.made = c.sight.session(id)
+	default:
+		o.made = c.rootMade()
+	}
+	return o
+}
+
+// agent is agent id, a removed one too: by the name it has or had, and, once it is
+// removed, by its id as well, since another may have its name. A command is no key's.
+func (c *caller) agent(id ids.AgentID) object {
+	o := object{words: policy.Named(policy.Agent, string(id))}
+	if c.sight != nil && c.sight.a.cfg.Agents != nil {
+		if name := c.sight.a.cfg.Agents.Name(id); name != "" {
+			o.words = policy.Named(policy.Agent, name)
+			if _, err := c.sight.a.cfg.Agents.Get(id); err != nil {
+				o.also = policy.Named(policy.Agent, string(id))
+			}
+		}
+	}
+	switch {
+	case policy.SeesAll(c.Chain):
+	case agents.IsCommand(string(id)):
+		o.made = own
+	case c.kept():
+		o.made = c.sight.agent(id)
+	default:
+		o.made = c.rootMade()
+	}
+	return o
+}
+
+// automation is the automation of, as the record or a request's name gave it, there or
+// removed: its name is for the lines, and who added it is found by its id.
+func (c *caller) automation(of *event.Automation) object {
+	o := object{words: policy.Named(policy.Automation, of.Name)}
+	switch {
+	case policy.SeesAll(c.Chain):
+	case !c.kept():
+		o.made = c.rootMade()
+	default:
+		if m := c.sight.automation(of.ID); m != nil {
+			o.words, o.made = policy.Named(policy.Automation, m.name), m.made
+		}
+	}
+	return o
+}
+
+// run is the run whose start is of: its automation to a line, and who it belongs to.
+func (c *caller) run(of *event.Automation) object {
+	o := object{words: policy.Named(policy.Automation, of.Name)}
+	switch {
+	case policy.SeesAll(c.Chain):
+	case !c.kept():
+		o.made = c.rootMade()
+	default:
+		o.made = c.sight.run(of)
+	}
+	return o
+}
+
+// kept says there is a key tree to ask who made a thing.
+func (c *caller) kept() bool { return c.sight != nil && c.sight.a.cfg.Queue != nil }
+
+// rootMade is who made what a service with no queue holds: there is no key tree to
+// read, so it is the root's, and only the root's lines share it.
+func (c *caller) rootMade() *policy.Made {
+	if c.sight == nil || len(c.Chain) == 0 {
+		return nil
+	}
+	return &policy.Made{By: c.Chain[0].Key}
+}
+
+// sight is what one request has read of who made things, each by its id. A thing that
+// is not there is never kept, so one made meanwhile is found.
 type sight struct {
 	a        *API
 	tree     *queue.KeyTree
-	agents   map[string]*policy.Made // by name, a saved one's over a removed one's
-	agentIDs map[string]*policy.Made
+	agents   map[ids.AgentID]*policy.Made
 	sessions map[string]*policy.Made
 	runs     map[string]*policy.Made
-	// Every automation ever added, by its id, and by its name in the order they were
-	// added. A name is used again, so what the record holds is asked by an id, and a
-	// name alone only of what a request names now (automation) or of the name itself
-	// (caller.readsName).
-	autos     map[string]*addedAutomation
-	autoNames map[string][]*addedAutomation
-	// The same of agents, a removed one too.
-	agentNames map[string][]*policy.Made
+	autos    map[ids.AutomationID]*addedAutomation
+	// had are the ids of the agents and the automations that have or had each name.
+	hadAgent map[string][]ids.AgentID
+	hadAuto  map[string][]*event.Automation
 	// err is the first read that failed. What it was for is refused, and the door
 	// and the lists answer that something went wrong (caller.failed).
 	err error
@@ -92,85 +218,20 @@ type addedAutomation struct {
 	made *policy.Made
 }
 
-// Decide is policy.Decide for c, told who made what ask is about.
-func (c *caller) Decide(ask policy.Ask) policy.Decision {
-	if ask.Made == nil && policy.Held(ask.On) && !policy.SeesAll(c.Chain) {
-		ask.Made = c.made(ask)
-	}
-	return c.Grant.Decide(ask)
-}
-
-// made is who made what ask is about, nil when nothing of that name is there.
-func (c *caller) made(ask policy.Ask) *policy.Made {
-	typ, name, _ := strings.Cut(ask.On, "::")
-	switch {
-	case typ == policy.Session && c.Session != "" && name == c.Session:
-		return own // a turn's own
-	case typ == policy.Agent && name == harness.Shell:
-		return own // a command is no key's
-	case c.sight == nil:
-		return nil
-	case c.sight.a.cfg.Queue == nil:
-		return c.rootMade()
-	}
-	switch typ {
-	case policy.Session:
-		return c.sight.session(name)
-	case policy.Agent:
-		_, id, _ := strings.Cut(ask.Also, "::") // of a removed one, whose name another may have
-		return c.sight.agent(name, id)
-	case policy.Automation:
-		return c.sight.automation(name)
-	}
-	return nil
-}
-
-// rootMade is who made what a service with no queue holds: there is no key tree to
-// read, so it is the root's, and only the root's lines share it.
-func (c *caller) rootMade() *policy.Made {
-	if len(c.Chain) == 0 {
-		return nil
-	}
-	return &policy.Made{By: c.Chain[0].Key}
-}
+// Decide is policy.Decide for c. Every question a caller asks goes through it or, for an
+// act in a session that its lines decide by something else, decideInSession.
+func (c *caller) Decide(q question) policy.Decision { return c.Grant.Decide(q.policy()) }
 
 // decideNamed is Decide of a thing a text names that may not be there, such as an agent
 // a line or an automation's step names: one c does not see is decided as one that is not
 // there, by the lines alone.
-func (c *caller) decideNamed(ask policy.Ask) policy.Decision {
-	d := c.Decide(ask)
+func (c *caller) decideNamed(q question) policy.Decision {
+	d := c.Decide(q)
 	if d.Hidden {
-		ask.Made = own
-		d = c.Decide(ask)
+		q.of.made = own
+		d = c.Decide(q)
 	}
 	return d
-}
-
-// madeRun is who run id belongs to.
-func (c *caller) madeRun(id string) *policy.Made {
-	if c.sight == nil || c.sight.a.cfg.Queue == nil || policy.SeesAll(c.Chain) {
-		return nil
-	}
-	return c.sight.run(id)
-}
-
-// madeAgent is who made agent id, a removed one too, whatever has its name now.
-func (c *caller) madeAgent(id ids.AgentID) *policy.Made {
-	if id == harness.Shell || c.sight == nil || c.sight.a.cfg.Queue == nil || policy.SeesAll(c.Chain) {
-		return nil
-	}
-	return c.sight.agent("", string(id))
-}
-
-// madeBy is who an event of an automation, or of a run of it, belongs to.
-func (c *caller) madeBy(of *event.Automation) *policy.Made {
-	if of.Run != "" || c.sight == nil || c.sight.a.cfg.Queue == nil || policy.SeesAll(c.Chain) {
-		return c.madeRun(of.Run)
-	}
-	if m := c.sight.automationID(of.ID); m != nil {
-		return m.made
-	}
-	return nil
 }
 
 // decidesIn says c may do action, start a turn or a session of its own, in one of sessions,
@@ -178,14 +239,14 @@ func (c *caller) madeBy(of *event.Automation) *policy.Made {
 // else, and else with missing. Its lines decide the act by another object, such as a
 // turn by its agent, so of the session they are asked as policy.DecideIn says.
 func (c *caller) decidesIn(a *API, w http.ResponseWriter, action, missing string, sessions ...string) bool {
-	var no policy.Ask
+	var no question
 	var d policy.Decision
 	if err := c.know(sessions); err != nil {
 		a.internal(w)
 		return false
 	}
 	for i, s := range sessions {
-		ask := policy.Ask{Action: action, On: inSessionOn(s)}
+		ask := question{do: action, of: c.session(s)}
 		got := c.decideInSession(ask)
 		if c.failed() != nil {
 			a.internal(w)
@@ -202,57 +263,59 @@ func (c *caller) decidesIn(a *API, w http.ResponseWriter, action, missing string
 	return false
 }
 
-func (c *caller) decideInSession(ask policy.Ask) policy.Decision {
-	if ask.Made == nil && policy.Held(ask.On) && !policy.SeesAll(c.Chain) {
-		ask.Made = c.made(ask)
-	}
-	return policy.DecideIn(c.Chain, ask)
+func (c *caller) decideInSession(q question) policy.Decision {
+	return policy.DecideIn(c.Chain, q.policy())
 }
 
-// readsName says c may be told name, that of an automation or an agent the record names:
+// readsAgentName says c may be told name, which the record holds for an agent with no id:
 // it reads one that has it or had it. It decides nothing but the name, which is then one
-// c knows: what goes with it is asked by an id.
-func (c *caller) readsName(action, typ, name string) bool {
-	ask := policy.Ask{Action: action, On: policy.Named(typ, name)}
-	return slices.ContainsFunc(c.everOf(typ, name), func(m *policy.Made) bool {
-		ask.Made = m
-		return c.Decide(ask).Allow
-	}) || c.Decide(ask).Allow
+// c knows. With whole, the text holds more than the name, so c must read each.
+func (c *caller) readsAgentName(name string, whole bool) bool {
+	if policy.SeesAll(c.Chain) || !c.kept() {
+		return c.keeps("getAgent", absent(policy.Agent, name))
+	}
+	var had []object
+	for _, id := range c.sight.agentsCalled(name) {
+		had = append(had, c.agent(id))
+	}
+	return c.readsNamed("getAgent", had, whole)
 }
 
-// readsEvery is readsName of a text that holds more than the name and no id to ask it by,
-// so c must read each that ever had the name.
-func (c *caller) readsEvery(action, typ, name string) bool {
-	ask := policy.Ask{Action: action, On: policy.Named(typ, name)}
-	return c.Decide(ask).Allow && !slices.ContainsFunc(c.everOf(typ, name), func(m *policy.Made) bool {
-		ask.Made = m
-		return !c.Decide(ask).Allow
-	})
+// readsAutomationName is readsAgentName of an automation's name.
+func (c *caller) readsAutomationName(name string, whole bool) bool {
+	if policy.SeesAll(c.Chain) || !c.kept() {
+		return c.keeps("getAutomation", absent(policy.Automation, name))
+	}
+	var had []object
+	for _, of := range c.sight.automationsCalled(name) {
+		had = append(had, c.automation(of))
+	}
+	return c.readsNamed("getAutomation", had, whole)
 }
 
-// everOf is who made each thing of typ that ever had name.
-func (c *caller) everOf(typ, name string) (out []*policy.Made) {
-	if c.sight == nil || c.sight.a.cfg.Queue == nil || policy.SeesAll(c.Chain) {
-		return nil
+func (c *caller) readsNamed(action string, had []object, whole bool) bool {
+	reads := func(o object) bool { return c.keeps(action, o) }
+	if whole {
+		return len(had) > 0 && !slices.ContainsFunc(had, func(o object) bool { return !reads(o) })
 	}
-	if typ == policy.Agent {
-		c.sight.agent(name, "")
-		return c.sight.agentNames[name]
-	}
-	c.sight.automation(name)
-	for _, m := range c.sight.autoNames[name] {
-		out = append(out, m.made)
-	}
-	return out
+	return slices.ContainsFunc(had, reads)
 }
 
 // readsAdded says c reads automation id, there or removed, by the name it was added with.
-func (c *caller) readsAdded(id string) bool {
-	if c.sight == nil {
-		return policy.SeesAll(c.Chain)
+func (c *caller) readsAdded(id ids.AutomationID) bool {
+	return c.keeps("getAutomation", c.automation(&event.Automation{ID: id, Name: c.addedAs(id)}))
+}
+
+// addedAs is the name automation id was added with, for a root's lines: c.automation
+// reads it itself for any other. A root that no line narrows is not asked.
+func (c *caller) addedAs(id ids.AutomationID) string {
+	if c.sight == nil || !policy.SeesAll(c.Chain) || policy.Everything(c.Chain) {
+		return ""
 	}
-	m := c.sight.automationID(id)
-	return m != nil && c.Decide(policy.Ask{Action: "getAutomation", On: policy.Named(policy.Automation, m.name), Made: m.made}).Allow
+	if m := c.sight.automation(id); m != nil {
+		return m.name
+	}
+	return ""
 }
 
 // ownsKey says key is c's own or one below it: whose thing of no other maker is c's to
@@ -280,40 +343,11 @@ func (c *caller) ownsKey(key string) bool {
 }
 
 // keepsRun says a list keeps the run whose start is of.
-func (c *caller) keepsRun(of *event.Automation) bool {
-	ask := policy.Ask{Action: "getRun", On: policy.Named(policy.Automation, of.Name)}
-	if c.sight != nil && c.sight.a.cfg.Queue != nil && !policy.SeesAll(c.Chain) {
-		ask.Made = c.sight.runOf(of)
-	}
-	return c.Decide(ask).Allow
-}
+func (c *caller) keepsRun(of *event.Automation) bool { return c.keeps("getRun", c.run(of)) }
 
-// seesAgentID says c sees agent id, a removed one too, whatever its lines let it do
-// with it. A command is no key's.
-func (a *API) seesAgentID(c *caller, id ids.AgentID) bool {
-	if policy.SeesAll(c.Chain) || id == "" || id == harness.Shell {
-		return true
-	}
-	if c.sight == nil {
-		return false
-	}
-	name := string(id)
-	if a.cfg.Agents != nil {
-		name = cmp.Or(a.cfg.Agents.Name(id), name)
-	}
-	if a.cfg.Queue == nil {
-		return c.sees(policy.Named(policy.Agent, name))
-	}
-	ask := policy.Ask{Action: "read", On: policy.Named(policy.Agent, name), Made: c.sight.agent("", string(id))}
-	return !c.Decide(ask).Hidden
-}
-
-// sees says c sees the thing on names, whatever its lines let it do with it.
-func (c *caller) sees(on string) bool {
-	if policy.SeesAll(c.Chain) {
-		return true
-	}
-	return !c.Decide(policy.Ask{Action: "read", On: on}).Hidden
+// sees says c sees the thing o is, whatever its lines let it do with it.
+func (c *caller) sees(o object) bool {
+	return policy.SeesAll(c.Chain) || !c.Decide(question{do: "read", of: o}).Hidden
 }
 
 // failed is the read of who made something that failed, if one did.
@@ -366,6 +400,9 @@ func (s *sight) keys() (queue.KeyTree, error) {
 
 // of is a thing by made, and seen by each of owners too. An owner made since the tree
 // was read, on a stream, has it read again.
+//
+// Every maker is worked out here and in queue.agentMade. Should an agent come to see what
+// the key that made it made itself, that rule is one more line on m.Of in each.
 func (s *sight) of(by string, owners ...string) (*policy.Made, error) {
 	t, err := s.keys()
 	if err != nil {
@@ -533,67 +570,67 @@ func (s *sight) keysOfRuns(runs []string) (map[string]string, error) {
 	return out, nil
 }
 
-// agent is who made the agent of this id, else of this name, else the one whose id
-// name is. An agent sees itself: it is below its own key.
-func (s *sight) agent(name, id string) *policy.Made {
-	find := func() *policy.Made {
-		if id != "" {
-			return s.agentIDs[id]
-		}
-		return cmp.Or(s.agentIDs[name], s.agents[name]) // an id wins, as in namedAgentID
+// agent is who made agent id, a removed one too. An agent sees itself: it is below its
+// own key.
+func (s *sight) agent(id ids.AgentID) *policy.Made {
+	if s.agents[id] == nil && !s.readAgents() {
+		return nil
 	}
-	if find() == nil {
-		if err := s.readAgents(); err != nil {
-			s.fail(err)
-			return nil
-		}
-	}
-	return find()
+	return s.agents[id]
 }
 
-func (s *sight) readAgents() error {
+// agentsCalled are the agents that have name, in any letters, or had it when they were
+// removed.
+func (s *sight) agentsCalled(name string) []ids.AgentID {
+	name = strings.ToLower(name)
+	if len(s.hadAgent[name]) == 0 && !s.readAgents() {
+		return nil
+	}
+	return s.hadAgent[name]
+}
+
+// readAgents reads every agent, in one read; false when it failed.
+func (s *sight) readAgents() bool {
 	rows, err := s.a.cfg.Queue.Agents()
 	if err != nil {
-		return err
+		s.fail(err)
+		return false
 	}
-	s.agents, s.agentIDs, s.agentNames = map[string]*policy.Made{}, map[string]*policy.Made{}, map[string][]*policy.Made{}
+	s.agents, s.hadAgent = map[ids.AgentID]*policy.Made{}, map[string][]ids.AgentID{}
 	for _, r := range rows {
 		m, err := s.of("", r.Key)
 		if err != nil {
-			return err
+			s.fail(err)
+			return false
 		}
 		m.By = s.tree.By(r.Key)
-		s.agentIDs[r.ID] = m
+		id := ids.AgentID(r.ID)
+		s.agents[id] = m
 		var d struct {
 			Name string `json:"name"`
 		}
-		_ = json.Unmarshal(r.Data, &d) // one that cannot be read is known by its id
-		s.agentNames[d.Name] = append(s.agentNames[d.Name], m)
-		if d.Name != "" && (r.State != agentrow.Removed || s.agents[d.Name] == nil) {
-			s.agents[d.Name] = m
+		if json.Unmarshal(r.Data, &d) == nil && d.Name != "" { // one that cannot be read is known by its id
+			name := strings.ToLower(d.Name)
+			s.hadAgent[name] = append(s.hadAgent[name], id)
 		}
 	}
-	return nil
+	return true
 }
 
-// automation is who added the automation of this name: of those that had it, the last,
-// which is the one that is there.
-func (s *sight) automation(name string) *policy.Made {
-	if len(s.autoNames[name]) == 0 && !s.readAutomations() {
-		return nil
-	}
-	if had := s.autoNames[name]; len(had) > 0 {
-		return had[len(had)-1].made
-	}
-	return nil
-}
-
-// automationID is the automation of this id, there or removed.
-func (s *sight) automationID(id string) *addedAutomation {
+// automation is the automation of this id, there or removed.
+func (s *sight) automation(id ids.AutomationID) *addedAutomation {
 	if s.autos[id] == nil && !s.readAutomations() {
 		return nil
 	}
 	return s.autos[id]
+}
+
+// automationsCalled are the automations that have or had name.
+func (s *sight) automationsCalled(name string) []*event.Automation {
+	if len(s.hadAuto[name]) == 0 && !s.readAutomations() {
+		return nil
+	}
+	return s.hadAuto[name]
 }
 
 // readAutomations reads every add, in one read; false when it failed.
@@ -603,15 +640,15 @@ func (s *sight) readAutomations() bool {
 		s.fail(err)
 		return false
 	}
-	s.autos, s.autoNames = map[string]*addedAutomation{}, map[string][]*addedAutomation{}
+	s.autos, s.hadAuto = map[ids.AutomationID]*addedAutomation{}, map[string][]*event.Automation{}
 	for _, e := range added {
 		m, err := s.byKey(e.Automation.KeyID)
 		if err != nil {
 			s.fail(err)
 			return false
 		}
-		of := &addedAutomation{name: e.Automation.Name, made: m}
-		s.autos[e.Automation.ID], s.autoNames[of.name] = of, append(s.autoNames[of.name], of)
+		of := e.Automation
+		s.autos[of.ID], s.hadAuto[of.Name] = &addedAutomation{name: of.Name, made: m}, append(s.hadAuto[of.Name], of)
 	}
 	return true
 }
@@ -626,41 +663,31 @@ func (s *sight) byKey(key string) (*policy.Made, error) {
 	return s.of(key, key)
 }
 
-// run is who a run belongs to: the key it acts with, and the one that added its
-// automation. It holds what its steps answered, so the lines of the first alone share it.
-func (s *sight) run(id string) *policy.Made {
-	if s.runs[id] == nil {
-		evs, err := s.a.cfg.Store.EventsByID(runStartedID(id))
-		if err != nil {
-			s.fail(err)
-			return nil
-		}
-		if len(evs) > 0 {
-			s.runs[id] = s.runOf(evs[0].Automation)
-		}
+// run is who the run whose start is of belongs to: the key it acts with, and the one
+// that added its automation. It holds what its steps answered, so the lines of the first
+// alone share it.
+func (s *sight) run(of *event.Automation) *policy.Made {
+	if s.runs[of.Run] != nil {
+		return s.runs[of.Run]
 	}
-	return s.runs[id]
-}
-
-// runOf is run, by the event of its start.
-func (s *sight) runOf(of *event.Automation) *policy.Made {
 	m, err := s.byKey(of.KeyID)
 	if err != nil {
 		s.fail(err)
 		return nil
 	}
-	if by := s.automationID(of.ID); by != nil {
+	if by := s.automation(of.ID); by != nil {
 		for _, k := range by.made.Of {
 			if !slices.Contains(m.Of, k) {
 				m.Of = append(m.Of, k)
 			}
 		}
 	}
+	s.runs[of.Run] = m
 	return m
 }
 
 // know reads who made the sessions of recs, in one read, before each is asked. A name
-// may be another's too since recs, so who had each is read again (caller.everOf).
+// may be another's too since recs, so who had each is read again.
 func (r *eventReader) know(recs []store.Record) error {
 	if r.all {
 		return nil
@@ -668,7 +695,7 @@ func (r *eventReader) know(recs []store.Record) error {
 	var in []string
 	for _, rec := range recs {
 		if s := r.c.sight; s != nil && (rec.Kind == event.AutomationAdded || rec.Kind == event.SettingsChanged) {
-			s.autoNames, s.agentNames, s.agents = nil, nil, nil
+			s.hadAuto, s.hadAgent = nil, nil
 		}
 		var of struct {
 			Session    string `json:"session"`

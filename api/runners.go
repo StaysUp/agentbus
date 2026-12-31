@@ -261,7 +261,7 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 			v.KeyID = rn.Key
 		}
 		// A home names its agent: one the caller does not see has no row.
-		v.Logins = slices.DeleteFunc(v.Logins, func(l RunnerHomeLogin) bool { return !a.seesAgentID(c, l.Agent) })
+		v.Logins = slices.DeleteFunc(v.Logins, func(l RunnerHomeLogin) bool { return !c.sees(c.agent(l.Agent)) })
 		if len(v.Logins) == 0 {
 			v.Logins = nil
 		}

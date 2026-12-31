@@ -692,7 +692,7 @@ func TestAnAutomationNamedLikeAnID(t *testing.T) {
 	named := func(name string) string {
 		return strings.NewReplacer("gap_scan", name, "title: ", "title: Private ").Replace(startedBy(gapScan, hourly+"\n  call: {}"))
 	}
-	for _, name := range []string{other, "am_scan"} {
+	for _, name := range []string{string(other), "am_scan"} {
 		x.added(t, token, named(name), nil)
 		turn := x.theTurn(t, x.run(t, token, name, `{}`), "scan").Turn
 		// Who may not read it reads the other, and who may not read the other reads it.

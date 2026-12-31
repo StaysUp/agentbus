@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -390,7 +389,7 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 		}
 		// One of a session the caller does not see is not there for it.
 		for _, s := range []string{on.Session, on.Filter.Session} {
-			if (s != "" || s == on.Session) && !c.decideOr(a, w, policy.Ask{Action: "removeOn", On: inSessionOn(s)}, noOn) {
+			if (s != "" || s == on.Session) && !c.decideOr(a, w, question{do: "removeOn", of: c.session(s)}, noOn) {
 				return
 			}
 		}
@@ -400,7 +399,7 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	switch err := a.cfg.Queue.RemoveOnBy(queue.DefaultTeam, id, c.actor()); {
 	case a.writeKeyEnded(w, r, err):
-	case a.notAbove(w, r, policy.Ask{Action: "removeOn"}, err):
+	case a.notAbove(w, r, question{do: "removeOn"}, err):
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noOn)
 	case err != nil:

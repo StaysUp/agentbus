@@ -105,7 +105,7 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
 	// recorded as action.refused.
 	c := callerOf(r)
 	f := fetchAs{refresh: q.Get("refresh") == "true"}
-	ask := policy.Ask{Action: refreshModels, On: policy.Every(policy.Model)}
+	ask := question{do: refreshModels, of: every(policy.Model)}
 	if d := c.Decide(ask); !d.Allow {
 		f.never = true
 		if f.refresh {

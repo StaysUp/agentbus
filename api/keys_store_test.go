@@ -72,7 +72,7 @@ func sharesAllJSON() string {
 }
 
 // automationOf records an automation of e's first key, with an empty file.
-func (e *env) automationOf(t *testing.T, id, name string) {
+func (e *env) automationOf(t *testing.T, id ids.AutomationID, name string) {
 	t.Helper()
 	if _, err := e.store.AppendOnce(event.Event{ID: automationAddedID(id), Kind: event.AutomationAdded,
 		Automation: &event.Automation{ID: id, Name: name, KeyID: e.api.cfg.Keys.(queueKeys).first, File: json.RawMessage(`{}`)}}); err != nil {

@@ -71,6 +71,9 @@ type caller struct {
 	// sight is what the request has read of who made things (sight.go). Without it
 	// a caller that is no root sees no one's.
 	sight *sight
+	// at is the automation the route's path names, read once by the door: a name may be
+	// another's a moment later. nil when there is none.
+	at *automation
 	// step, for the caller of a step of an automation's run (reactor.go).
 	step *stepOf
 	// from is what causes what the caller makes, beside its turn: the run of a step,
@@ -156,30 +159,25 @@ func (c *caller) origin() *event.Origin {
 }
 
 // keeps says a list keeps an item: c's policy lets it do action (the list's
-// op) on the object on, the item (policy.Named). An item left out is not
+// op) on the object of, the item. An item left out is not
 // recorded as a refusal: the list was allowed, and shows what it may.
-func (c *caller) keeps(action, on string) bool {
-	return c.Decide(policy.Ask{Action: action, On: on}).Allow
+func (c *caller) keeps(action string, of object) bool {
+	return c.Decide(question{do: action, of: of}).Allow
 }
 
-// decide asks policy.Decide whether c may do action on the object on ("" for
+// decide asks policy.Decide whether c may do action on the object of (the zero one for
 // an untyped action), for a handler that finds it in the body or the record:
 // it says yes, or answers 403, records action.refused, and says no.
-func (c *caller) decide(a *API, w http.ResponseWriter, action, on string) bool {
-	return c.decideAsk(a, w, policy.Ask{Action: action, On: on})
+func (c *caller) decide(a *API, w http.ResponseWriter, action string, of object) bool {
+	return c.decideAsk(a, w, question{do: action, of: of})
 }
 
-func (c *caller) decideAsk(a *API, w http.ResponseWriter, ask policy.Ask) bool {
+func (c *caller) decideAsk(a *API, w http.ResponseWriter, ask question) bool {
 	return c.decideOr(a, w, ask, notThere(ask))
 }
 
-// decideNew is decide of a thing c is making, which is no other key's yet.
-func (c *caller) decideNew(a *API, w http.ResponseWriter, action, on string) bool {
-	return c.decideAsk(a, w, policy.Ask{Action: action, On: on, Made: own})
-}
-
 // decideOr is decideAsk, with what is answered when c does not see the thing.
-func (c *caller) decideOr(a *API, w http.ResponseWriter, ask policy.Ask, missing string) bool {
+func (c *caller) decideOr(a *API, w http.ResponseWriter, ask question, missing string) bool {
 	d := c.Decide(ask)
 	if c.failed() != nil {
 		a.internal(w)
@@ -191,26 +189,17 @@ func (c *caller) decideOr(a *API, w http.ResponseWriter, ask policy.Ask, missing
 	return d.Allow
 }
 
-// inSessionOn is the object a thing of session is asked as: the session
-// itself, or, for a thing of no session, no typed object.
-func inSessionOn(session string) string {
-	if session == "" {
-		return ""
-	}
-	return policy.Named(policy.Session, session)
-}
-
 // decideIn is decide of a thing of session: its session decides it, once.
 // Every route whose object belongs to a session asks through it, at the door
 // or in its handler (route.in, TestEveryRouteAsksItsSession).
 func (c *caller) decideIn(a *API, w http.ResponseWriter, action, session string) bool {
-	return c.decide(a, w, action, inSessionOn(session))
+	return c.decide(a, w, action, c.session(session))
 }
 
 // keepsIn says a list or a stream keeps an item of session, or of none. An
 // item left out is not recorded as a refusal.
 func (c *caller) keepsIn(action, session string) bool {
-	return c.keeps(action, inSessionOn(session))
+	return c.keeps(action, c.session(session))
 }
 
 // The sides of a refusal: whose act was refused.
@@ -230,11 +219,11 @@ const (
 // A thing the caller does not see (d.Hidden) is answered 404, in the words of one that
 // is not there, so the answer tells nobody of a thing their key hides. It is recorded
 // the same.
-func (a *API) refuse(w http.ResponseWriter, c *caller, ask policy.Ask, d policy.Decision) {
+func (a *API) refuse(w http.ResponseWriter, c *caller, ask question, d policy.Decision) {
 	a.refuseOr(w, c, ask, d, notThere(ask))
 }
 
-func (a *API) refuseOr(w http.ResponseWriter, c *caller, ask policy.Ask, d policy.Decision, missing string) {
+func (a *API) refuseOr(w http.ResponseWriter, c *caller, ask question, d policy.Decision, missing string) {
 	a.recordRefusal(c, ask, d, "")
 	if d.Hidden {
 		writeError(w, http.StatusNotFound, missing)
@@ -244,8 +233,8 @@ func (a *API) refuseOr(w http.ResponseWriter, c *caller, ask policy.Ask, d polic
 }
 
 // notThere is what a route answers for a thing of ask's type that is not there.
-func notThere(ask policy.Ask) string {
-	switch typ, _, _ := strings.Cut(ask.On, "::"); typ {
+func notThere(ask question) string {
+	switch typ, _, _ := strings.Cut(ask.of.words, "::"); typ {
 	case policy.Agent:
 		return noAgent
 	case policy.Automation:
@@ -255,11 +244,11 @@ func notThere(ask policy.Ask) string {
 }
 
 // refusalOf is the body of refuse's answer.
-func (a *API) refusalOf(c *caller, ask policy.Ask, d policy.Decision) Error {
-	what := ask.Action
+func (a *API) refusalOf(c *caller, ask question, d policy.Decision) Error {
+	what := ask.do
 	if what == policy.Use {
-		_, name, _ := strings.Cut(ask.On, "::")
-		what = "use " + name + " at level " + ask.Level.String()
+		_, name, _ := strings.Cut(ask.of.words, "::")
+		what = "use " + name + " at level " + ask.level.String()
 	}
 	why := d.Rule
 	switch {
@@ -272,8 +261,8 @@ func (a *API) refusalOf(c *caller, ask policy.Ask, d policy.Decision) Error {
 	if c.saved {
 		why = "a key it acts with does not allow it"
 	}
-	out := Error{Error: a.calls(c) + " may not " + what + ": " + why + ".", Action: ask.Action, On: ask.On, Rule: d.Rule, Side: sideAsker}
-	if c.Turn != "" && ask.Action != "startTurn" {
+	out := Error{Error: a.calls(c) + " may not " + what + ": " + why + ".", Action: ask.do, On: ask.of.words, Rule: d.Rule, Side: sideAsker}
+	if c.Turn != "" && ask.do != "startTurn" {
 		out.Side = sideAgent
 	}
 	for i := len(c.Chain) - 1; i >= 0; i-- {
@@ -306,7 +295,7 @@ func (a *API) calls(c *caller) string {
 // refuse, and for a route that answers without the refused part, such as a
 // models list asked to refresh that serves what is kept. tool is the call of a use,
 // such as github_git_push, or "".
-func (a *API) recordRefusal(c *caller, ask policy.Ask, d policy.Decision, tool string) {
+func (a *API) recordRefusal(c *caller, ask question, d policy.Decision, tool string) {
 	if a.cfg.Store == nil {
 		return
 	}
@@ -315,12 +304,12 @@ func (a *API) recordRefusal(c *caller, ask policy.Ask, d policy.Decision, tool s
 	if who == "" {
 		who = c.KeyID
 	}
-	if ask.Action == policy.Use {
-		kind = "tool:" + ask.Level.String()
+	if ask.do == policy.Use {
+		kind = "tool:" + ask.level.String()
 	}
 	a.refused.note(a.cfg.Now(), func(left int) error {
 		return a.recordChanged(event.Event{Kind: event.ActionRefused, Action: r.Action, Resource: r.On, Rule: r.Rule, PolicySide: r.Side, PolicyChain: r.Chain, ToolName: tool, IntegrationKind: kind, Repeats: left, By: jobs.EventBy(c.actor())},
-			"action.refused action=%s", ask.Action)
+			"action.refused action=%s", ask.do)
 	}, who, r.Action, r.On, r.Rule, tool, kind)
 }
 
@@ -328,11 +317,11 @@ func (a *API) recordRefusal(c *caller, ask policy.Ask, d policy.Decision, tool s
 // call on some resource (askOf with no place known: every item of its
 // type). Only discovery: the route decides each call.
 func (c *caller) lists(rt *route) bool {
-	res := ""
+	of := object{}
 	if rt.res != "" {
-		res = policy.Every(rt.res)
+		of = every(rt.res)
 	}
-	return c.keeps(rt.asks(), res)
+	return c.keeps(rt.asks(), of)
 }
 
 // limits are what a turn's request is held to beyond its key's lines: its
@@ -516,7 +505,7 @@ func (a *API) allow(w http.ResponseWriter, r *http.Request, rt *route, id string
 }
 
 // missing is what rt answers when the thing its path names is not there.
-func (rt *route) missing(ask policy.Ask) string {
+func (rt *route) missing(ask question) string {
 	switch rt.at {
 	case atTurn, atJob:
 		return noTurn
@@ -566,9 +555,9 @@ func (rt *route) asks() string {
 // itself; no object for a route on none. A workspace is asked by its sessions
 // (decideWorkspace), not here. A turn the record and the queue do not hold is
 // answered 404 here; ok is false once it has answered.
-func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string, c *caller) (ask policy.Ask, ok bool) {
-	ask.Action = rt.asks()
-	failed := func(err error) (policy.Ask, bool) {
+func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string, c *caller) (ask question, ok bool) {
+	ask.do, c.at = rt.asks(), nil
+	failed := func(err error) (question, bool) {
 		if err == nil || errors.Is(err, queue.ErrNotFound) {
 			writeError(w, http.StatusNotFound, noTurn)
 		} else {
@@ -576,8 +565,8 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 		}
 		return ask, false
 	}
-	in := func(session string) (policy.Ask, bool) {
-		ask.On = inSessionOn(session)
+	in := func(session string) (question, bool) {
+		ask.of = c.session(session)
 		return ask, true
 	}
 	switch rt.at {
@@ -603,7 +592,8 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 			case err != nil:
 				return failed(err)
 			case asked:
-				ask.Made = own
+				ask.of = making(policy.Session, s)
+				return ask, true
 			}
 		}
 		return in(s)
@@ -620,15 +610,15 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 	case atWorkspace:
 		return ask, true
 	case atRun:
-		name, found, err := a.automationOfRun(id)
+		of, err := a.startOfRun(id)
 		if err != nil {
 			a.internal(w)
 			return ask, false
 		}
 		// One that is not there is asked as every automation's, and its handler
 		// answers 404.
-		if ask.On = policy.Every(policy.Automation); found {
-			ask.On, ask.Made = policy.Named(policy.Automation, name), c.madeRun(id)
+		if ask.of = every(policy.Automation); of != nil {
+			ask.of = c.run(of)
 		}
 		return ask, true
 	case atSessionQuery:
@@ -639,45 +629,55 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 	switch {
 	case rt.res == "":
 	case rt.fresh:
-		ask.On = policy.New(rt.res)
+		ask.of = fresh(rt.res)
 	case rt.in == inBody || rt.in == inItems, id == "" || !strings.Contains(rt.path, "{id}"), rt.res == policy.Model:
 		// {id} of a route whose handler finds the session names an on, not a
 		// session.
-		ask.On = policy.Every(rt.res)
+		ask.of = every(rt.res)
 	case rt.res == policy.Agent:
-		ask.On = a.agentResource(ids.AgentID(id))
+		ask.of = c.agent(ids.AgentID(id))
+	case rt.res == policy.Automation:
+		// Its {id} is a name. One that was removed is not there, whatever was shared
+		// of it.
+		ask.of = absent(rt.res, id)
+		if a.cfg.Store == nil {
+			break
+		}
+		switch of, found, err := a.liveAutomation(id); {
+		case err != nil:
+			a.internal(w)
+			return ask, false
+		case found:
+			ask.of, c.at = c.automation(&of.Automation), &of
+		}
 	case rt.res == policy.KeyType:
 		if policy.Everything(c.Chain) {
-			ask.On = policy.Named(policy.KeyType, id)
+			ask.of = open(rt.res, id, "")
 		} else {
-			var err error
-			if ask.On, ask.Also, err = a.keyNames(id); err != nil {
+			name, err := a.keyName(id)
+			if err != nil {
 				a.internal(w)
 				return ask, false
 			}
+			ask.of = open(rt.res, id, name)
 		}
 	default:
-		ask.On = policy.Named(rt.res, id)
+		ask.of = open(rt.res, id, "")
 	}
 	return ask, true
 }
 
-// keyNames are key id as a line names it: by its id, and by its name when it
-// is kept, a revoked one's too (GET /keys/{id}/made answers for one).
-func (a *API) keyNames(id string) (on, also string, err error) {
-	on = policy.Named(policy.KeyType, id)
+// keyName is the name of key id when it is kept, a revoked one's too (GET
+// /keys/{id}/made answers for one): a line names a key by either.
+func (a *API) keyName(id string) (string, error) {
 	if a.cfg.Keys == nil {
-		return on, "", nil
+		return "", nil
 	}
 	name, err := a.cfg.Keys.KeyName(queue.DefaultTeam, id)
 	if errors.Is(err, queue.ErrNotFound) {
-		return on, "", nil
+		return "", nil
 	}
-	if err != nil {
-		return "", "", err
-	}
-	also = policy.Named(policy.KeyType, name)
-	return on, also, nil
+	return name, err
 }
 
 // decideWorkspace asks policy.Decide whether c may do action on workspace ws:
@@ -701,7 +701,7 @@ func (a *API) decideWorkspace(w http.ResponseWriter, c *caller, action string, w
 		return false
 	}
 	if len(seen) == 0 {
-		return c.decideOr(a, w, policy.Ask{Action: action, On: inSessionOn(sessions[0])}, missing)
+		return c.decideOr(a, w, question{do: action, of: c.session(sessions[0])}, missing)
 	}
 	for _, s := range seen {
 		if !c.decideIn(a, w, action, s) {
@@ -717,7 +717,7 @@ func (c *caller) seenIn(sessions []string) (seen []string, err error) {
 		return nil, err
 	}
 	for _, s := range sessions {
-		if c.sees(inSessionOn(s)) {
+		if c.sees(c.session(s)) {
 			seen = append(seen, s)
 		}
 	}
@@ -740,17 +740,6 @@ func (c *caller) keepsWorkspace(action string, sessions []string) bool {
 		}
 	}
 	return len(seen) > 0
-}
-
-// agentResource is saved agent id as a line names it: Agent::<name>. One
-// that is not saved is named by its id, which its route then answers 404.
-func (a *API) agentResource(id ids.AgentID) string {
-	if a.cfg.Agents != nil {
-		if ag, err := a.cfg.Agents.Get(id); err == nil && ag.Name != "" {
-			return policy.Named(policy.Agent, ag.Name)
-		}
-	}
-	return policy.Named(policy.Agent, string(id))
 }
 
 // inSession is where a route's resource sits among sessions (route.in), so

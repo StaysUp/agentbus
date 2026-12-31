@@ -110,7 +110,7 @@ func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r)
 	for _, ag := range list {
 		// One the caller's policy may not read is left out.
-		if c.keeps("listAgents", agentNamed(ag)) {
+		if c.keeps("listAgents", c.agent(ag.ID)) {
 			out = append(out, a.saved(c, ag, found))
 		}
 	}
@@ -262,13 +262,13 @@ func (a *API) otherHarness(p packages.Package, filled packages.Filled, asked str
 // agent; the caller's policy decides it here on the agent's name. lines are its
 // key's own; with none, the key keeps every line of its maker.
 func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Fields, from *event.PackageRef, lines policy.Spec) {
-	if !callerOf(r).decideNew(a, w, "createAgent", policy.Named(policy.Agent, strings.TrimSpace(f.Name))) {
+	if !callerOf(r).decide(a, w, "createAgent", making(policy.Agent, strings.TrimSpace(f.Name))) {
 		return
 	}
 	ag, err := a.agentsAs(r).CreateFrom(f, from, lines)
 	var gap *policy.Gap
 	if errors.As(err, &gap) {
-		a.refuse(w, callerOf(r), policy.Ask{Action: "createAgent", On: policy.Named(policy.Agent, strings.TrimSpace(f.Name))}, policy.Decision{Rule: gap.Error()})
+		a.refuse(w, callerOf(r), question{do: "createAgent", of: making(policy.Agent, strings.TrimSpace(f.Name))}, policy.Decision{Rule: gap.Error()})
 		return
 	}
 	if a.agentFailed(w, r, err) {
@@ -359,12 +359,13 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 			writeError(w, http.StatusBadRequest, agents.NoPattern)
 			return
 		}
-		if !callerOf(r).decideNew(a, w, "updateAgent", policy.Named(policy.Agent, name)) {
+		if !callerOf(r).decide(a, w, "updateAgent", making(policy.Agent, name)) {
 			return
 		}
 	}
+	of := callerOf(r).agent(ids.AgentID(id)) // by the name it had
 	ag, err := a.agentsAs(r).Update(ids.AgentID(id), agents.Fields(f))
-	if a.notAbove(w, r, policy.Ask{Action: "updateAgent", On: policy.Named(policy.Agent, old.Name)}, err) || a.agentFailed(w, r, err) {
+	if a.notAbove(w, r, question{do: "updateAgent", of: of}, err) || a.agentFailed(w, r, err) {
 		return
 	}
 	out := a.saved(callerOf(r), ag, a.onRunners())
@@ -406,9 +407,9 @@ func (a *API) removeSaved(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	// Its key ends with it. The key.revoked in the record then has each machine
 	// remove the agent's own home (jobs/lifecycle.go).
-	old, _ := a.cfg.Agents.Get(ids.AgentID(id))
+	of := callerOf(r).agent(ids.AgentID(id))
 	err := a.agentsAs(r).Remove(ids.AgentID(id))
-	if a.notAbove(w, r, policy.Ask{Action: "removeAgent", On: policy.Named(policy.Agent, old.Name)}, err) || a.agentFailed(w, r, err) {
+	if a.notAbove(w, r, question{do: "removeAgent", of: of}, err) || a.agentFailed(w, r, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

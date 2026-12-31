@@ -1,55 +1,64 @@
 package api
 
-// startTurn is decided on the turn's agent alone, with the asker's key
-// (DESIGN_policy.md, section 5): once the agent is known, so a follow-up turn
-// that names none is decided on its session's. What the turn then does is
-// decided by the key it acts with.
+// What a request for a turn does, said once (turnAct): it starts an agent, or it runs a
+// command line. Both the session it goes on in and what it runs are asked for that one
+// act, with the asker's key: a turn of an agent on that agent, once it is known, so a
+// follow-up turn that names none is decided on its session's. What the turn then does
+// is decided by the key it acts with (DESIGN_policy.md, section 5).
 
 import (
 	"net/http"
 
 	"github.com/staysup/agentbus/agents"
-	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
 
-// agentNamed is the object a line names agent ag by: Agent::<name>, or, for a
-// command, its harness: a session opened for one names it as its agent.
-func agentNamed(ag agents.Agent) string {
-	name := ag.Name
-	if name == "" {
-		name = string(ag.ID)
-	}
-	if name == "" {
-		name = ag.Harness
-	}
-	return policy.Named(policy.Agent, name)
-}
+// turnAct is what a turn does, by its action.
+type turnAct struct{ do string }
 
-// turnAsk is what a turn of ag in session, or in one not made yet for "", asks
-// of c's key. The door asks it (decideTurn), and so does the add of an
-// automation that starts by itself, for each turn its steps start (needsOf).
-//
-// A command line is no agent's, so it is no startTurn on one: the person's is
-// runShell, and a turn's (run_command) is runCommand in session. An agent whose
-// key forbids startTurn except on its reviewer still runs its tests.
-func (c *caller) turnAsk(session string, ag agents.Agent) policy.Ask {
-	h, ok := harness.Get(ag.Harness)
+// turnDoes is the act of a turn that names agent, "" for the session's own. A command
+// line is no agent's, so it is no startTurn on one: the person's is runShell, and a
+// turn's (run_command) is runCommand. An agent whose key forbids startTurn except on its
+// reviewer still runs its tests.
+func (c *caller) turnDoes(agent ids.AgentID) turnAct {
 	switch {
-	case !ok || !h.Info().NoModel:
-		return policy.Ask{Action: "startTurn", On: agentNamed(ag)}
+	case !agents.IsCommand(string(agent)):
+		return turnAct{"startTurn"}
 	case c.Turn == "":
-		return policy.Ask{Action: "runShell"}
-	case session == "":
-		return policy.Ask{Action: "runCommand", On: policy.New(policy.Session)}
+		return turnAct{"runShell"}
 	}
-	return policy.Ask{Action: "runCommand", On: inSessionOn(session)}
+	return turnAct{"runCommand"}
 }
 
-// decideTurn decides a turn of ag for c. It has answered when it says no.
-func (c *caller) decideTurn(a *API, w http.ResponseWriter, session string, ag agents.Agent) bool {
-	return c.decideAsk(a, w, c.turnAsk(session, ag))
+// asks is what the act asks beside its session, for a turn of agent in session, or in
+// one not made yet for "". The door asks it (decideTurn), and so does the add of an
+// automation that starts by itself, for each turn its steps start (needsOf).
+func (t turnAct) asks(c *caller, session string, agent ids.AgentID) question {
+	q := question{do: t.do}
+	switch {
+	case t.do == "startTurn":
+		q.of = c.agent(agent)
+	case t.do == "runCommand" && session == "":
+		q.of = fresh(policy.Session)
+	case t.do == "runCommand":
+		q.of = c.session(session)
+	}
+	return q
+}
+
+// sendsIn says c may do a turn's act in session, or has answered why not. It is asked
+// before anything is said of the session, and again with the rest (decideTurn).
+func (c *caller) sendsIn(a *API, w http.ResponseWriter, t turnAct, session string) bool {
+	return c.decidesIn(a, w, t.do, noSuchSession, session)
+}
+
+// decideTurn decides a turn of agent for c, in session and of what it runs, "" for a
+// session not made yet. It has answered when it says no.
+func (c *caller) decideTurn(a *API, w http.ResponseWriter, session string, agent ids.AgentID) bool {
+	t := c.turnDoes(agent)
+	return (session == "" || c.sendsIn(a, w, t, session)) && c.decideAsk(a, w, t.asks(c, session, agent))
 }
 
 // withAgent fills spec's agent fields from ag, as the job is made: its

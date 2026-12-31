@@ -332,7 +332,7 @@ func (a *API) addable(c *caller) []IntegrationPackage {
 // seesSecrets says c may know which secrets are set: one whose policy lets it
 // list them (GET /api/v0/secrets), so one that
 // may not is not told here either.
-func seesSecrets(c *caller) bool { return c.Decide(policy.Ask{Action: "listSecrets"}).Allow }
+func seesSecrets(c *caller) bool { return c.keeps("listSecrets", object{}) }
 
 func shown(b bool) *bool { return &b }
 
@@ -389,7 +389,7 @@ func (a *API) createIntegration(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "from.package: no integration package named "+strconv.Quote(req.From.Package)+"; GET /api/v0/packages?kind=integration lists them")
 		return
 	}
-	if !callerOf(r).decide(a, w, "createIntegration", policy.Named(policy.Integration, rec.Name)) {
+	if !callerOf(r).decide(a, w, "createIntegration", open(policy.Integration, rec.Name, "")) {
 		return
 	}
 	rec.Added = a.cfg.Now().UTC()
@@ -1030,8 +1030,8 @@ func integrationAnnotations(kind string) map[string]any {
 // useOf is what a call of kind through the integration name asks of policy.Decide,
 // and what the tool list asks before it shows the tool: one question, so the list
 // and the call read a line the same way.
-func useOf(name, kind string) policy.Ask {
-	return policy.Ask{Action: policy.Use, Level: integration.Level(kind), On: policy.Named(policy.Integration, name)}
+func useOf(name, kind string) question {
+	return question{do: policy.Use, level: integration.Level(kind), of: open(policy.Integration, name, "")}
 }
 
 // mayUse decides a call of tool, of kind, through rec by c's key. A refusal is

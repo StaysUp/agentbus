@@ -229,7 +229,7 @@ func (a *API) startMachineAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	if !c.decide(a, w, k.action, "") {
+	if !c.decide(a, w, k.action, object{}) {
 		return
 	}
 	if body.IdempotencyKey != "" && !k.keyed {

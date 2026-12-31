@@ -42,9 +42,10 @@ type eventReader struct {
 	keys     map[string]string
 	// turns are the sessions of turns, and runs the automations of runs, found once
 	// and never changed.
-	turns, runs map[string]string
+	turns map[string]string
+	runs  map[string]*event.Automation // what the start of each says
 	// ranOf are the automations of runs, by id, and ons who each on is of.
-	ranOf map[string]string
+	ranOf map[string]ids.AutomationID
 	ons   map[string]onOwner
 	// sent are the fields shows changed, by their JSON names: a text or a list as it
 	// is told, nil for one left out.
@@ -53,7 +54,7 @@ type eventReader struct {
 
 // eventsFor is c's reads of the events a route serves; action is the route's.
 func (a *API) eventsFor(c *caller, action string) *eventReader {
-	return &eventReader{a: a, c: c, action: action, all: policy.SeesAll(c.Chain) && policy.Everything(c.Chain) && c.InFolder, sessions: map[string]bool{}, keys: map[string]string{}, turns: map[string]string{}, runs: map[string]string{}, ranOf: map[string]string{}, ons: map[string]onOwner{}, sent: map[string]any{}}
+	return &eventReader{a: a, c: c, action: action, all: policy.SeesAll(c.Chain) && policy.Everything(c.Chain) && c.InFolder, sessions: map[string]bool{}, keys: map[string]string{}, turns: map[string]string{}, runs: map[string]*event.Automation{}, ranOf: map[string]ids.AutomationID{}, ons: map[string]onOwner{}, sent: map[string]any{}}
 }
 
 // serves is the event data holds as the caller is sent it, ok false when it may
@@ -180,7 +181,7 @@ var eventGuards = map[event.Kind]eventGuard{
 		if e.By != nil && e.By.KeyID != "" && !r.key(e.By.KeyID, e.By.KeyName) {
 			return false
 		}
-		if len(e.PolicyChain) == 0 && !r.may("listKeys", policy.Every(policy.KeyType)) {
+		if len(e.PolicyChain) == 0 && !r.may("listKeys", every(policy.KeyType)) {
 			return false
 		}
 		for _, id := range e.PolicyChain {
@@ -191,12 +192,12 @@ var eventGuards = map[event.Kind]eventGuard{
 		return r.object(e.Resource)
 	},
 	// The code makes a key.
-	event.SignInCodeMade: asks("listKeys", policy.Every(policy.KeyType)),
+	event.SignInCodeMade: asks("listKeys", every(policy.KeyType)),
 
 	event.SettingsChanged: func(r *eventReader, e *event.Event) bool {
 		switch e.Setting {
 		case settings.SettingPermissions:
-			return r.may("getSettings", "")
+			return r.may("getSettings", object{})
 		case settings.SettingAgents:
 			for _, k := range e.Keys {
 				id, _, _ := strings.Cut(k, ".")
@@ -206,10 +207,10 @@ var eventGuards = map[event.Kind]eventGuard{
 			}
 			return len(e.Keys) > 0
 		}
-		return r.may("getSettings", "")
+		return r.may("getSettings", object{})
 	},
-	event.SecretSet:     asks("listSecrets", ""),
-	event.SecretRemoved: asks("listSecrets", ""),
+	event.SecretSet:     asks("listSecrets", object{}),
+	event.SecretRemoved: asks("listSecrets", object{}),
 	// Through an integration with no turn: the read of its tools, a key's call.
 	event.IntegrationAdded:     byIntegration,
 	event.IntegrationRemoved:   byIntegration,
@@ -217,28 +218,28 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.IntegrationCompleted: byIntegration,
 	// Its tools were read, so its secret was set then.
 	event.IntegrationToolUnoffered: func(r *eventReader, _ *event.Event) bool {
-		return r.may("getIntegration", "") && r.may("listSecrets", "")
+		return r.may("getIntegration", object{}) && r.may("listSecrets", object{})
 	},
 
 	// It names the key the machine was born with, left out as any key is.
 	event.RunnerEnrolled: func(r *eventReader, e *event.Event) bool {
-		return r.may("listRunners", "") && r.shows(e, "getTurn")
+		return r.may("listRunners", object{}) && r.shows(e, "getTurn")
 	},
-	event.RunnerGone:         asks("listRunners", ""),
-	event.RunnerBack:         asks("listRunners", ""),
-	event.RunnerAsked:        asks("listRunners", ""),
-	event.RunnerDeclined:     asks("listRunners", ""),
-	event.RunnerReported:     asks("listRunners", ""),
-	event.RunnerRemoved:      asks("listRunners", ""),
-	event.RunnerLabelSet:     asks("listRunners", ""), // as the machine's row does
-	event.RunnerLabelRemoved: asks("listRunners", ""),
+	event.RunnerGone:         asks("listRunners", object{}),
+	event.RunnerBack:         asks("listRunners", object{}),
+	event.RunnerAsked:        asks("listRunners", object{}),
+	event.RunnerDeclined:     asks("listRunners", object{}),
+	event.RunnerReported:     asks("listRunners", object{}),
+	event.RunnerRemoved:      asks("listRunners", object{}),
+	event.RunnerLabelSet:     asks("listRunners", object{}), // as the machine's row does
+	event.RunnerLabelRemoved: asks("listRunners", object{}),
 	event.FolderRegistered: func(r *eventReader, e *event.Event) bool {
 		reach, err := r.c.limits.machines(r.a)
-		return err == nil && r.may("listFolders", "") && reach.folder(e.Machine, e.FolderRef)
+		return err == nil && r.may("listFolders", object{}) && reach.folder(e.Machine, e.FolderRef)
 	},
-	event.PlanUsage:             asks("listPlanUsage", ""),
-	event.SubscriptionConnected: asks("listSubscriptions", ""),
-	event.SubscriptionFailed:    asks("listSubscriptions", ""),
+	event.PlanUsage:             asks("listPlanUsage", object{}),
+	event.SubscriptionConnected: asks("listSubscriptions", object{}),
+	event.SubscriptionFailed:    asks("listSubscriptions", object{}),
 
 	// Facts of a turn, an on or a command, which carry no session so that what
 	// waits on them reads them: job_session, or who asked, names theirs.
@@ -336,9 +337,9 @@ var eventGuards = map[event.Kind]eventGuard{
 
 func ofASession(*eventReader, *event.Event) bool { return false }
 
-// asks is a kind whose contents one read guards, on the object on.
-func asks(action, on string) eventGuard {
-	return func(r *eventReader, _ *event.Event) bool { return r.may(action, on) }
+// asks is a kind whose contents one read guards, on the object of.
+func asks(action string, of object) eventGuard {
+	return func(r *eventReader, _ *event.Event) bool { return r.may(action, of) }
 }
 
 func byKey(r *eventReader, e *event.Event) bool { return r.key(e.KeyID, e.KeyName) }
@@ -346,7 +347,7 @@ func byKey(r *eventReader, e *event.Event) bool { return r.key(e.KeyID, e.KeyNam
 // byIntegration asks for the version of a secret too, which the integration
 // itself shows only to a caller that may list secrets (viewOf).
 func byIntegration(r *eventReader, e *event.Event) bool {
-	return r.may("getIntegration", "") && (e.SecretVersion == "" || r.may("listSecrets", ""))
+	return r.may("getIntegration", object{}) && (e.SecretVersion == "" || r.may("listSecrets", object{}))
 }
 
 func byTurn(r *eventReader, e *event.Event) bool {
@@ -381,7 +382,7 @@ func byOn(r *eventReader, e *event.Event) bool {
 // on says the caller is told of an on that delivers to session: the session's, and, for
 // one that starts an automation, by its id, whoever reads that; one that names neither is
 // its key's.
-func (r *eventReader) on(session, key, automation string) bool {
+func (r *eventReader) on(session, key string, automation ids.AutomationID) bool {
 	if !r.c.keepsIn("listOns", session) {
 		return false
 	}
@@ -393,7 +394,10 @@ func (r *eventReader) on(session, key, automation string) bool {
 
 // onOwner is the key an on asks with and the id of the automation it starts, which are
 // set once.
-type onOwner struct{ key, automation string }
+type onOwner struct {
+	key        string
+	automation ids.AutomationID
+}
 
 func (r *eventReader) onOwner(id string) (onOwner, error) {
 	if of, ok := r.ons[id]; ok {
@@ -412,13 +416,10 @@ func (r *eventReader) onOwner(id string) (onOwner, error) {
 
 // ran says the caller reads the automation run was of.
 func (r *eventReader) ran(run string) bool {
-	id := found(r.ranOf, run, func(run string) (string, error) {
-		evs, err := r.a.cfg.Store.EventsByID(runStartedID(run))
-		if err != nil || len(evs) == 0 {
-			return "", err
-		}
-		return evs[0].Automation.ID, nil
-	})
+	id := r.ranOf[run]
+	if of := r.start(run); id == "" && of != nil {
+		id = of.ID
+	}
 	return id != "" && r.c.readsAdded(id)
 }
 
@@ -427,8 +428,18 @@ func byAutomation(action string) eventGuard {
 		if e.Automation == nil {
 			return false
 		}
-		ask := policy.Ask{Action: action, On: policy.Named(policy.Automation, e.Automation.Name), Made: r.c.madeBy(e.Automation)}
-		return r.c.Decide(ask).Allow && r.shows(e, "getTurn")
+		of := r.c.automation(e.Automation)
+		if e.Automation.Run != "" {
+			// Only a run's start names the key the run acts with.
+			start := e.Automation
+			if e.Kind != event.AutomationRunStarted {
+				start = r.start(start.Run)
+			}
+			if of = absent(policy.Automation, e.Automation.Name); start != nil {
+				of = r.c.run(start)
+			}
+		}
+		return r.may(action, of) && r.shows(e, "getTurn")
 	}
 }
 
@@ -446,11 +457,21 @@ func found(at map[string]string, id string, of func(string) (string, error)) str
 
 // run says the caller reads run id.
 func (r *eventReader) run(id string) bool {
-	name := found(r.runs, id, func(id string) (string, error) {
-		name, _, err := r.a.automationOfRun(id)
-		return name, err
-	})
-	return name != "" && r.c.Decide(policy.Ask{Action: "getRun", On: policy.Named(policy.Automation, name), Made: r.c.madeRun(id)}).Allow
+	of := r.start(id)
+	return of != nil && r.may("getRun", r.c.run(of))
+}
+
+// start is what the start of run says of it, nil for one that is not there.
+func (r *eventReader) start(run string) *event.Automation {
+	if of := r.runs[run]; of != nil {
+		return of
+	}
+	of, err := r.a.startOfRun(run)
+	if err != nil || of == nil {
+		return nil
+	}
+	r.runs[run] = of
+	return of
 }
 
 // turn says the caller may do action in the session of turn id.
@@ -461,17 +482,13 @@ func (r *eventReader) turn(action, id string) bool {
 
 // automation says the caller may be told this name of an automation, there or not.
 func (r *eventReader) automation(name string) bool {
-	return r.c.readsName("getAutomation", policy.Automation, name)
+	return r.c.readsAutomationName(name, false)
 }
 
 // agentCalled says the caller reads the agent a text names, by its name in any
 // letters or by its id.
 func (r *eventReader) agentCalled(name string) bool {
-	id, why := r.a.namedAgentID(r.c, ids.AgentID(name))
-	if why != "" {
-		return r.c.readsName("getAgent", policy.Agent, name)
-	}
-	return r.agent(id) || r.c.readsName("getAgent", policy.Agent, name)
+	return r.a.isAgentID(ids.AgentID(name)) && r.agent(ids.AgentID(name)) || r.c.readsAgentName(name, false)
 }
 
 // seenBy is c's reads for an answer that names things c did not: agents, sessions,
@@ -482,7 +499,7 @@ func (a *API) seenBy(c *caller) *eventReader { return a.eventsFor(c, "getSession
 // agentNamed is the saved agent name names, by its name or its id; seen is false
 // when there is none, and alike when the caller may not read it.
 func (r *eventReader) agentNamed(name string) (id ids.AgentID, seen bool) {
-	id, why := r.a.namedAgentID(r.c, ids.AgentID(name))
+	id, why := r.a.agentOf(r.c, ids.AgentText(name))
 	if why != "" {
 		return "", false
 	}
@@ -507,9 +524,7 @@ func byWorkspace(action string) eventGuard {
 	}
 }
 
-func (r *eventReader) may(action, on string) bool {
-	return r.c.Decide(policy.Ask{Action: action, On: on}).Allow
-}
+func (r *eventReader) may(action string, of object) bool { return r.c.keeps(action, of) }
 
 // session says the caller reads the events of session, or of none in particular
 // for "".
@@ -544,14 +559,7 @@ func (r *eventReader) key(id, name string) bool {
 // agent says the caller reads agent id, a removed one by the name it had. One
 // that has none, such as a command, is named by its id.
 func (r *eventReader) agent(id ids.AgentID) bool {
-	if r.a.cfg.Agents == nil {
-		return false
-	}
-	name := r.a.cfg.Agents.Name(id)
-	if name == "" {
-		name = string(id)
-	}
-	return r.c.Decide(policy.Ask{Action: "getAgent", On: policy.Named(policy.Agent, name), Made: r.c.madeAgent(id)}).Allow
+	return r.a.cfg.Agents != nil && r.may("getAgent", r.c.agent(id))
 }
 
 // workspace says the caller may do action in every session of ws it sees
@@ -575,16 +583,16 @@ func (r *eventReader) object(on string) bool {
 	case policy.Session:
 		return r.session(name)
 	case policy.Agent:
-		return r.c.readsEvery("getAgent", typ, name)
+		return r.c.readsAgentName(name, true)
 	case policy.Automation:
-		return r.c.readsEvery("getAutomation", typ, name)
+		return r.c.readsAutomationName(name, true)
 	case policy.Integration:
-		return r.may("getIntegration", "") // as its route asks
+		return r.may("getIntegration", object{}) // as its route asks
 	case policy.KeyType:
 		if strings.HasPrefix(name, "key_") {
 			return r.key(name, "")
 		}
-		return r.may("getKey", on)
+		return r.may("getKey", open(typ, name, ""))
 	}
 	return true
 }
