@@ -16,7 +16,7 @@ import (
 // token of s_asker (a Copy session in ws_a: its reach is ws_a and ws_made).
 func onEnv(t *testing.T) (*env, *queue.Queue) {
 	t.Helper()
-	grants := map[string]run.Grant{"abr_copy": {Session: "s_asker", Turn: "t_copy", Root: "s_asker"}}
+	grants := map[string]run.Grant{"abr_copy": {Session: "s_asker", Turn: "t_copy", Root: "s_asker", Acts: "key_a"}}
 	e, _ := rulesEnv(t, grants)
 	q, err := queuetest.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {

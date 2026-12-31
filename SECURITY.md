@@ -90,7 +90,9 @@ key alone, and it reaches one step:
   person's or a team's key sees nothing of the key above it either.
 - So your agents and another person's never see each other.
 - It reads, and does not send, to a session of that key: a turn sends only into
-  its own session and those of its agent's key. It asks the agent instead.
+  its own session and those of its agent's key. It asks the agent instead. A
+  timer and a delivery that a turn makes are held to the same, each time they
+  start a turn.
 - It holds for every agent, one made before 0.8.0 too. Who made it is kept with
   its key.
 - When the maker's key is revoked, its agents' keys end with it and they take no
@@ -149,7 +151,7 @@ works in a folder of yours, or in a scratch when its session has no folder.
 | Start turns and ask agents | yes | yes, in its own session and those that belong to its key | the same, but in none that works in a folder |
 | Read sessions, turns and costs | what its key sees | what its agent's key sees, and the turn that asked it | the same |
 | Stop turns, rename sessions | yes | yes | yes |
-| Have a session's replies delivered | yes | yes | only to a session in its own scratch |
+| Have a session's replies delivered | yes | yes, to its own session and those that belong to its key | the same, but only to a session in its own scratch |
 | Make a workspace on a folder | yes | yes | no |
 | See and check the folders of a machine | yes | yes | no |
 | Change agents, secrets and machines, and list the names of secrets | yes | yes | yes |

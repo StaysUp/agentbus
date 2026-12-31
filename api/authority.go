@@ -337,9 +337,11 @@ type limits interface {
 	// ask checks a POST /api/v0/turns body, and gives the links of the job
 	// it makes. ok false has answered.
 	ask(a *API, w http.ResponseWriter, body *TurnRequest) (links queue.Links, ok bool)
-	// watch checks a POST /api/v0/ons body, and gives the session the
-	// replies go to and who made the on. ok false has answered.
-	watch(a *API, w http.ResponseWriter, body *OnRequest) (to string, ok bool)
+	// hears is the session the replies go to when a POST /api/v0/ons body names
+	// none, or "" when the grant has none of its own.
+	hears() string
+	// delivers says an on of c may start turns in session to. false has answered.
+	delivers(a *API, w http.ResponseWriter, c *caller, to string) bool
 	// machines is the machine reach of the grant, for what is a machine's
 	// rather than a workspace's (its folders, its home): every machine, one
 	// machine, or only the folders of its own workspace: none, for a turn in
@@ -358,14 +360,9 @@ type noLimits struct{}
 func (noLimits) ask(*API, http.ResponseWriter, *TurnRequest) (queue.Links, bool) {
 	return queue.Links{}, true
 }
-func (noLimits) watch(_ *API, w http.ResponseWriter, body *OnRequest) (string, bool) {
-	if body.Session == "" {
-		writeError(w, http.StatusBadRequest, "session is required: where to deliver the replies")
-		return "", false
-	}
-	return body.Session, true
-}
-func (noLimits) machines(*API) (machineReach, error) { return machineReach{every: true}, nil }
+func (noLimits) hears() string                                            { return "" }
+func (noLimits) delivers(*API, http.ResponseWriter, *caller, string) bool { return true }
+func (noLimits) machines(*API) (machineReach, error)                      { return machineReach{every: true}, nil }
 func (noLimits) makes(*API, http.ResponseWriter, *WorkspaceRequest) bool {
 	return true
 }
@@ -381,24 +378,31 @@ func (l agentLimits) ask(a *API, w http.ResponseWriter, body *TurnRequest) (queu
 	return a.askChecks(w, l.g, body)
 }
 
-// watch: an agent may watch any session its key lets it, and have the replies
-// delivered to its own when the body names none. A delivered reply starts a
-// turn there, so the session it goes to is held as any work it sends is
-// (worksInSession). Registering it is free; each turn it delivers is work its
-// turn asked for (queue/asked.go, deliverResult).
-func (l agentLimits) watch(a *API, w http.ResponseWriter, body *OnRequest) (string, bool) {
-	to := body.Session
-	if to == "" {
-		to = l.g.Session
-	}
+// hears: an agent may watch any session its key lets it, and have the replies
+// delivered to its own when the body names none.
+func (l agentLimits) hears() string { return l.g.Session }
+
+// delivers: a delivered reply starts a turn there, so the session is held as one a turn
+// is sent to (toldRefusal), now and again at each delivery (sends). A turn in no folder
+// is held to its own place besides (worksInSession). Registering it is free; each turn it
+// delivers is work its turn asked for (queue/asked.go, deliverResult).
+func (l agentLimits) delivers(a *API, w http.ResponseWriter, c *caller, to string) bool {
 	in, err := a.worksInSession(l.g, to)
+	if err == nil && !in {
+		writeError(w, http.StatusForbidden, turnDeliverRefused)
+		return false
+	}
+	why := ""
+	if err == nil {
+		why, err = a.toldRefusal(c, l.g, to)
+	}
 	switch {
 	case err != nil:
 		a.internal(w)
-	case !in:
-		writeError(w, http.StatusForbidden, turnDeliverRefused)
+	case why != "":
+		writeError(w, http.StatusForbidden, why)
 	}
-	return to, err == nil && in
+	return err == nil && why == ""
 }
 
 // machines: a turn that works in the folder as it is has every machine, as the

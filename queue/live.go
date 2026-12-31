@@ -294,9 +294,7 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 		return "the policy refuses startTurn: " + d.Line(key), nil
 	}
 	if q.runs.Sends != nil {
-		if may, err := q.runs.Sends(key, string(spec.Session)); err != nil || !may {
-			return "the policy refuses startTurn: that session's key does not share it for turns", err
-		}
+		return q.runs.Sends(maker, key, string(spec.Session))
 	}
 	return "", nil
 }

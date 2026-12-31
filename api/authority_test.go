@@ -259,8 +259,8 @@ var agentRefusals = map[string]string{
 	`API.runnerLogin: "a machine asks to join only with agentbus join, not from a web page"`:   limNoAgent,
 	`API.askOf: turnSessionTwice`:                                                              limNoAgent, // a turn named in two sessions at once
 	// A copy that is not the turn's own: where its edits land.
-	`API.mayWorkIn: why`:                    limWhere,
-	`agentLimits.watch: turnDeliverRefused`: limWhere,
+	`API.mayWorkIn: why`:                       limWhere,
+	`agentLimits.delivers: turnDeliverRefused`: limWhere,
 	// A key's policy, changed by a key that may not, or to more than there is
 	// to give (DESIGN_policy.md, section 6), a turn's too: its key's.
 	`API.updateKey: "a key only narrows itself: " + widens.Why`:                   limOwn,
@@ -268,9 +268,10 @@ var agentRefusals = map[string]string{
 	`API.updateKey: "only the key itself, or a key above it, changes its policy"`: limOwn,
 	`API.updateKey: "only the root key changes its own policy"`:                   limOwn,
 	// Asking and its results.
-	`API.askChecks: msg`:      limPass,
-	`API.askChecks: why`:      limPass, // sendRefusal's
-	`API.checkTimerTurn: why`: limPass, // sendRefusal's, on a timer a turn makes
+	`API.askChecks: msg`:        limPass,
+	`API.askChecks: why`:        limPass, // sendRefusal's
+	`API.checkTimerTurn: why`:   limPass, // sendRefusal's, on a timer a turn makes
+	`agentLimits.delivers: why`: limPass, // sendRefusal's, on an on a turn makes
 	// Its own session, and its key's (sendRefusal): each says the one rule.
 	`API.sendRefusal: turnSendRefused`:             limWhere,
 	`API.sendRefusal: turnSendNoSession`:           limWhere,

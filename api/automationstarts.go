@@ -28,6 +28,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -401,17 +402,32 @@ func (a *API) watches(on queue.On, j queue.Job) (bool, error) {
 	return c.keepsIn("registerOn", j.Session), c.failed()
 }
 
-// sends is queue.RunHooks.Sends: the session is asked as POST /api/v0/turns asks it.
-func (a *API) sends(key, session string) (bool, error) {
+// sends is queue.RunHooks.Sends: a delivery is asked as POST /api/v0/turns is, by the
+// key's lines and, for an on a turn made, by where that turn may send (toldRefusal).
+func (a *API) sends(maker queue.Maker, key, session string) (why string, err error) {
 	k, err := a.cfg.Keys.Key(queue.DefaultTeam, key)
 	if errors.Is(err, queue.ErrNotFound) || errors.Is(err, queue.ErrTreeRevoked) {
-		return false, nil // it is going off with its key
+		return "its key has ended", nil // it is going off with its key
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	c := a.callerFor(run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain))
-	return c.decideInSession(question{do: c.turnDoes("").do, of: c.session(session)}).Allow, c.failed()
+	allowed := c.decideInSession(question{do: c.turnDoes("").do, of: c.session(session)}).Allow
+	if err := c.failed(); err != nil {
+		return "", err
+	}
+	if !allowed {
+		return "the policy refuses startTurn: that session's key does not share it for turns", nil
+	}
+	if maker.Turn == "" {
+		return "", nil
+	}
+	j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, maker.Turn)
+	if err != nil {
+		return "", err
+	}
+	return a.toldRefusal(c, jobs.TurnGrant(j), session)
 }
 
 // startFired is queue.RunHooks.Start: the start of a run of on's automation,

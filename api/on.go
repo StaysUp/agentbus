@@ -13,8 +13,8 @@ package api
 //
 // The caller's key decides what it may do, for an API key and a turn alike: on
 // the session watched and the one delivered to. A turn token's own session is the
-// target when it names none, and a target must be one where its edits may land
-// (worksInSession), since each reply starts a turn there. Registering an on is
+// target when it names none, and a target must be one it may send a turn to
+// (toldRefusal), since each reply starts a turn there. Registering an on is
 // free; each turn it delivers counts as work its maker asked for (queue/asked.go).
 // An API key names the session to deliver to.
 
@@ -36,7 +36,7 @@ type OnRequest struct {
 	Event   string    `json:"event,omitempty" doc:"The event to react to. turn.completed: a turn ended, however it ended. Send exactly one of event, every, cron and at."`
 	Filter  *OnFilter `json:"filter,omitempty" doc:"With event, required: which events it reacts to, by filter.session."`
 	Report  string    `json:"report,omitempty" doc:"When it delivers. done (the default): once the watched session's work is done, the reply of its latest turn, held until that session has nothing of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back); a turn that fails or is stopped with nothing in flight is delivered too. every: each turn's reply as the turn ends."`
-	Session string    `json:"session,omitempty" doc:"The session each reply is delivered to as its next turn. An API key must set it. A turn token's own is used when it leaves this out; one that works in no folder may name only a session of its own scratch or of a workspace its session made. It may not be the watched session, nor one whose replies already reach the watched session through other ons (409): that would deliver in a circle."`
+	Session string    `json:"session,omitempty" doc:"The session each reply is delivered to as its next turn. An API key must set it. A turn token's own is used when it leaves this out; it may name another only where it may send a turn: one that belongs to its agent's key (POST /api/v0/turns). One that works in no folder may name only a session of its own scratch or of a workspace its session made. Both are asked again at each delivery. It may not be the watched session, nor one whose replies already reach the watched session through other ons (409): that would deliver in a circle."`
 	// Every, Cron, Timezone, At, Key and Turn make a timer (timer.go).
 	Every    string  `json:"every,omitempty" doc:"A timer that is due each time this passes, counted from when it was made: a whole number and m, h or d, such as 30m, 2h or 1d, from 1m to 366d."`
 	Cron     string  `json:"cron,omitempty" doc:"A timer that is due at the times of five cron fields, read in timezone: minute, hour, day of the month, month, day of the week (0 and 7 are Sunday), in numbers. Each is *, a number, a range (1-5), a step (*/15, 8-18/2) or a list with commas. With both days named, a day that matches either counts."`
@@ -191,8 +191,9 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	to, ok := c.limits.watch(a, w, &body)
-	if !ok {
+	to := cmp.Or(body.Session, c.limits.hears())
+	if to == "" {
+		writeError(w, http.StatusBadRequest, "session is required: where to deliver the replies")
 		return
 	}
 	// The on reads the session it watches and writes into the one it
@@ -211,6 +212,9 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "no such session: "+s)
 			return
 		}
+	}
+	if !c.limits.delivers(a, w, c, to) {
+		return
 	}
 	on, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, body.Event, queue.OnFilter{Session: body.Filter.Session}, to, body.Report, body.IdempotencyKey, c.maker(), a.cfg.Store.Last())
 	switch {
