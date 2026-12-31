@@ -237,7 +237,7 @@ func TestTurnFilter(t *testing.T) {
 }
 
 // A run's child the previous service left running is closed at start with its
-// turn, so the turn reads failed, not running.
+// turn, so the turn reads failed, not running, and says why and what to do.
 func TestRestartClosesStaleHoldWithItsTurn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.db")
 	s := open(t, path)
@@ -251,6 +251,9 @@ func TestRestartClosesStaleHoldWithItsTurn(t *testing.T) {
 	l, _ := s2.Turns(TurnQuery{Limit: 10})
 	if len(l.Turns) != 1 || l.Turns[0].State != TurnFailed {
 		t.Fatalf("turns %+v, want t_x failed", l.Turns)
+	}
+	if got, want := l.Turns[0].Error, "The runner stopped answering; send the turn again."; got != want {
+		t.Errorf("error %q, want %q", got, want)
 	}
 }
 

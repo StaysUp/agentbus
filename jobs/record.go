@@ -756,11 +756,6 @@ func joinTopParts(parts []TopPart, got [][]byte) []byte {
 	return out
 }
 
-// RunnerLostText is what the person reads when a turn's runner stopped
-// answering mid-turn, so the turn ended with no result: plain words that say
-// what to do next (his call, 2026-11-23).
-const RunnerLostText = "The runner stopped answering; send the turn again."
-
 // CloseLost stores run.ended, unsettled, for each hold the record has
 // open whose turn's attempt lease ran out. Its runner stopped
 // during the turn, so nothing else closes it: the cockpit would show the
@@ -906,7 +901,7 @@ func closeLostRuns(rec lostRecord, turn string, now time.Time) (int, error) {
 	for _, h := range holds {
 		stored, err := rec.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunEnded, Time: now,
 			Session: h.Session, Turn: h.Turn, Hold: h.Hold, Unsettled: true, State: store.RunFailed,
-			Error: RunnerLostText})
+			Error: store.RunnerLostText})
 		if err != nil {
 			return n, err
 		}

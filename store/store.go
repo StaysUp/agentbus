@@ -1382,6 +1382,11 @@ func (s *Store) RunsStartedBetween(lo, hi int64) ([]string, error) {
 	return out, rows.Err()
 }
 
+// RunnerLostText is what the person reads when a turn's runner stopped
+// answering mid-turn, so the turn ended with no result: plain words that say
+// what to do next (his call, 2026-11-23).
+const RunnerLostText = "The runner stopped answering; send the turn again."
+
 // CloseStaleHolds stores run.ended for every hold still open. The service
 // calls it when it starts: those children were the previous process's, which
 // can no longer report their exit. Each is unsettled: the previous process
@@ -1395,7 +1400,8 @@ func (s *Store) CloseStaleHolds(now time.Time, newID func() string) (int, error)
 	}
 	for _, h := range holds {
 		if _, _, err := s.Append(event.Event{ID: newID(), Kind: event.RunEnded, Time: now,
-			Session: h.Session, Turn: h.Turn, Hold: h.Hold, Unsettled: true, State: RunFailed}); err != nil {
+			Session: h.Session, Turn: h.Turn, Hold: h.Hold, Unsettled: true, State: RunFailed,
+			Error: RunnerLostText}); err != nil {
 			return 0, err
 		}
 	}
