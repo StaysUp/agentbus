@@ -615,9 +615,15 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 			a.internal(w)
 			return ask, false
 		}
-		// One that is not there is asked as one the caller does not see is, by its id.
-		if ask.of = absent(policy.Automation, id); of != nil {
+		switch {
+		case of != nil:
 			ask.of = c.run(of)
+		case policy.SeesAll(c.Chain):
+			// No line names a run by its id: a root is asked as of every automation, and
+			// the handler answers 404.
+			ask.of = every(policy.Automation)
+		default: // as one the caller does not see
+			ask.of = absent(policy.Automation, id)
 		}
 		return ask, true
 	case atSessionQuery:

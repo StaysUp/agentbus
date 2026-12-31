@@ -320,3 +320,17 @@ func TestAPlanSaysAnAgentIsNotThere(t *testing.T) {
 		}
 	}
 }
+
+// A run that is not there is that to a root whose lines name one automation, and to a key.
+func TestAMissingRunIsNotThereToARootWithLines(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	x.lines(t, x.keyID(t), policy.Spec{Allow: []policy.Rule{{Action: "read", On: "Automation::bob_scan"}, {Action: "write", On: "Automation::bob_scan"}}})
+	for _, who := range []string{token, x.bob.key.Key} {
+		for _, c := range [][2]string{{"GET", ""}, {"POST", "/stop"}} {
+			if code, raw := with(t, x.env, who, c[0], "/api/v0/automations/runs/ar_0000000000000000"+c[1], ""); code != http.StatusNotFound {
+				t.Errorf("%s%s: %d %s", c[0], c[1], code, raw)
+			}
+		}
+	}
+}
