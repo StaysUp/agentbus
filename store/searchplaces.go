@@ -45,8 +45,10 @@ package store
 // is not flushed yet (Lucene's near-real-time readers).
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -59,8 +61,9 @@ import (
 
 // searchPlacesVersion is the tables' shape: a change to what they hold, to
 // foldText or to which events are searched raises it, and they are filled
-// again.
-const searchPlacesVersion = 1
+// again. 2: a place is keyed by its piece with cache_control taken out
+// (uncached).
+const searchPlacesVersion = 2
 
 // placeWakeEvents is how many events past the mark wake the feeder.
 const placeWakeEvents = 1000
@@ -214,10 +217,15 @@ type inSession struct{ session, name string }
 
 // place is where a session first carried a piece.
 type place struct {
-	at     key    // the hit's key
-	order  key    // its order among the session's places
-	hash   string // the piece, or the reply item, it is the place of
-	source string // the hash of the piece to read: a reply item's is its reply
+	at    key // the hit's key
+	order key // its order among the session's places
+	// hash is the piece, or the reply item, it is the place of: the hash of
+	// its bytes with cache_control taken out (uncached), so a message is one
+	// place wherever its call put the breakpoint.
+	hash string
+	// source is the hash of the piece to read, as the first call carried it:
+	// a reply item's is its reply.
+	source string
 	item   int
 	reply  bool
 	kind   string
@@ -262,7 +270,9 @@ type placeFold struct {
 	// or reply past it, so every place's piece is in it.
 	indexed indexMark
 
-	lists  *lists
+	lists *lists
+	// canon memoizes, by a piece's hash, the hash it is placed under.
+	canon  map[string]string
 	calls  map[inSession]*placeCall
 	places map[inSession]*placeRow
 	// dirty lists the places to write, in the order they were first changed.
@@ -278,8 +288,8 @@ type placeFold struct {
 
 func newPlaceFold(q querier, stored bool, mark placeMark) *placeFold {
 	return &placeFold{q: q, lists: newLists(q), stored: stored, mark: mark,
-		indexed: indexMark{math.MaxInt64, math.MaxInt64},
-		calls:   map[inSession]*placeCall{}, places: map[inSession]*placeRow{},
+		indexed: indexMark{math.MaxInt64, math.MaxInt64}, canon: map[string]string{},
+		calls: map[inSession]*placeCall{}, places: map[inSession]*placeRow{},
 		events: map[int64]*placeEvent{}, replies: map[inSession][]int64{}, gone: map[inSession][]int64{}}
 }
 
@@ -498,8 +508,12 @@ func (f *placeFold) touch(x inSession, c *placeCall) error {
 			if !searchedRef(r) {
 				continue
 			}
+			h, err := f.placeHash(x.session, r.Hash)
+			if err != nil {
+				return err
+			}
 			at := key{c.requested, n + 1}
-			if err := f.put(x.session, place{at: at, order: at, hash: r.Hash, source: r.Hash, item: -1, kind: r.Kind, label: r.Label}); err != nil {
+			if err := f.put(x.session, place{at: at, order: at, hash: h, source: r.Hash, item: -1, kind: r.Kind, label: r.Label}); err != nil {
 				return err
 			}
 		}
@@ -533,7 +547,7 @@ func (f *placeFold) touch(x inSession, c *placeCall) error {
 		at = key{c.responded, 0}
 	}
 	if items, list := splitReply(data); !list {
-		err = f.put(x.session, place{at: at, order: order, hash: hash, source: hash, item: -1, reply: true, kind: body.Message, label: "assistant"})
+		err = f.put(x.session, place{at: at, order: order, hash: uncachedHash(data, hash), source: hash, item: -1, reply: true, kind: body.Message, label: "assistant"})
 	} else {
 		// A codex reply is a list of output items, and a later request
 		// carries them one by one (own replay sends them back byte for
@@ -546,7 +560,7 @@ func (f *placeFold) touch(x inSession, c *placeCall) error {
 				continue
 			}
 			if err = f.put(x.session, place{at: key{at.seq, at.sub + i}, order: key{order.seq, order.sub + i},
-				hash: body.Piece{JSON: it}.Hash(), source: hash, item: i, reply: true, kind: body.InputItem, label: label}); err != nil {
+				hash: uncachedHash(it, body.Piece{JSON: it}.Hash()), source: hash, item: i, reply: true, kind: body.InputItem, label: label}); err != nil {
 				break
 			}
 		}
@@ -559,26 +573,162 @@ func (f *placeFold) touch(x inSession, c *placeCall) error {
 	return f.hide(x)
 }
 
+// placeHash is the hash a request piece is placed under (uncachedHash).
+// The fold places every ref of every call, and each call repeats the
+// messages before it, so a piece the session has a place for under its own
+// hash is not read: a piece with no cache_control is read once, when it is
+// new. One with cache_control is never placed under its own hash, so each
+// fold that meets it reads it once (canon). That is rare: a harness puts the
+// breakpoint on a request's last message (own replay on the history's last),
+// and the next call carries that message without it.
+func (f *placeFold) placeHash(session, hash string) (string, error) {
+	if h, ok := f.canon[hash]; ok {
+		return h, nil
+	}
+	r, err := f.row(session, hash)
+	if err != nil {
+		return "", err
+	}
+	if r.stored || r.dirty {
+		return hash, nil
+	}
+	data, err := pieceBytes(f.q, hash)
+	if unreadable(err) {
+		// Not to be read: it is placed as it is named, and reading it at a
+		// search says so.
+		return hash, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	h := uncachedHash(data, hash)
+	f.canon[hash] = h
+	return h, nil
+}
+
+// uncachedHash is the hash of data, a piece named hash, with cache_control
+// taken out (uncached): hash itself when it has none.
+func uncachedHash(data []byte, hash string) string {
+	if out, changed := uncached(data); changed {
+		return body.Piece{JSON: out}.Hash()
+	}
+	return hash
+}
+
+// uncached is a message, or an input item, with cache_control taken out of
+// its content blocks, and out of the blocks inside a tool_result's content:
+// where the Messages API puts it, and where adapter/anthropic's canonBlocks
+// takes it out. A tool_use's input is the application's data, and a key
+// named cache_control in it stays. Everything else keeps its bytes and its
+// order, so the message Claude Code sends with the breakpoint on its last
+// block is, without it, the bytes it sends in the calls after (and own
+// replay, breakpointOnLast, appends it to the same bytes). changed is false
+// when nothing was taken out: then out is data.
+func uncached(data []byte) (out []byte, changed bool) {
+	if !bytes.Contains(data, []byte(`"cache_control"`)) {
+		return data, false
+	}
+	fields, err := body.Fields(data)
+	if err != nil {
+		return data, false
+	}
+	for i, f := range fields {
+		if f.Key != "content" {
+			continue
+		}
+		if v, ok := uncachedBlocks(f.Value); ok {
+			fields[i].Value, changed = v, true
+		}
+	}
+	if !changed {
+		return data, false
+	}
+	return body.Object(fields), true
+}
+
+// uncachedBlocks takes cache_control out of a list of content blocks; ok is
+// false when it is not a list or none had it.
+func uncachedBlocks(list json.RawMessage) (json.RawMessage, bool) {
+	blocks, ok := body.Elements(list)
+	if !ok {
+		return nil, false
+	}
+	changed := false
+	for j, b := range blocks {
+		bf, err := body.Fields(b)
+		if err != nil {
+			continue
+		}
+		toolResult := false
+		for _, f := range bf {
+			var t string
+			if f.Key == "type" && json.Unmarshal(f.Value, &t) == nil && t == "tool_result" {
+				toolResult = true
+			}
+		}
+		kept, cut := bf[:0], false
+		for _, f := range bf {
+			if f.Key == "cache_control" {
+				cut = true
+				continue
+			}
+			if toolResult && f.Key == "content" {
+				if v, ok := uncachedBlocks(f.Value); ok {
+					f.Value, cut = v, true
+				}
+			}
+			kept = append(kept, f)
+		}
+		if cut {
+			blocks[j], changed = body.Object(kept), true
+		}
+	}
+	if !changed {
+		return nil, false
+	}
+	var b bytes.Buffer
+	b.WriteByte('[')
+	for j, e := range blocks {
+		if j > 0 {
+			b.WriteByte(',')
+		}
+		b.Write(e)
+	}
+	b.WriteByte(']')
+	return b.Bytes(), true
+}
+
+// row is the place the session has for a piece's hash: folded, stored, or
+// an empty one.
+func (f *placeFold) row(session, hash string) (*placeRow, error) {
+	k := inSession{session, hash}
+	if r := f.places[k]; r != nil {
+		return r, nil
+	}
+	r := &placeRow{}
+	if f.stored {
+		h, err := hex.DecodeString(hash)
+		if err != nil {
+			return nil, err
+		}
+		err = f.q.QueryRow(placeByHashSQL, session, h).Scan(&r.old.seq, &r.old.sub, &r.order.seq, &r.order.sub)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		r.stored = err == nil
+		r.at = r.old
+	}
+	f.places[k] = r
+	return r, nil
+}
+
 // put gives a piece its place when it has none, or a later one. The same
 // place with another key is a reply whose model.responded came: it moves.
 func (f *placeFold) put(session string, p place) error {
 	k := inSession{session, p.hash}
-	r := f.places[k]
-	if r == nil {
-		r = &placeRow{}
-		if f.stored {
-			h, err := hex.DecodeString(p.hash)
-			if err != nil {
-				return err
-			}
-			err = f.q.QueryRow(placeByHashSQL, session, h).Scan(&r.old.seq, &r.old.sub, &r.order.seq, &r.order.sub)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-			r.stored = err == nil
-			r.at = r.old
-		}
-		f.places[k] = r
+	r, err := f.row(session, p.hash)
+	if err != nil {
+		return err
 	}
 	if (r.stored || r.dirty) && (r.order.less(p.order) || r.order == p.order && r.at == p.at) {
 		return nil
