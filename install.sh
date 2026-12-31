@@ -36,8 +36,9 @@ dir="${AGENTBUS_INSTALL_DIR:-$HOME/.local/bin}"
 say() { printf '%s\n' "$*"; }
 fail() { printf 'agentbus install: %s\n' "$*" >&2; exit 1; }
 
-# path_hint prints the line to add for this user's shell. It only prints:
-# install.sh never edits a profile file.
+# path_hint prints the line to add for this user's shell, to have $1 on PATH,
+# first. It only prints: install.sh never edits a profile file. $2 is --move when
+# $1 may be on PATH already, which fish needs to put it first.
 path_hint() {
   case "$(basename "${SHELL:-}")" in
     zsh)
@@ -53,12 +54,45 @@ path_hint() {
       say "  Then open a new terminal, or run: source $profile"
       ;;
     fish)
-      say "  fish_add_path $1"
+      say "  fish_add_path ${2:+$2 }$1"
       ;;
     *)
       say "  Add $1 to your shell's PATH."
       ;;
   esac
+}
+
+# in_quotes prints $1 as it goes between single quotes in a shell line.
+in_quotes() {
+  printf '%s' "$1" | sed "s/'/'\\\\''/g"
+}
+
+# other_first says that another agentbus than the one just installed in $1 comes
+# first on PATH, and what to do. The old one is left as it is: the person may
+# still run it. False when a bare agentbus is the one just installed, by a link
+# too, or none.
+other_first() {
+  other=$(command -v agentbus 2>/dev/null) || return 1
+  case "$other" in
+    /*) ;;
+    *) return 1 ;; # no program: an alias, or a name relative to this folder
+  esac
+  [ ! "$other" -ef "$1/agentbus" ] || return 1
+  say ""
+  say "Warning: another agentbus comes first on your PATH: $other"
+  say "When you type agentbus, that one runs, not the one just installed."
+  say "To use the new one, put its folder first on your PATH:"
+  path_hint "$1" --move
+  say "Or remove the other one, once nothing runs it any more:"
+  case "$(readlink "$other" 2>/dev/null)" in
+    *Cellar/*) say "  brew uninstall agentbus" ;;
+    *)
+      sudo=
+      [ -w "$(dirname "$other")" ] || sudo="sudo "
+      say "  ${sudo}rm '$(in_quotes "$other")'"
+      ;;
+  esac
+  say "Check it in a new terminal with: agentbus version"
 }
 
 # needs_apparmor: this system lets a program make an unprivileged user
@@ -305,17 +339,19 @@ mv -f "$dir/.agentbus.new" "$dir/agentbus"
 
 say "Installed $dir/agentbus"
 [ "$os" != linux ] || old_box "$dir/agentbus"
-case ":$PATH:" in
-  *":$dir:"*) ;;
-  *)
-    say "Note: $dir is not on your PATH. Add the line below, or run $dir/agentbus directly."
-    path_hint "$dir"
-    ;;
-esac
+if ! other_first "$dir"; then
+  case ":$PATH:" in
+    *":$dir:"*) ;;
+    *)
+      say "Note: $dir is not on your PATH. Add the line below, or run $dir/agentbus directly."
+      path_hint "$dir"
+      ;;
+  esac
+fi
 say ""
 # The binary just installed, by its full path, quoted for the shell: a bare
 # agentbus may be another one earlier on PATH, or none at all.
 next_dir=$(CDPATH= cd -P "$dir" && pwd -P)
-quoted_bin=$(printf '%s' "$next_dir/agentbus" | sed "s/'/'\\\\''/g")
+quoted_bin=$(in_quotes "$next_dir/agentbus")
 say "Next: '$quoted_bin' up -open"
 say "It opens the cockpit in your browser, signed in."
