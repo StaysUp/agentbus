@@ -168,7 +168,7 @@ func (u *upgrade) record(path string) error {
 		return err
 	}
 	u.say("Every row was checked. The record was %s and is %s now, in %s.", gb(size), gb(after), u.now().Sub(began).Round(time.Second))
-	u.say("The old record is %s. To go back: stop agentbus, move it over %s, and start the release you had. What was recorded since is not in it.", kept, path)
+	u.say("The old record is %s. To go back: stop agentbus. Move %s out of its folder, and the files ending in -wal and -shm beside it if they are there. Rename the old record to events.db, and start the release you had. What was recorded since is not in it.", kept, path)
 	return nil
 }
 
