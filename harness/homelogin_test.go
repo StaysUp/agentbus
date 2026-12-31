@@ -197,10 +197,14 @@ func TestHomeLoginLine(t *testing.T) {
 			" -u GOOGLE_API_KEY -u GOOGLE_APPLICATION_CREDENTIALS -u GOOGLE_GENAI_USE_VERTEXAI -u GOOGLE_CLOUD_PROJECT -u GOOGLE_CLOUD_LOCATION" +
 			" -u XDG_CACHE_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME HOME=/r/homes/a_1 DBUS_SESSION_BUS_ADDRESS=disabled: agy"},
 	} {
-		got := HomeLoginLine(c.info, c.home, nil)
-		// Found, it is named by its path and nothing else changes.
-		at := HomeLoginLine(c.info, c.home, func(name string) (string, error) { return "/my tools/" + name, nil })
-		if want := strings.Replace(got, " "+c.info.Name, " '/my tools/"+c.info.Name+"'", 1); at != want {
+		got := HomeLoginLine(c.info, c.home, nil, "")
+		// Found, it is named by its path, after the PATH it runs with, and nothing else
+		// changes. A PATH that cannot be in a line is left out.
+		at := HomeLoginLine(c.info, c.home, func(name string) (string, error) { return "/my tools/" + name, nil }, "/my tools:/bin")
+		if long := HomeLoginLine(c.info, c.home, nil, strings.Repeat("/x:", 3000)); long != got {
+			t.Errorf("%s: a long PATH is in the line, %d bytes", c.info.Name, len(long))
+		}
+		if want := strings.Replace(got, " "+c.info.Name, " PATH='/my tools:/bin' '/my tools/"+c.info.Name+"'", 1); at != want {
 			t.Errorf("%s: %s, want %s", c.info.Name, at, want)
 		}
 		if c.info.Name == "claude" {

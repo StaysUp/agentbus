@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
@@ -113,6 +114,13 @@ func (r *Runner) probeHomes(ctx context.Context) []queue.HomeLogin {
 		}
 		return probeEnv(base, tag)
 	}
+	// The PATH its turns' tools are started with, for the line the person runs.
+	path := ""
+	for _, kv := range environ() {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			path = v
+		}
+	}
 	var out []queue.HomeLogin
 	for _, e := range entries {
 		name := e.Name()
@@ -160,7 +168,7 @@ func (r *Runner) probeHomes(ctx context.Context) []queue.HomeLogin {
 				}
 			}
 			out = append(out, queue.HomeLogin{Agent: agent, Harness: info.Name, Login: login, Own: r.cfg.Engine.HoldsOwnLogin(agent, info),
-				Home: home, Line: harness.HomeLoginLine(info, home, r.cfg.LookPath)})
+				Home: home, Line: harness.HomeLoginLine(info, home, r.cfg.LookPath, path)})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

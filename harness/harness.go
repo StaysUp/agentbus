@@ -1070,17 +1070,18 @@ func HomeCommand(info Info, home string, args []string) []string {
 // Its arguments are HomeCommand's with Login as the subcommand, so the
 // settings-layer pins (claude's --settings) are on it too. Such as
 //
-//	env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=/x/.codex /usr/bin/codex -c 'cli_auth_credentials_store="file"' login
-//	env -u SSH_CONNECTION ... HOME=/x DBUS_SESSION_BUS_ADDRESS=disabled: /home/me/.local/bin/agy
+//	env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=/x/.codex PATH=/usr/bin:/bin /usr/bin/codex -c 'cli_auth_credentials_store="file"' login
+//	env -u SSH_CONNECTION ... HOME=/x DBUS_SESSION_BUS_ADDRESS=disabled: PATH=/home/me/.local/bin:/usr/bin:/bin /home/me/.local/bin/agy
 //
 // So a sign-in run where a variable of the person's shell would move the
 // login (agy over SSH) stores it where the turns look. The runner reports
 // it for each agent home (queue.HomeLogin.Line); AgentBus runs no sign-in
-// itself. The program is named by where lookPath finds it, since the PATH of the
-// shell the line is pasted in is not the runner's (2026-12-31, agy in ~/.local/bin);
-// by its name alone when it is not found. Each word is quoted for a POSIX shell where
+// itself. The shell the line is pasted in may find neither the program (2026-12-31,
+// agy in ~/.local/bin) nor what it starts (npm's codex starts node), so the line
+// names the program where lookPath finds it, else by its name, and sets PATH to
+// path, the runner's own. One too long to report is left out. Each word is quoted for a POSIX shell where
 // it needs to be. "" for a harness with no HomeLogin.
-func HomeLoginLine(info Info, home string, lookPath func(string) (string, error)) string {
+func HomeLoginLine(info Info, home string, lookPath func(string) (string, error), path string) string {
 	unset, set := homeLoginVars(info, home)
 	if set == nil {
 		return ""
@@ -1092,6 +1093,9 @@ func HomeLoginLine(info Info, home string, lookPath func(string) (string, error)
 	for _, kv := range set {
 		k, v, _ := strings.Cut(kv, "=")
 		words = append(words, k+"="+shellWord(v))
+	}
+	if path != "" && len(path) <= maxLinePath && !strings.ContainsAny(path, "\x00\r\n") {
+		words = append(words, "PATH="+shellWord(path))
 	}
 	program := info.Name
 	if bin, ok := find(info, lookPath); ok {
@@ -1105,6 +1109,10 @@ func HomeLoginLine(info Info, home string, lookPath func(string) (string, error)
 	}
 	return strings.Join(words, " ")
 }
+
+// maxLinePath is the longest PATH a login line carries: control takes a line of at
+// most 8 KiB (queue.HomeLogin).
+const maxLinePath = 4096
 
 // homeLoginVars is what a command of info on the login in the agent home
 // home does to its environment, from HomeLoginPins: unset, the variables

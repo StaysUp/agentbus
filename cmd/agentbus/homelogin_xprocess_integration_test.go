@@ -185,6 +185,17 @@ func toolIn(line string) func(string) (string, error) {
 	}
 }
 
+// pathIn is the PATH line sets, its runner's: a tool finds there what it starts.
+func pathIn(line string) string {
+	_, v, _ := strings.Cut(line, " PATH=")
+	if q, ok := strings.CutPrefix(v, "'"); ok { // quoted: a folder has a space in its name
+		v, _, _ = strings.Cut(q, "'")
+		return v
+	}
+	v, _, _ = strings.Cut(v, " ")
+	return v
+}
+
 // run runs line in a shell on the runner's machine, as the person does:
 // the tools not on its PATH, and the person's HOME. It answers the exit
 // code and what it printed.
@@ -290,7 +301,7 @@ func TestXProcAgentOwnLoginInItsHome(t *testing.T) {
 	// The line's exact form is pinned in harness's TestHomeLoginLine: the
 	// tool's own sign-in, every credential source removed with env -u.
 	claudeH, _ := harness.Get("claude")
-	if want := harness.HomeLoginLine(claudeH.Info(), home, toolIn(row.Line)); row.Home != home || row.Line != want || row.Own ||
+	if want := harness.HomeLoginLine(claudeH.Info(), home, toolIn(row.Line), pathIn(row.Line)); row.Home != home || row.Line != want || row.Own ||
 		!strings.HasPrefix(want, "env -u ") || !strings.Contains(want, " CLAUDE_CONFIG_DIR="+conf+" ") || !strings.HasSuffix(want, " auth login") {
 		t.Fatalf("the reported home: %+v, want home %s and line %s", row, home, want)
 	}
@@ -410,7 +421,14 @@ func TestXProcCodexOwnLoginInItsHome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the line names no codex by its path: %s", row.Line)
 	}
-	if want := "env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=" + conf + " " + bin + ` -c '` + pin + `' login`; row.Line != want || row.Home != home {
+	word := pathIn(row.Line)
+	if word == "" {
+		t.Fatalf("the line sets no PATH: %s", row.Line)
+	}
+	if strings.Contains(row.Line, " PATH='") {
+		word = "'" + word + "'"
+	}
+	if want := "env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=" + conf + " PATH=" + word + " " + bin + ` -c '` + pin + `' login`; row.Line != want || row.Home != home {
 		t.Fatalf("the reported home: %+v, want line %s", row, want)
 	}
 	if want := "Codex isn't logged in for this agent on r. Copy the login line from the agent's page in the cockpit, under Logins, and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."; first != want {
@@ -468,7 +486,7 @@ func TestXProcNewAgentsLoginLineComesBeforeItsFirstMessage(t *testing.T) {
 	row := g.waitHomeLogin(t, own, "codex", "no")
 	home := filepath.Join(homes, own)
 	codex, _ := harness.Get("codex")
-	if row.Home != home || row.Line != harness.HomeLoginLine(codex.Info(), home, toolIn(row.Line)) || row.Own {
+	if row.Home != home || row.Line != harness.HomeLoginLine(codex.Info(), home, toolIn(row.Line), pathIn(row.Line)) || row.Own {
 		t.Fatalf("the new agent's row: %+v, want home %s", row, home)
 	}
 	g.waitHomeLogin(t, agy, "agy", "no")
