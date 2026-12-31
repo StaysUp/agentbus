@@ -150,7 +150,7 @@ func TestHomeLoginLineIsTheProbesCommand(t *testing.T) {
 		probeInfo := info
 		probeInfo.Program = tool
 		ProbeHome(context.Background(), probeInfo, nil, func() []string { return base }, home)
-		line := HomeLoginLine(info, home)
+		line := HomeLoginLine(info, home, nil)
 		cmd := exec.Command("/bin/sh", "-c", line)
 		cmd.Env = base
 		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "Please sign in") {

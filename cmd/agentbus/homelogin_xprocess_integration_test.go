@@ -172,14 +172,27 @@ func (g *homeLoginRig) turn(t *testing.T, agent, prompt string) (turnStart, fake
 	return st, rep
 }
 
+// toolIn finds a tool where line names it, by its full path: the runner's stand-in,
+// in a folder of its own. A line that names none, or no program, finds none.
+func toolIn(line string) func(string) (string, error) {
+	return func(name string) (string, error) {
+		for _, w := range strings.Fields(line) {
+			if fi, err := os.Stat(w); filepath.IsAbs(w) && filepath.Base(w) == name && err == nil && fi.Mode()&0o111 != 0 {
+				return w, nil
+			}
+		}
+		return "", fs.ErrNotExist
+	}
+}
+
 // run runs line in a shell on the runner's machine, as the person does:
-// the stand-in tools on PATH and the person's HOME. It answers the exit
+// the tools not on its PATH, and the person's HOME. It answers the exit
 // code and what it printed.
 func (g *homeLoginRig) run(t *testing.T, line string) (int, string) {
 	t.Helper()
 	cmd := exec.Command("/bin/sh", "-c", line)
 	cmd.Env = append(ownEnv(t).Environ(),
-		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"PATH=/usr/bin:/bin", // a shell that does not find the tool
 		"HOME="+g.person, "ABTEST_FAKE_AGENT=1", "ABTEST_FAKE_HOME_LOGIN=1", "ABTEST_FAKE_LOGIN_ARGV="+g.argv,
 		"CLAUDE_CONFIG_DIR=", "CODEX_HOME=", "CLAUDE_SECURESTORAGE_CONFIG_DIR=/person/own/store")
 	out, err := cmd.CombinedOutput()
@@ -277,7 +290,7 @@ func TestXProcAgentOwnLoginInItsHome(t *testing.T) {
 	// The line's exact form is pinned in harness's TestHomeLoginLine: the
 	// tool's own sign-in, every credential source removed with env -u.
 	claudeH, _ := harness.Get("claude")
-	if want := harness.HomeLoginLine(claudeH.Info(), home); row.Home != home || row.Line != want || row.Own ||
+	if want := harness.HomeLoginLine(claudeH.Info(), home, toolIn(row.Line)); row.Home != home || row.Line != want || row.Own ||
 		!strings.HasPrefix(want, "env -u ") || !strings.Contains(want, " CLAUDE_CONFIG_DIR="+conf+" ") || !strings.HasSuffix(want, " auth login") {
 		t.Fatalf("the reported home: %+v, want home %s and line %s", row, home, want)
 	}
@@ -343,7 +356,11 @@ func TestXProcAgentOwnLoginInItsHome(t *testing.T) {
 
 	// Signed out with the tool's own logout: the next turn ends failed and
 	// says where the login line is; it does not run on the person's login.
-	if code, out := g.run(t, "CLAUDE_CONFIG_DIR="+conf+" claude auth logout"); code != 0 {
+	claude, err := toolIn(row.Line)("claude")
+	if err != nil {
+		t.Fatalf("the line names no claude by its path: %s", row.Line)
+	}
+	if code, out := g.run(t, "CLAUDE_CONFIG_DIR="+conf+" "+claude+" auth logout"); code != 0 {
 		t.Fatalf("the tool's logout: exit %d, %q", code, out)
 	}
 	if row = g.waitHomeLogin(t, own, "claude", "no"); !row.Own {
@@ -389,7 +406,11 @@ func TestXProcCodexOwnLoginInItsHome(t *testing.T) {
 
 	first := g.refused(t, own, "before")
 	row := g.waitHomeLogin(t, own, "codex", "no")
-	if want := "env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=" + conf + ` codex -c '` + pin + `' login`; row.Line != want || row.Home != home {
+	bin, err := toolIn(row.Line)("codex")
+	if err != nil {
+		t.Fatalf("the line names no codex by its path: %s", row.Line)
+	}
+	if want := "env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=" + conf + " " + bin + ` -c '` + pin + `' login`; row.Line != want || row.Home != home {
 		t.Fatalf("the reported home: %+v, want line %s", row, want)
 	}
 	if want := "Codex isn't logged in for this agent on r. Copy the login line from the agent's page in the cockpit, under Logins, and run it there, then send again in a minute. Or give the agent a key, or use an agent that has your own login."; first != want {
@@ -447,7 +468,7 @@ func TestXProcNewAgentsLoginLineComesBeforeItsFirstMessage(t *testing.T) {
 	row := g.waitHomeLogin(t, own, "codex", "no")
 	home := filepath.Join(homes, own)
 	codex, _ := harness.Get("codex")
-	if row.Home != home || row.Line != harness.HomeLoginLine(codex.Info(), home) || row.Own {
+	if row.Home != home || row.Line != harness.HomeLoginLine(codex.Info(), home, toolIn(row.Line)) || row.Own {
 		t.Fatalf("the new agent's row: %+v, want home %s", row, home)
 	}
 	g.waitHomeLogin(t, agy, "agy", "no")

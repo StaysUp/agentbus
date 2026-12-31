@@ -1070,15 +1070,17 @@ func HomeCommand(info Info, home string, args []string) []string {
 // Its arguments are HomeCommand's with Login as the subcommand, so the
 // settings-layer pins (claude's --settings) are on it too. Such as
 //
-//	env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=/x/.codex codex -c 'cli_auth_credentials_store="file"' login
-//	env -u SSH_CONNECTION ... HOME=/x DBUS_SESSION_BUS_ADDRESS=disabled: agy
+//	env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY CODEX_HOME=/x/.codex /usr/bin/codex -c 'cli_auth_credentials_store="file"' login
+//	env -u SSH_CONNECTION ... HOME=/x DBUS_SESSION_BUS_ADDRESS=disabled: /home/me/.local/bin/agy
 //
 // So a sign-in run where a variable of the person's shell would move the
 // login (agy over SSH) stores it where the turns look. The runner reports
 // it for each agent home (queue.HomeLogin.Line); AgentBus runs no sign-in
-// itself. Each word is quoted for a POSIX shell where it needs to be. ""
-// for a harness with no HomeLogin.
-func HomeLoginLine(info Info, home string) string {
+// itself. The program is named by where lookPath finds it, since the PATH of the
+// shell the line is pasted in is not the runner's (2026-12-31, agy in ~/.local/bin);
+// by its name alone when it is not found. Each word is quoted for a POSIX shell where
+// it needs to be. "" for a harness with no HomeLogin.
+func HomeLoginLine(info Info, home string, lookPath func(string) (string, error)) string {
 	unset, set := homeLoginVars(info, home)
 	if set == nil {
 		return ""
@@ -1091,7 +1093,13 @@ func HomeLoginLine(info Info, home string) string {
 		k, v, _ := strings.Cut(kv, "=")
 		words = append(words, k+"="+shellWord(v))
 	}
-	words = append(words, shellWord(info.Name))
+	program := info.Name
+	if bin, ok := find(info, lookPath); ok {
+		if abs, err := filepath.Abs(bin); err == nil {
+			program = abs
+		}
+	}
+	words = append(words, shellWord(program))
 	for _, a := range HomeCommand(info, home, info.HomeLogin.Login) {
 		words = append(words, shellWord(a))
 	}

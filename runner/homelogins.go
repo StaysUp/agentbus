@@ -160,7 +160,7 @@ func (r *Runner) probeHomes(ctx context.Context) []queue.HomeLogin {
 				}
 			}
 			out = append(out, queue.HomeLogin{Agent: agent, Harness: info.Name, Login: login, Own: r.cfg.Engine.HoldsOwnLogin(agent, info),
-				Home: home, Line: harness.HomeLoginLine(info, home)})
+				Home: home, Line: harness.HomeLoginLine(info, home, r.cfg.LookPath)})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
@@ -55,14 +56,18 @@ func TestProbeOfAnAgyHomeWithThePersonsLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ran := false
-	r := &Runner{cfg: Config{Engine: eng, LookPath: func(string) (string, error) { ran = true; return "", errors.New("not here") }}}
+	tool := filepath.Join(t.TempDir(), "agy")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\n: > \"$0.ran\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	found := func(string) (string, error) { return tool, nil }
+	r := &Runner{cfg: Config{Engine: eng, LookPath: found}}
 	rows := r.probeHomes(context.Background())
-	if len(rows) != 1 || rows[0].Harness != "agy" || rows[0].Login != harness.LoginNo || rows[0].Line != harness.HomeLoginLine(agy.Info(), home) {
+	if len(rows) != 1 || rows[0].Harness != "agy" || rows[0].Login != harness.LoginNo || !strings.HasSuffix(rows[0].Line, " "+tool) {
 		t.Fatalf("rows %+v, want agy read no with its line", rows)
 	}
-	if ran {
-		t.Error("the probe looked for agy, though the home holds no login of its own")
+	if _, err := os.Stat(tool + ".ran"); err == nil {
+		t.Error("the probe started agy, though the home holds no login of its own")
 	}
 	for _, l := range links {
 		if _, err := os.Lstat(filepath.Join(home, l)); err == nil {

@@ -197,7 +197,12 @@ func TestHomeLoginLine(t *testing.T) {
 			" -u GOOGLE_API_KEY -u GOOGLE_APPLICATION_CREDENTIALS -u GOOGLE_GENAI_USE_VERTEXAI -u GOOGLE_CLOUD_PROJECT -u GOOGLE_CLOUD_LOCATION" +
 			" -u XDG_CACHE_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME HOME=/r/homes/a_1 DBUS_SESSION_BUS_ADDRESS=disabled: agy"},
 	} {
-		got := HomeLoginLine(c.info, c.home)
+		got := HomeLoginLine(c.info, c.home, nil)
+		// Found, it is named by its path and nothing else changes.
+		at := HomeLoginLine(c.info, c.home, func(name string) (string, error) { return "/my tools/" + name, nil })
+		if want := strings.Replace(got, " "+c.info.Name, " '/my tools/"+c.info.Name+"'", 1); at != want {
+			t.Errorf("%s: %s, want %s", c.info.Name, at, want)
+		}
 		if c.info.Name == "claude" {
 			if !strings.HasPrefix(got, c.want) || !strings.HasSuffix(got, "}}' auth login") {
 				t.Errorf("claude: %s, want it to start %s and end with its sign-in", got, c.want)
