@@ -102,3 +102,35 @@ func TestANewRecordSaysItsShape(t *testing.T) {
 		}
 	}
 }
+
+// While a service moves its write-ahead log into the record, the file's first
+// page is written before the pages it counts: for a moment it says more pages
+// than there are. The shape is read all the same, right or wrong for this
+// release. (2026-12-31, a gate run: a read beside a running control answered
+// that the record was malformed.)
+func TestTheShapeIsReadWhileTheFileGrows(t *testing.T) {
+	for shape, want := range map[int]error{RecordShape: nil, 0: ErrOldShape, RecordShape + 1: ErrOtherShape} {
+		path := filepath.Join(t.TempDir(), "events.db")
+		buildRecord(t, path, 2)
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d; PRAGMA wal_checkpoint(TRUNCATE)`, shape)); err != nil {
+			t.Fatal(err)
+		}
+		var pages, pageSize int64
+		if err := db.QueryRow(`SELECT (SELECT page_count FROM pragma_page_count), (SELECT page_size FROM pragma_page_size)`).Scan(&pages, &pageSize); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		for _, there := range []int64{pages - 1, 1} {
+			if err := os.Truncate(path, there*pageSize); err != nil {
+				t.Fatal(err)
+			}
+			if err := CheckShape(path); !errors.Is(err, want) {
+				t.Errorf("shape %d, %d of %d pages there: %v, want %v", shape, there, pages, err, want)
+			}
+		}
+	}
+}

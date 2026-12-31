@@ -43,6 +43,13 @@ func checkShape(path string) (isNew bool, err error) {
 	q := url.Values{}
 	q.Add("mode", "ro")
 	q.Add("immutable", "1")
+	// A service may be moving its write-ahead log into the file now, its first
+	// page before the pages that one counts. SQLite calls a file shorter than
+	// it says malformed, but not on a connection with this setting, its own for
+	// reading damaged files. Only the first page is read here, and nothing can
+	// be written (mode=ro). Reading the page without SQLite would not do:
+	// closing the file would drop the locks this process's own store has on it.
+	q.Add("_pragma", "writable_schema(1)")
 	db, err := sql.Open("sqlite", fileURI(path, q))
 	if err != nil {
 		return false, fmt.Errorf("store: open: %w", err)
