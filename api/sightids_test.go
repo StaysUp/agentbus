@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +54,7 @@ func TestAnAgentNamedAsAnothersIDIsItsMakers(t *testing.T) {
 	x.turnBy(t, b.key.Key, `{"agent":"Dup","prompt":"hi"}`)
 }
 
+// A command in a shared session needs the session shared for runShell, as it is asked for
 // nothing else, and a line that forbids it there holds.
 func TestACommandInASharedSessionIsAskedAsOne(t *testing.T) {
 	t.Parallel()
@@ -84,6 +87,7 @@ func TestACommandInASharedSessionIsAskedAsOne(t *testing.T) {
 	}
 }
 
+// A change of a machine is answered with its row as a read of it is: no login of an agent
 // the caller does not see, and its key to who may read that.
 func TestAMachinesRowIsTheSameFromEachRoute(t *testing.T) {
 	t.Parallel()
@@ -136,6 +140,7 @@ func TestATimerNamesNoAgentItsReaderMayNotRead(t *testing.T) {
 	}
 }
 
+// 0.8.0 wrote the session of a timer that a key registered for one below it with both
 // keys, and no origin. The timer asked with the lower one, whose lines share it.
 func TestASessionOfAKeysTimerFromBefore081(t *testing.T) {
 	t.Parallel()
@@ -195,6 +200,50 @@ func TestAnIdempotencyKeyHandsOverNoHiddenWorkspace(t *testing.T) {
 		if code, raw := with(t, x.env, bearer, "POST", "/api/v0/workspaces", body); code != http.StatusCreated || !strings.Contains(raw, ws.ID) {
 			t.Errorf("a retry by who sees it: %d %s", code, raw)
 		}
+	}
+}
+
+// A page of turns is cut from those the caller may read: each is full, and its cursor
+// names one of them.
+func TestAPageOfTurnsIsOfWhatItsReaderSees(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	var his []string
+	for i := range 60 {
+		who, turn := x.alice, fmt.Sprintf("t_%016x", i)
+		if i%20 == 0 {
+			who = x.bob
+			his = append([]string{turn}, his...)
+		}
+		if _, _, err := x.store.Append(event.Event{ID: "ts_" + turn, Kind: event.TurnStarted, Time: x.at.Add(time.Duration(i) * time.Second), Session: who.session, Turn: turn}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	before := ""
+	for page := 1; ; page++ {
+		var list TurnList
+		code, raw := with(t, x.env, x.bob.key.Key, "GET", "/api/v0/turns?limit=2"+before, "")
+		if code != http.StatusOK || json.Unmarshal([]byte(raw), &list) != nil || strings.Contains(raw, x.alice.session) {
+			t.Fatalf("%d %s", code, raw)
+		}
+		started, last := 0, int64(0)
+		for _, tr := range list.Turns {
+			if tr.StartedSeq > 0 {
+				started, last = started+1, tr.StartedSeq
+				got = append(got, tr.ID)
+			}
+		}
+		if list.NextBefore == nil {
+			break
+		}
+		if started != 2 || *list.NextBefore != last {
+			t.Fatalf("page %d holds %d, then before %d, its last %d", page, started, *list.NextBefore, last)
+		}
+		before = fmt.Sprintf("&before=%d", *list.NextBefore)
+	}
+	if !slices.Equal(got, his) {
+		t.Errorf("Bob pages %v, want %v", got, his)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -192,6 +193,34 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		}
 		tq.Limit = n
 	}
+	// Each turn is asked of the caller's policy in its session, before the page is cut,
+	// so a page is full of what the caller may read. The door asked the session query's,
+	// when sent.
+	c := callerOf(r)
+	may := func(session string) bool { return c.keepsIn("listTurns", session) }
+	if tq.Session == "" && !(policy.SeesAll(c.Chain) && policy.Everything(c.Chain)) {
+		reads, kept := 0, make(map[string]bool)
+		tq.Keep = func(sessions []string) (map[string]bool, error) {
+			// A first read tells most callers all they need. One of few turns goes on, over
+			// others', and who made every session is kept with the session list.
+			var err error
+			if reads++; reads == 2 {
+				_, err = a.cfg.Store.Sessions(-1, 0, 1, func(all []store.Session) ([]store.Session, error) { return nil, c.knowRows(all) })
+			}
+			if err == nil {
+				err = c.know(sessions)
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, s := range sessions {
+				if _, asked := kept[s]; !asked {
+					kept[s] = may(s)
+				}
+			}
+			return kept, c.failed()
+		}
+	}
 	list, err := a.cfg.Store.Turns(tq)
 	if err != nil {
 		a.internal(w)
@@ -246,9 +275,7 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 	for _, j := range never {
 		out.Turns = append(out.Turns, a.waiting(j))
 	}
-	// Each turn is asked of the caller's policy in its session: one it may
-	// not read is left out (the door asked the session query's, when sent).
-	c := callerOf(r)
+	// Those that did not start are the queue's, and asked here.
 	in := make([]string, len(out.Turns))
 	for i, t := range out.Turns {
 		in[i] = t.Session
@@ -259,7 +286,7 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 	}
 	kept := out.Turns[:0]
 	for _, t := range out.Turns {
-		if c.keepsIn("listTurns", t.Session) {
+		if may(t.Session) {
 			kept = append(kept, t)
 		}
 	}

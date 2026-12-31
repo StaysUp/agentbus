@@ -110,6 +110,70 @@ type TurnQuery struct {
 	Turn    string // only turns with this id; empty for all
 	Before  int64  // only turns whose turn.started seq is below it; 0 for none
 	Limit   int
+	// Keep, unless it is nil, says which of sessions the turns may be told of, before
+	// the page is cut: so the page is full of these, and next_before names one.
+	Keep func(sessions []string) (map[string]bool, error)
+}
+
+// startsSQL reads turn starts, newest first, for Keep.
+const startsSQL = `SELECT seq, session FROM events INDEXED BY events_kind
+	WHERE kind = 'turn.started' AND turn <> '' AND seq <= ? ORDER BY seq DESC LIMIT ?`
+
+// maxStarts is the most starts kept reads at once.
+const maxStarts = 5000
+
+// kept are the seqs of the newest starts of turns q keeps, up to seq hi: one more than
+// the page holds, when there are. It reads more at once each time too few are kept, so
+// a reader of few turns costs a few reads and not one for each page of others'.
+func (s *Store) kept(q TurnQuery, hi int64) ([]int64, error) {
+	if q.Before > 0 {
+		hi = min(hi, q.Before-1)
+	}
+	type start struct {
+		seq     int64
+		session string
+	}
+	var out []int64
+	for n := 2 * (q.Limit + 1); ; n = min(4*n, maxStarts) {
+		rows, err := s.r.Query(startsSQL, hi, n)
+		if err != nil {
+			return nil, fmt.Errorf("store: read turns: %w", err)
+		}
+		var starts []start
+		var sessions []string
+		for rows.Next() {
+			var x start
+			if err := rows.Scan(&x.seq, &x.session); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("store: read turns: %w", err)
+			}
+			if q.Session == "" || x.session == q.Session {
+				sessions = append(sessions, x.session)
+			}
+			starts = append(starts, x)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, fmt.Errorf("store: read turns: %w", err)
+		}
+		keep, err := q.Keep(sessions)
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range starts {
+			if !keep[x.session] || q.Session != "" && x.session != q.Session {
+				continue
+			}
+			if out = append(out, x.seq); len(out) > q.Limit {
+				return out, nil
+			}
+		}
+		if len(starts) < n {
+			return out, nil
+		}
+		hi = starts[len(starts)-1].seq - 1
+	}
 }
 
 // FirstStartSince is the earliest start time of the turns whose turn.started
@@ -311,6 +375,15 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 	if q.Before > 0 {
 		where += ` AND e.seq < ?`
 		args = append(args, q.Before)
+	}
+	if q.Keep != nil {
+		seqs, err := s.kept(q, hi)
+		if err != nil || len(seqs) == 0 {
+			return list, err
+		}
+		in, _ := json.Marshal(seqs) // numbers
+		where += ` AND e.seq IN (SELECT value FROM json_each(?))`
+		args = append(args, string(in))
 	}
 	args = append(args, q.Limit+1, hi)
 	// The list carries no prompt or reply text; the single turn serves them
