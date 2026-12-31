@@ -11,7 +11,7 @@ import (
 // maker, never a copy of the maker's tree (O2.1).
 func TestWhoAskedStoredOnce(t *testing.T) {
 	q, _ := open(t)
-	asker, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Session: "p", Harness: "claude", Prompt: "go"}, Links{})
+	asker, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Session: "p", Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "go"}, Links{})
 	if err != nil {
 		t.Fatal(err)
 	}

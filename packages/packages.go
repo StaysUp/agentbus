@@ -5,19 +5,15 @@
 //
 // The built-in packages live only in the public registry repository
 // (StaysUp/agentbus-registry), one file per package in agents/,
-// integrations/ and programs/. A release packs them into dist
-// (tools/pack-registry.sh), which this package embeds (Builtin). The
-// framework keeps no copy of a package.
+// integrations/, tools/ and the like. dist holds them as they are at one
+// commit of it (tools/pack-registry.sh), and this package embeds dist
+// (Builtin), so every build carries them. They are changed there, never here.
 //
 // One check (Parse, and CheckFile for a file of the registry) serves the API's routes, the loader of the
 // built-ins and the registry's CI (agentbus packages check). It knows the
-// agent, integration and policy kinds: program is refused by name.
-//
-// The policy presets (read_only, builder, poster, organiser)
-// are the one exception to the registry: the framework carries them itself
-// (presets/policies), so every build, a source build too, lists them. Nothing
-// reads them yet. A policy the registry packs under a
-// preset's name replaces it, whole (Load).
+// agent, integration, policy, tool and automation kinds. A tool's route, and the
+// tools an automation's steps use, are checked by the API, which has them
+// (api.CheckTool, api.CheckAutomation).
 package packages
 
 import (
@@ -48,20 +44,21 @@ const MaxTitle = 100
 // role is its spec's description, bounded by agents.MaxDescription.
 const MaxDescription = 16 << 10
 
-// The kinds a package may be. KindProgram is refused by the check.
+// The kinds a package may be.
 const (
 	KindAgent       = "agent"
 	KindIntegration = "integration"
 	KindPolicy      = "policy"
-	KindProgram     = "program"
+	KindTool        = "tool"
+	KindAutomation  = "automation"
 )
 
 // kinds are every kind a package names, in the order lists show them.
-var kinds = []string{KindAgent, KindIntegration, KindPolicy, KindProgram}
+var kinds = []string{KindAgent, KindIntegration, KindPolicy, KindTool, KindAutomation}
 
 // Folders maps each folder of the registry repository to the kind of the
 // packages in it: agents/ holds agent packages.
-var Folders = map[string]string{"agents": KindAgent, "integrations": KindIntegration, "policies": KindPolicy, "programs": KindProgram}
+var Folders = map[string]string{"agents": KindAgent, "integrations": KindIntegration, "policies": KindPolicy, "tools": KindTool, "automations": KindAutomation}
 
 // FolderOf is the registry folder of kind's packages: agent is agents.
 func FolderOf(kind string) string {
@@ -80,37 +77,45 @@ var NameShape = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 // the registry repository.
 const SourceBuiltin = "builtin"
 
-// SourceFramework is the source of a policy preset the framework carries.
-const SourceFramework = "framework"
+// SourceFile is the source of a package whose text came with the create that
+// used it (File). It is in no Set, whatever its name.
+const SourceFile = "file"
 
 // Package is one package. Source is set by control, never by its writer.
 type Package struct {
-	Package     string         `json:"package" doc:"The package's name: a lowercase letter, then up to 63 lowercase letters, digits and underscores. Unique within its kind. The file name in the registry repository, such as agents/founder.yaml."`
-	Kind        string         `json:"kind" doc:"What adding it creates: agent (POST /api/v0/agents) or integration (POST /api/v0/integrations); policy is a key's or an agent's rules, which nothing reads yet (a later release makes keys from it). program is a kind of a later release, refused by the check today."`
-	Version     int            `json:"version" doc:"A whole number from 1, one up per change of the package."`
-	Title       string         `json:"title" doc:"What a person calls it, such as Founder: 1 to 100 bytes on one line."`
-	Description string         `json:"description" doc:"What the package is for: a first line, then optionally a blank line and more. At most 16 KiB. Lists show the first line."`
-	Inputs      *Inputs        `json:"inputs,omitempty" doc:"What the caller may or must give when adding it, as with on the create call: a JSON Schema object of string properties. Absent: it takes none."`
-	Uses        []string       `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent. Facts for the person: nothing is added or granted by them."`
-	Needs       *Needs         `json:"needs,omitempty" doc:"For an agent or an integration: what it needs to work. secret (an integration's) and runner each say how a person meets them, and policy (an agent's) is the lines an agent made from the package gets on its key. An unmet need stops no add. Another field is refused."`
-	Spec        map[string]any `json:"spec" doc:"The body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. For an integration: name (the package's own), title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete; repository; auth), http (endpoint, auth, user, paths) and git (endpoint, user), each value as it is: it takes no inputs, so its addresses are the package's. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
-	Source      string         `json:"source,omitempty" doc:"Where it comes from, set by control: builtin (from the registry repository, bundled into this release) or framework (a policy preset every build carries)."`
+	Package     string            `json:"package" doc:"The package's name: a lowercase letter, then up to 63 lowercase letters, digits and underscores. Unique within its kind. The file name in the registry repository, such as agents/founder.yaml."`
+	Kind        string            `json:"kind" doc:"What adding it creates: agent (POST /api/v0/agents) or integration (POST /api/v0/integrations); tool (POST /api/v0/tools); automation (POST /api/v0/automations); policy is a key's or an agent's rules, which nothing reads yet (a later release makes keys from it)."`
+	Version     int               `json:"version" doc:"A whole number from 1, one up per change of the package."`
+	Title       string            `json:"title" doc:"What a person calls it, such as Founder: 1 to 100 bytes on one line."`
+	Description string            `json:"description" doc:"What the package is for: a first line, then optionally a blank line and more. At most 16 KiB. Lists show the first line."`
+	Inputs      *Inputs           `json:"inputs,omitempty" doc:"What the caller may or must give when adding it, as with on the create call: a JSON Schema object of string properties. For a tool or an automation: its arguments, of any JSON type. Absent: it takes none."`
+	Uses        []string          `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as tool/ask_agent. Facts for the person: nothing is added or granted by them."`
+	Needs       *Needs            `json:"needs,omitempty" doc:"For an agent, an integration or an automation: what it needs to work. secret (an integration's) and runner each say how a person meets them, and policy (an agent's) is the lines an agent made from the package gets on its key. agents and integrations (an automation's) name those its steps use. An unmet need stops no add. Another field is refused."`
+	Spec        map[string]any    `json:"spec,omitempty" doc:"Every kind but a tool and an automation: the body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of; and memory, the agent's memory files, each path (ending in .md, below the tool's config folder in the agent's home, such as CLAUDE.md) to its text, as it is, with no $inputs: at most 20 files and 64 KiB. For an integration: name (the package's own), title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete; repository; auth), http (endpoint, auth, user, paths) and git (endpoint, user), each value as it is: it takes no inputs, so its addresses are the package's. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
+	Call        *Call             `json:"call,omitempty" doc:"A tool's, in place of spec: the one call on this API it makes, with its caller's own key. The call's own answer is the tool's."`
+	On          *AutomationStarts `json:"on,omitempty" doc:"An automation's: what starts it."`
+	Steps       []AutomationStep  `json:"steps,omitempty" doc:"An automation's: 1 to 20 steps. Each starts once the steps it needs have ended completed: those its needs names, or the one written before it."`
+	Outputs     map[string]any    `json:"outputs,omitempty" doc:"An automation's: its run's result, by name, each a text with references as a step's with has. Absent: result, the result of the step written last."`
+	Source      string            `json:"source,omitempty" doc:"Where it comes from, set by control: builtin (from the registry repository, bundled into this build)."`
 }
 
 // Inputs is a package's inputs: a JSON Schema object whose properties are
-// strings.
+// strings, or, for a tool or an automation, of any type.
 type Inputs struct {
 	Type       string                  `json:"type" doc:"object."`
 	Properties map[string]PackageInput `json:"properties,omitempty" doc:"Each input by name."`
 	Required   []string                `json:"required,omitempty" doc:"The inputs the caller must give, unless they have a default."`
 }
 
-// PackageInput is one input of a package: a string.
+// PackageInput is one input of a package: a string, or any type for a tool or
+// an automation.
 type PackageInput struct {
-	Type        string   `json:"type" doc:"string."`
+	Type        string   `json:"type" doc:"string. For a tool or an automation also integer, number, boolean, object or array."`
 	Description string   `json:"description,omitempty" doc:"What the input is, for the person."`
 	Enum        []string `json:"enum,omitempty" doc:"The values it may take. Absent: any string."`
-	Default     *string  `json:"default,omitempty" doc:"The value it takes when the caller gives none."`
+	Default     any      `json:"default,omitempty" doc:"The value it takes when the caller gives none, of its type."`
+	Minimum     *int     `json:"minimum,omitempty" doc:"For an integer or a number: the least it may be."`
+	Maximum     *int     `json:"maximum,omitempty" doc:"For an integer or a number: the most it may be."`
 }
 
 // FirstLine is the first line of p's description.
@@ -149,7 +154,7 @@ func refuse(field, why string, args ...any) *Refusal {
 
 // header are the fields a package's writer sets, in the order a file has
 // them.
-var header = []string{"package", "kind", "version", "title", "description", "inputs", "uses", "needs", "spec"}
+var header = []string{"package", "kind", "version", "title", "description", "inputs", "uses", "needs", "spec", "call", "on", "steps", "outputs"}
 
 // Parse reads one package from data, YAML or JSON, and checks it (Check).
 func Parse(data []byte) (Package, error) {
@@ -183,6 +188,23 @@ func Parse(data []byte) (Package, error) {
 	// so nothing in it may look like a secret, read as a value or not.
 	if line := secretLine(data); line > 0 {
 		return Package{}, refuse("", "line %d looks like it holds a secret (a key, a token or a password); a package holds none, in a comment neither", line)
+	}
+	return p, nil
+}
+
+// File reads the package of kind that a create sends as text, by the check of
+// every package (Parse). Every kind's create that takes file reads it here.
+func File(text, kind string) (Package, *Refusal) {
+	p, err := Parse([]byte(text))
+	if err != nil {
+		var bad *Refusal
+		if !errors.As(err, &bad) {
+			bad = refuse("", "the file cannot be read")
+		}
+		return p, bad
+	}
+	if p.Kind != kind {
+		return p, refuse("kind", "must be %s; a package of another kind is added at that kind's own route", kind)
 	}
 	return p, nil
 }
@@ -239,7 +261,7 @@ func plain(n *yaml.Node, field string) (any, *Refusal) {
 				return nil, refuse(name, "a package uses no YAML merge keys")
 			}
 			if _, dup := out[k.Value]; dup {
-				return nil, refuse(name, "given twice")
+				return nil, refuse(name, "given twice; keep one")
 			}
 			v, r := plain(n.Content[i+1], name)
 			if r != nil {
@@ -329,9 +351,7 @@ func fromTree(tree any) (Package, error) {
 		return Package{}, r
 	}
 	switch p.Kind {
-	case KindAgent, KindIntegration, KindPolicy:
-	case KindProgram:
-		return Package{}, refuse("kind", "kind %s is not supported yet; this release adds agent, integration and policy packages only", p.Kind)
+	case KindAgent, KindIntegration, KindPolicy, KindTool, KindAutomation:
 	default:
 		return Package{}, refuse("kind", "must be %s", strings.Join(kinds, ", "))
 	}
@@ -359,7 +379,7 @@ func fromTree(tree any) (Package, error) {
 	if len(p.Description) > MaxDescription {
 		return Package{}, refuse("description", "must be at most %d bytes (16 KiB)", MaxDescription)
 	}
-	if p.Inputs, r = inputsOf(m["inputs"]); r != nil {
+	if p.Inputs, r = inputsOf(m["inputs"], p.Kind); r != nil {
 		return Package{}, r
 	}
 	if p.Uses, r = usesOf(m["uses"]); r != nil {
@@ -367,6 +387,37 @@ func fromTree(tree any) (Package, error) {
 	}
 	if p.Needs, r = needsOf(m, p.Kind); r != nil {
 		return Package{}, r
+	}
+	if p.Kind == KindAutomation {
+		for _, k := range []string{"spec", "call"} {
+			if _, there := m[k]; there {
+				return Package{}, refuse(k, "an automation has on and steps in its place")
+			}
+		}
+		if r := automationOf(&p, m); r != nil {
+			return Package{}, r
+		}
+		return p, nil
+	}
+	for _, k := range []string{"on", "steps", "outputs"} {
+		if _, there := m[k]; there {
+			return Package{}, refuse(k, "only an automation has it")
+		}
+	}
+	if p.Kind == KindTool {
+		if _, there := m["spec"]; there {
+			return Package{}, refuse("spec", "a tool has call in its place")
+		}
+		if p.Call, r = callOf(m); r != nil {
+			return Package{}, r
+		}
+		if r := checkTool(p); r != nil {
+			return Package{}, r
+		}
+		return p, nil
+	}
+	if _, there := m["call"]; there {
+		return Package{}, refuse("call", "only a tool has one; %s has spec", p.Kind)
 	}
 	spec, present := m["spec"]
 	sm, ok := spec.(map[string]any)
@@ -438,7 +489,7 @@ func str(m map[string]any, key string, required bool) (string, *Refusal) {
 	return s, nil
 }
 
-func inputsOf(v any) (*Inputs, *Refusal) {
+func inputsOf(v any, kind string) (*Inputs, *Refusal) {
 	if v == nil {
 		return nil, nil
 	}
@@ -468,16 +519,20 @@ func inputsOf(v any) (*Inputs, *Refusal) {
 			}
 			pm, ok := props[name].(map[string]any)
 			if !ok {
-				return nil, refuse(field, "must be an object with type string")
+				return nil, refuse(field, "must be an object with a type")
 			}
 			var i PackageInput
+			types := []string{"string"}
+			anyType := kind == KindTool || kind == KindAutomation
+			if anyType {
+				types = inputTypes
+			}
 			for _, k := range sortedKeys(pm) {
 				switch k {
 				case "type":
-					if t, _ := pm[k].(string); t != "string" {
-						return nil, refuse(field+".type", "must be string")
+					if i.Type, _ = pm[k].(string); !contains(types, i.Type) {
+						return nil, refuse(field+".type", "must be %s", strings.Join(types, ", "))
 					}
-					i.Type = "string"
 				case "description":
 					d, ok := pm[k].(string)
 					if !ok {
@@ -497,20 +552,38 @@ func inputsOf(v any) (*Inputs, *Refusal) {
 						i.Enum = append(i.Enum, s)
 					}
 				case "default":
-					d, ok := pm[k].(string)
-					if !ok {
-						return nil, refuse(field+".default", "must be a string")
+					i.Default = pm[k]
+				case "minimum", "maximum":
+					n, ok := pm[k].(int)
+					if !ok || !anyType {
+						return nil, refuse(field+"."+k, "must be a whole number, on an integer or a number of a tool or an automation")
 					}
-					i.Default = &d
+					if k == "minimum" {
+						i.Minimum = &n
+					} else {
+						i.Maximum = &n
+					}
 				default:
-					return nil, refuse(field+"."+k, "is not supported; an input has type, description, enum and default")
+					return nil, refuse(field+"."+k, "is not supported; an input has type, description, enum and default, and a number of a tool or an automation also minimum and maximum")
 				}
 			}
 			if i.Type == "" {
-				return nil, refuse(field+".type", "is required: string")
+				return nil, refuse(field+".type", "is required: %s", strings.Join(types, ", "))
 			}
-			if i.Default != nil && i.Enum != nil && !contains(i.Enum, *i.Default) {
+			if i.Enum != nil && i.Type != "string" {
+				return nil, refuse(field+".enum", "is a string's only")
+			}
+			if (i.Minimum != nil || i.Maximum != nil) && i.Type != "integer" && i.Type != "number" {
+				return nil, refuse(field, "minimum and maximum are an integer's or a number's only")
+			}
+			if _, there := pm["default"]; there && !isOf(i.Default, i.Type) {
+				return nil, refuse(field+".default", "must be a %s", i.Type)
+			}
+			if i.Default != nil && i.Enum != nil && !contains(i.Enum, i.Default.(string)) {
 				return nil, refuse(field+".default", "must be one of its enum")
+			}
+			if n, ok := i.Default.(int); ok && (i.Minimum != nil && n < *i.Minimum || i.Maximum != nil && n > *i.Maximum) {
+				return nil, refuse(field+".default", "must be within its minimum and maximum")
 			}
 			in.Properties[name] = i
 		}
@@ -534,8 +607,29 @@ func inputsOf(v any) (*Inputs, *Refusal) {
 	return in, nil
 }
 
+// inputTypes are the types a tool's or an automation's input may have, JSON
+// Schema's.
+var inputTypes = []string{"string", "integer", "number", "boolean", "object", "array"}
+
+// isOf says v, as plain reads it, is of the JSON Schema type want.
+func isOf(v any, want string) bool {
+	switch v.(type) {
+	case string:
+		return want == "string"
+	case int:
+		return want == "integer" || want == "number"
+	case bool:
+		return want == "boolean"
+	case map[string]any:
+		return want == "object"
+	case []any:
+		return want == "array"
+	}
+	return false
+}
+
 // usesShape is a uses entry: kind/name.
-var usesShape = regexp.MustCompile(`^(agent|integration|policy|program)/[a-z][a-z0-9_]{0,63}$`)
+var usesShape = regexp.MustCompile(`^(agent|integration|policy|tool|automation)/[a-z][a-z0-9_]{0,63}$`)
 
 func usesOf(v any) ([]string, *Refusal) {
 	if v == nil {
@@ -543,14 +637,14 @@ func usesOf(v any) ([]string, *Refusal) {
 	}
 	list, ok := v.([]any)
 	if !ok {
-		return nil, refuse("uses", "must be a list of kind/name, such as program/start_agent")
+		return nil, refuse("uses", "must be a list of kind/name, such as tool/ask_agent")
 	}
 	var out []string
 	for i, e := range list {
 		field := "uses[" + strconv.Itoa(i) + "]"
 		s, ok := e.(string)
 		if !ok || !usesShape.MatchString(s) {
-			return nil, refuse(field, "must be kind/name, with kind %s, such as program/start_agent", strings.Join(kinds, ", "))
+			return nil, refuse(field, "must be kind/name, with kind %s, such as tool/ask_agent", strings.Join(kinds, ", "))
 		}
 		out = append(out, s)
 	}
@@ -566,7 +660,7 @@ func CheckFile(name string, data []byte) (Package, error) {
 	folder, file := path.Base(path.Dir(name)), path.Base(name)
 	kind, ok := Folders[folder]
 	if !ok {
-		return Package{}, refuse("", "%s: a package file is in agents/, integrations/, policies/ or programs/", name)
+		return Package{}, refuse("", "%s: a package file is in agents/, integrations/, policies/, tools/ or automations/", name)
 	}
 	if !strings.HasSuffix(file, ".yaml") {
 		return Package{}, refuse("", "%s: a package file's name ends in .yaml", name)
@@ -584,7 +678,7 @@ func CheckFile(name string, data []byte) (Package, error) {
 	return p, nil
 }
 
-func sortedKeys(m map[string]any) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)

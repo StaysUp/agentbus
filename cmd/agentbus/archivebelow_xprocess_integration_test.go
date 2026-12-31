@@ -35,7 +35,7 @@ func TestXProcArchiveTakesTheSessionBelow(t *testing.T) {
 			x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=ask it", "ABTEST_FAKE_MCP="+string(args), "ABTEST_FAKE_MCP_OUT="+out,
 				"ABTEST_FAKE_WAIT="+hold, "ABTEST_FAKE_WAIT_PROMPT=help")
 			x.addRunner("far", folder)
-			parent, _ := sessionIn(t, x, x.folders()[0], "direct")
+			parent, _ := sessionIn(t, x, x.folders()[0])
 			first := startAs(t, x, x.tok, parent, lead, "ask it")
 			if state, why := waitEndedState(t, x, first.Turn); state != queue.TurnCompleted {
 				t.Fatalf("the asking turn: %s %q", state, why)

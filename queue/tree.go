@@ -3,7 +3,7 @@ package queue
 // treeOf is the request tree a new job of kind belongs to: for a turn, the
 // root its chain names, or, for a turn of no tree yet (the person's own, or a
 // reply to the person's own session from its own turn), its session, which it
-// roots. Other jobs (applies, folders) belong to none. It is recorded on the
+// roots. Other jobs (folder checks, removals) belong to none. It is recorded on the
 // job when the job is made (jobs.tree) and never changed. The lanes read it
 // (lanes.go).
 func treeOf(kind string, links Links, session string) string {

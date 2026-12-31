@@ -35,29 +35,31 @@ func TestXProcNoCommandIsReadAndNoCallWaits(t *testing.T) {
 	waitWallReport(t, x, "far")
 	fs := x.folders()
 
-	in := func(mode string) (workspace, session string) {
+	in := func() (workspace, session string) {
 		t.Helper()
-		code, raw := x.post("/api/v0/workspaces", map[string]any{"folder_ref": folders.Ref(folder), "machine": fs[0].Machine, "mode": mode})
-		var ws, sc map[string]any
+		var sc map[string]any
+		code, raw := x.post("/api/v0/workspaces", map[string]any{"folder_ref": folders.Ref(folder), "machine": fs[0].Machine, "mode": "direct"})
+		var ws map[string]any
 		if code != 201 || json.Unmarshal(raw, &ws) != nil {
-			t.Fatalf("a %s workspace: %d %s", mode, code, raw)
+			t.Fatalf("a workspace: %d %s", code, raw)
 		}
 		workspace = ws["workspace"].(string)
-		if code, raw = x.post("/api/v0/sessions", map[string]any{"workspace": workspace}); code != 201 || json.Unmarshal(raw, &sc) != nil {
-			t.Fatalf("a session in the %s workspace: %d %s", mode, code, raw)
+		if code, raw := x.post("/api/v0/sessions", map[string]any{"workspace": workspace}); code != 201 || json.Unmarshal(raw, &sc) != nil {
+			t.Fatalf("a session in the workspace: %d %s", code, raw)
 		}
 		return workspace, sc["session"].(string)
 	}
-	_, direct := in("direct")
-	_, copied := in("copy")
-	boxedWS, boxed := in("copy")
+	_, direct := in()
+	_, inBox := in()
+	boxed := boxedAgent(t, x, map[string]any{"name": "Boxed", "harness": "claude", "access": "subscription"})
+	sandboxWS := x.copyWorkspaceOf(folders.Ref(folder), fs[0].Machine) // a copy left by a release before 0.7.7
 
 	// What 0.7.3 stored.
 	x.whileStopped(func() {
 		for _, w := range []struct{ file, q, arg string }{
 			{settings.DBFile, `INSERT INTO settings(name, value, updated) VALUES ('permissions', ?, '2026-12-24T00:00:00Z')`,
 				`{"allow":[],"ask":["*","tool:*"],"forbid":["git push","tool:edit"],"agent_api.apply":true,"limits.max_cost_usd_per_tree":2.5}`},
-			{"events.db", `UPDATE events SET data = json_set(data, '$.mode', 'sandbox') WHERE kind = 'workspace.created' AND json_extract(data, '$.workspace') = ?`, boxedWS},
+			{"events.db", `UPDATE events SET data = json_set(data, '$.mode', 'sandbox') WHERE kind = 'workspace.created' AND json_extract(data, '$.workspace') = ?`, sandboxWS},
 		} {
 			db, err := sql.Open("sqlite", filepath.Join(x.serverHome, w.file))
 			if err != nil {
@@ -73,16 +75,15 @@ func TestXProcNoCommandIsReadAndNoCallWaits(t *testing.T) {
 			db.Close()
 		}
 	})
-	if code, raw := x.get("/api/v0/workspaces/" + boxedWS); code != 200 || !strings.Contains(string(raw), `"mode":"copy"`) {
+	if code, raw := x.get("/api/v0/workspaces/" + sandboxWS); code != 200 || !strings.Contains(string(raw), `"mode":"copy"`) {
 		t.Errorf("a workspace made as sandbox: %d %s, want mode copy", code, raw)
 	}
 
 	for _, c := range []struct{ name, session, wall string }{
 		{"direct", direct, `"wall":{"level":"direct"}`},
-		{"copy", copied, `"wall":{"level":"copy","engine":"srt"`},
-		{"made as sandbox", boxed, `"wall":{"level":"copy","engine":"srt"`},
+		{"in the box", inBox, `"wall":{"level":"copy","engine":"srt"`},
 	} {
-		code, st := x.startTurnX(map[string]any{"session": c.session, "agent": "claude", "prompt": "do a thing"})
+		code, st := x.startTurnX(map[string]any{"session": c.session, "agent": map[string]string{"direct": "claude", "in the box": boxed}[c.name], "prompt": "do a thing"})
 		if code/100 != 2 || st.Turn == "" {
 			t.Fatalf("%s: a turn: %d %+v", c.name, code, st)
 		}

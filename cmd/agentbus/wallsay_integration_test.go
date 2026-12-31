@@ -14,10 +14,10 @@ import (
 
 // agentbus up on a machine with no srt, across real processes: up is the
 // built binary and its built-in runner the process up starts. up says, where
-// it was started, that turns in the box cannot start on the runner's
+// it was started, that agents in the box cannot run on the runner's
 // machine and why, in the words of the runner's wall report, before any
 // turn; control lists the same report (GET /api/v0/runners, wall.problem);
-// and a Copy turn ends failed
+// and a turn in the box ends failed
 // with that reason before it starts. Before, a source build learned it only
 // from its first failed turn (#451).
 func TestXProcUpSaysTheWallProblem(t *testing.T) {
@@ -26,7 +26,7 @@ func TestXProcUpSaysTheWallProblem(t *testing.T) {
 	home := t.TempDir()
 	folder := t.TempDir()
 	env := append(ownEnv(t).Environ(),
-		"AGENTBUS_HOME="+home,
+		usedHome(t, home),
 		// The fake agents and the system's own folders: no srt.
 		"PATH="+fakeAgentOnlyDir(t, "claude")+string(os.PathListSeparator)+"/usr/bin:/bin",
 		"ABTEST_FAKE_AGENT=1", "ABTEST_FAKE_MARK=made.txt",
@@ -49,23 +49,31 @@ func TestXProcUpSaysTheWallProblem(t *testing.T) {
 	if w["problem"] != wall.NotInstalled {
 		t.Fatalf("control lists the runner's wall as %v", w)
 	}
-	said := "Turns in the box cannot start on " + name + ": " + wall.NotInstalled + ". Turns with no box still run"
+	said := "Agents that still have the box cannot run on " + name + ": " + wall.NotInstalled + ". Other agents do not need it"
 	waitFor(t, "up to say the wall problem", func() bool { return up.says(said) })
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": folder, "prompt": "hi", "isolate": true})
+	boxed := boxedAgent(t, x, map[string]any{"name": "Boxed", "harness": "claude", "access": "subscription"})
+	code, st := x.startTurnX(map[string]any{"agent": boxed, "folder": folder, "prompt": "hi"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
 	want := "this turn must run in a copy wall, and this runner cannot build one: " + wall.NotInstalled
 	var state, why string
-	waitFor(t, "the Copy turn to end", func() bool { state, why = x.turnOf(st.Turn); return state == "failed" || state == "completed" })
+	waitFor(t, "the boxed turn to end", func() bool { state, why = x.turnOf(st.Turn); return state == "failed" || state == "completed" })
 	if state != "failed" || why != want {
-		t.Fatalf("the Copy turn: %s %q, want failed with %q", state, why, want)
+		t.Fatalf("the boxed turn: %s %q, want failed with %q", state, why, want)
 	}
 	if _, err := os.Stat(filepath.Join(folder, "made.txt")); !os.IsNotExist(err) {
 		t.Fatalf("the agent ran in %s", folder)
 	}
 
 	up.stop(t)
+	// Started again, up says which agents still have the box, the tests' stand-ins
+	// too, and when it goes.
+	again := startUp(t, bin, "up again", "", env)
+	waitFor(t, "up to name the agents in the box", func() bool {
+		return again.says("These agents still run in the box: claude, codex, agy, Boxed. The box goes in 0.7.9")
+	})
+	again.stop(t)
 	n := 0
 	for _, l := range up.said { // up has stopped: every line is in
 		if strings.Contains(l, said) {

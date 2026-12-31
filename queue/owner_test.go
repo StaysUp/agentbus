@@ -18,7 +18,7 @@ func TestJobsCarryTheirOwnerAcrossTheUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := makeJob(t, q, Spec{Harness: "claude", Folder: "/x"})
+	old := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x"})
 	// What 0.6.14 left: no owner column.
 	if _, err := q.db.Exec(`ALTER TABLE jobs DROP COLUMN owner`); err != nil {
 		t.Fatal(err)
@@ -33,7 +33,7 @@ func TestJobsCarryTheirOwnerAcrossTheUpgrade(t *testing.T) {
 	if j, err := q.Get(DefaultTeam, old.ID); err != nil || j.Owner != owner {
 		t.Fatalf("the older job after the upgrade: owner %q %v, want %q", j.Owner, err, owner)
 	}
-	made := makeJob(t, q, Spec{Harness: "claude", Folder: "/y"})
+	made := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/y"})
 	if made.Owner != owner {
 		t.Fatalf("a new job's owner %q, want %q", made.Owner, owner)
 	}

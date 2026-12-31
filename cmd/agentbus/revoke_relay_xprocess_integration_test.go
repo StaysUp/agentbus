@@ -2,11 +2,10 @@
 
 package main
 
-// A turn that runs when its key is revoked keeps its model calls until it ends,
-// and no longer, across processes: control (agentbus server) and a runner in its
-// own process (DESIGN_policy.md section 5). The turn's stand-in draws the stored
-// vendor key at control's relay after the revoke, as before it, and draws
-// nothing once the turn ended.
+// A turn that runs when the key that asked for it is revoked finishes, and its model
+// calls are refused from then on, across processes: control (agentbus server) and a
+// runner in its own process. The turn's stand-in draws the stored vendor key at
+// control's relay before the revoke, and nothing after it.
 
 import (
 	"encoding/json"
@@ -20,10 +19,11 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 )
 
-func TestXProcRevokedTurnKeepsItsRelayedKeyUntilItEnds(t *testing.T) {
+func TestXProcRevokedTurnDrawsNoRelayedKey(t *testing.T) {
 	t.Parallel()
 	const (
 		orKey   = "sk-or-v1-CONTROL-KEY-FAKE-REVOKE-0123456789"
@@ -56,8 +56,8 @@ func TestXProcRevokedTurnKeepsItsRelayedKeyUntilItEnds(t *testing.T) {
 	x.startRunner(x.base, "r", folder)
 	fs := x.folders()
 
-	code, b := x.post("/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "OR", "harness": "claude",
-		"access": "openrouter", "model": "anthropic/claude-haiku-5-5", "key_env": "AB_TEST_OR_KEY"})
+	code, b := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "OR", "harness": "claude",
+		"access": "openrouter", "model": "anthropic/claude-haiku-5-5", "key_env": "AB_TEST_OR_KEY"}))
 	var ag struct {
 		ID string `json:"id"`
 	}
@@ -77,7 +77,7 @@ func TestXProcRevokedTurnKeepsItsRelayedKeyUntilItEnds(t *testing.T) {
 	first := x.tok
 	x.tok = child.Key
 	code, st := x.startTurnX(map[string]any{"agent": ag.ID, "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
-		"prompt": "hi", "isolate": false})
+		"prompt": "hi"})
 	x.tok = first
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start the turn: %d %+v", code, st)
@@ -114,8 +114,8 @@ func TestXProcRevokedTurnKeepsItsRelayedKeyUntilItEnds(t *testing.T) {
 	if code, b := x.do("DELETE", "/api/v0/keys/"+child.ID, nil); code/100 != 2 {
 		t.Fatalf("revoke: %d %s", code, b)
 	}
-	if code := relayCall(); code != http.StatusOK || seen() != 3 {
-		t.Errorf("the stand-in after the revoke: %d, %d keyed calls, want 200 and 3", code, seen())
+	if code := relayCall(); code != http.StatusForbidden || seen() != 2 {
+		t.Errorf("the stand-in after the revoke: %d, %d keyed calls, want 403 and 2", code, seen())
 	}
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)

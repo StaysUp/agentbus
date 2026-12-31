@@ -28,9 +28,11 @@ type Grant struct {
 	// control's table, never from the request. Both empty for a turn's job
 	// key.
 	KeyID, KeyName string
-	// Acts is the key KeyID acts with: itself, or, for a key the cockpit's
-	// sign-in made, the key that made it. An on it registers holds this one,
-	// so signing in again ends no on. Empty for a turn.
+	// SignIn is the cockpit sign-in of KeyID the token is, "" for the key's
+	// own value: who asked, for the record only. It decides nothing.
+	SignIn string
+	// Acts is the key the grant acts with: KeyID for an API key, its agent's
+	// key for a turn.
 	Acts string
 
 	// The agent the owner acts through: the turn whose token this is. All
@@ -38,10 +40,11 @@ type Grant struct {
 	Session, Turn string
 	Root          string
 	Depth         int
-	// Policy is where the grant's edits land: Direct for a key, a turn's
-	// job's (jobs.PolicyOf). It decides no action: that is its chain's
-	// (Decide).
-	Policy policy.Policy
+	// InFolder says the grant works in a folder of the person's, as they do: true
+	// for a key, and for a turn whose workspace is that folder (queue.InFolder). A
+	// turn in scratch says no, and so does a grant that says nothing: it puts work
+	// only in its own line. It decides no action: that is its chain's (Decide).
+	InFolder bool
 	// Agent is the saved agent the turn runs as, from its job (the session's
 	// agent when the turn was asked for); empty for a command line or a turn
 	// named by harness alone. With Owner (for whom) it is the identity the
@@ -51,15 +54,12 @@ type Grant struct {
 	Harness string
 }
 
-// Direct says g's edits land in place, as the person's do: not in a copy.
-func (g Grant) Direct() bool { return g.Policy.Mode == policy.Direct }
-
 // Decide is policy.Decide over g's chain: whether g may do what ask says, and
 // the line that decided.
 func (g Grant) Decide(ask policy.Ask) policy.Decision { return policy.Decide(g.Chain, ask) }
 
-// ForTurn is g, a turn's owner, mode and place in its request tree
-// as its job records them, as the grant the turn's token carries. Its chain
+// ForTurn is g, a turn's owner, whether it works in a folder and its place in its
+// request tree as its job records them, as the grant the turn's token carries. Its chain
 // is read from the record, so the API reads it at its door, once per request.
 // Until then it may do nothing.
 func ForTurn(g Grant) Grant {
@@ -69,7 +69,7 @@ func ForTurn(g Grant) Grant {
 
 // KeyGrant is an API key's grant: the owner's authority under the key's
 // chain (its lines and those of every key above it), acted with through the
-// key named name (id). A key is tied to no copy.
+// key named name (id).
 func KeyGrant(owner ids.OwnerID, id, name string, chain []policy.Link) Grant {
-	return Grant{Owner: owner, Policy: policy.Of(policy.Direct), KeyID: id, KeyName: name, Acts: id, Chain: chain}
+	return Grant{Owner: owner, InFolder: true, KeyID: id, KeyName: name, Acts: id, Chain: chain}
 }

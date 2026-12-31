@@ -99,7 +99,7 @@ func TestOnDelivers(t *testing.T) {
 		d.Links.Chain != nil {
 		t.Fatalf("delivery: %+v %+v", d.Spec, d.Links)
 	}
-	for _, want := range []string{"[AgentBus notice: result, from agent claude]", "Agent: claude", "Folder: /w/1", "Changed files: 1", "- a.go (modified)", "the whole answer"} {
+	for _, want := range []string{"[AgentBus notice: result, from agent claude]", "Agent: claude", "Folder: /w/1", "the whole answer"} {
 		if !strings.Contains(d.Spec.Prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, d.Spec.Prompt)
 		}
@@ -180,7 +180,7 @@ func TestCreateTurnLinkedRecordsOnAtomically(t *testing.T) {
 	}
 	deliver := &Delivery{Session: parent.Session, Maker: Maker{Session: parent.Session, Turn: parent.Turn}}
 	link := asked(parent.Session, parent.Turn, parent.Session, 1)
-	spec := Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"}
+	spec := Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}
 	child, created, err := q.CreateTurnLinked(DefaultTeam, "k-atomic", spec, link, deliver)
 	if err != nil || !created {
 		t.Fatalf("create with delivery: created=%v %v", created, err)
@@ -244,7 +244,7 @@ func TestDeliveryKeyAvoidsStandaloneOnCollision(t *testing.T) {
 	}
 	// A turn created with the SAME key and a delivery still records its own on.
 	link := asked(parent.Session, parent.Turn, parent.Session, 1)
-	child, created, err := q.CreateTurnLinked(DefaultTeam, "k", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"}, link, &Delivery{Session: parent.Session, Maker: mk})
+	child, created, err := q.CreateTurnLinked(DefaultTeam, "k", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, link, &Delivery{Session: parent.Session, Maker: mk})
 	if err != nil || !created {
 		t.Fatalf("create with the same key: created=%v %v", created, err)
 	}
@@ -276,7 +276,7 @@ func TestDeliveryInRequestHash(t *testing.T) {
 	}
 	mk := Maker{Session: parent.Session, Turn: parent.Turn}
 	link := asked(parent.Session, parent.Turn, parent.Session, 1)
-	spec := Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"}
+	spec := Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}
 	if _, _, err := q.CreateTurnLinked(DefaultTeam, "k", spec, link, &Delivery{Session: parent.Session, Maker: mk}); err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +419,7 @@ func TestOnMainTokenOverShellDeliversNothing(t *testing.T) {
 }
 
 // B15: TestOnAtomicWithAsk retired. Starting a turn no longer registers an on
-// in the same transaction; the ask_agent and review_turn apps register it
+// in the same transaction; ask_agent registers it
 // through the public registerOn API, each step idempotent on a retry.
 
 // The on lives in the record, not in memory, so a control restart delivers the
@@ -765,7 +765,7 @@ func TestDeliveryStaysInTheAskersTree(t *testing.T) {
 	mk := Maker{Session: string(child.Session), Turn: child.Turn}
 	// The child asks for a grandchild and has its reply delivered to an empty
 	// session, in the same write.
-	grand, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"},
+	grand, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"},
 		asked(string(child.Session), child.Turn, parent.Session, 2), &Delivery{Session: "s_empty_a", Maker: mk})
 	if err != nil {
 		t.Fatal(err)
@@ -818,7 +818,7 @@ func TestDeliveryStaysInTheAskersTree(t *testing.T) {
 	// cap counts it. Its root and depth are the ones its token gets
 	// (jobs/tokens.go): its chain's.
 	for _, d := range delivered {
-		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"},
+		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"},
 			asked(string(d.Session), d.Turn, d.Links.Chain.Root, d.Links.Chain.Depth+1), nil)
 		if err != nil || j.Tree != parent.Session {
 			t.Fatalf("an ask by a delivered turn: tree %q %v, want %s", j.Tree, err, parent.Session)

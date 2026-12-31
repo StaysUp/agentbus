@@ -25,10 +25,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/notice"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -138,8 +140,8 @@ func noteXCases() []noteXCase {
 			againSummary: 2,
 			note:         func(s string) string { return `{"role":"user","content":` + quoteJSON(notice.Of(notice.Note, s)) + `}` },
 			agent: func(x *xproc) string {
-				code, b := x.post("/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
-					"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
+				code, b := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
+					"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}))
 				var ag struct {
 					ID string `json:"id"`
 				}
@@ -211,12 +213,17 @@ func (x *xproc) addNote(turn, text string) queue.Note {
 	x.t.Helper()
 	var n queue.Note
 	x.whileStopped(func() {
-		q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, "own_0123456789abcdef")
+		db, err := sql.Open("sqlite", filepath.Join(x.serverHome, "jobs.db"))
 		if err != nil {
 			x.t.Fatal(err)
 		}
-		defer q.Close()
-		if n, err = q.AddNote(queue.DefaultTeam, turn, text); err != nil {
+		defer db.Close()
+		res, err := db.Exec(`INSERT INTO notes(team, session, turn, text, created) SELECT team, session, turn, ?, ? FROM jobs WHERE turn = ?`, text, time.Now().UnixNano(), turn)
+		if err != nil {
+			x.t.Fatal(err)
+		}
+		n.Text = text
+		if n.ID, err = res.LastInsertId(); err != nil {
 			x.t.Fatal(err)
 		}
 	})
@@ -331,7 +338,7 @@ func TestXProcNoteLife(t *testing.T) {
 				agent = c.agent(x)
 			}
 			code, st := x.startTurnX(map[string]any{"agent": agent, "folder_ref": fs[0].Ref,
-				"machine": fs[0].Machine, "prompt": "one", "isolate": false})
+				"machine": fs[0].Machine, "prompt": "one"})
 			if code/100 != 2 || st.Session == "" || st.Turn == "" {
 				t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 			}
@@ -504,7 +511,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 				agent = c.agent(x)
 			}
 			code, st := x.startTurnX(map[string]any{"agent": agent, "folder_ref": fs[0].Ref,
-				"machine": fs[0].Machine, "prompt": "one", "isolate": false})
+				"machine": fs[0].Machine, "prompt": "one"})
 			if code/100 != 2 || st.Turn == "" {
 				t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 			}
@@ -652,7 +659,7 @@ func TestXProcNoteBeforeATrailingSystemMessage(t *testing.T) {
 	x.addRunner("far", t.TempDir())
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "one", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "one"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}

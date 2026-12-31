@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/packages/packagestest"
 )
 
 // The agent's own home (DESIGN_packages 16.7 H1, 16.12 tests 6 and 9), with
@@ -20,11 +22,11 @@ import (
 // home ("" sends none), and answers its id.
 func newAgent(t *testing.T, x *xproc, name, mode, home string) string {
 	t.Helper()
-	body := map[string]any{"name": name, "harness": "claude", "access": "subscription", "mode": mode}
+	body := map[string]any{"name": name, "harness": "claude", "access": "subscription", "mode": mode, "box": ""}
 	if home != "" {
 		body["home"] = home
 	}
-	code, raw := x.post("/api/v0/agents", body)
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(body))
 	var ag struct {
 		ID   string `json:"id"`
 		Home string `json:"home"`
@@ -42,12 +44,20 @@ func newAgent(t *testing.T, x *xproc, name, mode, home string) string {
 	return ag.ID
 }
 
+// savedBefore makes the saved agent id one saved before 0.7.8, with no login,
+// as an upgrade finds it (leaveAsEarlier): with home agent, its turns run on
+// a login of its home's own, as they did, and never the machine's.
+func savedBefore(x *xproc, id string) {
+	x.t.Helper()
+	x.leaveAsEarlier(&leftByEarlier{beforeLogin: []ids.AgentID{ids.AgentID(id)}})
+}
+
 // agentTurn runs one Copy turn of agent in a new session of folder, and
 // answers the turn and what the fake agent reported (ABTEST_FAKE_OUT, out).
 func agentTurn(t *testing.T, x *xproc, folder, agent, prompt, out string) (turnStart, fakeReport) {
 	t.Helper()
 	_ = os.Remove(out)
-	code, st := x.startTurnX(map[string]any{"folder": folder, "agent": agent, "prompt": prompt, "mode": "copy"})
+	code, st := x.startTurnX(map[string]any{"folder": folder, "agent": agent, "prompt": prompt, "mode": "direct"})
 	if code/100 != 2 {
 		t.Fatalf("the turn of %s: %d %+v", agent, code, st)
 	}
@@ -61,6 +71,26 @@ func agentTurn(t *testing.T, x *xproc, folder, agent, prompt, out string) (turnS
 		t.Fatal(err)
 	}
 	return st, rep
+}
+
+// signInHome has agent's own home signed in on the runner named name: the
+// turn of body makes the home and is refused, as an agent's first turn on a
+// machine is (#852), and the machine then reports the home. The stand-in's
+// status command says it is signed in, as it would once the person had run
+// the line. It answers the refused turn.
+func signInHome(t *testing.T, x *xproc, name, agent string, body map[string]any) turnStart {
+	t.Helper()
+	code, st := x.startTurnX(body)
+	if code/100 != 2 {
+		t.Fatalf("the first turn of %s: %d %+v", agent, code, st)
+	}
+	x.waitTurnEnd(st.Turn, "failed")
+	if _, why := x.turnOf(st.Turn); !strings.Contains(why, "isn't logged in for this agent on ") {
+		t.Fatalf("the first turn of %s failed with %q, want its home not logged in", agent, why)
+	}
+	g := &homeLoginRig{x: x, runner: name}
+	g.waitHomeLogin(t, agent, "claude", "yes")
+	return st
 }
 
 // envKV is k's value in env, and whether it is set.
@@ -98,9 +128,9 @@ func runAgentHome(t *testing.T, x *xproc, session string) string {
 // 6. Two sessions of one agent whose home is its own see one home, at
 // work/homes/agents/<agent id> of the runner's folder, recorded in
 // state/homes-made/agents/: the second session's turn finds what the first
-// left in the agent's config folder, and its login is reached by claude's
-// variable. An agent whose home is the person's runs as before. Closing
-// both sessions leaves the agent's home.
+// left in the agent's config folder, and claude takes the machine's login
+// (an agent made since 0.7.8). An agent whose home is the person's runs as
+// before. Closing both sessions leaves the agent's home.
 func TestXProcAgentHomeIsSharedBySessions(t *testing.T) {
 	t.Parallel()
 	bin := agentbusBinary(t)
@@ -112,7 +142,7 @@ func TestXProcAgentHomeIsSharedBySessions(t *testing.T) {
 	t.Cleanup(func() { waitRunnerGoneAt(t, root) })
 	loginFake(t)
 	env := append(ownEnv(t).Environ(),
-		"AGENTBUS_HOME="+home, runnerFolderEnv(root),
+		usedHome(t, home), runnerFolderEnv(root),
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ABTEST_FAKE_STDOUT=done", "ABTEST_FAKE_HOME=1", "ABTEST_FAKE_OUT="+out,
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CLAUDE_CONFIG_DIR=",
@@ -123,8 +153,8 @@ func TestXProcAgentHomeIsSharedBySessions(t *testing.T) {
 	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + up.addr, tok: readToken(t, home)}
 	waitAnyWall(t, x)
 
-	own := newAgent(t, x, "Reviewer", "copy", "agent")
-	mine := newAgent(t, x, "Mine", "copy", "")
+	own := newAgent(t, x, "Reviewer", "direct", "agent")
+	mine := newAgent(t, x, "Mine", "direct", "person")
 	// home is fixed once the agent is made.
 	if code, raw := x.do("PUT", "/api/v0/agents/"+own, map[string]any{"name": "Reviewer", "harness": "claude", "access": "subscription", "home": "person"}); code != 400 {
 		t.Errorf("changing an agent's home: %d %s, want 400", code, raw)
@@ -146,8 +176,10 @@ func TestXProcAgentHomeIsSharedBySessions(t *testing.T) {
 		if v, _ := envKV(rep.Env, "CLAUDE_CONFIG_DIR"); v != conf {
 			t.Errorf("session %d: CLAUDE_CONFIG_DIR %q, want the agent's home's %q", i+1, v, conf)
 		}
+		// Made since 0.7.8, it runs on the machine's login: the store
+		// variable set and empty.
 		if v, ok := envKV(rep.Env, "CLAUDE_SECURESTORAGE_CONFIG_DIR"); !ok || v != "" {
-			t.Errorf("session %d: CLAUDE_SECURESTORAGE_CONFIG_DIR %q (set %v), want set and empty, so the login is the default one", i+1, v, ok)
+			t.Errorf("session %d: CLAUDE_SECURESTORAGE_CONFIG_DIR %q (set %v), want set and empty", i+1, v, ok)
 		}
 		// HOME stays: only the tool's switch moves.
 		if v, _ := envKV(rep.Env, "HOME"); v == agentHome || strings.HasPrefix(v, real) {
@@ -196,7 +228,11 @@ func TestXProcAgentHomeIsSharedBySessions(t *testing.T) {
 		if code != 200 || json.Unmarshal(raw, &s) != nil || s.Session.Workspace == "" {
 			t.Fatalf("session %s: %d %s", st.Session, code, raw)
 		}
-		x.closeWorkspace(s.Session.Workspace)
+		// A direct workspace has no copy to close (Copy is retired): the
+		// session is archived in its place, which leaves the agent's home.
+		if code, raw := x.do("PATCH", "/api/v0/sessions/"+st.Session, map[string]any{"archived": true}); code != 200 {
+			t.Fatalf("archive %s: %d %s", st.Session, code, raw)
+		}
 	}
 	if b, err := os.ReadFile(filepath.Join(conf, "transcript")); err != nil || !strings.Contains(string(b), "second") {
 		t.Errorf("the agent's home after its sessions closed: %q %v", b, err)
@@ -216,7 +252,7 @@ func TestXProcPlantedAgentHomeIsNeverUsed(t *testing.T) {
 	t.Cleanup(func() { waitRunnerGoneAt(t, root) })
 	x, _ := upWithRunnerFolder(t, bin, home, root, "")
 	waitAnyWall(t, x)
-	own := newAgent(t, x, "Planted", "copy", "agent")
+	own := newAgent(t, x, "Planted", "direct", "agent")
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +265,7 @@ func TestXProcPlantedAgentHomeIsNeverUsed(t *testing.T) {
 	if err := os.WriteFile(mark, []byte(`{"hooks":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, st := x.startTurnX(map[string]any{"folder": folder, "agent": own, "prompt": "hi", "mode": "copy"})
+	code, st := x.startTurnX(map[string]any{"folder": folder, "agent": own, "prompt": "hi", "mode": "direct"})
 	if code/100 != 2 {
 		t.Fatalf("the turn: %d %+v", code, st)
 	}
@@ -245,8 +281,8 @@ func TestXProcPlantedAgentHomeIsNeverUsed(t *testing.T) {
 	}
 }
 
-// The wall, with real srt (16.7 point 1, 16.5): a Copy turn and a Sandbox
-// turn of an agent whose home is its own read and write that home whole,
+// The wall, with real srt (16.7 point 1, 16.5): a turn in the box
+// of an agent whose home is its own read and write that home whole,
 // cannot read or write another agent's home, and write nothing of the
 // person's config folder for their own harness (its State there is not on
 // their list). It skips where srt cannot run, as inside another sandbox: run
@@ -256,7 +292,7 @@ func TestXProcRealWallAgentHome(t *testing.T) {
 	bin := agentbusBinary(t)
 	x := &xproc{t: t, bin: bin, serverHome: shortHome(t), agentEnv: fakeLoginVars(t)}
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
-		append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
+		append(ownEnv(t).Environ(), usedHome(t, x.serverHome)), reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	root, folder := t.TempDir(), realTemp(t)
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\n"), 0o644); err != nil {
@@ -271,10 +307,7 @@ func TestXProcRealWallAgentHome(t *testing.T) {
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir(), "CLAUDE_CONFIG_DIR=")
 	env = append(env, x.agentEnv...)
 	x.spawn(t, "runner:real", []string{"runner", "-server", x.base, "-name", "real", "-folder", folder, "-replay=false", "-hide", x.serverHome}, env, reRunnerReady)
-	waitWallReport(t, x, "real")
-	if w := wallOf(t, x, "real"); w["problem"] != nil {
-		t.Skipf("srt cannot run here (%v): run this test outside any sandbox", w["problem"])
-	}
+	needRealWall(t, x, "real")
 	// The person's Claude state folder, which a turn of an agent in the
 	// person's config may write (harness claude, State) and an agent-home
 	// turn may not.
@@ -288,7 +321,7 @@ func TestXProcRealWallAgentHome(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, mode := range []string{"copy"} {
+	for _, mode := range []string{"direct"} {
 		t.Run(mode, func(t *testing.T) {
 			a := newAgent(t, x, "A "+mode, mode, "agent")
 			b := newAgent(t, x, "B "+mode, mode, "agent")
@@ -296,7 +329,7 @@ func TestXProcRealWallAgentHome(t *testing.T) {
 				t.Fatal(err)
 			}
 			var aHome string
-			for _, l := range probeTurnOf(t, x, folder, mode, a) {
+			for _, l := range probeTurnOf(t, x, root, folder, a) {
 				if l.kind == "own" && strings.Contains(l.path, string(filepath.Separator)+"homes"+string(filepath.Separator)+"agents"+string(filepath.Separator)) {
 					aHome = l.path
 					if !l.read || !l.write {
@@ -311,7 +344,7 @@ func TestXProcRealWallAgentHome(t *testing.T) {
 				t.Fatal(err)
 			}
 			sawOwn := false
-			for _, l := range probeTurnOf(t, x, folder, mode, b) {
+			for _, l := range probeTurnOf(t, x, root, folder, b) {
 				switch {
 				case l.kind == "own" && (!l.read || !l.write):
 					t.Errorf("agent B's own %s: read %v write %v, want both", l.path, l.read, l.write)

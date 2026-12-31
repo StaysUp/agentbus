@@ -26,12 +26,13 @@ var keptFields = map[string][]string{
 	// exact credentials AgentBus handled, which the store hides everywhere.
 	"conversation": {"Text", "ToolInput", "ToolOutput", "Added.Text", "Context", "Output",
 		"Command.Line", "Command.Output", "Command.Stdout", "Command.Stderr", "Commands",
-		"Changes.Files.Diff", "Changes.Files.Content", "Previewed.Files.Diff", "Data", "Title", "OldTitle"},
+		"Changes.Files.Diff", "Changes.Files.Content", "Previewed.Files.Diff", "Data", "Title", "OldTitle", "Origin.Title", "Automation.Origin.Title",
+		"Automation.File", "Automation.Inputs", "Automation.With", "Automation.Answer", "Automation.Fields", "Automation.Outputs"},
 	// Ids, references, hashes and checkpoints AgentBus or a vendor made.
 	"ids": {"ID", "Session", "ArchivedWith", "Exchange", "Turn", "Run", "Owner", "Approval", "Runner", "Hold", "ResumeID",
 		"From.ID", "From.Turn", "To", "For.ID", "Message", "Origin.ReplyTo", "Added.Message", "Added.From.Session", "Added.From.Turn",
 		"Sessions", "Missing", "JobSession", "JobWorkspace", "FolderRef", "Workspace", "Machine", "AgentID", "AgentHome", "Changeset", "Checkpoint",
-		"Folders.FolderRef", "MadeFrom.Workspace", "MadeFrom.Checkpoint", "ReplayFrom", "RecoveredFrom", "ReviewsTurn", "ReviewsWorkspace",
+		"Folders.FolderRef", "MadeFrom.Workspace", "MadeFrom.Checkpoint", "ReplayFrom", "RecoveredFrom",
 		"RequestHash", "RulesVersion", "Command.ID", "Plan.Account", "Plan.Runner",
 		"Snapshot.Turns.Turn", "Snapshot.Turns.Changeset", "Snapshot.Turns.Checkpoint", "Snapshot.AppliedTurn",
 		"Snapshot.AppliedTo", "Snapshot.Update.From", "Snapshot.Update.To", "Snapshot.Update.HeadTurn",
@@ -40,7 +41,7 @@ var keptFields = map[string][]string{
 		"Changes.From", "Changes.To", "Changes.Files.SHA256", "Changes.Files.SHA256Before",
 		"Applied.Turns", "Applied.From", "Applied.To", "Applied.By.Session", "Applied.By.Turn",
 		"Applied.Against.Update", "Applied.Against.Markers", "Applied.Against.Left.Hash", "Applied.Against.Left.Update",
-		"PutAway.On", "PutAway.Event", "Join.ID", "On.ID", "On.Watches", "On.Subject", "Removed.Event", "Discarded.ResetTo", "Discarded.DroppedTurns",
+		"PutAway.On", "PutAway.Event", "Join.ID", "SignIn.ID", "On.ID", "Automation.ID", "Automation.Digest", "Automation.Run", "Automation.Runs", "Automation.KeyID", "Owners", "Automation.Session", "Automation.Turn", "Automation.On", "Automation.Started", "Automation.Event.Turn", "Automation.Event.Session", "Automation.Origin.Session", "Automation.Origin.Turn", "Automation.Origin.ReplyTo", "Automation.Origin.Run", "Automation.Origin.On", "Automation.Origin.MadeIn", "On.Turn", "Origin.Run", "Origin.On", "Origin.MadeIn", "On.Watches", "On.Subject", "Removed.Event", "Discarded.ResetTo", "Discarded.DroppedTurns",
 		"Discarded.By.Session", "Discarded.By.Turn", "Failed.By.Session", "Failed.By.Turn",
 		"Updated.From", "Updated.To", "Updated.FoldedTurns", "Updated.HeadTurn", "Updated.TheirsCheckpoint",
 		"Updated.MergedCheckpoint", "Updated.By.Session", "Updated.By.Turn", "Updated.Left.Hash", "Updated.Left.Update",
@@ -56,17 +57,23 @@ var keptFields = map[string][]string{
 	// Names and paths: of a model, a tool, a harness, a folder, a file, a
 	// setting, a policy entry, a call (method and path, never its query), a
 	// host, and the adapter's unknown shapes (names only, adapter.clean).
-	"names": {"Vendor", "Client", "Model", "ToolsOffered", "ToolName", "Rule", "Rules", "Action", "Resource", "KeyPolicy", "Server", "Tools",
-		"ToolsHidden.Name", "History.Model", "Call", "Host", "Setting", "Keys", "File", "Harness", "Folder",
+	"names": {"Automation.Name", "Automation.Trigger", "Automation.Step", "Automation.Tool", "Automation.Via", "Automation.Event.Agent", "Automation.Origin.Agent", "Automation.Origin.Automation", "Automation.Origin.Step", "On.Automation", "On.WatchesAgent", "On.WatchesAutomation", "Origin.Automation", "Origin.Step", "Vendor", "Client", "Model", "On.Every", "On.Cron", "On.Timezone", "On.At", "ToolsOffered", "ToolName", "Rule", "Rules", "Action", "Resource", "KeyPolicy", "Server", "Tools",
+		"ToolsHidden.Name", "History.Model", "Call", "Host", "Setting", "Keys", "File", "Harness", "Folder", "HomeWritten",
 		"KeyEnv", "Folders.Name", "Folders.Folder", "Refused.Path", "Refused.Process", "Refused.Operation", "Changes.Files.Path", "Applied.Files", "Applied.Conflicts.Path",
 		"Applied.Against.Left.Path", "Snapshot.Left.Path", "Updated.Conflicts", "Updated.Unresolved",
 		"Updated.Left.Path", "Updated.Unmergeable", "Previewed.Files.Path", "Previewed.Conflicts.Path",
 		"Origin.Agent", "Applied.By.Agent", "Discarded.By.Agent", "Failed.By.Agent", "Removed.Agent", "Updated.By.Agent", "Added.From.Agent", "Unexpected.Where", "Unexpected.Value", "Unexpected.Field",
-		"Plan.Subscription", "Plan.Connection", "Plan.Window", "Package.Package",
+		"Plan.Subscription", "Plan.Connection", "Plan.Window", "Package.Package", "Package.Source",
+		// What a package needs of a machine: the package's own words and
+		// names, checked to hold no secret (packages.Parse).
+		"Package.Needs.Name", "Package.Needs.Version", "Package.Needs.OS", "Package.Needs.How", "Package.Needs.Short", "Package.Needs.URL",
 		// A secret's name, never its value.
 		"Secret",
 		// An integration's name, a package's (packages.NameShape).
 		"Integration",
+		// A machine's label, a name or name@version of a fixed shape
+		// (queue.LabelOK).
+		"Label",
 		// A repository's name, from the turn's own request: matched.
 		"Repository",
 		// Made by the vendor (a tool call's id) or the caller (an idempotency
@@ -76,14 +83,19 @@ var keptFields = map[string][]string{
 		// text, matched.
 		"Join.Name",
 		// An API key's name, which the person chose: matched, never its value.
-		"KeyName", "From.KeyName", "By.KeyName", "By.Agent", "Applied.By.KeyName", "Discarded.By.KeyName", "Failed.By.KeyName", "Updated.By.KeyName", "Added.From.KeyName"},
+		"KeyName", "From.KeyName", "By.KeyName", "By.Agent", "Applied.By.KeyName", "Discarded.By.KeyName", "Failed.By.KeyName", "Updated.By.KeyName", "Added.From.KeyName",
+		// A cockpit sign-in's id where the record names who acted, and its
+		// label (0.7.7): AgentBus makes both, but they sit beside a key's
+		// name, so they are matched as it is.
+		"By.SignIn", "Applied.By.SignIn", "Discarded.By.SignIn", "Failed.By.SignIn", "Updated.By.SignIn", "Added.From.SignIn", "SignIn.Label"},
 	// AgentBus's own fixed words.
-	"fixed words": {"Kind", "Outcome", "PolicySide", "On.Event", "On.Report", "On.Reason", "Join.Reason", "History.From",
+	"fixed words": {"Kind", "Outcome", "PolicySide", "On.Event", "On.Report", "On.Reason",
+		"Join.Reason", "SignIn.Reason", "History.From",
 		"From.Kind", "For.Kind",
-		"Added.Kind", "Edited", "Access", "Mode", "ModelSource", "Policy", "State", "Continuity", "Unkept", "CommandLimit", "Wall.Level", "Wall.Engine",
+		"Added.Kind", "Edited", "Access", "Login", "Mode", "ModelSource", "Policy", "State", "Continuity", "Unkept", "CommandLimit", "Wall.Level", "Wall.Engine",
 		"Changes.Files.Change", "Applied.Result", "Applied.By.Kind", "PutAway.Kept", "ArchiveWhy", "Removed.Why", "Removed.Kept", "Discarded.By.Kind",
 		"Failed.Action", "Failed.By.Kind", "Updated.Result", "Updated.By.Kind", "Previewed.Files.Change",
-		"Origin.Kind", "Origin.TurnKind", "By.Kind", "Added.From.Kind", "SecretSource",
+		"Origin.Kind", "Origin.TurnKind", "Automation.Origin.Kind", "Automation.Origin.TurnKind", "By.Kind", "ErrorOf.Author", "ErrorOf.Kind", "Added.From.Kind", "SecretSource",
 		// What an integration's call does: tool:read, tool:write, tool:send or tool:delete.
 		"IntegrationKind",
 		// The kind of the event a record.left_out stands for: a kind a runner

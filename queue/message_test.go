@@ -52,7 +52,7 @@ func TestAnsweringIsFixedWhenMade(t *testing.T) {
 	s := ask.Session
 	in := func(l Links) Job {
 		t.Helper()
-		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(s), Folder: "/x", Isolate: true, Prompt: "hi"}, l, nil)
+		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(s), Folder: "/x", Prompt: "hi"}, l, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

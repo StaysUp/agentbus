@@ -13,8 +13,9 @@ import (
 )
 
 // Every harness's turn in the folder as it is runs in the wall when it is
-// boxed: round that folder, with its caches and session state in its own temp
-// folder, which goes when it ends, and nothing of the person's home kept. It is
+// boxed: round that folder, with its session state in its own temp folder, which
+// goes when it ends, its caches in its agent's folder, which stays, and nothing
+// of the person's home kept. It is
 // told that it works in the folder itself.
 func TestBoxedTurnInTheFolderRunsInWall(t *testing.T) {
 	for _, h := range harness.All() {
@@ -30,23 +31,27 @@ func TestBoxedTurnInTheFolderRunsInWall(t *testing.T) {
 				return argv, "sum", os.Mkdir(w.Dir, 0o700)
 			})
 			e.cfg.Personal, e.cfg.Homes = true, realDir(t)
-			turn, err := e.Start(Request{Harness: name, Folder: folder, Boxed: true, Prompt: "hi"})
+			cache := filepath.Join(realDir(t), "key_a")
+			turn, err := e.Start(Request{Harness: name, Folder: folder, Boxed: true, Cache: cache, Prompt: "hi"})
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
 			<-turn.Done()
 			tmp := turn.temp
-			if len(walls) != 1 || walls[0].Level != WallCopy || walls[0].Folder != folder || !slices.Contains(walls[0].Keep, tmp) || slices.Contains(walls[0].Keep, home) {
+			if len(walls) != 1 || walls[0].Level != WallCopy || walls[0].Folder != folder || !slices.Contains(walls[0].Keep, tmp) || !slices.Contains(walls[0].Keep, cache) || slices.Contains(walls[0].Keep, home) {
 				t.Fatalf("walls %+v, want one round %s that keeps %s", walls, folder, tmp)
 			}
 			env, _ := os.ReadFile(filepath.Join(folder, "env"))
-			for _, want := range []string{"GOCACHE=" + filepath.Join(tmp, "cache"), "TMPDIR=" + tmp} {
+			for _, want := range []string{"GOCACHE=" + cache, "TMPDIR=" + tmp} {
 				if !strings.Contains(string(env), want) {
 					t.Errorf("its environment lacks %s", want)
 				}
 			}
 			if _, err := os.Stat(tmp); !os.IsNotExist(err) {
 				t.Errorf("its temp folder is still there: %v", err)
+			}
+			if _, err := os.Stat(cache); err != nil {
+				t.Errorf("its agent's cache went with it: %v", err)
 			}
 			if ts := turnStarted(t, st, turn.ID); ts.Wall == nil || ts.Wall.Level != WallCopy || ts.Folder != folder {
 				t.Errorf("it recorded wall %+v in %s", ts.Wall, ts.Folder)
@@ -64,10 +69,10 @@ func TestBoxedTurnInTheFolderRunsInWall(t *testing.T) {
 // A harness that keeps its session state in the turn's own temp folder leaves
 // no resume id there: the state went with the turn.
 func TestNoResumeOfStateThatWent(t *testing.T) {
-	if got := resumeOf("ses_1", toolsFolder{}, true); got != "" {
+	if got := resumeOf("ses_1", true); got != "" {
 		t.Errorf("resume %q, want none", got)
 	}
-	if got := resumeOf("ses_1", toolsFolder{}, false); got != "ses_1" {
+	if got := resumeOf("ses_1", false); got != "ses_1" {
 		t.Errorf("resume %q, want ses_1", got)
 	}
 	if !sessionState("opencode") || sessionState("claude") {

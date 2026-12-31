@@ -34,10 +34,10 @@ func TestOwnLoginStartAndRecord(t *testing.T) {
 		own     bool
 		planned int // the status a plan.usage batch gets
 	}{
-		{"a plan turn", true, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, true, 200},
-		{"a plan turn, named", true, queue.Spec{Harness: "codex", Access: "subscription", Folder: "/x", Prompt: "hi"}, true, 200},
-		{"a key turn", true, queue.Spec{Harness: "claude", Access: "api", Folder: "/x", Prompt: "hi"}, false, 400},
-		{"a harness with no own login", true, queue.Spec{Harness: "opencode", Folder: "/x", Prompt: "hi"}, false, 400},
+		{"a plan turn", true, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, true, 200},
+		{"a plan turn, named", true, queue.Spec{Harness: "codex", AgentID: "codex", AgentBox: "asker", Access: "subscription", Folder: "/x", Prompt: "hi"}, true, 200},
+		{"a key turn", true, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Access: "api", Folder: "/x", Prompt: "hi"}, false, 400},
+		{"a harness with no own login", true, queue.Spec{Harness: "opencode", AgentID: "opencode", AgentBox: "none", Folder: "/x", Prompt: "hi"}, false, 400},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
@@ -135,7 +135,7 @@ func TestOwnLoginDecidedOnceAtStart(t *testing.T) {
 	}
 	first := serve()
 	a := enroll(t, first, 1)
-	makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, first, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 		t.Fatalf("take: %d", code)
@@ -216,7 +216,7 @@ func TestPlanTurnNotLoggedIn(t *testing.T) {
 			if code, b := raw(t, srv.URL, e.Token, "/api/v0/runner/heartbeat", string(body)); code != 200 {
 				t.Fatalf("report: %d %s", code, b)
 			}
-			makeJob(t, q, queue.Spec{Harness: c.harness, Folder: "/x", Prompt: "hi"})
+			makeJob(t, q, queue.Spec{Harness: c.harness, AgentID: "a_builder", AgentBox: "none", Folder: "/x", Prompt: "hi"})
 			var taken TakenWork
 			if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 				t.Fatalf("take: %d", code)
@@ -282,7 +282,7 @@ func newOwnWorldWith(t *testing.T, own bool, wrap func(*store.Store) Recorder) *
 	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
 	startFinisher(t, s)
 	a := enroll(t, srv, 1)
-	spec := queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}
+	spec := queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}
 	if !own {
 		spec.Access = "api"
 	}
@@ -482,7 +482,7 @@ func TestOwnLoginBodyOfAnotherTurnsCallRefused(t *testing.T) {
 	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
 	startFinisher(t, s)
 	a := enroll(t, srv, 1)
-	makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 		t.Fatalf("take: %d", code)

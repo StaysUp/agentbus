@@ -60,7 +60,18 @@ func (b *retry) heard() {
 	b.mu.Unlock()
 }
 
-// away is how long control has not answered a take; zero while it answers.
+// unheard notes a call to control other than a take that got no answer. It is
+// asked for a runner that retires only: its take loops ended, so nothing else
+// would say that control went away since.
+func (b *retry) unheard(now time.Time) {
+	b.mu.Lock()
+	if b.since.IsZero() {
+		b.since = now
+	}
+	b.mu.Unlock()
+}
+
+// away is how long control has not answered; zero while it answers.
 func (b *retry) away(now time.Time) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -94,15 +94,16 @@ func TestXProcHeldNoteOfAnEndedAgentsKey(t *testing.T) {
 	x.setModelKey("openrouter", testORKey)
 	x.setAgentEnv(c.firstVar+"="+c.first, "ABTEST_FAKE_WAIT="+gate, "ABTEST_FAKE_WAIT_PROMPT=one", "ABTEST_FAKE_STEPS="+string(steps))
 	x.addRunner("far", t.TempDir())
-	session, _ := sessionIn(t, x, x.folders()[0], "direct")
-	one := startAs(t, x, x.tok, session, c.harness, "one")
-	waitFor(t, "turn 1's first call", func() bool { return len(seen()) >= 1 })
-
+	session, _ := sessionIn(t, x, x.folders()[0])
 	code, raw := x.post("/api/v0/keys", map[string]any{"name": "leaked"})
 	var key struct{ ID, Key string }
 	if code != http.StatusCreated || json.Unmarshal(raw, &key) != nil || key.Key == "" || key.ID == "" {
 		t.Fatalf("make a key: %d", code)
 	}
+	// Turn 1 is that key's work, so a message of the key is a note for it.
+	one := startAs(t, x, key.Key, session, c.harness, "one")
+	waitFor(t, "turn 1's first call", func() bool { return len(seen()) >= 1 })
+
 	// The person's message first, so it is the lane's next turn; then the
 	// key's.
 	person := sendBarrierMessage(t, x, session, revokedPersonX)

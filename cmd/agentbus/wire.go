@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	engine "github.com/staysup/agentbus/run"
 )
@@ -136,8 +137,10 @@ func wireAgent(getenv func(string) string, environ func() []string, lookPath fun
 // runs on. version is the program's own answer, shaped by
 // harness.VersionToken.
 func oldProgram(agent string, info harness.Info, version string) string {
-	return "agent " + agent + " cannot start: the " + agent + " on this machine is version " + version +
-		", and a turn needs " + info.Product + ". Install " + info.InstallHint() + ", then try again."
+	return event.Named("version "+version, "too old", func(version string) string {
+		return "agent " + agent + " cannot start: the " + agent + " on this machine is " + version +
+			", and a turn needs " + info.Product + ". Install " + info.InstallHint() + ", then try again."
+	})
 }
 
 // openRouterPrefix is the path under a turn's base URL that the service

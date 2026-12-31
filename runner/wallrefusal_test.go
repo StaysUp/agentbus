@@ -35,22 +35,19 @@ func TestWallRefusal(t *testing.T) {
 }
 
 // A turn is boxed by its job, never by the stamp control keeps for older
-// runners, and one in a copy whatever its job says: a continuation an older
-// build queued with no isolate too.
+// runners. One in a copy is refused before this is asked
+// (TestNothingRunsForACopy).
 func TestBoxed(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		spec queue.Spec
-		ws   *queue.Workspace
 		want bool
 	}{
-		{"copy", queue.Spec{Isolate: true}, nil, true},
-		{"in the folder", queue.Spec{}, nil, true},
-		{"in the folder, no box", queue.Spec{AgentBox: "none"}, nil, false},
-		{"no box, stamped", queue.Spec{AgentBox: "none", Wall: queue.WallCopy}, nil, false},
-		{"no box, in a copy", queue.Spec{AgentBox: "none"}, &queue.Workspace{Kind: queue.WorkspaceCopy}, true},
+		{"in the folder", queue.Spec{}, true},
+		{"in the folder, no box", queue.Spec{AgentBox: "none"}, false},
+		{"no box, stamped", queue.Spec{AgentBox: "none", Wall: queue.WallCopy}, false},
 	} {
-		at := &attempt{job: queue.Job{Kind: queue.KindTurn, Spec: c.spec, Workspace: c.ws}}
+		at := &attempt{job: queue.Job{Kind: queue.KindTurn, Spec: c.spec}}
 		if got := (&Runner{}).boxed(at); got != c.want {
 			t.Errorf("%s: boxed %v, want %v", c.name, got, c.want)
 		}

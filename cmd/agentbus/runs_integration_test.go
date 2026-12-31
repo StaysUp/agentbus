@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -183,8 +184,8 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "3")
 	folder := t.TempDir()
 
-	// isolate false: the turn runs in folder itself, which events name.
-	out, raw := postRunRunning(t, svc, tok, map[string]any{"agent": "claude", "folder": folder, "isolate": false,
+	// The turn runs in folder itself, which events name.
+	out, raw := postRunRunning(t, svc, tok, map[string]any{"agent": "claude", "folder": folder,
 		"prompt": "--dangerously-skip-permissions hello", "model": "haiku"})
 	id, _ := out["session"].(string)
 	turn, _ := out["turn"].(string)
@@ -269,7 +270,7 @@ func TestPostRunningTakesATurnThatAlreadyEnded(t *testing.T) {
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "3")
-	body := firstTurnBody(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false,
+	body := firstTurnBody(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(),
 		"prompt": "hello", "idempotency_key": testKey(t)})
 	code, first, raw := postTurn(t, svc, tok, body)
 	tu, _ := first["turn"].(string)
@@ -310,7 +311,7 @@ func TestRunErrorTailOnRunEnded(t *testing.T) {
 	ownEnv(t).Setenv("ABTEST_FAKE_STDERR", "starting\nError: Eligibility check failed: request failed with status 401\n")
 	for _, exit := range []string{"1", "0"} {
 		ownEnv(t).Setenv("ABTEST_FAKE_EXIT", exit)
-		code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false, "prompt": "hi"})
+		code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"})
 		if code != http.StatusAccepted {
 			t.Fatalf("status %d: %s", code, raw)
 		}
@@ -355,7 +356,7 @@ func TestRunErrorIsTheErrorLineNotTheList(t *testing.T) {
 	}
 	ownEnv(t).Setenv("ABTEST_FAKE_STDERR", stderr)
 	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
-	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false, "prompt": "hi"})
+	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("status %d: %s", code, raw)
 	}
@@ -426,7 +427,7 @@ func TestRunReadOnlyRetired(t *testing.T) {
 			ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
 			// Direct: no permission rules reach the harness (rules apply only
 			// in Sandbox), so the tool server is on whatever tool:* says.
-			body := map[string]any{"agent": tc.agent, "folder": t.TempDir(), "isolate": false, "prompt": "hi"}
+			body := map[string]any{"agent": tc.agent, "folder": t.TempDir(), "prompt": "hi"}
 			if readOnly != nil {
 				body["read_only"] = readOnly
 			}
@@ -495,7 +496,13 @@ func TestRunRefusals(t *testing.T) {
 		var out map[string]any
 		var raw string
 		var m map[string]any
-		if json.Unmarshal([]byte(tc.body), &m) == nil && m["folder"] != nil && m["bogus"] == nil {
+		if json.Unmarshal([]byte(tc.body), &m) == nil && m["mode"] == nil {
+			m["mode"] = "direct" // Copy, the default before, is retired
+		}
+		if b, err := json.Marshal(m); err == nil && m != nil {
+			tc.body = string(b)
+		}
+		if m["folder"] != nil && m["bogus"] == nil {
 			code, out, raw = postWorkspace(t, svc, tok, m)
 		} else {
 			code, out, raw = postAPI(t, svc, tok, "/api/v0/workspaces", []byte(tc.body))
@@ -511,7 +518,7 @@ func TestRunRefusals(t *testing.T) {
 	}
 
 	// Turn refusals need a session; its workspace holds the (valid) folder.
-	sess := newWorkspaceSession(t, svc, tok, folder, true)
+	sess := newWorkspaceSession(t, svc, tok, folder)
 	turn := func(m map[string]any) []byte {
 		b := map[string]any{"session": sess, "agent": "claude", "prompt": "hi"}
 		for k, v := range m {
@@ -525,11 +532,11 @@ func TestRunRefusals(t *testing.T) {
 		return out
 	}
 	const (
-		badAgent  = "agent \"opencode\" is not a saved agent; GET /api/v0/agents lists them"
+		badAgent  = `agent "opencode" is not a saved agent; GET /api/v0/agents lists them. The package opencode makes one: POST /api/v0/agents with {"from":{"package":"opencode"}}`
 		noAgent   = "agent is required on a session's first turn: name the saved agent that answers in this session (GET /api/v0/agents lists them)"
 		badPrompt = "prompt must be from 1 byte to 256 KiB, with no NUL byte"
 		badModel  = "model must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
-		badBody   = "the body must be one JSON object with prompt, and with agent or session, and optionally folder or folder_ref (and on), model and idempotency_key, at most 2 MiB"
+		badBody   = "the body must be one JSON object with prompt, and with agent or session, or with command alone, and optionally folder or folder_ref (and on), report, model and idempotency_key, at most 2 MiB"
 	)
 	for _, tc := range []struct {
 		name string
@@ -692,7 +699,7 @@ func TestRunTurnCarriesAgentAndFolder(t *testing.T) {
 	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
 	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	folder := t.TempDir()
-	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": folder, "isolate": false, "prompt": "hi"})
+	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": folder, "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run %d %s", code, raw)
 	}
@@ -708,7 +715,7 @@ func TestRunTurnCarriesAgentAndFolder(t *testing.T) {
 
 	// A run whose child makes one model call through the gateway.
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "1")
-	code, out, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": folder, "isolate": false, "prompt": "hi"})
+	code, out, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": folder, "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run %d %s", code, raw)
 	}
@@ -856,11 +863,9 @@ func TestCodexOwnInstructionsLeaveOutTheHint(t *testing.T) {
 	}
 }
 
-// A sandbox (Copy) workspace's FIRST turn runs through the per-command sandbox,
-// though the workspace's queue row is written only when a turn finishes: the
-// runner reads the prepared kind, not that row. Without that, the first and most
-// important turn would run unsandboxed (agy review evt_3daaa8a056a9d8ec, P1.1).
-func TestFirstCopyTurnIsWalled(t *testing.T) {
+// A boxed session's FIRST turn runs in the wall, though the workspace's queue row
+// is written only when a turn finishes (agy review evt_3daaa8a056a9d8ec, P1.1).
+func TestFirstBoxedTurnIsWalled(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
@@ -868,27 +873,30 @@ func TestFirstCopyTurnIsWalled(t *testing.T) {
 	report := filepath.Join(t.TempDir(), "report")
 	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
-	// No isolate: it defaults true, so this first turn runs in a copy, inside
-	// AgentBus's wall, with Claude Code's own sandbox off.
-	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "one"})
+	// It runs inside AgentBus's wall, with Claude Code's own sandbox off.
+	made, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "", "name": "Boxed", "harness": "claude", "access": "subscription"}))
+	if made != http.StatusCreated {
+		t.Fatalf("save the agent: %d %v", made, ag)
+	}
+	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, raw)
 	}
 	waitClosed(t, svc.store, out["session"].(string))
 	s := settingsArg(readReport(t, report).Args)
 	if !strings.Contains(s, `"sandbox":{"enabled":false}`) {
-		t.Fatalf("the first Copy turn keeps Claude Code's own sandbox: --settings %q", s)
+		t.Fatalf("the first boxed turn keeps Claude Code's own sandbox: --settings %q", s)
 	}
-	// A Direct turn (isolate false) has no wall and no sandbox block.
+	// A turn with no box has no wall and no sandbox block.
 	direct := filepath.Join(t.TempDir(), "direct")
 	ownEnv(t).Setenv("ABTEST_FAKE_OUT", direct)
-	code, out, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false, "prompt": "one"})
+	code, out, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("direct run: %d %s", code, raw)
 	}
 	waitClosed(t, svc.store, out["session"].(string))
 	if d := settingsArg(readReport(t, direct).Args); strings.Contains(d, `"sandbox":`) {
-		t.Fatalf("a Direct turn carries a sandbox block: --settings %q", d)
+		t.Fatalf("a turn with no box carries a sandbox block: --settings %q", d)
 	}
 }
 
@@ -911,7 +919,7 @@ func TestWorkspaceFolderUnderHome(t *testing.T) {
 		{"~/project/", project},
 		{"~", userHome},
 	} {
-		code, out, raw := postWorkspace(t, svc, tok, map[string]any{"folder": tc.typed})
+		code, out, raw := postWorkspace(t, svc, tok, map[string]any{"folder": tc.typed, "mode": "direct"})
 		if code != http.StatusCreated {
 			t.Errorf("folder %q: %d %.200s, want 201", tc.typed, code, raw)
 			continue

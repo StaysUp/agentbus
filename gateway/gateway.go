@@ -4,7 +4,10 @@
 // the vendor unchanged, headers included, so the agent's own sign-in is used.
 // Two exceptions: Accept-Encoding is dropped so the vendor replies in a form
 // the gateway can read, and a Rewriter, when set, may change the body of a
-// run's model request (own replay: the earlier turn's history in front). Every reply comes back unchanged and streams
+// run's model request (own replay: the earlier turn's history in front). What
+// else differs on the wire (header names' case, their order, Host, hop-by-hop
+// headers), each with its reason, is wireDiffs in wire_test.go, which fails
+// on any other difference for every harness. Every reply comes back unchanged and streams
 // as it arrives. A copy of each
 // model call is read by the vendor's adapter and turned into events, after the
 // reply has been handed on, so events never slow the agent down.
@@ -32,6 +35,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -186,6 +190,23 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 	// decompresses the reply, so the agent would get different bytes.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
+	// HTTP/1.1, the version every harness speaks to the gateway: Go's
+	// transport would speak HTTP/2 to an https vendor, so the vendor got
+	// another protocol than the harness sent (wire_test.go). Claude Code
+	// speaks HTTP/1.1 to api.anthropic.com itself.
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetHTTP1(true)
+	// The clone brings the default transport's TLS offer of h2 along, and
+	// Protocols does not take it back: a vendor that picks h2 would then get
+	// HTTP/1.1 on an HTTP/2 connection, and every call would fail (Go 1.27.5,
+	// 2026-12-28; found in review).
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = new(tls.Config)
+	}
+	transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	// Each call has a connection to itself while it runs, so as many idle ones
+	// are kept to a host as in all, in place of Go's two.
+	transport.MaxIdleConnsPerHost = transport.MaxIdleConns
 
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
@@ -815,7 +836,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 	// reply could not be guarded (guard.go). err is decode's own fixed wording.
 	if plain, err := decode(r.Header.Get("Content-Encoding"), body, "request", false); err != nil {
 		g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: err.Error()},
-			{Kind: event.ModelResponded, Error: unreadableRequest}})
+			{Kind: event.ModelResponded, Status: http.StatusBadRequest, Error: unreadableRequest}})
 		g.flushed(ex.done)
 		writeError(w, http.StatusBadRequest, unreadableRequest)
 		return
@@ -1227,6 +1248,10 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 		}
 		if e.Kind == event.ModelResponded {
 			e.LatencyMS = &latency
+			// A refusal's words are the vendor's, but for one of control's relay.
+			if status != http.StatusOK && e.Error != "" && header.Get(ReplyHeader) != ReplyControl {
+				e.ErrorOf = &event.ErrorOf{Author: event.ErrorService}
+			}
 			if cut {
 				e.Error = strings.TrimPrefix(e.Error+"; the reply was cut off", "; ")
 			}

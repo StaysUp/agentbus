@@ -172,6 +172,10 @@ func (r *Runner) trim(ctx context.Context) {
 		r.cfg.Logf("history.trim failed=%q", "the store could not be read")
 		return
 	}
+	// No job's own work: a runner that retires ends it at once, a call
+	// under way cut, and what it did not check is trimmed by the next.
+	ctx, stop := r.untilRetired(ctx)
+	defer stop()
 	var gone store.Removed
 	removed, kept, unchecked := 0, 0, 0
 	keptBy := map[string]int{}

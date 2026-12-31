@@ -15,7 +15,7 @@ func scratchCaps(machine string, makes bool) *Capabilities {
 
 // scratchTurn is a turn of session in owner's scratch.
 func scratchTurn(session, owner string) Spec {
-	return Spec{Harness: "claude", AgentID: "a_1", AgentMode: ModeCopy, Session: ids.SessionID(session), Workspace: ids.WorkspaceID(owner), Scratch: ids.SessionID(owner)}
+	return Spec{Harness: "claude", AgentID: "a_1", AgentMode: policy.Copy, Session: ids.SessionID(session), Workspace: ids.WorkspaceID(owner), Scratch: ids.SessionID(owner)}
 }
 
 // machineOfScratch is the machine owner's scratch is on, or "".
@@ -124,16 +124,16 @@ func TestScratchOfARemovedMachine(t *testing.T) {
 }
 
 // Scratch says nothing of the agent's mode: every agent may run there. The box
-// is as for any turn, and the turn is held as one in a copy is.
+// is as for any turn, and the turn works in no folder of the person's.
 func TestScratchModeAndBox(t *testing.T) {
-	for _, mode := range []string{ModeCopy, ModeDirect} {
+	for _, mode := range []string{policy.Copy, policy.Direct} {
 		sp := scratchTurn("s1", "s1")
 		sp.AgentMode = mode
-		if why := ModeRefusal(KindTurn, sp); why != "" {
-			t.Errorf("a %s agent: %s", mode, why)
+		if no := ModeRefusal(KindTurn, sp); no != nil {
+			t.Errorf("a %s agent: %s", mode, no.Why)
 		}
-		if TurnMode(KindTurn, sp) != ModeCopy || WallOf(KindTurn, sp) != WallCopy {
-			t.Errorf("a %s agent: mode %q wall %q", mode, TurnMode(KindTurn, sp), WallOf(KindTurn, sp))
+		if InFolder(KindTurn, sp) || WallOf(KindTurn, sp) != WallCopy {
+			t.Errorf("a %s agent: in a folder %v, wall %q", mode, InFolder(KindTurn, sp), WallOf(KindTurn, sp))
 		}
 		sp.AgentBox = policy.BoxNone
 		if !NoBox(KindTurn, sp) || WallOf(KindTurn, sp) != "" {

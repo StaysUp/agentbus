@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/staysup/agentbus/event"
@@ -40,25 +42,17 @@ func (s *Store) ScratchAt(place ids.WorkspaceID) (owner ids.SessionID, ok bool, 
 	return ids.SessionID(place), !recorded, nil
 }
 
-// UnderCopy says session, or one above it that asked for it, works in a copy. A
-// copy's promise is that the person's folder changes only by an apply, so no
-// turn below it in scratch runs with no box (queue/box.go), whoever queues it.
-func (s *Store) UnderCopy(session string) (bool, error) {
-	seen := map[string]bool{}
-	for at := session; at != "" && !seen[at]; {
-		seen[at] = true
-		ws, found, err := s.WorkspaceOf(ids.SessionID(at))
-		if err != nil {
-			return false, err
-		}
-		if found {
-			if w, ok, err := s.Workspace(ws); err != nil || ok && w.Sandbox {
-				return err == nil, err
-			}
-		}
-		if at, _, err = s.SessionAsker(at); err != nil {
-			return false, err
-		}
+// ScratchMade is what owner's session.created says of its scratch: the machine
+// it was put on as the session was made, "" when it was left to the runner that
+// takes its first turn (queue/scratch.go), and whether it was asked for with
+// scratch own (event.Event.ScratchOwn).
+func (s *Store) ScratchMade(owner ids.SessionID) (machine string, own bool, err error) {
+	var m sql.NullString
+	var o sql.NullBool
+	err = s.r.QueryRow(`SELECT json_extract(data, '$.machine'), json_extract(data, '$.scratch_own') FROM events WHERE kind = ? AND session = ? ORDER BY seq LIMIT 1`,
+		string(event.SessionCreated), string(owner)).Scan(&m, &o)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", false, fmt.Errorf("store: read scratch: %w", err)
 	}
-	return false, nil
+	return m.String, o.Bool, nil
 }

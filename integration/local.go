@@ -34,6 +34,9 @@ type LocalCall struct {
 	Headers     map[string]string `json:"headers,omitempty" doc:"The package's fixed headers. Never a credential."`
 	Tool        string            `json:"tool,omitempty" doc:"The tool to call, by its name at the server. Absent: read the server's tools."`
 	Args        map[string]any    `json:"args,omitempty" doc:"The tool's arguments."`
+	// Live is asked at each read of the call from control, and the runner reads it
+	// again before each request (RunLocal).
+	Live Live `json:"-"`
 }
 
 // LocalAnswer is what came of a LocalCall, as the runner sends it back.
@@ -98,7 +101,10 @@ func (e *Edge) callLocal(ctx context.Context, rec Record, tool string, args map[
 	if e.Local == nil {
 		return LocalAnswer{}, &Refused{Why: noTurn, NotSent: true}
 	}
-	ans, runner, err := e.Local(ctx, LocalCall{Integration: rec.Name, Endpoint: rec.MCP.Endpoint, Headers: rec.MCP.Headers, Tool: tool, Args: args})
+	if why := e.Live.Refusal(false); why != "" {
+		return LocalAnswer{}, &Refused{Why: why, NotSent: true, Ended: true}
+	}
+	ans, runner, err := e.Local(ctx, LocalCall{Integration: rec.Name, Endpoint: rec.MCP.Endpoint, Headers: rec.MCP.Headers, Tool: tool, Args: args, Live: e.Live})
 	if err != nil {
 		return LocalAnswer{}, err
 	}
@@ -164,7 +170,8 @@ func localList(listed []*mcp.Tool) (tools []*mcp.Tool, refused []string) {
 
 // RunLocal makes call on this machine's loopback: a runner's part. version names
 // AgentBus in the User-Agent. ctx's end is the end of all of the call, its
-// session's end with it (carrier.ends): nothing is sent after it.
+// session's end with it (carrier.ends): nothing is sent after it. call.Live is how
+// the runner asks control before each request.
 func RunLocal(ctx context.Context, version string, call LocalCall) LocalAnswer {
 	u, err := url.Parse(call.Endpoint)
 	if err != nil || !localAddress(call.Endpoint) {
@@ -172,7 +179,7 @@ func RunLocal(ctx context.Context, version string, call LocalCall) LocalAnswer {
 	}
 	via := &localVia{url: *u, t: &http.Transport{DialContext: dialLoopback}}
 	defer via.t.CloseIdleConnections()
-	c := &carrier{edge: &Edge{Version: version}, open: true, local: via, host: u.Host, headers: call.Headers, limit: MaxMCPAnswer, ends: ctx}
+	c := &carrier{edge: &Edge{Version: version, Live: call.Live}, open: true, local: via, host: u.Host, headers: call.Headers, limit: MaxMCPAnswer, ends: ctx}
 	ended := func(a LocalAnswer, err error) LocalAnswer {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -210,12 +217,14 @@ func RunLocal(ctx context.Context, version string, call LocalCall) LocalAnswer {
 	if err != nil {
 		return ended(LocalAnswer{}, err)
 	}
-	return ended(LocalAnswer{Text: redact.String(resultText(res)), IsError: res.IsError}, nil)
+	return ended(LocalAnswer{Text: redact.Text(resultText(res)), IsError: res.IsError}, nil)
 }
 
 // localFailure is why a local call failed, from what the carrier saw. c.mu is held.
 func (c *carrier) localFailure(ctx context.Context, err error) string {
 	switch {
+	case c.why != "":
+		return LocalNotDelivered // control did not say that it may go on
 	case refusedBy(c.answered) != "":
 		return LocalRefused
 	case errors.Is(err, errTooLarge) || c.bytes > c.limit:

@@ -32,7 +32,7 @@ func settledAsks(t *testing.T, q *Queue, into, turn string, n int) {
 	t.Helper()
 	for i := range n {
 		s := fmt.Sprintf("%s-child%04d", into, i)
-		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(s), Prompt: "work"}, Links{})
+		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: ids.SessionID(s), Prompt: "work"}, Links{})
 		if err != nil {
 			t.Fatal(err)
 		}

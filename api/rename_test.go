@@ -172,12 +172,12 @@ func TestNoTurnArchivesASession(t *testing.T) {
 				t.Fatal(err)
 			}
 			sid := e.newSession(t, t.TempDir(), mode != policy.Direct)
-			j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
+			j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, queue.Links{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
-				"tok_turn": {Session: sid, Turn: j.Turn, Root: sid, Policy: policy.Of(mode)},
+				"tok_turn": {Session: sid, Turn: j.Turn, Root: sid, InFolder: mode == policy.Direct},
 			})
 			path := "/api/v0/sessions/" + sid
 			count := func() (archives, renames, removals int) {

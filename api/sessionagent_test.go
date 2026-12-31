@@ -44,12 +44,12 @@ func TestSessionTurnsRunOnTheSessionsAgent(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	what := "Writes the code"
-	builder := saveAgent(t, e, "POST", "/api/v0/agents", fmt.Sprintf(`{"name":"Builder","harness":"claude","access":"subscription","model":"m-one","description":%q,"mode":"copy"}`, what))
+	builder := saveWorker(t, e, fmt.Sprintf(`{"name":"Builder","harness":"claude","access":"subscription","model":"m-one","description":%q,"mode":"direct"}`, what))
 	if builder.Owner.Kind != event.OwnerPerson || string(builder.Owner.ID) != e.store.Owner() || builder.Description != what {
 		t.Fatalf("saved agent %+v, want the record's owner and its description", builder)
 	}
-	other := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Other","harness":"codex","access":"subscription","mode":"copy"}`)
-	sess := e.newSession(t, t.TempDir(), true)
+	other := saveWorker(t, e, `{"name":"Other","harness":"codex","access":"subscription","mode":"direct"}`)
+	sess := e.newSession(t, t.TempDir(), false)
 	post := func(body string) (int, string) {
 		t.Helper()
 		resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))

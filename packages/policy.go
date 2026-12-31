@@ -6,38 +6,13 @@ package packages
 // never chooses what a forbid skips. Nothing reads one when a key is made.
 
 import (
-	"embed"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"regexp"
 	"strings"
 
 	"github.com/staysup/agentbus/policy"
 )
-
-// The policy presets the framework carries, in the registry's layout:
-// presets/policies/<name>.yaml.
-//
-//go:embed presets
-var presetFiles embed.FS
-
-// presetNames are the policy presets every build carries, in the order the
-// design names them.
-var presetNames = []string{"read_only", "builder", "poster", "organiser"}
-
-// Presets are the names of the policy presets every build carries, a copy.
-// A packed policy of the same name replaces one (Load).
-func Presets() []string { return append([]string(nil), presetNames...) }
-
-// presets is the presets folder, laid out as the registry is.
-func presets() fs.FS {
-	sub, err := fs.Sub(presetFiles, "presets")
-	if err != nil {
-		panic("packages: the presets are not embedded")
-	}
-	return sub
-}
 
 // inputAt is where a policy's spec may hold $inputs.<name>: a line's on.
 var inputAt = regexp.MustCompile(`^(allow|forbid)\[\d+\]\.on$`)
@@ -73,7 +48,7 @@ func checkPolicy(p Package) *Refusal {
 		// matches any object: an allow would widen. So each has a value.
 		switch {
 		case i.Default != nil:
-			vals[name] = *i.Default
+			vals[name] = i.Default.(string)
 		case !contains(p.Inputs.Required, name):
 			return refuse(field, "a policy's input must be required or have a default: left out, its line would match any object")
 		case len(i.Enum) > 0:
@@ -201,7 +176,7 @@ func PolicyWarnings(p Package) []string {
 		for name, i := range p.Inputs.Properties {
 			switch {
 			case i.Default != nil:
-				vals[name] = *i.Default
+				vals[name] = i.Default.(string)
 			case len(i.Enum) > 0:
 				vals[name] = i.Enum[0]
 			default:

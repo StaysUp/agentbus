@@ -79,7 +79,7 @@ func TestLaunchCheckReviewFailsOnBadReplies(t *testing.T) {
 			cmd.Stdin = strings.NewReader("Review the changes of turn t_0123456789abcdef")
 			cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, proctag.From(os.Environ())...)
 			out, err := cmd.CombinedOutput()
-			if got := err == nil && strings.Contains(string(out), "safe to apply"); got != c.ok {
+			if got := err == nil && strings.Contains(string(out), "safe to keep"); got != c.ok {
 				t.Errorf("review passed = %v, want %v: %v\n%s", got, c.ok, err, out)
 			}
 		})

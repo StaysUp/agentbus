@@ -190,7 +190,7 @@ func inputValues(p Package, with map[string]json.RawMessage) (map[string]string,
 		}
 		for name, i := range p.Inputs.Properties {
 			if _, given := vals[name]; !given && i.Default != nil {
-				vals[name] = *i.Default
+				vals[name] = i.Default.(string)
 			}
 		}
 	}

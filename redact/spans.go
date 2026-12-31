@@ -34,8 +34,9 @@ func (sp spans) merged() spans {
 
 // apply is s with each part, overlapping parts merged, replaced by one
 // Marker. Where s is JSON, a part of a number becomes Marker as a string in
-// the whole number's place, as HideJSON writes it, so s stays JSON.
-func (sp spans) apply(s string) string {
+// the whole number's place, as HideJSON writes it, so s stays JSON. So does a part that
+// is one of values, whole values of JSON.
+func (sp spans) apply(s string, values map[[2]int]bool) string {
 	if len(sp) == 0 {
 		return s
 	}
@@ -50,6 +51,11 @@ func (sp spans) apply(s string) string {
 		mark := Marker
 		if bare != nil && bare[k][1] > 0 {
 			p, mark = bare[k], `"`+Marker+`"`
+		} else if values[p] {
+			mark = `"` + Marker + `"`
+		}
+		if values != nil {
+			p[0] = escapeStart(s, last, p[0])
 		}
 		out = append(out, s[last:p[0]]...)
 		out = append(out, mark...)
@@ -97,4 +103,14 @@ func (sp spans) bareIn(s string) spans {
 		i = j
 	}
 	return out
+}
+
+// escapeStart is i, or the backslash before it, not before from, that makes the byte at i
+// part of an escape: what is left of one would be no JSON.
+func escapeStart(s string, from, i int) int {
+	n := 0
+	for i-n > from && s[i-n-1] == '\\' {
+		n++
+	}
+	return i - n%2
 }

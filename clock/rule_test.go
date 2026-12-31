@@ -54,33 +54,20 @@ var clockAllowed = map[string]int{
 	"jobs/login.go":              1,
 	"jobs/outcome.go":            2,
 	"jobs/parts.go":              1, // a part's age, PartsMaxAge (real)
-	"isolation/checkpoints.go":   2, // a checkpoint's time; a temp file's name
-	"isolation/copy.go":          3, // when a copy began, against files' change times
-	"isolation/gitupdate.go":     1, // a temp name
-	"isolation/isolation.go":     1, // the copy's time
-	"isolation/nested.go":        1, // when a snapshot was taken, against change times
-	"isolation/overlay_linux.go": 1, // when a snapshot was taken, against change times
-	"isolation/snapshot.go":      2, // the racy window's floor; when a snapshot was taken
-	"workspace/workspace.go":     3, // when a snapshot was taken, against change times
-	"connector/connector.go":     2, // when a check began, against change times; a stage's name
 	"store/calls.go":             1,
 	"store/consumer.go":          3, // two row times; the wait for new events (a pace)
 	"store/workspace.go":         1,
 	"cmd/agentbus/record.go":     3,  // a receipt's time; the lock wait's pause (a pace, twice)
 	"cmd/agentbus/requestlog.go": 2,  // a refused body's read deadline (real: Go's server owns it)
-	"blobs/blobs.go":             5,  // a touch's age; a temp name; the sweep's now; blob ages (real, clock)
 	"store/store.go":             7,  // the open's lock retry and its 1 s limit; busy_timeout (3, guess); row times
 	"jobs/finisher.go":           3,  // the finisher's pace; event times
-	"jobs/jobs.go":               4,  // event times; the take's long poll, 30 s (real) and its lease tick (a pace)
-	"jobs/blobs.go":              2,  // a pack's write deadline (real)
-	"jobs/sweep.go":              1,  // the sweep's pace
+	"jobs/jobs.go":               3,  // a large call's read deadline (real: Go's server owns it); the take's long poll, 30 s (real) and its lease tick (a pace)
 	"proctag/proctag.go":         2,  // its default clock and pause
 	"runner/caps.go":             6,  // plan read times; the report's pace; when a report was sent
 	"runner/outbox.go":           3,  // when an entry opened; the drain's pace; outbox age 7 d (real)
 	"runner/record.go":           1,  // the live report's pace
-	"runner/runner.go":           12, // the long-poll client, jobs.MaxWait + 15 s (a guess), the one client of every call; a lease renewal's limit, a third of the lease (real); retry times; heartbeat pace; turn time limit and stop graces (real)
+	"runner/runner.go":           10, // the long-poll client, jobs.MaxWait + 15 s (a guess), the one client of every call; a lease renewal's limit, a third of the lease (real); a stopping runner's last calls (real); heartbeat pace; turn time limit and stop graces (real)
 	"runner/notes.go":            1,  // the ask wait (real)
-	"runner/turnupdate.go":       1,  // the ask wait, 2 s (real)
 	"run/command.go":             3,  // the command's time limit; the wait for its output until its end's deadline (real)
 	"run/proctree.go":            4,  // the process poll (a pace); every end's deadline and the wait for it (real)
 	"run/ending.go":              4,  // the wait for an end's deadline, and for its listings after it (real)
@@ -90,23 +77,17 @@ var clockAllowed = map[string]int{
 	// A limit on an answer from another process: the runner's parent (real).
 	"cmd/agentbus/userns_linux.go": 1,
 	// Waits in control's API: folder, fork and diff waits (likely guesses), polls.
-	"api/api.go":           4, // its default clock; a refused body's read deadline; the stream's ping (a pace)
-	"api/changes.go":       1,
-	"api/harnesses.go":     1,
-	"api/homefiles.go":     1,
-	"api/models.go":        1, // a call to the outside (real)
-	"api/turndiff.go":      2,
-	"api/workspacefork.go": 2,
+	"api/api.go":       4, // its default clock; a refused body's read deadline; the stream's ping (a pace)
+	"api/harnesses.go": 1,
+	"api/homefiles.go": 1,
+	"api/models.go":    1, // a call to the outside (real)
 	// The gateway: its default clock, a call's limit, the relay's dial retry.
 	"gateway/gateway.go": 5,
 	"gateway/relayed.go": 3,
 	// Calls to the outside: models, login, remote settings, wall probe, git diff (real).
 	"harness/probe.go":          1,
-	"isolation/unified.go":      1,
 	"settings/remote.go":        2,
-	"wall/tools.go":             1,
 	"wall/wall.go":              1,
-	"workspace/gitdiff.go":      1,
 	"cmd/agentbus/keymodels.go": 1,
 	"cmd/agentbus/login.go":     3, // the login's client and poll; how long a stopped join waits to withdraw its request (real)
 	// Server header and read limits: Go's server owns the timer (real, for good), and netjail's dial.
@@ -114,16 +95,15 @@ var clockAllowed = map[string]int{
 	"cmd/agentbus/opensock.go": 5, // the socket server's limits; its probe and client
 	"netjail/netjail.go":       5,
 	// The command: settle waits (guess), count at stop (real), service paces, the test-clock skew.
-	"cmd/agentbus/main.go":       13,
-	"cmd/agentbus/builtin.go":    4,
-	"cmd/agentbus/folderside.go": 1, // the folder sweep's pace
-	"cmd/agentbus/signin.go":     1, // how long a sign-in page is kept
-	"cmd/agentbus/wallsay.go":    1, // a runner seen within RunnerFresh (real)
+	"cmd/agentbus/main.go":    13,
+	"cmd/agentbus/builtin.go": 4,
+	"cmd/agentbus/finish.go":  1, // a runner's -finish-within, the person's own limit (real)
+	"cmd/agentbus/signin.go":  1, // how long a sign-in page is kept
+	"cmd/agentbus/wallsay.go": 1, // a runner seen within RunnerFresh (real)
 	// Only tests import these: testwait's own wait, a child's stack dump.
 	"testwait/testwait.go":   7,
 	"testchild/testchild.go": 1,
 	// A dev tool that times turns; not shipped.
-	"tools/bench/main.go": 16,
 	// A dev tool's one fetch limit (its client's Timeout), so a stalled
 	// download ends; not shipped.
 	"tools/pricecheck/main.go": 1,

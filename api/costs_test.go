@@ -343,8 +343,8 @@ func TestACopyTurnReadsCostsAsItsKeyMay(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	jobTurnTokens(e)
-	drafter := saveAgentBody(t, e, `{"name":"Drafter","harness":"claude","access":"subscription","mode":"copy"}`)
-	mine, other := e.newSession(t, t.TempDir(), true), e.newSession(t, t.TempDir(), true)
+	drafter := saveWorker(t, e, `{"name":"Drafter","harness":"claude","access":"subscription","mode":"direct"}`).ID
+	mine, other := e.newSession(t, t.TempDir(), false), e.newSession(t, t.TempDir(), false)
 	turn := startTurnOf(t, e, mine, drafter)
 	costTurn{turn, mine, "key_x", agentKeyID(t, e, drafter), drafter}.start(t, e).reply(t, e, 0, "m", 1)
 	costTurn{id: "t_other", session: other}.start(t, e).reply(t, e, 0, "m", 50)

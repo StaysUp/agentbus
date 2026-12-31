@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
@@ -22,7 +23,8 @@ func TestListOns(t *testing.T) {
 	grants := map[string]run.Grant{"abr_copy": {Session: "s_asker", Turn: "t_copy", Root: "s_asker"}}
 	e, _ := rulesEnv(t, grants)
 	seedReach(t, e.store)
-	q, err := queuetest.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	path := filepath.Join(t.TempDir(), "jobs.db")
+	q, err := queuetest.Open(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,9 +46,7 @@ func TestListOns(t *testing.T) {
 	if err := q.RemoveOn(queue.DefaultTeam, gone); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RegisterRecordOn(queue.DefaultTeam, "workspace.applied", queue.Action{Queue: queue.KindPutAway}, "builtin/put_away/workspace.applied", 0); err != nil {
-		t.Fatal(err)
-	}
+	oldPutAwayOn(t, path) // not listed
 	list := func(tok, query string, want ...string) {
 		t.Helper()
 		code, out := callAs(t, e, tok, "GET", "/api/v0/ons"+query, "")
@@ -87,4 +87,21 @@ func TestListOns(t *testing.T) {
 		}
 	}
 	list("abr_copy", "", own)
+}
+
+// oldPutAwayOn writes, in the jobs.db at path, one of the ons a release before
+// 0.7.7 made for itself to put copies away, and answers its id. Nothing fires it.
+func oldPutAwayOn(t *testing.T, path string) string {
+	t.Helper()
+	// The service may be writing now: wait for it, as its own writers do.
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(60000)&_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created, action, cursor)
+		VALUES('on_0123456789abcdef', ?, 'workspace.applied', '', '', '{}', 'builtin/put_away/workspace.applied', 1, '{"queue":"put_away"}', 0)`, queue.DefaultTeam); err != nil {
+		t.Fatal(err)
+	}
+	return "on_0123456789abcdef"
 }

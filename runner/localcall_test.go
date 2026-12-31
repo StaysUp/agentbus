@@ -19,10 +19,12 @@ import (
 // A call a heartbeat names is made once, however often it is named, and its answer
 // is sent. One that is named no more is ended, and so is every one as the attempt is.
 func TestALocalCallIsMadeOnce(t *testing.T) {
-	var reads atomic.Int64
+	var made atomic.Int64 // calls begun at the local server
 	answers, held, gone := make(chan jobs.LocalAnswered, 4), make(chan struct{}, 4), make(chan struct{}, 4)
 	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
+		if b, _ := io.ReadAll(r.Body); strings.Contains(string(b), `"id":1,`) {
+			made.Add(1)
+		}
 		if strings.HasSuffix(r.URL.Path, "/hold") {
 			held <- struct{}{}
 			<-r.Context().Done()
@@ -35,7 +37,6 @@ func TestALocalCallIsMadeOnce(t *testing.T) {
 	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(jobs.ReplyHeader, jobs.ReplyControl)
 		if r.Method == "GET" {
-			reads.Add(1)
 			at := "/mcp"
 			if strings.Contains(r.URL.Path, "lc_hold") {
 				at = "/hold"
@@ -74,7 +75,7 @@ func TestALocalCallIsMadeOnce(t *testing.T) {
 	for range 3 {
 		testwait.Recv(t, "a call's log line", logged)
 	}
-	if n := reads.Load(); n != 3 || len(answers) != 0 {
-		t.Fatalf("%d reads, want 3; %d more answers", n, len(answers))
+	if n := made.Load(); n != 3 || len(answers) != 0 {
+		t.Fatalf("%d calls made, want 3; %d more answers", n, len(answers))
 	}
 }

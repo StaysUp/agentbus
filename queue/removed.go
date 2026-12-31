@@ -8,8 +8,7 @@ package queue
 // machine: a new one is refused (create), and one waiting ends with that
 // reason (endRemovedTx), at the removal and in every sweep after it. A new
 // sign-in that only replaces an older one (adoptMachineTx) leaves the machine
-// held, so nothing ends. An apply is the folder's machine's job, not the
-// runner's, so it is not held up by the removal and is left as it is.
+// held, so nothing ends.
 
 import (
 	"database/sql"
@@ -17,6 +16,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/staysup/agentbus/event"
 )
 
 // RunnerRemovedError: a job for a session whose machine was removed.
@@ -29,13 +30,14 @@ func (e *RunnerRemovedError) Error() string { return RunnerRemovedWhy(e.Machine)
 // RunnerRemovedWhy is why a session whose runner was removed takes no more
 // work, naming the machine.
 func RunnerRemovedWhy(machine string) string {
-	return "this session ran on the machine " + strconv.Quote(machine) +
-		", which was removed, so the session takes no more turns; start a new session"
+	return event.Named("the machine "+strconv.Quote(machine), "a machine", func(machine string) string {
+		return "this session ran on " + machine + ", which was removed, so the session takes no more turns; start a new session"
+	})
 }
 
 // folderKind says a job of kind is a folder job (folderKinds).
 func folderKind(kind string) bool {
-	return kind == KindApply || kind == KindPreview || kind == KindFolder || kind == KindHome || kind == KindProcesses
+	return kind == KindFolder || kind == KindHome || kind == KindProcesses
 }
 
 // endRemovedTx ends every queued job, but folder jobs and removals (which
@@ -72,15 +74,6 @@ func endRemovedTx(tx *sql.Tx, now time.Time) error {
 			WHERE state = 'queued' AND kind NOT IN `+folderKinds+` AND kind != '`+KindRemove+`'
 			AND team = ? AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(jobs.spec, '$.workspace'), ''), jobs.session) AND s.team = jobs.team AND `+copyMachine("s")+` = ?)`,
 			Failed, ReasonSetup, string(res), nanos(now), nanos(now), g.team, g.machine); err != nil {
-			return fmt.Errorf("queue: write job: %w", err)
-		}
-		// A discard, update or close ended here never ran, so nothing wrote
-		// its workspace.failed: mark it due, as for a lost runner (lost.go).
-		// Its route answered before it ran, so the record is where its caller
-		// reads why.
-		if _, err := tx.Exec(`UPDATE jobs SET result = json_set(result, '$.outcome_due', json('true'))
-			WHERE state = ? AND ended = ? AND kind IN ('discard','update','close') AND json_extract(result, '$.refused') = ?
-			AND json_extract(result, '$.outcome_due') IS NULL`, Failed, nanos(now), RunnerRemovedWhy(g.name)); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
 		}
 	}

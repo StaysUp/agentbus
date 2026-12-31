@@ -48,6 +48,15 @@ const EditedHeader = "X-Agentbus-Edited"
 // LineOff (OffLineOf), never as text, and a vendor never gets it.
 const LineHeader = "X-Agentbus-Line"
 
+// ReplyHeader, set to ReplyControl, says that control itself wrote a reply: every
+// one of the runner protocol (jobs.FromControl), and an answer the relay gives in
+// the vendor's place, which its runner's gateway else reads as the vendor's
+// (finish). It is read only as that one word.
+const (
+	ReplyHeader  = "X-Agentbus-Reply"
+	ReplyControl = "control"
+)
+
 // LineOff is LineHeader's one word.
 const LineOff = "off"
 
@@ -155,6 +164,10 @@ type Relayed struct {
 	// Refuse, when set, is the answer in the vendor's place: nothing goes to
 	// the vendor, and the call is recorded with this as its reply.
 	Refuse *Refusal
+	// Live, when set, is asked just before the call leaves for the vendor
+	// (relaySend), whatever credential it goes with: a Refusal is the answer in
+	// the vendor's place, and nothing goes.
+	Live func() *Refusal
 	// Prepare, when set, fills Exchange, Header, Send or Refuse once the call
 	// holds its turn open (Settle waits for it): reading the record or a
 	// credential can take a while.
@@ -164,13 +177,19 @@ type Relayed struct {
 // Send sends one relayed call with its credential: one hop, no redirect.
 type Send func(req *http.Request) (*http.Response, error)
 
-// relaySend is the sender under vendorGuard: a relayed call with a Send goes
+// relaySend is the sender under vendorGuard, the last step before a call leaves:
+// it asks Live, and a relayed call with a Send goes
 // through it, any other straight on to next. The guard reads the call
 // before, without its credential (vendorRefused).
 type relaySend struct{ next http.RoundTripper }
 
 func (t relaySend) RoundTrip(req *http.Request) (*http.Response, error) {
 	rl := relayedOf(req.Context())
+	if rl != nil && rl.Live != nil {
+		if f := rl.Live(); f != nil {
+			return f.Reply(req), nil
+		}
+	}
 	if rl == nil || rl.Send == nil {
 		return t.next.RoundTrip(req)
 	}
@@ -287,7 +306,7 @@ func (f *Refusal) Reply(req *http.Request) *http.Response {
 	if req.Body != nil {
 		_ = req.Body.Close()
 	}
-	h := http.Header{}
+	h := http.Header{ReplyHeader: {ReplyControl}}
 	if f.ContentType != "" {
 		h.Set("Content-Type", f.ContentType)
 	}
@@ -305,6 +324,7 @@ func relayFailed(w http.ResponseWriter, msg, reason string) {
 		Error string `json:"error"`
 	}{"control could not reach the model's vendor: " + msg + "; cause: " + reason})
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(ReplyHeader, ReplyControl)
 	w.WriteHeader(http.StatusBadGateway)
 	_, _ = w.Write(b)
 }

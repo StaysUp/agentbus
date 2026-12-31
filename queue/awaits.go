@@ -10,7 +10,7 @@ package queue
 // check has ended:
 //
 //   - the check made the workspace: each waiting turn gets the workspace's
-//     folders, as the record holds them, and waits no more;
+//     folder, as the record holds it, and waits no more;
 //   - it did not (refused, stopped, or lost): each waiting turn ends failed,
 //     with the check's own reason.
 //
@@ -26,10 +26,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/staysup/agentbus/event"
 )
 
-// AwaitsGone is why a turn waiting for a folder check ends when the check
-// ended without a reason of its own.
+// AwaitsGone is why no workspace was made when its folder check ended without a
+// reason of its own.
 const AwaitsGone = "the workspace was not made: its folder check ended without registering the folder; make the workspace again"
 
 // settleAwaitsTx settles the turns of team waiting for folder check check,
@@ -43,45 +45,40 @@ func settleAwaitsTx(tx *sql.Tx, team, check string, now int64) error {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		// No such check: nothing will make the workspace.
-		return failAwaitsTx(tx, team, check, AwaitsGone, now)
+		return failAwaitsTx(tx, team, check, "", now)
 	case err != nil:
 		return fmt.Errorf("queue: read folder check: %w", err)
 	case !ended.Valid:
 		return nil
 	}
 	res, _ := ReadResult(json.RawMessage(raw.String))
-	if state == Finished && res.Workspace != "" && (res.FolderRef != "" || len(res.Places) > 0) {
-		// One folder is named by its reference, several by their places,
-		// as the API fills a turn of a made workspace (api/runs.go).
-		var fill string
-		var arg any
-		if len(res.Places) > 0 {
-			b, err := json.Marshal(res.Places)
-			if err != nil {
-				return fmt.Errorf("queue: folder check places: %w", err)
-			}
-			fill, arg = `json_set(json_remove(spec, '$.awaits'), '$.awaited', ?3, '$.folders', json(?1))`, string(b)
-		} else {
-			fill, arg = `json_set(json_remove(spec, '$.awaits'), '$.awaited', ?3, '$.folder_ref', ?1)`, res.FolderRef
-		}
-		if _, err := tx.Exec(`UPDATE jobs SET spec = `+fill+`, updated = ?2
-			WHERE team = ?4 AND state = 'queued' AND json_extract(spec, '$.awaits') = ?3`, arg, now, check, team); err != nil {
+	if state == Finished && res.Workspace != "" && res.FolderRef != "" {
+		if _, err := tx.Exec(`UPDATE jobs SET spec = json_set(json_remove(spec, '$.awaits'), '$.awaited', ?3, '$.folder_ref', ?1), updated = ?2
+			WHERE team = ?4 AND state = 'queued' AND json_extract(spec, '$.awaits') = ?3`, res.FolderRef, now, check, team); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
 		}
 		return nil
 	}
-	why := res.Refused
-	if why == "" {
-		why = AwaitsGone
+	return failAwaitsTx(tx, team, check, res.Refused, now)
+}
+
+// FolderRefused is why a session takes no turns when the check of its folder made
+// no workspace, and why each turn waiting for it ends. refused is the check's own
+// reason, "" for none. One too long to show is read at the check, which is named.
+func FolderRefused(check, refused string) string {
+	if refused == "" {
+		refused = "its check ended with no answer"
 	}
-	return failAwaitsTx(tx, team, check, why, now)
+	return event.Named(refused, "its check says why, and that is too long to show here: read it at GET /api/v0/machine-actions/"+check, func(refused string) string {
+		return "this session's folder cannot be used, so the session takes no turns: " + refused + ". Start a new session"
+	})
 }
 
 // failAwaitsTx ends every queued turn of team waiting for check, failed
-// with why: a turn that cannot start ends failed, with its reason, so the
-// record says what was tried (turn.ended, by the reconciler).
-func failAwaitsTx(tx *sql.Tx, team, check, why string, now int64) error {
-	res, _ := json.Marshal(Result{Refused: why, Status: 400}) // 400, as the check's own refusal answers
+// with FolderRefused: a turn that cannot start ends failed, with its reason, so
+// the record says what was tried (turn.ended, by the reconciler).
+func failAwaitsTx(tx *sql.Tx, team, check, refused string, now int64) error {
+	res, _ := json.Marshal(Result{Refused: FolderRefused(check, refused), Status: 400}) // 400, as the check's own refusal answers
 	if _, err := tx.Exec(`UPDATE jobs SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
 		WHERE team = ? AND state = 'queued' AND json_extract(spec, '$.awaits') = ?`,
 		Failed, ReasonSetup, string(res), now, now, team, check); err != nil {

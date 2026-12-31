@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/packages/packagestest"
 	engine "github.com/staysup/agentbus/run"
 )
 
@@ -33,8 +34,8 @@ func TestRunOldProgramIsRefused(t *testing.T) {
 			home := t.TempDir()
 			svc := openRouterService(t, home, "http://127.0.0.1:1/api")
 			tok := readToken(t, home)
-			code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "OC",
-				"harness": "opencode", "access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
+			code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "OC",
+				"harness": "opencode", "access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"}))
 			if code != http.StatusCreated {
 				t.Fatalf("create: %d %v", code, ag)
 			}

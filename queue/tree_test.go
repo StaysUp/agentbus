@@ -18,7 +18,7 @@ func TestTurnRecordsItsTree(t *testing.T) {
 	other := job(t, q, "")
 	// An asked turn that continues another session belongs to the asker's
 	// tree; that session's own turn stays in its own.
-	cont, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(other.Session), Prompt: "go on"},
+	cont, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(other.Session), Prompt: "go on"},
 		asked(parent.Session, parent.Turn, parent.Session, 1), nil)
 	if err != nil {
 		t.Fatal(err)

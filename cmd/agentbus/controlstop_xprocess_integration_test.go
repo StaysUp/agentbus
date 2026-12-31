@@ -65,7 +65,7 @@ func TestXProcControlStopsWhileATurnIsSetUp(t *testing.T) {
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
-		"prompt": "hello", "isolate": true})
+		"prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
@@ -120,7 +120,7 @@ func TestXProcControlStopsWhileARunnerTakes(t *testing.T) {
 	turn := func() {
 		t.Helper()
 		code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
-			"prompt": "hello", "isolate": true})
+			"prompt": "hello"})
 		if code/100 != 2 || st.Turn == "" {
 			t.Fatalf("start: %d %+v", code, st)
 		}
@@ -177,7 +177,7 @@ func TestXProcStopEndsATurnWaitingForControl(t *testing.T) {
 	x.addRunnerVia(p.URL, "far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
-		"prompt": "hello", "isolate": true})
+		"prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
@@ -204,7 +204,7 @@ func TestXProcRunnerStoppedWhileASetupWaitsForControl(t *testing.T) {
 	rn := x.startRunner(p.URL, "far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
-		"prompt": "hello", "isolate": true})
+		"prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
@@ -314,7 +314,7 @@ func TestXProcControlStopsWhileASessionsNextTurnIsSetUp(t *testing.T) {
 	x.addRunnerVia(p.srv.URL, "far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
-		"prompt": "hello", "isolate": true})
+		"prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}

@@ -29,13 +29,13 @@ func TestTurnLimitOfAskedWork(t *testing.T) {
 		t.Fatalf("retry of the ask: %v %s (want %s) limit %d", err, again.ID, child.ID, again.Spec.TimeLimit)
 	}
 	for _, m := range []int64{5, 240} {
-		own, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi", TimeLimit: m * 60}, links, nil)
+		own, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi", TimeLimit: m * 60}, links, nil)
 		if err != nil || own.Spec.TimeLimit != m*60 {
 			t.Fatalf("asked work with its own limit: %v %d, want %d", err, own.Spec.TimeLimit, m*60)
 		}
 	}
 	// The person's own next turn, and a command, get no new limit.
-	next, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, Links{}, nil)
+	next, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, Links{}, nil)
 	if err != nil || next.Spec.TimeLimit != 0 {
 		t.Fatalf("the person's next turn: %v, limit %d, want none", err, next.Spec.TimeLimit)
 	}
@@ -58,7 +58,7 @@ func TestTurnLimitOfDeliveryAndRetry(t *testing.T) {
 	}
 	links := asked(parent.Session, parent.Turn, parent.Session, 1)
 	// A limit of its own, so the retry's is told from the fixed one.
-	child, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi", TimeLimit: 45 * 60}, links, nil)
+	child, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi", TimeLimit: 45 * 60}, links, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestTurnLimitOfDeliveryAndRetry(t *testing.T) {
 	// The child fails, its vendor unreached: the turn that continues it keeps
 	// the limit it was made with.
 	if _, err := q.End(r.ID, ca.ID, ca.Number, Finish{Status: Failed, Reason: ReasonAgent, Unreached: true,
-		Session: child.Session, Workspace: &Workspace{Kind: WorkspaceCopy}, Result: json.RawMessage(`{"session":"` + child.Session + `"}`)}); err != nil {
+		Session: child.Session, Workspace: ranIn(child), Result: json.RawMessage(`{"session":"` + child.Session + `"}`)}); err != nil {
 		t.Fatal(err)
 	}
 	all, err := q.List(DefaultTeam, Filter{Session: child.Session}, 10)
@@ -121,7 +121,7 @@ func TestTurnLimitOfDeliveryAndRetry(t *testing.T) {
 // A delivered result of a turn its time limit ended says so, with the limit.
 func TestResultPromptOfATimeout(t *testing.T) {
 	p := ResultPrompt(Job{Kind: KindTurn, Turn: "t_1", State: Failed, Reason: ReasonTimeout, Spec: Spec{TimeLimit: 180 * 60},
-		Result: json.RawMessage(`{"session":"s","timed_out":true}`)}, nil, "", 0, nil)
+		Result: json.RawMessage(`{"session":"s","timed_out":true}`)}, "", 0, nil)
 	if !strings.Contains(p, "Turn: t_1, failed (it ran past its time limit of 180 minutes and was stopped)") {
 		t.Errorf("result prompt of a timeout:\n%s", p)
 	}

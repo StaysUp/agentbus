@@ -81,7 +81,7 @@ func TestTurnRecordsItsHistoryBudget(t *testing.T) {
 		{"no own replay", "claude", false, ctl, 0},
 	} {
 		e, st := newEngine(t, c.replay)
-		turn, err := e.Start(Request{Harness: c.harness, Folder: t.TempDir(), Copy: true, Temp: realDir(t), Prompt: "hi", Settings: c.ctl})
+		turn, err := e.Start(Request{Harness: c.harness, Folder: t.TempDir(), Boxed: true, Prompt: "hi", Settings: c.ctl})
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}

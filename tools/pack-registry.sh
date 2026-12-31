@@ -1,36 +1,39 @@
 #!/bin/sh
-# Packs the registry's packages into this binary's build: fills packages/dist,
-# which packages/set.go embeds, with the agents/, integrations/, policies/
-# and programs/ folders of the registry repository (StaysUp/agentbus-registry). Each file
-# is checked first with agentbus packages check, the check the API and the
-# registry's own CI run, so a file this build refuses stops the release here.
+# Packs the registry's packages into packages/dist, which packages/set.go
+# embeds: the agents/, integrations/, policies/, tools/ and automations/
+# folders of the registry repository (StaysUp/agentbus-registry), and COMMIT,
+# the registry commit they came from. The files are committed here, so every
+# build carries them, a source build with no network too. Each file is checked
+# first with agentbus packages check, the check the API and the registry's own
+# CI run, so a file this build refuses stops the pack here.
 #
-# A ref is a release or its dry run, so two more things must hold for it:
+# --check packs nothing: it stops unless packages/dist is, byte for byte and
+# commit for commit, what a pack of REF gives. A release and its dry run do
+# this, so what a release carries is always the registry at its tag.
+#
+# At a ref, two more things must hold:
 #   - the registry has every package tools/release-packages.txt names;
 #   - each package copied into packages/testdata/registry for the tests (all
 #     but the made-up test_* ones) is the registry's file, byte for byte.
-# Neither is asked of --from: a registry of your own holds what you choose.
+# Neither is asked of --from: a registry of your own holds what you choose,
+# but for the tools every install serves (packages/default-tools.txt).
 #
-#   tools/pack-registry.sh v0.7.0       the registry at that tag or branch (a release: goreleaser runs this)
-#   tools/pack-registry.sh --from DIR   copy DIR, a registry checkout of your own
+#   tools/pack-registry.sh main             pack the registry at that tag or branch, then commit packages/dist
+#   tools/pack-registry.sh --check v0.7.6   compare with the registry at that tag or branch (goreleaser runs this)
+#   tools/pack-registry.sh --from DIR       pack DIR, a registry checkout of your own
 #
-# The ref build fetches REGISTRY_REPO (default the public repository; a local
+# A ref is fetched from REGISTRY_REPO (default the public repository; a local
 # checkout's path works too) into a temporary folder. It needs git and Go.
-# Git ignores everything in packages/dist but .keep, so a packed tree is
-# still clean. This is the one way a registry package gets into the binary.
-# The framework keeps a copy of one kind only: the four policy presets
-# (packages/presets/policies), so every build has them. A policy packed
-# here under a preset's name replaces that preset, whole; it passes the same
-# check first, so a bad one stops the pack, never the start of agentbus up.
+# This is the one way a registry package gets into the binary.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/packages/dist"
 repo=${REGISTRY_REPO:-https://github.com/StaysUp/agentbus-registry.git}
-folders="agents integrations policies programs"
+folders="agents integrations policies tools automations"
 
 usage() {
-	echo "usage: tools/pack-registry.sh REF | --from DIR" >&2
+	echo "usage: tools/pack-registry.sh REF | --check REF | --from DIR" >&2
 	exit 2
 }
 
@@ -45,7 +48,8 @@ folder_of() {
 	agent) echo agents ;;
 	integration) echo integrations ;;
 	policy) echo policies ;;
-	program) echo programs ;;
+	tool) echo tools ;;
+	automation) echo automations ;;
 	*) return 1 ;;
 	esac
 }
@@ -81,21 +85,41 @@ check_copies() {
 	done
 }
 
+# check_defaults fails when $src lacks a tool every install serves.
+check_defaults() {
+	while read -r name || [ -n "$name" ]; do
+		case "$name" in "" | "#"*) continue ;; esac
+		[ -f "$src/tools/$name.yaml" ] ||
+			fail "the registry has no tools/$name.yaml, which every install serves (packages/default-tools.txt); packages/dist/tools has a copy to start from"
+	done <"$root/packages/default-tools.txt"
+}
+
 [ $# -ge 1 ] || usage
-tmp=""
+check=""
+if [ "$1" = --check ]; then
+	check=1
+	shift
+	[ $# -eq 1 ] || usage
+	case "$1" in -*) usage ;; esac
+fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentbus-registry.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 case "$1" in
 --from)
 	[ $# -eq 2 ] || usage
 	# Absolute, as the check runs from the framework's folder.
 	src=$(cd "$2" && pwd)
+	# Its commit, when the folder is a checkout with nothing changed in it.
+	commit=""
+	if [ -e "$src/.git" ] && [ -z "$(git -C "$src" status --porcelain)" ]; then
+		commit=$(git -C "$src" rev-parse HEAD)
+	fi
 	;;
 -*)
 	usage
 	;;
 *)
 	[ $# -eq 1 ] || usage
-	tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentbus-registry.XXXXXX")
-	trap 'rm -rf "$tmp"' EXIT
 	echo "pack-registry: the registry at $1 from $repo"
 	# A release (v and a number) is the tag, by its full name; any other ref
 	# is a branch. Named shortly, a branch v1.2.3 would win over the tag.
@@ -108,6 +132,7 @@ case "$1" in
 	git -C "$tmp/registry" fetch --quiet --depth 1 "$repo" "$ref"
 	git -C "$tmp/registry" -c advice.detachedHead=false checkout --quiet --detach FETCH_HEAD
 	src="$tmp/registry"
+	commit=$(git -C "$src" rev-parse HEAD)
 	check_required "$1"
 	check_copies "$1"
 	;;
@@ -125,14 +150,28 @@ if [ "$found" = 0 ]; then
 	fail "$src has none of $folders; is it the registry?"
 fi
 
-find "$out" -mindepth 1 ! -name .keep -exec rm -rf {} +
+check_defaults
+
+# Packed beside dist first, so a check compares and a pack replaces it whole.
+new="$tmp/dist"
+mkdir "$new"
+echo "${commit:-none: packed from a folder that is no clean checkout}" >"$new/COMMIT"
 for f in $folders; do
 	[ -d "$src/$f" ] || continue
-	mkdir -p "$out/$f"
 	# The glob skips the dot files; a failed copy stops the pack.
 	for file in "$src/$f"/*; do
 		[ -f "$file" ] || continue
-		cp "$file" "$out/$f/" || exit 1
+		mkdir -p "$new/$f"
+		cp "$file" "$new/$f/" || exit 1
 	done
 done
-echo "pack-registry: packed $(find "$out" -type f ! -name .keep | wc -l | tr -d ' ') packages into packages/dist"
+if [ -n "$check" ]; then
+	diff -r "$out" "$new" >&2 ||
+		fail "packages/dist is not the registry at $1: run sh tools/pack-registry.sh $1, and commit packages/dist"
+	echo "pack-registry: packages/dist is the registry at $1 ($commit)"
+	exit 0
+fi
+mkdir -p "$out"
+find "$out" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+cp -R "$new/." "$out/"
+echo "pack-registry: packed $(find "$out" -type f ! -name COMMIT | wc -l | tr -d ' ') packages into packages/dist"

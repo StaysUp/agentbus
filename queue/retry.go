@@ -30,7 +30,9 @@ package queue
 // would otherwise run after it, tell its model that its last turn could not
 // reach the vendor, and do the work again. A continue a runner held just then
 // and gave back is ended by the sweep in each take, before a job is chosen
-// (endContinuesTx). So a session has at most one continue at a time.
+// (endContinuesTx). So a session has at most one continue at a time, for the
+// work of the same runs: a turn that carries others (carries.go) goes on with
+// its own work, and neither ends the continue nor stands in for it.
 //
 // A stop holds too: a turn asked to stop is never continued (End), and a stop
 // of a turn that already failed stops the continue that goes on with it
@@ -65,6 +67,7 @@ import (
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/notice"
+	"github.com/staysup/agentbus/policy"
 )
 
 // RetryPolicy is how a turn whose vendor could not be reached is continued.
@@ -126,13 +129,14 @@ const (
 )
 
 // supersedeContinues ends the continues of session still queued, other than
-// turn by, in the transaction that makes by or finds it made: they never ran.
+// turn by, that carry the runs by does (carries.go), in the transaction that
+// makes by or finds it made: they never ran.
 // Each one's result says it was not needed, and why.
-func supersedeContinues(tx *sql.Tx, team, session, by string, now int64) error {
+func supersedeContinues(tx *sql.Tx, team, session, by, runs string, now int64) error {
 	res, _ := json.Marshal(Result{Error: "superseded: not needed, as turn " + by + ", made later in its session, goes on with the work"})
 	if _, err := tx.Exec(`UPDATE jobs SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
-		WHERE team = ? AND session = ? AND kind = ? AND state = ? AND turn != ? AND json_extract(links, '$.retry') IS NOT NULL`,
-		Cancelled, ReasonSuperseded, string(res), now, now, team, session, KindTurn, Queued, by); err != nil {
+		WHERE team = ? AND session = ? AND kind = ? AND state = ? AND turn != ? AND json_extract(links, '$.retry') IS NOT NULL AND `+carriesBut(carryKey, "jobs.id")+` = ?`,
+		Cancelled, ReasonSuperseded, string(res), now, now, team, session, KindTurn, Queued, by, runs); err != nil {
 		return fmt.Errorf("queue: end continues: %w", err)
 	}
 	return nil
@@ -149,10 +153,10 @@ func endContinuesTx(tx *sql.Tx, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("queue: read continues: %w", err)
 	}
-	var over [][3]string
+	var over [][4]string
 	for rows.Next() {
-		var o [3]string
-		if err := rows.Scan(&o[0], &o[1], &o[2]); err != nil {
+		var o [4]string
+		if err := rows.Scan(&o[0], &o[1], &o[2], &o[3]); err != nil {
 			rows.Close()
 			return fmt.Errorf("queue: read continues: %w", err)
 		}
@@ -163,7 +167,7 @@ func endContinuesTx(tx *sql.Tx, now time.Time) error {
 		return fmt.Errorf("queue: read continues: %w", err)
 	}
 	for _, o := range over {
-		if err := supersedeContinues(tx, o[0], o[1], o[2], nanos(now)); err != nil {
+		if err := supersedeContinues(tx, o[0], o[1], o[2], o[3], nanos(now)); err != nil {
 			return err
 		}
 	}
@@ -205,12 +209,13 @@ func stopContinue(tx *sql.Tx, team, id, of string, now int64) error {
 // queued jobs only, as endClosedSQL does, and reads a session's turns only for
 // a queued continue: it runs in every sweep and take, in the queue's one
 // writer (TestContinueLookupsUseTheirIndexes). CROSS JOIN keeps that order.
-const endContinuesSQL = `SELECT c.team, c.session, n.turn
+var endContinuesSQL = `SELECT c.team, c.session, n.turn, ` + carriesBut(carryKey, "c.id") + `
 	FROM teams t CROSS JOIN jobs c INDEXED BY jobs_queue ON c.team = t.id AND c.state = 'queued'
 		AND c.kind = 'turn' AND json_extract(c.links, '$.retry') IS NOT NULL
 	CROSS JOIN jobs n ON n.rowid = (SELECT MAX(m.rowid) FROM jobs m INDEXED BY jobs_session
 		WHERE m.session = c.session AND m.team = c.team AND m.kind = 'turn' AND m.rowid > c.rowid
-			AND (m.ended IS NULL OR EXISTS (SELECT 1 FROM attempts ma WHERE ma.job = m.id)))`
+			AND (m.ended IS NULL OR EXISTS (SELECT 1 FROM attempts ma WHERE ma.job = m.id))
+			AND ` + carriesBut(carryKey, "m.id") + ` = ` + carriesBut(carryKey, "c.id") + `)`
 
 // goesOnSQL is goesOn's lookup: of the failed turn's session, only the jobs
 // not ended are read, by jobs_session.
@@ -257,8 +262,8 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	// session 2bcc782f239aa890, one per turn that failed there, each starting
 	// its own run of tries).
 	var later int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND session = ? AND kind = ? AND id != ? AND state IN ('queued','taken','running')`,
-		j.Team, session, KindTurn, j.ID).Scan(&later); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ?1 AND session = ?2 AND kind = ?3 AND id != ?4 AND state IN ('queued','taken','running')
+		AND `+carriesBut(carryKey, "jobs.id")+` = `+carriesBut(carryKey, "?4"), j.Team, session, KindTurn, j.ID).Scan(&later); err != nil {
 		return "", fmt.Errorf("queue: read session: %w", err)
 	}
 	if later > 0 {
@@ -300,12 +305,21 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		if as.Harness != spec.Harness || as.Access != spec.Access {
 			spec.Model = ""
 		}
-		// A turn on no saved agent keeps the box it asked with: no turn asks
-		// for a retry, so there is no asker to take it from (builtInBox).
-		if as.AgentID != "" {
-			spec.AgentBox = as.AgentBox
+		// An agent of box: asker keeps the box that ask gave it, and never
+		// leaves one: no turn asks for a retry, so who asked is read off the
+		// turn it continues.
+		box := spec.AgentBox
+		if as.AgentBox != policy.BoxAsker {
+			box = as.AgentBox
+		} else if box != "" {
+			asked := j.Links
+			asked.Retry = nil
+			if box, err = askedBox(tx, j.Team, as, asked); err != nil {
+				return "", err
+			}
 		}
-		spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode, spec.AgentHome = as.Harness, as.AgentID, as.Access, as.KeyEnv, as.AgentModel, as.AgentMode, as.AgentHome
+		spec.RunsOn(as)
+		spec.AgentBox = box
 	}
 	// A session whose agent is shell (a command session) runs prompts as
 	// command lines: the go-on prompt is none, and a command line runs only
@@ -313,9 +327,11 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	if h, ok := harness.Get(spec.Harness); ok && h.Info().NoModel {
 		return ReasonUnreachable, nil
 	}
-	// The go-on turn is held to its agent's mode as it is now, as every
-	// turn is (ModeRefusal): an agent narrowed since gives no try.
-	if ModeRefusal(KindTurn, spec) != "" {
+	// The go-on turn is held to what every turn is (turnRefusal), as it is now:
+	// one where no turn runs, or on an agent narrowed since, gives no try.
+	if no, err := q.turnRefusal(tx, j.Team, KindTurn, spec, ids.SessionID(session)); err != nil {
+		return "", err
+	} else if no != nil {
 		return ReasonUnreachable, nil
 	}
 	spec.Session, spec.Prompt = ids.SessionID(session), ContinuePrompt
@@ -324,8 +340,8 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	// is never counted as a second delivery of it.
 	// It repeats the failed turn's message, so it keeps that message's id,
 	// and answers what that turn answered.
-	links := Links{Chain: j.Links.Chain, Retry: &Retry{Of: j.Turn, First: first, Try: try}, Message: j.Links.Message, Answers: j.Links.Answers}
-	specBytes, err := spec.asked().hashBytes()
+	links := Links{Chain: j.Links.Chain, Retry: &Retry{Of: j.Turn, First: first, Try: try}, Message: j.Links.Message, Answers: j.Links.Answers, Step: j.Links.Step}
+	specBytes, err := json.Marshal(spec.asked())
 	if err != nil {
 		return "", err
 	}
@@ -338,9 +354,15 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	if j.Tree != "" {
 		tree = j.Tree
 	}
-	// It carries the key of the turn it continues (keyof.go), a name for the
-	// record, and its agent's, after the hash. With its agent's ended the turn
-	// is not continued: it ends as it would with no tries left (live.go).
+	// It carries the keys of the turn it continues and its agent's. With one of them
+	// ended the turn is not continued: it ends as it would with no tries left (live.go).
+	below, err := q.runsFor(tx, j.Team, links.cause())
+	if errors.Is(err, ErrRunEnded) || errors.Is(err, ErrTreeRevoked) {
+		return ReasonUnreachable, nil
+	} else if err != nil {
+		return "", err
+	}
+	// The key it names is filled in after the hash (keyof.go).
 	if links.KeyID, links.KeyName, err = keyOf(tx, j.Team, links); err != nil {
 		return "", err
 	}
@@ -357,9 +379,10 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	sb, _ := json.Marshal(spec)
 	lb, _ := json.Marshal(stored(links))
 	at := nanos(now)
+	id := NewID("job_")
 	// The go-on turn acts for the owner the ended one did.
-	if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, NewID("job_"), j.Team, KindTurn, Queued, hash, string(sb), string(lb), NewID("t_"),
+	if _, err := makeWork(tx, id, below.and(spec.AgentKey), `INSERT INTO jobs(id, team, kind, state, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, j.Team, KindTurn, Queued, hash, string(sb), string(lb), NewID("t_"),
 		session, at, at, tree, nanos(now.Add(p.wait(try))), string(j.Owner)); err != nil {
 		return "", fmt.Errorf("queue: write job: %w", err)
 	}

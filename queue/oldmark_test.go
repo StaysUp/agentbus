@@ -20,7 +20,7 @@ func TestAnOldInputRequiredMarkIsNotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	mk := func(session string) Job {
-		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID("s-" + session), Prompt: "hi"}, Links{})
+		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: ids.SessionID("s-" + session), Prompt: "hi"}, Links{})
 		if err != nil {
 			t.Fatal(err)
 		}

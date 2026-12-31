@@ -45,28 +45,41 @@ func errorTail(b []byte, cut bool, hide ...string) string {
 	return out
 }
 
+// tailWith is tail with line, the agent's own error line, as its last one when it
+// does not hold it, within ErrorTailMax bytes and ErrorTailLines lines: the start
+// goes first. Both are cleaned already.
+func tailWith(tail, line string) string {
+	if strings.Contains(tail, line) {
+		return tail
+	}
+	return errorTail([]byte(tail+"\n"+line), false)
+}
+
 // errorReason is why a child that exited with code failed, for its
 // run.ended's error: the line of all of b, its stderr as kept, that
 // says so (event.ErrorLine), cleaned as errorLines cleans it, else its exit
 // code. Read from all that is kept, not from the tail: a harness can print
 // its error and then a list longer than the tail (agy 1.5.9 prints
 // "error: invalid model selection ..." and then 22 lines of its models).
-func errorReason(b []byte, cut bool, code int, hide ...string) string {
+// said is whether the agent wrote it.
+func errorReason(b []byte, cut bool, code int, hide ...string) (why string, said bool) {
 	if l := event.ErrorLine(strings.Join(errorLines(b, cut, hide...), "\n")); l != "" {
-		return l
+		return l, true
 	}
-	return event.ExitError(code)
+	return event.ExitError(code), false
 }
 
 // resultReason is the error a harness wrote on its stdout's error end
 // (harness.Info.ErrorEnd), for run.ended's error: cleaned as errorLines
 // cleans a stderr line, and cut to one line of at most event.ErrorLineMax
-// bytes, as event.ErrorLine picks it. "" when it wrote none.
-func resultReason(text string, hide ...string) string {
+// bytes, as event.ErrorLine picks it. whole is all of it, cleaned the same,
+// for the turn's error_tail: no stderr holds it. Both "" when it wrote none.
+func resultReason(text string, hide ...string) (line, whole string) {
 	if text == "" {
-		return ""
+		return "", ""
 	}
-	return event.ErrorLine(strings.Join(errorLines([]byte(text), false, hide...), "\n"))
+	whole = strings.Join(errorLines([]byte(text), false, hide...), "\n")
+	return event.ErrorLine(whole), whole
 }
 
 // errorLines are the non-empty lines of b, a child's stderr, as UTF-8 with

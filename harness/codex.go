@@ -67,19 +67,6 @@ func (codex) Info() Info {
 		// codex keeps its config.toml, sign-in, sessions and memories
 		// under CODEX_HOME, which must exist.
 		ConfigEnv: "CODEX_HOME", ConfigDir: ".codex",
-		// The local login (Info.LocalLoginLinks): its login is
-		// $CODEX_HOME/auth.json, and a turn of an agent with its own home,
-		// on the person's login, reaches the person's at the default place,
-		// ~/.codex/auth.json, through a link in a CODEX_HOME of the turn's
-		// own, never in the agent's home (run's borrowsLogin). A CODEX_HOME of the person's own is theirs and is not
-		// reached (his rule, 2026-12-17, DESIGN_packages 16.11a). a fresh CODEX_HOME with
-		// auth.json linked ran a whole turn on the person's login, and the
-		// person's file kept its size, time and inode (codex-cli 0.164.0,
-		// 2026-12-17). codex renews it in place, through the link: its file
-		// store opens the path truncate|write|create, mode 0600, with no
-		// temp file and no rename (codex-rs/login/src/auth/storage.rs at
-		// rust-v0.164.0). Re-check on each pinned codex.
-		LocalLoginLinks: []string{".codex/auth.json"},
 		// A login of the agent's own (Info.HomeLogin): $CODEX_HOME/auth.json
 		// in the home's config folder, which codex renews in place. File
 		// storage is pinned on every command line of it,
@@ -338,12 +325,8 @@ func (codex) OwnServers(env []string, anchor string) []string {
 // cannot do is keep a protected file inside it read-only. A folder holding a
 // protected file runs codex read-only.
 func (codex) Edit(folders, protect []string) ([]string, string) {
-	for _, p := range protect {
-		for _, f := range folders {
-			if p == f || strings.HasPrefix(p, strings.TrimSuffix(f, "/")+"/") {
-				return nil, "data_folder_inside"
-			}
-		}
+	if Holds(folders, protect) {
+		return nil, "data_folder_inside"
 	}
 	return folders, ""
 }
@@ -383,8 +366,9 @@ func (codex) Args(t Turn) []string {
 	// in, runs read-only (Edit).
 	write := len(t.Writes.Edit) > 0
 	switch {
-	case t.InWall:
-		// Inside AgentBus's wall codex's own sandbox
+	case t.LimitsOff():
+		// A new agent's with no box: the sandbox's own value for none, in
+		// codex exec --help (codex-cli 0.164.0, 2026-12-30). Inside AgentBus's wall codex's own sandbox
 		// cannot be built: every command would exit 71 (codex-cli 0.164.0,
 		// 2026-11-11). The wall is the boundary (codex-cli 0.167.0,
 		// 2026-11-28: re-check live). Codex's only edit check is that
@@ -411,7 +395,7 @@ func (codex) Args(t Turn) []string {
 	// A turn that may write may also reach the network, as Claude Code
 	// can under typical settings: the person's decision, 2026-11-06. Per
 	// turn, on the command line; ~/.codex/config.toml is never edited.
-	if write && !t.InWall {
+	if write && !t.LimitsOff() {
 		a = append(a, codexNetwork()...)
 	}
 	// Its own subagents are off on every turn, in every mode
@@ -552,8 +536,8 @@ func tomlString(s string) string {
 // codexSandbox is the value of codex's --sandbox for a turn: read-only when
 // read_only is true, else workspace-write, which lets codex write in the
 // turn's folder (and its temporary folders) and nowhere else (codex-cli
-// 0.164.0, `codex exec --help`). danger-full-access is used only inside
-// AgentBus's wall (Turn.InWall).
+// 0.164.0, `codex exec --help`). danger-full-access is used only with its
+// limits off (Turn.LimitsOff).
 func codexSandbox(readOnly bool) string {
 	if readOnly {
 		return "read-only"

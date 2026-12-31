@@ -77,7 +77,7 @@ func TestDroppedContinueIsNoResult(t *testing.T) {
 			runEnd(t, q, r, asker)
 			// Its copy is kept, so its session takes the results.
 			if _, err := q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created) VALUES(?,?,?,?,?,0)`,
-				asker.Session, DefaultTeam, r.ID, "overlay", "/x"); err != nil {
+				asker.Session, DefaultTeam, r.ID, WorkspaceFolder, "/x"); err != nil {
 				t.Fatal(err)
 			}
 			work := job(t, q, "")
@@ -161,7 +161,7 @@ func watchOutage(t *testing.T, early bool) watchedOutage {
 	kept := func(j Job) Job {
 		t.Helper()
 		if _, err := q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created) VALUES(?,?,?,?,?,0) ON CONFLICT DO NOTHING`,
-			j.Session, DefaultTeam, r.ID, "overlay", "/x"); err != nil {
+			j.Session, DefaultTeam, r.ID, WorkspaceFolder, "/x"); err != nil {
 			t.Fatal(err)
 		}
 		return j

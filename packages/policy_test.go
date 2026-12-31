@@ -2,13 +2,10 @@ package packages
 
 import (
 	"encoding/json"
-	"io/fs"
 	"os"
-	"path"
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/staysup/agentbus/policy"
 )
@@ -30,66 +27,32 @@ func rulesText(rules []policy.Rule) []string {
 	return out
 }
 
-// The four presets are read through the same check a user's file gets
-// (CheckFile, as the registry's CI and POST /api/v0/packages/check run it),
-// and hold what the design says each allows and forbids.
-func TestPresetsPassTheCheck(t *testing.T) {
-	t.Parallel()
-	perm := []string{"permissions"}
-	want := map[string]struct {
-		allow, forbid []string
-		with          map[string]string
-	}{
-		"read_only": {allow: []string{"read"}, forbid: perm},
-		"builder":   {allow: []string{"read", "write", "delete", "use on Integration::github"}, forbid: perm},
-		"poster": {allow: []string{"read", "write", "send on Integration::browseros"}, forbid: perm,
-			with: map[string]string{"integration": "Integration::browseros"}},
-		"organiser": {allow: []string{"read", "write", "delete", "send", "createAgent", "updateAgent", "removeAgent"},
-			forbid: []string{"permissions except createAgent,updateAgent,removeAgent"}},
-	}
-	files, err := fs.Glob(presets(), "policies/*.yaml")
+// posterPolicy is a policy package whose one input is a line's on.
+func posterPolicy(t *testing.T) Package {
+	t.Helper()
+	p, err := Parse([]byte(`package: poster
+kind: policy
+version: 1
+title: Poster
+description: Posts through the integration you name.
+inputs:
+  type: object
+  properties:
+    integration: {type: string}
+  required: [integration]
+spec:
+  allow:
+    - action: read
+    - action: write
+    - action: send
+      on: $inputs.integration
+  forbid:
+    - action: permissions
+`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []string
-	for _, name := range files {
-		data, err := fs.ReadFile(presets(), name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, err := CheckFile(name, data)
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-			continue
-		}
-		got = append(got, p.Package)
-		w, ok := want[p.Package]
-		if !ok || p.Kind != KindPolicy || strings.TrimSuffix(path.Base(name), ".yaml") != p.Package {
-			t.Errorf("%s: package %s of kind %s is no preset", name, p.Package, p.Kind)
-			continue
-		}
-		spec, r := FillPolicy(p, raw(w.with))
-		if r != nil {
-			t.Errorf("%s: %v", p.Package, r)
-			continue
-		}
-		if a, f := rulesText(spec.Allow), rulesText(spec.Forbid); !slices.Equal(a, w.allow) || !slices.Equal(f, w.forbid) {
-			t.Errorf("%s: allow %q forbid %q; want allow %q forbid %q", p.Package, a, f, w.allow, w.forbid)
-		}
-	}
-	slices.Sort(got)
-	names := slices.Sorted(slices.Values(Presets()))
-	if !slices.Equal(got, names) {
-		t.Fatalf("the presets are %v, want %v", got, names)
-	}
-	// Every set holds them, a source build's that was not packed too.
-	s, err := Load(fstest.MapFS{}, SourceBuiltin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p, ok := s.Get(KindPolicy, "read_only"); !ok || p.Source != SourceFramework {
-		t.Fatalf("read_only is not served: %+v %v", p, ok)
-	}
+	return p
 }
 
 // goodPolicy is a valid policy package; each refusal case changes one thing.
@@ -186,11 +149,7 @@ func TestPolicyEmptyOnAsADefault(t *testing.T) {
 
 func TestPolicyEmptyOnInWith(t *testing.T) {
 	t.Parallel()
-	s, err := Load(fstest.MapFS{}, SourceBuiltin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	poster, _ := s.Get(KindPolicy, "poster")
+	poster := posterPolicy(t)
 	if spec, r := FillPolicy(poster, raw(map[string]string{"integration": ""})); r == nil || r.Field != "with.integration" || !strings.Contains(r.Why, "is empty") {
 		t.Fatalf("poster with integration empty: %+v %v, want with.integration refused as empty", spec, r)
 	}
@@ -277,11 +236,7 @@ func TestNoFieldIsADecimal(t *testing.T) {
 // value that is no resource, is refused with with.<name>.
 func TestFillPolicy(t *testing.T) {
 	t.Parallel()
-	s, err := Load(fstest.MapFS{}, SourceBuiltin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	poster, _ := s.Get(KindPolicy, "poster")
+	poster := posterPolicy(t)
 	if spec, r := FillPolicy(poster, raw(map[string]string{"integration": "Integration::reddit"})); r != nil || spec.Allow[2].On != "Integration::reddit" {
 		t.Fatalf("filled: %+v %v", spec, r)
 	}
@@ -303,42 +258,6 @@ func TestFillPolicy(t *testing.T) {
 	}
 	if _, r := FillPolicy(lead, nil); r == nil || r.Field != "from" {
 		t.Errorf("an agent package as a policy: %v", r)
-	}
-}
-
-// A packed policy named as a preset replaces it, whole and never merged, and
-// its source says it came from the registry; one that fails the check stops
-// the load, as it stops the pack.
-func TestPackedPolicyReplacesThePreset(t *testing.T) {
-	t.Parallel()
-	own := "package: read_only\nkind: policy\nversion: 7\ntitle: Our own\ndescription: Reads only.\nspec:\n  allow:\n    - action: read\n"
-	s, err := Load(fstest.MapFS{"policies/read_only.yaml": {Data: []byte(own)}}, SourceBuiltin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, ok := s.Get(KindPolicy, "read_only")
-	if !ok || p.Source != SourceBuiltin || p.Version != 7 || p.Title != "Our own" {
-		t.Fatalf("read_only: %+v", p)
-	}
-	spec, r := FillPolicy(p, nil)
-	if r != nil || !slices.Equal(rulesText(spec.Allow), []string{"read"}) || spec.Forbid != nil {
-		t.Fatalf("its lines: %+v %v; want the packed file's alone", spec, r)
-	}
-	if n := len(s.List(KindPolicy)); n != len(Presets()) {
-		t.Fatalf("%d policies, want %d", n, len(Presets()))
-	}
-	if b, _ := s.Get(KindPolicy, "builder"); b.Source != SourceFramework {
-		t.Fatalf("builder: %+v", b)
-	}
-	bad := strings.Replace(own, "action: read", "on: Agent::x", 1)
-	if _, err := Load(fstest.MapFS{"policies/read_only.yaml": {Data: []byte(bad)}}, SourceBuiltin); err == nil || !strings.Contains(err.Error(), "policies/read_only.yaml") {
-		t.Fatalf("a bad file: %v", err)
-	}
-	// Presets hands out a copy.
-	names := Presets()
-	names[0] = "changed"
-	if Presets()[0] != "read_only" {
-		t.Fatal("Presets hands out its own list")
 	}
 }
 
@@ -391,11 +310,7 @@ func TestPolicyNullIsNoAbsence(t *testing.T) {
 		`"description":"D.","inputs":{"type":"object","properties":{"tools":{"type":"string","default":null}}},`, 1)
 	refusedAt(t, "json default", jsonDefault, "inputs.properties.tools.default", "must be a string")
 	// A null in with is no value.
-	s, err := Load(fstest.MapFS{}, SourceBuiltin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	poster, _ := s.Get(KindPolicy, "poster")
+	poster := posterPolicy(t)
 	if spec, r := FillPolicy(poster, map[string]json.RawMessage{"integration": json.RawMessage("null")}); r == nil || r.Field != "with.integration" {
 		t.Errorf("poster with integration null: %+v %v, want with.integration refused", spec, r)
 	}

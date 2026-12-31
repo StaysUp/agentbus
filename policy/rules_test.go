@@ -11,7 +11,7 @@ import (
 func TestActionLevel(t *testing.T) {
 	t.Parallel()
 	for action, want := range map[string]Level{"read": Read, "permissions": Permissions, "startTurn": Write, "listSecrets": Permissions,
-		"discardWorkspace": Delete, "runShell": Permissions, "getKey": Permissions, "updateKey": Permissions, "box": Permissions} {
+		"removeOn": Delete, "runShell": Permissions, "getKey": Permissions, "updateKey": Permissions, "box": Permissions} {
 		if l, ok := ActionLevel(action); !ok || l != want {
 			t.Errorf("%s: %s %v, want %s", action, l, ok, want)
 		}

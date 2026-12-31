@@ -70,7 +70,7 @@ func (x *xproc) runTurns(folderRef, machine string, prompts ...string) string {
 	for i, p := range prompts {
 		body := map[string]any{"agent": "claude", "prompt": p}
 		if session == "" {
-			body["folder_ref"], body["machine"], body["isolate"] = folderRef, machine, false
+			body["folder_ref"], body["machine"] = folderRef, machine
 		} else {
 			body["session"] = session
 		}

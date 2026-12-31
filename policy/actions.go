@@ -9,20 +9,25 @@ package policy
 // names next to it (api/routes.go; a test there holds the two equal), the
 // actions a handler decides inside a route: a machine action's kind
 // (checkFolder, makeFolder, listFolder), the vendor call of a models list
-// (refreshModels) and the person's own shell line (runShell); and box, a turn
+// (refreshModels) and the person's own shell line (runShell); the read of what an
+// old event says a copy changed (workspaceChanges, api/eventread.go), so a key
+// that forbids it reads no such event; and box, a turn
 // with no box, which the queue decides as the turn starts (BoxAsk). use is not here: it is filed under the
 // level of the call (Use).
 var actions = map[string]Level{
 	"callContext":        Read,
 	"callPiece":          Read,
+	"checkAutomation":    Read,
 	"checkPackage":       Read,
 	"folderHomeFiles":    Read,
 	"getAgent":           Read,
+	"getAutomation":      Read,
 	"getCommand":         Read,
 	"getIntegration":     Read,
 	"getMachineAction":   Read,
 	"getMessage":         Read,
 	"getPackage":         Read,
+	"getRun":             Read,
 	"getRunner":          Read,
 	"getSession":         Read,
 	"getSettings":        Read,
@@ -35,6 +40,7 @@ var actions = map[string]Level{
 	"integrationGitPost": Read,
 	"integrationPost":    Read,
 	"listAgents":         Read,
+	"listAutomations":    Read,
 	"listCosts":          Read,
 	"listFolders":        Read,
 	"listHarnesses":      Read,
@@ -56,17 +62,12 @@ var actions = map[string]Level{
 	"startMachineAction": Read,
 	"streamEvents":       Read,
 	"turnCalls":          Read,
-	"turnChanges":        Read,
 	"turnContext":        Read,
-	"turnDiff":           Read,
 	"turnProcesses":      Read,
 	"turnRecord":         Read,
 	"turnTools":          Read,
 	"workspaceChanges":   Read,
-	"workspaceOutcome":   Read,
 
-	"applyWorkspace":  Write,
-	"askUpdate":       Write,
 	"checkFolder":     Write,
 	"createSession":   Write,
 	"createWorkspace": Write,
@@ -74,19 +75,19 @@ var actions = map[string]Level{
 	"makeFolder":      Write,
 	"refreshModels":   Write,
 	"registerOn":      Write,
+	"runAutomation":   Write,
 	"runCommand":      Write,
 	"startTurn":       Write,
 	"stopCommand":     Write,
+	"stopRun":         Write,
 	"stopTurn":        Write,
 	"updateSession":   Write,
-	"updateWorkspace": Write,
 	"writeEvent":      Write,
 
-	"closeWorkspace":   Delete,
-	"discardWorkspace": Delete,
-	"removeOn":         Delete,
-	"withdrawMessage":  Delete,
+	"removeOn":        Delete,
+	"withdrawMessage": Delete,
 
+	"addAutomation":       Permissions,
 	"addTool":             Permissions,
 	"box":                 Permissions,
 	"approveMachine":      Permissions,
@@ -98,11 +99,14 @@ var actions = map[string]Level{
 	"listSecrets":         Permissions,
 	"listSubscriptions":   Permissions,
 	"newSignInCode":       Permissions,
+	"refreshIntegration":  Permissions,
 	"refuseMachine":       Permissions,
 	"removeAgent":         Permissions,
 	"removeAnthropicKey":  Permissions,
+	"removeAutomation":    Permissions,
 	"removeGeminiKey":     Permissions,
 	"removeIntegration":   Permissions,
+	"removeMachineLabel":  Permissions,
 	"removeOpenAIKey":     Permissions,
 	"removeOpenRouterKey": Permissions,
 	"removeRunner":        Permissions,
@@ -113,6 +117,7 @@ var actions = map[string]Level{
 	"runShell":            Permissions,
 	"setAnthropicKey":     Permissions,
 	"setGeminiKey":        Permissions,
+	"setMachineLabel":     Permissions,
 	"setOpenAIKey":        Permissions,
 	"setOpenRouterKey":    Permissions,
 	"setSecret":           Permissions,
@@ -196,7 +201,8 @@ const (
 	Model       = "Model"
 	Folder      = "Folder"
 	Box         = "Box"
+	Automation  = "Automation"
 )
 
 // ResourceTypes are the types a line's object names.
-var ResourceTypes = []string{Agent, Session, KeyType, Integration, Model, Folder, Box}
+var ResourceTypes = []string{Agent, Session, KeyType, Integration, Model, Folder, Box, Automation}

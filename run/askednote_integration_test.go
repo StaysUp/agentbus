@@ -42,10 +42,10 @@ func TestAskedLineGoesAsANote(t *testing.T) {
 }
 
 // A turn in its asker's scratch is told that the files are before it. One in a
-// scratch of its own, asked from a folder, is told how to read the changes.
+// scratch of its own is told that it started empty, and how to get that work.
 func TestAskedLineInScratch(t *testing.T) {
 	const own, asker = "s0000002", "s0000001"
-	for scratch, want := range map[string]string{asker: "You work in the same scratch folder as that agent", own: "To read what that turn changed"} {
+	for scratch, want := range map[string]string{asker: "You work in the same scratch folder as that agent", own: "You work in a scratch folder of your own, which started empty."} {
 		var walls []Wall
 		e, _ := toolsEngine(t, t.TempDir(), &walls)
 		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }

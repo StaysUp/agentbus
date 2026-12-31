@@ -30,18 +30,18 @@ func TestEndedTurnWithoutRunEndedTakesNextTurn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "k-first", queue.Spec{Harness: "claude", Prompt: "add a test",
-				FolderRef: ref, Machine: machine, Isolate: true}, queue.Links{}); err != nil {
+			if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "k-first", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "add a test",
+				FolderRef: ref, Machine: machine}, queue.Links{}); err != nil {
 				t.Fatal(err)
 			}
-			j, a, ok, _, err := e.q.Take(r.ID, time.Minute, queue.LaneInteractive)
+			j, a, ok, err := e.q.Take(r.ID, time.Minute, queue.LaneInteractive)
 			if err != nil || !ok {
 				t.Fatalf("take: %v %v", ok, err)
 			}
 			if _, _, err := e.q.Start(r.ID, a.ID, 1, time.Minute); err != nil {
 				t.Fatal(err)
 			}
-			seedWorkspaceOn(t, e.store, j.Session, "", ref, machine, true)
+			seedWorkspaceOn(t, e.store, j.Session, "", ref, machine, false)
 			now, exit, hold := time.Now().UTC(), 0, "hold_"+strings.Repeat("ab", 8)
 			evs := []event.Event{
 				{ID: "evt_00000000000000a1", Kind: event.TurnStarted, Time: now, Session: j.Session, Turn: j.Turn, Text: "add a test",
@@ -56,7 +56,7 @@ func TestEndedTurnWithoutRunEndedTakesNextTurn(t *testing.T) {
 			appendAll(t, e.store, evs...)
 			// The finish control accepts for it: the finisher's own end of the job.
 			if _, err := jobs.EndAs(e.store, e.q, r.ID, a.ID, 1, j, queue.Finish{Status: queue.Finished, Session: j.Session,
-				Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: j.Session, Snapshot: strings.Repeat("3", 64)},
+				Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder},
 				Result:    []byte(`{"session":"` + j.Session + `","exit_code":0,"state":"finished","changeset":"` + strings.Repeat("1", 64) + `"}`)}); err != nil {
 				t.Fatal(err)
 			}
@@ -98,7 +98,7 @@ func TestTurnReadsHowItsJobEnded(t *testing.T) {
 
 func checkFailedTurn(t *testing.T, reason, why string, result queue.Result) {
 	e := newJobsEnv(t)
-	sess := e.newSession(t, t.TempDir(), true)
+	sess := e.newSession(t, t.TempDir(), false)
 	r := e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: e.fr.Machine()})
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"add a test","timeout_minutes":1,"idempotency_key":"k-lost"}`
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
@@ -106,7 +106,7 @@ func checkFailedTurn(t *testing.T, reason, why string, result queue.Result) {
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &first) != nil || first.Turn == "" {
 		t.Fatalf("POST /api/v0/turns: %d %s", resp.StatusCode, raw)
 	}
-	j, a, ok, _, err := e.q.Take(r.ID, time.Minute, queue.LaneInteractive)
+	j, a, ok, err := e.q.Take(r.ID, time.Minute, queue.LaneInteractive)
 	if err != nil || !ok || j.Turn != first.Turn {
 		t.Fatalf("take: ok=%v turn=%s err=%v", ok, j.Turn, err)
 	}

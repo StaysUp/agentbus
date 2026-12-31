@@ -31,7 +31,7 @@ func TestTurnSettingsPinnedAtStart(t *testing.T) {
 	srv := httptest.NewServer(s)
 	t.Cleanup(func() { srv.Close(); q.Close(); db.Close() })
 	r := enroll(t, srv, 1)
-	makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, r.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 || taken.Attempt == nil {
 		t.Fatalf("take: %d", code)
@@ -68,7 +68,7 @@ func startTwice(t *testing.T, st settings.Store, edit func()) (first, again Atte
 	srv := httptest.NewServer(s)
 	t.Cleanup(func() { srv.Close(); q.Close() })
 	r := enroll(t, srv, 1)
-	makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, r.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 || taken.Attempt == nil {
 		t.Fatalf("take: %d", code)

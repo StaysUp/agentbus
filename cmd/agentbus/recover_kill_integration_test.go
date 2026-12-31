@@ -58,7 +58,7 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 				return p, waitService(t, p, home)
 			}
 			p, c := start()
-			session := c.newWorkspaceSession(map[string]any{"folder": personFolder(t), "isolate": false})
+			session := c.newWorkspaceSession(map[string]any{"folder": personFolder(t)})
 			turn := func(c *client) string {
 				t.Helper()
 				var s started

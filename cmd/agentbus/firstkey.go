@@ -8,9 +8,11 @@ package main
 // The first one is made at setup, or on an upgrade is the token the data
 // folder kept before, so nothing breaks. Its value is written once,
 // to the token file (0600), as before: the file holds it only until the
-// person has saved it where they keep secrets. Nothing of AgentBus reads the
-// file to decide anything; up says, at each start the file is still there,
-// that it may be moved out (SECURITY.md says how).
+// person has saved it where they keep secrets. AgentBus never writes it again,
+// so once the key's secret is replaced (POST /api/v0/keys/{id}/secret) or the
+// key revoked, it holds a value that no longer works. Up says, at each start
+// the file is still there, which of the two it holds (tokenFileLine), and
+// decides nothing else by it; SECURITY.md says how to move the key out.
 //
 // The turn keys (turnKeysFile) sign turn tokens and seal stand-ins. An older
 // control derived them from the main token. They are now random, made on
@@ -31,7 +33,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"github.com/staysup/agentbus/tokenshape"
@@ -55,8 +56,8 @@ const (
 // firstKeyName names the person's first key.
 const firstKeyName = "first key"
 
-// upgraded refuses a data folder of another release. upgrade074, which ships
-// with this release, gives one of 0.7.3 the new shape once (tools/upgrade074).
+// upgraded refuses a data folder of another release. This release changes no
+// stored shape: it takes one of 0.7.6, and upgrades none.
 func upgraded(home string) error {
 	path := filepath.Join(home, "jobs.db")
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
@@ -64,26 +65,12 @@ func upgraded(home string) error {
 	}
 	err := queue.CheckShape(path)
 	switch {
-	case errors.Is(err, queue.ErrNotUpgraded):
-		return fmt.Errorf("the data folder %s is of agentbus 0.7.3: run upgrade074, which comes with this release, with your data folder (%s %q), then start again", home, upgradeProgram(self()), home)
 	case errors.Is(err, queue.ErrTooOld):
-		return fmt.Errorf("the data folder %s is from before agentbus 0.7.3: install 0.7.3 and run its upgrade073 on the folder first, then this release's upgrade074, then start again", home)
+		return fmt.Errorf("the data folder %s is from before agentbus 0.7.6: install 0.7.6 first and run its upgrade program, upgrade076, on the folder, then start this release", home)
 	case errors.Is(err, queue.ErrOtherShape):
 		return fmt.Errorf("the data folder %s is of a release this one does not know, such as a later one: start the release that wrote it", home)
 	}
 	return err
-}
-
-// upgradeProgram is upgrade074 as the person can run it: by its path when it is
-// beside the program bin, as every install puts it, since that folder is often
-// not on PATH.
-func upgradeProgram(bin string) string {
-	const name = "upgrade074"
-	path := filepath.Join(filepath.Dir(bin), name)
-	if info, err := os.Stat(path); bin == "" || err != nil || !info.Mode().IsRegular() {
-		return name
-	}
-	return strconv.Quote(path)
 }
 
 // firstKey makes the person's first API key when the queue has never had
@@ -95,7 +82,7 @@ func upgradeProgram(bin string) string {
 // machine is the way back in.
 func firstKey(home string, q *queue.Queue, st *store.Store, now time.Time) (shown, say string, err error) {
 	file := filepath.Join(home, tokenFile)
-	say = "your API key is saved in " + file + "; remove the file once you've saved it elsewhere"
+	say = tokenFileKept(file)
 	has, err := q.HasKeys(queue.DefaultTeam)
 	if err != nil {
 		return "", "", err
@@ -103,7 +90,8 @@ func firstKey(home string, q *queue.Queue, st *store.Store, now time.Time) (show
 	_, statErr := os.Stat(file)
 	if has {
 		if statErr == nil {
-			return "", say, nil
+			say, err = tokenFileLine(q, file)
+			return "", say, err
 		}
 		return "", "", nil
 	}
@@ -116,10 +104,10 @@ func firstKey(home string, q *queue.Queue, st *store.Store, now time.Time) (show
 	}
 	redact.Known.Pin(tok)
 	// The root key: every level (policy.Root).
-	if _, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, policy.Root(), "", api.HashOf(tok), now); err != nil {
+	if _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, policy.Root(), nil, api.HashOf(tok), now); err != nil {
 		return "", "", err
 	}
-	// Its key.created, and those of the built-in agents' keys made with it.
+	// Its key.created.
 	if _, err := jobs.RecordDue(q, st, nil); err != nil {
 		return "", "", errors.New("the first key's record could not be stored")
 	}
@@ -127,6 +115,26 @@ func firstKey(home string, q *queue.Queue, st *store.Store, now time.Time) (show
 		return "", say, nil
 	}
 	return tok, say, nil
+}
+
+func tokenFileKept(file string) string {
+	return "your API key is saved in " + file + "; remove the file once you've saved it elsewhere"
+}
+
+// tokenFileLine is what up says of a token file that is there: whether the key
+// in it works.
+func tokenFileLine(q *queue.Queue, file string) (string, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "the token file " + file + " could not be read, so whether the API key in it still works is not known", nil
+	}
+	switch _, err := q.KeyByHash(api.HashOf(string(bytes.TrimSpace(b)))); {
+	case errors.Is(err, queue.ErrNotFound):
+		return "the API key in " + file + " no longer works: its secret was replaced or the key was revoked. Remove the file", nil
+	case err != nil:
+		return "", errors.New("the keys could not be read")
+	}
+	return tokenFileKept(file), nil
 }
 
 // pinKeyHashes pins the hash of every key control ever kept, revoked ones
