@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 )
 
@@ -149,6 +150,13 @@ func (q *Queue) QueueRemoval(team string, r Removal, machine string) (n int, gon
 	machines, err := q.ranOn(team, r)
 	if err != nil {
 		return 0, nil, err
+	}
+	if r.Agent != "" {
+		early, err := q.homesMadeEarly(team, r.Agent)
+		if err != nil {
+			return 0, nil, err
+		}
+		machines = append(machines, early...)
 	}
 	// A session with no folder is on no machine until its first turn starts.
 	// Its removal waits in the line behind that turn, and goes where it goes
@@ -271,6 +279,29 @@ func (q *Queue) ranOn(team string, r Removal) ([]string, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// homesMadeEarly are the machines that may hold agent's home though no turn of
+// it ran there (WantedHomes): every one signed in, when the agent's tool keeps a
+// login of its own there. The tool decides, not the agent's login: its access may
+// have changed since.
+func (q *Queue) homesMadeEarly(team string, agent ids.AgentID) (out []string, err error) {
+	var tool string
+	err = q.db.QueryRow(`SELECT json_extract(data, '$.harness') FROM agents WHERE id = ? AND json_extract(data, '$.home') = '`+HomeAgent+`'`, string(agent)).Scan(&tool)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("queue: read agent: %w", err)
+	}
+	h, ok := harness.Get(tool)
+	if !ok || harness.AgentLoginOf(h.Info(), harness.Subscription) != harness.AgentLoginHome {
+		return nil, nil
+	}
+	rns, err := q.Runners(team)
+	for _, rn := range rns {
+		if rn.Caps != nil && rn.Caps.Role == "" {
+			out = append(out, rn.MachineID())
+		}
+	}
+	return out, err
 }
 
 // machineLive says whether a sign-in holds machine: seen or not, it may come

@@ -3,7 +3,8 @@ package run
 // The agent's own home (DESIGN_packages 16.3 to 16.5, 16.12). A turn of an
 // agent whose home is "agent" (Request.AgentHome) runs its harness in a
 // config folder of that agent's own on this machine: <AgentHomes>/<agent id>,
-// made empty at the agent's first turn here and kept for every later turn of
+// made empty at the agent's first turn here, or before it for an agent that
+// needs a login there (MakeAgentHome), and kept for every later turn of
 // every session of it. Only the harness's switch moves (Info.ConfigEnv at
 // <home>/<ConfigDir>); a harness with no such variable gets HOME there. The
 // own login is the home's own or none: the person signs the home in
@@ -301,6 +302,26 @@ func (l *agentHomeLocks) lock(agent ids.AgentID) func() {
 // makeAgentHome is AgentHomes.Make. The caller holds the agent's lock
 // (setUpAgentHome).
 func (e *Engine) makeAgentHome(agent ids.AgentID) (dir, why string) { return e.homes().Make(agent) }
+
+// MakeAgentHome makes agent's home ahead of its first turn here, as that turn
+// would, with the config folder of info's tool, so the probe reports it with the
+// line that logs it in. why, when set, is why not (fixed wording).
+func (e *Engine) MakeAgentHome(agent ids.AgentID, info harness.Info) (why string) {
+	defer e.agentHomes.lock(agent)()
+	dir, why := e.makeAgentHome(agent)
+	if why != "" {
+		return why
+	}
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return agentHomeMade
+	}
+	defer r.Close()
+	if err := r.MkdirAll(info.ConfigDir, 0o700); err != nil {
+		return agentHomeMade
+	}
+	return ""
+}
 
 // agentHomeSet is what setUpAgentHome made: the home, the turn's env,
 // whether HOME moved there, and the memory files it wrote; or why the turn

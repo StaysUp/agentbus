@@ -22,7 +22,7 @@ func SignedOutHome(info harness.Info, machine string) string {
 
 // NotSignedInHome is the sentence a plan turn ends with when its agent's
 // home holds no login of its own on machine: the runner's, at the turn's
-// start (setUpAgentHome), and control's, from the home's row (jobs' loginOf).
+// start (setUpAgentHome).
 func NotSignedInHome(info harness.Info, machine string) string {
 	return event.Named(machine, UnnamedMachine, func(machine string) string {
 		return info.Label + " isn't logged in for this agent on " + machine + ". " + signInHow

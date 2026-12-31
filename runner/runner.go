@@ -202,6 +202,9 @@ type Runner struct {
 	// is removed (removals.go).
 	agentUse uses[ids.AgentID]
 	homesMu  sync.RWMutex
+	// goneAgents are the agents whose removal ran here, under homesMu: none
+	// gets a home again (makeHomes).
+	goneAgents map[ids.AgentID]bool
 	// durable writes the runner's own state files whole (durable.go).
 	durable durable
 	down    retry   // the take loops' wait while control does not answer
@@ -236,6 +239,10 @@ type Runner struct {
 	// so a beat knows whether control has had the latest (sentHomeProbe).
 	homeLogins []queue.HomeLogin
 	homeProbes int64
+	// wanted are the homes control last said to make ahead, and agentsMark its
+	// mark of them (wantHomes), under probeMu.
+	wanted     []queue.WantedHome
+	agentsMark int64
 	// storage is the last walk of the runner's folder, under probeMu: nil
 	// before the first (storage.go). meter is that walk's state.
 	storage *queue.StorageReport
@@ -775,7 +782,7 @@ func (r *Runner) loop(ctx context.Context, lane queue.Lane, do func(queue.Job, q
 		// that line is the one the person needs.
 		var no refusal
 		status, err := callErr(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/take", r.token,
-			jobs.TakeRequest{WaitMS: wait, Protocol: jobs.ProtocolVersion, Lane: lane}, &t, &no)
+			jobs.TakeRequest{WaitMS: wait, Protocol: jobs.ProtocolVersion, Lane: lane, Agents: r.homesMark()}, &t, &no)
 		failed = ctx.Err() == nil && (err != nil || (status != http.StatusOK && status != http.StatusNoContent))
 		switch {
 		case ctx.Err() != nil:
@@ -809,6 +816,9 @@ func (r *Runner) loop(ctx context.Context, lane queue.Lane, do func(queue.Job, q
 		}
 		switch {
 		case status == http.StatusNoContent:
+			continue
+		case t.Agents != nil:
+			r.wantHomes(*t.Agents, t.Homes)
 			continue
 		case t.Job == nil || t.Attempt == nil:
 			continue

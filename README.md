@@ -99,9 +99,9 @@ and a Claude and a ChatGPT subscription.
    **Codex**, under **Harnesses**.
 3. **Log in to your harnesses.** Claude Code uses the login already on this machine. If there is
    none, run `claude auth login`. A Codex agent has a login of its own, so `codex login` is not
-   enough. Start a session with it and send "hello". This first message fails and says that Codex
-   isn't logged in. Then open the agent's page, copy the login command under **Logins**, and run it
-   in a terminal on this machine. AgentBus sees the new login within a minute.
+   enough. Open the agent's page. Within a few seconds it shows a login command under **Logins**.
+   Copy it and run it in a terminal on this machine. The agent works from its first message. The
+   page shows the new login within a minute.
 4. **Ask Claude something.** Press **+ New** at the top of the Sessions column, pick Claude Code,
    type the full path of a project folder, or press **Browse**, and press **Start**. Send a first message, such as "what
    does this project do?".
@@ -211,8 +211,8 @@ stays.
 
 - **Your harnesses' logins.** Claude Code agents on a subscription use the login on the machine that
   runs them (`claude auth login`). Each Codex or Antigravity agent has a login of its own on each
-  machine. Its page has the command under **Logins**, once its first message there has failed for
-  want of a login. The Machines page shows each login.
+  machine. Its page has the command for each machine under **Logins**, a few seconds after you
+  create the agent. The Machines page shows each login.
 - **Vendor keys.** An agent can use an API key instead, from OpenRouter, Anthropic, OpenAI, Gemini
   or xAI. Set it once under **Keys**, **Models**. With an OpenRouter key, Claude Code, Codex and
   OpenCode can run on the models OpenRouter offers.

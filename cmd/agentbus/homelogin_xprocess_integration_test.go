@@ -423,26 +423,72 @@ func TestXProcCodexOwnLoginInItsHome(t *testing.T) {
 	person()
 }
 
-// A sign-in the machine has not reported yet (#852): the machine probes once
-// an hour here, so only a turn that ended failed makes it look again. The
-// first turn's refusal has the new home reported at once. After the sign-in
-// the next turn may still end so, and says to send again; it has
-// the machine look again, and then a turn runs.
-func TestXProcSignInMadeJustNowIsReportedByTheRefusedTurn(t *testing.T) {
+// A new agent that needs a login of its own on the machine has its row and its
+// login line before any turn, on a machine that is there and on one that joins
+// later. The person runs the line, and the agent's first message runs. The
+// machines probe once an hour here, so nothing waits for a probe of the clock:
+// the new agent itself asks for one, and the row still reads no as the first
+// message runs. An agent on a key or on the machine's login gets no home ahead. A
+// key that may not see the agent is not told of it. Removing the agent, which ran
+// on one machine only, takes its home from both.
+func TestXProcNewAgentsLoginLineComesBeforeItsFirstMessage(t *testing.T) {
 	t.Parallel()
 	g := newHomeLoginRig(t, "3600000")
+	homes := filepath.Join(g.root, "work", "homes", "agents")
+	claude := g.agent(t, "Builder", "claude", "agent")
+	code, raw := g.x.post("/api/v0/agents", packagestest.Fields(map[string]any{"name": "Keyed", "harness": "codex", "access": "api", "mode": "direct", "home": "agent"}))
+	var keyed struct{ ID string }
+	if code/100 != 2 || json.Unmarshal(raw, &keyed) != nil || keyed.ID == "" {
+		t.Fatalf("saving the agent on a key: %d %s", code, raw)
+	}
+	agy := g.agent(t, "Researcher", "agy", "agent")
 	own := g.agent(t, "Coder", "codex", "agent")
-	g.refused(t, own, "first")
+
 	row := g.waitHomeLogin(t, own, "codex", "no")
+	home := filepath.Join(homes, own)
+	codex, _ := harness.Get("codex")
+	if row.Home != home || row.Line != harness.HomeLoginLine(codex.Info(), home) || row.Own {
+		t.Fatalf("the new agent's row: %+v, want home %s", row, home)
+	}
+	g.waitHomeLogin(t, agy, "agy", "no")
+	for _, id := range []string{claude, keyed.ID} {
+		if _, err := os.Lstat(filepath.Join(homes, id)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("agent %s, which needs no login of its own, has a home ahead: %v", id, err)
+		}
+	}
+
+	var blind struct{ Key string }
+	if code, raw := g.x.post("/api/v0/keys", map[string]any{"name": "blind", "policy": map[string]any{"forbid": []any{map[string]any{"action": "getAgent"}}}}); code != 201 || json.Unmarshal(raw, &blind) != nil {
+		t.Fatalf("a key: %d %s", code, raw)
+	}
+	if code, raw := doAs(t, g.x, blind.Key, "GET", "/api/v0/runners", nil); code != 200 || strings.Contains(string(raw), own) {
+		t.Errorf("a key that may not see the agent reads its row: %d %s", code, raw)
+	}
+
 	if code, out := g.run(t, row.Line); code != 0 {
 		t.Fatalf("%s: exit %d, %q", row.Line, code, out)
 	}
-	if g.homeLogin(t, own, "codex").Login == "no" {
-		if why := g.refused(t, own, "just signed in"); !strings.Contains(why, "then send again in a minute.") {
-			t.Errorf("the refusal does not say to send again: %q", why)
-		}
+	if now := g.homeLogin(t, own, "codex"); now.Login != "no" {
+		t.Fatalf("the row reads %q before a probe: this test must send the first message while it reads no", now.Login)
 	}
-	g.waitHomeLogin(t, own, "codex", "yes")
-	_, rep := g.turn(t, own, "again")
-	assertOnlyPins(t, "codex", filepath.Join(g.root, "work", "homes", "agents", own), rep)
+	_, rep := g.turn(t, own, "first")
+	assertOnlyPins(t, "codex", home, rep)
+
+	later := t.TempDir()
+	t.Cleanup(func() { waitRunnerGoneAt(t, later) })
+	g.x.startRunnerAt(g.x.base, "later", later)
+	g.runner = "later"
+	far := g.waitHomeLogin(t, own, "codex", "no").Home
+	if far == home {
+		t.Fatalf("both machines report the home %s", far)
+	}
+	if code, raw := g.x.do("DELETE", "/api/v0/agents/"+own, nil); code != 204 {
+		t.Fatalf("remove the agent: %d %s", code, raw)
+	}
+	for _, dir := range []string{home, far} {
+		waitFor(t, "the removed agent's home to go: "+dir, func() bool {
+			_, err := os.Lstat(dir)
+			return errors.Is(err, fs.ErrNotExist)
+		})
+	}
 }

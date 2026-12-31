@@ -232,11 +232,8 @@ func (r *Runner) removeWork(ctx context.Context, at *attempt) (f queue.Finish, o
 		return queue.Finish{}, false
 	}
 	// The report's list of agent homes shows the removal (homelogins.go).
-	if d.Agent != "" && r.homeKick != nil {
-		select {
-		case r.homeKick <- struct{}{}:
-		default:
-		}
+	if d.Agent != "" {
+		r.probeHomesNow()
 	}
 	res := queue.Result{Removed: &done.files}
 	if done.failed == "" {

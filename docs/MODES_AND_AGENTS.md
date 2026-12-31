@@ -292,7 +292,11 @@ no line to run for it. An agent on a key has `login: none` and never uses a logi
 A Codex or Antigravity agent with `home: agent` (`login: home`), and a Claude Code one saved
 before 0.7.8 (no `login`), on a subscription, runs on a login of its own on each machine. It
 never uses yours. Until its home on a machine is signed in, its turns there end with a sentence that
-names the machine and says where to copy its login line: the agent's page in the cockpit, under Logins. The first turn there makes the home and ends so. `GET /api/v0/runners`
+names the machine and says where to copy its login line: the agent's page in the cockpit, under Logins.
+A new agent's line is there within a few seconds, before any turn, on each machine that is online, has
+the tool and runs AgentBus 0.8.0 or later: the runner makes the home as soon as the agent is saved.
+It does this for up to 256 agent homes a machine; past that, and for an agent saved before 0.7.8,
+the first turn there makes the home and ends saying so. `GET /api/v0/runners`
 lists each agent home on each machine under `logins`: its path, whether it is signed in, and
 `line`, the tool's own sign-in line for that home. Run that line on the machine, as you, such as:
 
@@ -307,8 +311,9 @@ they run without, and each `NAME=value` is one they get, so the sign-in keeps th
 turns look: Antigravity stores its login another way when
 it sees an SSH session. The tool keeps the login there and renews it itself. AgentBus never reads, copies or renews it. The
 agent's turns on that machine then use it, and no key or token set in the runner's environment or
-in a settings file. A machine reports a new sign-in within about a minute: a turn sent before that
-may still end so, so send it again. The agent's home never holds anything of your login,
+in a settings file. The first turn after the sign-in runs, though the machine reports the new login
+only within about a minute. When you sign in again after a login stopped working, a turn sent before
+that report may still end so: send it again. The agent's home never holds anything of your login,
 so signing it in never touches yours. A link to a login in its home is removed.
 
 If the tool later reads that login signed out, or it stops working while a turn runs, the turn
