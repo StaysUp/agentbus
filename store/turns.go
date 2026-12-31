@@ -119,6 +119,10 @@ type TurnQuery struct {
 const startsSQL = `SELECT seq, session FROM events INDEXED BY events_kind
 	WHERE kind = 'turn.started' AND turn <> '' AND seq <= ? ORDER BY seq DESC LIMIT ?`
 
+// turnStartsSQL is startsSQL of the turns with one id.
+const turnStartsSQL = `SELECT seq, session FROM events INDEXED BY events_by_turn
+	WHERE turn = ? AND kind = 'turn.started' AND seq <= ? ORDER BY seq DESC LIMIT ?`
+
 // maxStarts is the most starts kept reads at once.
 const maxStarts = 5000
 
@@ -135,7 +139,11 @@ func (s *Store) kept(q TurnQuery, hi int64) ([]int64, error) {
 	}
 	var out []int64
 	for n := 2 * (q.Limit + 1); ; n = min(4*n, maxStarts) {
-		rows, err := s.r.Query(startsSQL, hi, n)
+		query, args := startsSQL, []any{hi, n}
+		if q.Turn != "" {
+			query, args = turnStartsSQL, []any{q.Turn, hi, n}
+		}
+		rows, err := s.r.Query(query, args...)
 		if err != nil {
 			return nil, fmt.Errorf("store: read turns: %w", err)
 		}
