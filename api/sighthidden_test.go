@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -284,6 +285,38 @@ func TestNoNewNameReadsAsAnID(t *testing.T) {
 	for _, name := range []string{string(x.alice.agent), "Plain"} {
 		if code, raw := with(t, x.env, bob, "PUT", "/api/v0/agents/"+old, `{"name":"`+name+`",`+fields); code != http.StatusOK {
 			t.Errorf("a change of it, named %s: %d %s", name, code, raw)
+		}
+	}
+}
+
+// A dry run says an agent is not there to any key that may read agents, of a missing one
+// of a hidden one and of one shared but not to be read alike, and says nothing to a key
+// whose lines keep it from reading what has that name.
+func TestAPlanSaysAnAgentIsNotThere(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	hidden := string(x.agentBy(t, token, "Hidden"))
+	x.lines(t, x.keyID(t), allowing(policy.Rule{Action: "startTurn", On: "Agent::Writer"}))
+	blind := keyWith(t, x.env, x.bob.key.Key, "blind", `"policy":{"forbid":[{"action":"read","on":"Agent::**"}]}`).Key
+	for _, c := range []struct{ who, agent, want string }{
+		{token, "Nobody", "false"}, {token, "Hidden", "true"},
+		{x.bob.key.Key, "Nobody", "false"}, {x.bob.key.Key, "a_0000000000000000", "false"},
+		{x.bob.key.Key, "Hidden", "false"}, {x.bob.key.Key, hidden, "false"},
+		{x.bob.key.Key, "Mason", "true"}, {x.bob.key.Key, "Writer", "false"},
+		{blind, "Nobody", "unsaid"}, {blind, "Hidden", "unsaid"}, {blind, hidden, "unsaid"}, {blind, "Mason", "unsaid"},
+	} {
+		file, _ := json.Marshal("kind: automation\npackage: probe\nversion: 1\ntitle: P\ndescription: P\nneeds: {agents: [" + c.agent + "]}\non: {call: {}}\nsteps:\n  - id: ask\n    uses: ask_agent\n    with: {agent: " + c.agent + ", prompt: hi}\n")
+		_, raw := with(t, x.env, c.who, "POST", "/api/v0/automations", `{"dry_run":true,"file":`+string(file)+`}`)
+		var plan AutomationPlan
+		if json.Unmarshal([]byte(raw), &plan) != nil || len(plan.Agents) != 1 {
+			t.Fatalf("%s: %s", c.agent, raw)
+		}
+		got := "unsaid"
+		if met := plan.Agents[0].Met; met != nil {
+			got = strconv.FormatBool(*met)
+		}
+		if got != c.want {
+			t.Errorf("met of %s: %s, want %s: %s", c.agent, got, c.want, raw)
 		}
 	}
 }

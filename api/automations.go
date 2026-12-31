@@ -58,7 +58,7 @@ type AutomationPlan struct {
 // PlanNeed is one thing an automation needs.
 type PlanNeed struct {
 	Name string `json:"name"`
-	Met  *bool  `json:"met,omitempty" doc:"Whether it is there now. Absent when your key may not read it (getAgent, getIntegration)."`
+	Met  *bool  `json:"met,omitempty" doc:"Whether it is there now: false too for an agent your key does not see or may not read. Absent when a line keeps your key from reading what has that name (getAgent, getIntegration)."`
 }
 
 // AutomationFacts is one automation as the list sends it.
@@ -901,7 +901,9 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 	if p.Needs != nil {
 		for _, n := range p.Needs.Agents {
 			need := PlanNeed{Name: n}
-			if _, met := see.agentNamed(n); met || who.keeps("getAgent", absent(policy.Agent, n)) {
+			// One the caller does not see or may not read is not there. Whether that is
+			// said goes by the word it sent alone, so it tells nothing of the agent.
+			if _, met := see.agentNamed(n); met || who.decideNamed(question{do: "getAgent", of: absent(policy.Agent, n)}).Allow {
 				need.Met = &met
 			}
 			out.Agents = append(out.Agents, need)
