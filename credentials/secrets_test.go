@@ -746,7 +746,7 @@ var defaultHTTP = sync.OnceValue(func() *atomic.Int32 {
 // outside code put in http.DefaultTransport's TLSNextProto before its first
 // use, as an init in a program can. A Clone of the default transport would
 // carry it (Go 1.27.5 copies TLSNextProto unless Go filled it itself); a
-// Sender sets up HTTP/2 itself. No other test of this package sends HTTP/2
+// Sender offers no h2. No other test of this package sends HTTP/2
 // through the default transport.
 var defaultNextProto atomic.Int32
 
@@ -788,7 +788,7 @@ func TestSenderTakesNothingOfTheDefaultTransport(t *testing.T) {
 		t.Fatalf("a protocol registered on http.DefaultTransport saw %d keyed calls", got)
 	}
 
-	// A vendor that speaks HTTP/2, which every Sender offers.
+	// A vendor that would rather speak HTTP/2: a Sender offers it HTTP/1.1 only.
 	vendor := httptest.NewUnstartedServer(ok)
 	vendor.EnableHTTP2 = true
 	vendor.StartTLS()
@@ -804,8 +804,8 @@ func TestSenderTakesNothingOfTheDefaultTransport(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.ProtoMajor != 2 {
-		t.Fatalf("the call went %s, not HTTP/2: the test checks nothing", resp.Proto)
+	if resp.ProtoMajor != 1 {
+		t.Fatalf("the call went %s, not HTTP/1.1", resp.Proto)
 	}
 }
 

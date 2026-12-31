@@ -3,45 +3,37 @@ package queue
 import (
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 )
 
-// 0.6.15 step 0: a turn is held to its agent's mode. Its workspace may give
-// it as much room as its agent's mode or less, never more: a Copy agent
-// always works in a copy, and a Direct agent works where it is pointed. A turn on no saved agent (a harness
+// A turn is held to its agent's mode: a Direct agent works where it is pointed, and
+// one an earlier release saved in Copy mode, or as sandbox, works in a scratch alone.
+// One of a mode nobody knows works nowhere. A turn on no saved agent (a harness
 // named alone, a command line) is held to nothing here.
 func TestModeRefusalHoldsATurnToItsAgent(t *testing.T) {
-	where := map[string]Spec{
-		ModeDirect: {Folder: "/x"},
-		ModeCopy:   {Folder: "/x", Isolate: true},
-	}
-	allowed := map[[2]string]bool{ // {agent, workspace}
-		{ModeDirect, ModeDirect}: true, {ModeDirect, ModeCopy}: true,
-		{ModeCopy, ModeCopy}:  true,
-		{"sandbox", ModeCopy}: true, // stored by a release before 0.7.4: Copy
-		{"", ModeDirect}:      true, {"", ModeCopy}: true,
-	}
-	for _, agent := range []string{"", ModeDirect, ModeCopy, "sandbox"} {
-		for ws, spec := range where {
-			spec.AgentMode = agent
-			why := ModeRefusal(KindTurn, spec)
-			if ok := allowed[[2]string{agent, ws}]; ok != (why == "") {
-				t.Errorf("agent %q in a %s workspace: refused %q, want allowed %v", agent, ws, why, ok)
+	folder, scratch := Spec{Folder: "/x"}, Spec{Scratch: "s_1", Workspace: "s_1"}
+	for agent, in := range map[string][2]bool{"": {true, true}, policy.Direct: {true, true}, policy.Copy: {false, true}, "sandbox": {false, true}, "admin": {false, false}} {
+		for _, c := range []struct {
+			spec Spec
+			may  bool
+		}{{folder, in[0]}, {scratch, in[1]}} {
+			c.spec.AgentMode = agent
+			if no := ModeRefusal(KindTurn, c.spec); c.may != (no == nil) {
+				t.Errorf("agent %q, folder %q: refused %+v, want allowed %v", agent, c.spec.Folder, no, c.may)
 			}
 		}
 	}
-	// The refusal names the mode the agent has now, never the stored word.
-	if why := ModeRefusal(KindTurn, Spec{Folder: "/x", AgentMode: "sandbox"}); !strings.Contains(why, "has mode copy") || strings.Contains(why, "sandbox") {
-		t.Errorf("an agent stored as sandbox is refused with %q", why)
+	// The refusal names the agent, by its name when that is known.
+	for name, want := range map[string]string{"Writer": "Writer", "": "a_1"} {
+		if no := ModeRefusal(KindTurn, Spec{Folder: "/x", AgentID: "a_1", AgentName: name, AgentMode: policy.Copy}); no == nil || no.Why != AgentNotForFolders(want) {
+			t.Errorf("an agent named %q: %+v, want %q", name, no, AgentNotForFolders(want))
+		}
 	}
-	if why := ModeRefusal(KindTurn, Spec{Folder: "/x", Isolate: true, AgentMode: "admin"}); why == "" {
-		t.Error("an agent mode AgentBus does not know was allowed")
-	}
-	if why := ModeRefusal(KindApply, Spec{Folder: "/x", AgentMode: ModeCopy}); why != "" {
-		t.Errorf("a job that is no turn was held to an agent's mode: %q", why)
+	if no := ModeRefusal(KindFolder, Spec{Folder: "/x", AgentMode: policy.Copy}); no != nil {
+		t.Errorf("a job that is no turn was held to an agent's mode: %q", no.Why)
 	}
 }
 
@@ -50,32 +42,31 @@ func TestModeRefusalHoldsATurnToItsAgent(t *testing.T) {
 // a caller asked, so a retry's hash leaves it out.
 func TestCreateRefusesATurnBeyondItsAgentsMode(t *testing.T) {
 	q, _ := open(t)
-	_, _, err := q.Create(DefaultTeam, KindTurn, "k1", Spec{Harness: "claude", Folder: "/x", Prompt: "hi", AgentMode: ModeCopy}, Links{})
+	_, _, err := q.Create(DefaultTeam, KindTurn, "k1", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi", AgentMode: policy.Copy}, Links{})
 	var refused *ModeRefused
-	if !errors.As(err, &refused) || refused.Why != ModeRefusal(KindTurn, Spec{Folder: "/x", AgentMode: ModeCopy}) {
+	if !errors.As(err, &refused) || refused.Why != AgentNotForFolders("claude") {
 		t.Fatalf("a Copy agent's turn in a folder used as it is: %v, want refused", err)
 	}
 	var n int
 	if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("%d jobs made (%v), want none", n, err)
 	}
-	j, _, err := q.Create(DefaultTeam, KindTurn, "k2", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi", AgentMode: ModeDirect}, Links{})
-	if err != nil || j.Spec.AgentMode != ModeDirect || TurnMode(j.Kind, j.Spec) != ModeCopy {
-		t.Fatalf("a Direct agent's turn in a copy: %v, mode %q, want made, in Copy", err, TurnMode(j.Kind, j.Spec))
+	j, _, err := q.Create(DefaultTeam, KindTurn, "k2", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi", AgentMode: policy.Direct}, Links{})
+	if err != nil || j.Spec.AgentMode != policy.Direct || !InFolder(j.Kind, j.Spec) {
+		t.Fatalf("a Direct agent's turn in a folder: %v, mode %q, want made, in Direct", err, j.Spec.AgentMode)
 	}
 	if j.Spec.asked().AgentMode != "" {
 		t.Error("the agent's mode is part of the request's hash")
 	}
-	// A retry of a key that made a turn gets that turn, even when its agent
-	// was narrowed since to a mode the workspace gives more room than: the
-	// key promises the first job, and no new turn is made.
-	first, _, err := q.Create(DefaultTeam, KindTurn, "k3", Spec{Harness: "claude", Folder: "/x", Prompt: "hi", AgentMode: ModeDirect}, Links{})
+	// A retry of a key that made a turn gets that turn, whatever its agent's
+	// mode reads now: the key promises the first job.
+	first, _, err := q.Create(DefaultTeam, KindTurn, "k3", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi", AgentMode: policy.Direct}, Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, created, err := q.Create(DefaultTeam, KindTurn, "k3", Spec{Harness: "claude", Folder: "/x", Prompt: "hi", AgentMode: ModeCopy}, Links{})
+	again, created, err := q.Create(DefaultTeam, KindTurn, "k3", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi", AgentMode: policy.Copy}, Links{})
 	if err != nil || created || again.ID != first.ID {
-		t.Fatalf("a retry after the agent was narrowed: %v, made %v, job %s, want the first job %s", err, created, again.ID, first.ID)
+		t.Fatalf("a retry with another mode: %v, made %v, job %s, want the first job %s", err, created, again.ID, first.ID)
 	}
 }
 
@@ -85,10 +76,9 @@ func TestCreateRefusesATurnBeyondItsAgentsMode(t *testing.T) {
 // records why.
 func TestDeliveryIsHeldToTheAgentsMode(t *testing.T) {
 	q, _ := open(t)
-	r := runner(t, q, 5)
+	r := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA, Scratch: true})
 	parent := job(t, q, "") // a session in a folder used as it is
-	worker, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "a_copy", AgentMode: ModeCopy,
-		Folder: "/x", Isolate: true, Prompt: "work"}, Links{})
+	worker, _, err := q.Create(DefaultTeam, KindTurn, "", inScratch("a_copy", policy.Copy), Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +103,7 @@ func TestDeliveryIsHeldToTheAgentsMode(t *testing.T) {
 		t.Fatalf("a Copy agent's result was delivered into a folder used as it is: %d turns", len(ds))
 	}
 	var why string
-	want := ModeRefusal(KindTurn, Spec{Folder: "/x", AgentID: "a_copy", AgentMode: ModeCopy})
+	want := AgentNotForFolders("a_copy")
 	if err := q.db.QueryRow(`SELECT error FROM on_fires WHERE on_id = ?`, on.ID).Scan(&why); err != nil || why != want {
 		t.Fatalf("the on's fire: %q %v, want %q", why, err, want)
 	}
@@ -125,10 +115,9 @@ func TestDeliveryIsHeldToTheAgentsMode(t *testing.T) {
 // session (review P2, 2026-12-08).
 func TestDeliveryAgentReaderSeesTheReceivingWorkspace(t *testing.T) {
 	q, _ := open(t)
-	r := runner(t, q, 5)
+	r := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA, Scratch: true})
 	parent := job(t, q, "") // the receiving session: a folder used as it is
-	worker, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "a_copy", AgentMode: ModeCopy,
-		Folder: "/x", Isolate: true, Prompt: "work"}, Links{})
+	worker, _, err := q.Create(DefaultTeam, KindTurn, "", inScratch("a_copy", policy.Copy), Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +142,13 @@ func TestDeliveryAgentReaderSeesTheReceivingWorkspace(t *testing.T) {
 	if _, err := q.FireOns(DefaultTeam, jobEnded(q), nil, nil, agent); err != nil {
 		t.Fatal(err)
 	}
-	if len(saw) != 1 || saw[0].AgentID != "a_copy" || TurnMode(KindTurn, saw[0]) != ModeDirect {
+	if len(saw) != 1 || saw[0].AgentID != "a_copy" || !InFolder(KindTurn, saw[0]) {
 		t.Fatalf("the agent reader saw %+v, want the asking agent in the receiving direct workspace", saw)
 	}
+}
+
+// inScratch is a turn of agent, saved in mode, in a scratch: where one saved in
+// Copy mode still works.
+func inScratch(agent ids.AgentID, mode string) Spec {
+	return Spec{Harness: "claude", AgentID: agent, AgentMode: mode, Session: "s_scratch", Workspace: "s_scratch", Scratch: "s_scratch", Prompt: "work"}
 }

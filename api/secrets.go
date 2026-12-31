@@ -85,7 +85,7 @@ var secretRoutes = []route{
 		tag:     "Settings",
 		summary: "List secrets",
 		doc: "The secrets control keeps, by name: whether each is set, when, by whom, the store that keeps it, and its version. Never a value. " +
-			noReadDoc + atRestDoc + "Which secrets are set is at level permissions, as their writes are: a caller whose key forbids permissions, as a copy agent's does by default, gets 403. No body is read.",
+			noReadDoc + atRestDoc + "Which secrets are set is at level permissions, as their writes are: a caller whose key forbids permissions gets 403. No body is read.",
 		replies: []reply{ok(200, SecretList{}, "The secrets."), badRequest, fail(404, noSecrets), storeFailed},
 		serve:   plain((*API).listSecrets)},
 	{method: "PUT", path: "/api/v0/secrets/{kind}/{name}", op: "setSecret", level: policy.Permissions, in: inNone,
@@ -178,8 +178,8 @@ func secretStatus(s credentials.Status) SecretStatus {
 }
 
 // secretWriteFailed answers a set or remove that failed, in fixed words.
-func secretWriteFailed(w http.ResponseWriter, err error) {
-	if writeRevoked(w, err) {
+func (a *API) secretWriteFailed(w http.ResponseWriter, r *http.Request, err error) {
+	if a.writeKeyEnded(w, r, err) {
 		return
 	}
 	switch {
@@ -303,7 +303,7 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "the integration "+integ+" takes no secret, so nothing was kept or sent")
 		return
 	default:
-		secretWriteFailed(w, err)
+		a.secretWriteFailed(w, r, err)
 		return
 	}
 	out := SecretSaved{SecretStatus: secretStatus(s)}
@@ -311,7 +311,7 @@ func (a *API) setSecret(w http.ResponseWriter, r *http.Request) {
 		// After the set is made and recorded, and with no lock held: the
 		// service may take its time, and nothing here undoes the set.
 		now, err := a.checkIntegration(r, rec)
-		if writeRevoked(w, err) {
+		if a.writeKeyEnded(w, r, err) {
 			return
 		}
 		out.Integration = &SecretIntegration{Name: now.Name, Title: now.Title, Hosts: now.Hosts(), ToolsRead: now.ToolsRead, IntegrationState: now.IntegrationState}
@@ -354,7 +354,7 @@ func (a *API) removeSecret(w http.ResponseWriter, r *http.Request) {
 	})
 	a.forgetKeyModels(n)
 	if err != nil {
-		secretWriteFailed(w, err)
+		a.secretWriteFailed(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

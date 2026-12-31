@@ -199,9 +199,9 @@ func (opencode) TurnEnv(t Turn, env []string) []string {
 //     OpenCode asks (external_directory), which opencode run refuses.
 //   - task: deny, on every turn: its own subagents are off in every mode
 //     (Info.AlwaysOff).
-//   - In AgentBus's wall (Turn.InWall): every action allow, and task as above.
+//   - With its limits off (Turn.LimitsOff): every action allow, and task as above.
 func opencodePermission(t Turn) orderedRules {
-	// In the wall the
+	// With them off the
 	// whole map is allow, so no tool asks, which opencode run would refuse
 	// (a read of a .env file, a folder outside the copy, a rule of the
 	// person's own config for another tool). "*" as a key is every action,
@@ -210,7 +210,7 @@ func opencodePermission(t Turn) orderedRules {
 	// come last, where the last match wins. Read in opencode's source at
 	// 54b4698 (2026-11-17), for opencode 2.1.1, 2026-11-28: re-check live.
 	// Subagents stay off: "task" comes after.
-	if t.InWall {
+	if t.LimitsOff() {
 		return orderedRules{"*": "allow", "task": "deny"}
 	}
 	edit := "deny"
@@ -241,9 +241,9 @@ func opencodePermission(t Turn) orderedRules {
 // runtime.ts, normalizedName), with nothing its rules read as a wildcard.
 var opencodeToolName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-// WantsToolNames: outside the wall, where the tools are allowed one by one
-// (opencodePermission). In it every action is allowed.
-func (opencode) WantsToolNames(t Turn) bool { return t.Tools != "" && !t.InWall }
+// WantsToolNames: with its limits on, where the tools are allowed one by one
+// (opencodePermission). With them off every action is allowed.
+func (opencode) WantsToolNames(t Turn) bool { return t.Tools != "" && !t.LimitsOff() }
 
 // opencodeToolsTimeout is how long OpenCode waits for one tool call, in ms.
 const opencodeToolsTimeout = 120000
@@ -295,15 +295,11 @@ func (opencode) Refuse(Turn) string { return "" }
 // Its permission rules hold no absolute path, so a protected file inside the
 // folder cannot be kept read only either.
 func (opencode) Edit(folders, protect []string) ([]string, string) {
-	for _, f := range folders {
-		for _, p := range protect {
-			if p == f || strings.HasPrefix(p, strings.TrimSuffix(f, "/")+"/") {
-				return nil, "data_folder_inside"
-			}
-		}
-		if gitAbove(f) {
-			return nil, "opencode_repository_above"
-		}
+	if Holds(folders, protect) {
+		return nil, "data_folder_inside"
+	}
+	if slices.ContainsFunc(folders, gitAbove) {
+		return nil, "opencode_repository_above"
 	}
 	return folders, ""
 }

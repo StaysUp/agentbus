@@ -14,11 +14,9 @@ import (
 	"github.com/staysup/agentbus/queue"
 )
 
-// GET /api/v0/folders never lists a session copy: not one in this data
-// folder's sessions/ or worktrees/, and not a 0.2 copy that 0.3.0's
-// migration registered from a data folder since moved (his folders.json,
-// 2026-11-10: job_2f2e608012a9ca19). The entries stay in folders.json.
-func TestFoldersLeaveOutCopies(t *testing.T) {
+// GET /api/v0/folders lists a folder in what an earlier release left of a copy as it
+// lists any other one used lately, and the runner's start changes nothing there.
+func TestFoldersListOneInAnOldCopy(t *testing.T) {
 	t.Parallel()
 	home, mine := t.TempDir(), t.TempDir()
 	if err := os.MkdirAll(upRunnerState(home), 0o700); err != nil {
@@ -29,8 +27,11 @@ func TestFoldersLeaveOutCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	copies := []string{"/old/home/worktrees/job_2f2e608012a9ca19", filepath.Join(copiesIn(workOf(upRunnerRoot(home))), "ses_0123456789abcdef")}
+	copies := []string{filepath.Join(copiesIn(workOf(upRunnerRoot(home))), "ses_0123456789abcdef")}
 	for _, f := range copies {
+		if err := os.MkdirAll(filepath.Join(f, "work"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := fr.Register(f); err != nil {
 			t.Fatal(err)
 		}
@@ -57,8 +58,11 @@ func TestFoldersLeaveOutCopies(t *testing.T) {
 		t.Fatalf("the person's folder is not listed: %s", raw)
 	}
 	for _, f := range copies {
-		if strings.Contains(raw, folders.Ref(f)) || strings.Contains(raw, filepath.Base(f)) {
-			t.Errorf("the copy %s is listed: %s", f, raw)
+		if !strings.Contains(raw, folders.Ref(f)) {
+			t.Errorf("%s is not listed: %s", f, raw)
+		}
+		if _, err := os.Stat(filepath.Join(f, "work")); err != nil {
+			t.Errorf("what was in it: %v", err)
 		}
 		// Still in folders.json, which the runner owns: control never opens it.
 		again, err := folders.Open(filepath.Join(upRunnerState(home), "folders.json"))
@@ -66,7 +70,7 @@ func TestFoldersLeaveOutCopies(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got, ok := again.Path(folders.Ref(f)); !ok || got != f {
-			t.Errorf("the copy %s is no longer registered", f)
+			t.Errorf("%s is no longer registered", f)
 		}
 	}
 }

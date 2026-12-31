@@ -43,9 +43,10 @@ package runner
 //     outbox's own drain counts towards that (drainOne, own).
 //   - What else ends the wait: the attempt no longer control's (stale); for a
 //     setup, the person's stop and the runner stopping, at once; for a turn's
-//     end, which goes whatever stopped the turn, the runner stopping or
-//     retiring (Config.Retire), after stopTries more tries, the end kept on
-//     disk for the next runner (pending.go).
+//     end, which goes whatever stopped the turn, the runner stopping or up's
+//     runner giving up on control (Config.GiveUp), after stopTries more
+//     tries, the end kept on disk for the next runner (pending.go). A runner
+//     that retires (Config.Retire) waits as any runner does.
 //
 // Control marks every reply of the runner protocol as its own
 // (jobs.ReplyHeader). A proxy in front of control, which answers 404, 502,
@@ -59,8 +60,8 @@ package runner
 // no work. A control before 0.7.2 marks
 // nothing, so its 2xx alone tell the runner it is here, and each of its
 // refusals counts as a call that does not get through; a release runner
-// refuses such a control at its start (refuseControl, on its 2xx), so only a
-// source build meets one.
+// starts no work on such a control (oldcontrol.go), so only a source build
+// meets one.
 
 import (
 	"context"
@@ -69,6 +70,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/jobs"
 )
 
@@ -111,7 +113,7 @@ const (
 	awaitUnreached                 // too many tries with no answer while control answered other calls
 	awaitStale                     // control said the attempt is not current
 	awaitCancelled                 // the person stopped the job
-	awaitStopping                  // the runner stops (or, for a turn's end, retires)
+	awaitStopping                  // the runner stops (or, for a turn's end, gives up on control)
 )
 
 // waitKind is what a wait is for, which says what else ends it.
@@ -122,8 +124,8 @@ const (
 	// end it at once, and the call under way is given up (History.read).
 	forSetup waitKind = iota
 	// forEnd: a turn's end (deliver, send), which goes whatever stopped the
-	// turn. The runner stopping or retiring ends it after stopTries more
-	// tries, a second more apart each.
+	// turn. The runner stopping, or giving up on control (Config.GiveUp),
+	// ends it after stopTries more tries, a second more apart each.
 	forEnd
 	// forOutcome: the end's heartbeat and the finish, which carry the turn's
 	// outcome. As forEnd, and a call that control fails, or that does not get
@@ -141,7 +143,7 @@ const (
 func (k waitKind) setup() bool { return k == forSetup || k == forStart }
 
 // stopTries is how many times a turn's end is tried once the runner is
-// stopping or leaving (forEnd).
+// stopping or gives up on control (forEnd).
 const stopTries = 5
 
 // await calls try until control answers, by the rule above, and says how
@@ -153,7 +155,7 @@ func (at *attempt) await(ctx context.Context, kind waitKind, try func(context.Co
 	r := at.r
 	stop, leave := at.cancel, (<-chan struct{})(nil)
 	if !kind.setup() {
-		stop, leave = nil, r.cfg.Retire
+		stop, leave = nil, r.cfg.GiveUp
 	}
 	call, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -173,6 +175,11 @@ func (at *attempt) await(ctx context.Context, kind waitKind, try func(context.Co
 			return awaitCancelled, true
 		case kind.setup() && ctx.Err() != nil:
 			return awaitStopping, true
+		case kind == forStart && isClosed(r.cfg.GiveUp):
+			// Read here, not only through ctx, which work's goroutine
+			// cancels and may not have yet: up's runner that gave up on
+			// control sends no start again.
+			return awaitStopping, true
 		}
 		return 0, false
 	}
@@ -184,7 +191,11 @@ func (at *attempt) await(ctx context.Context, kind waitKind, try func(context.Co
 	for {
 		v := try(call)
 		if v == heard {
+			r.down.heard()
 			return awaitHeard
+		}
+		if r.retiring() {
+			r.down.unheard(clock.Now())
 		}
 		if v == unusable {
 			bad.n++
@@ -202,8 +213,9 @@ func (at *attempt) await(ctx context.Context, kind waitKind, try func(context.Co
 			return end
 		}
 		if ctx.Err() != nil || isClosed(leave) {
-			// A turn's end while the runner stops or leaves (forSetup ended
-			// above): a few more tries, then it is kept for the next runner.
+			// A turn's end while the runner stops or gives up on control
+			// (forSetup ended above): a few more tries, then it is kept for
+			// the next runner.
 			if after++; after >= stopTries {
 				return awaitStopping
 			}

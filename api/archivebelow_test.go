@@ -14,7 +14,7 @@ import (
 func TestArchiveOverTheAPITakesTheSessionsBelow(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
-	parent := e.newSession(t, t.TempDir(), true)
+	parent := e.newSession(t, t.TempDir(), false)
 	child := "s_below_it"
 	if _, _, err := e.store.Append(event.Event{ID: "sc_" + child, Kind: event.SessionCreated, Session: child, Workspace: "ws_below", Time: time.Unix(1, 0),
 		Origin: &event.Origin{Kind: event.OriginAsked, Session: parent, Turn: "t_1"}}); err != nil {

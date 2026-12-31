@@ -141,7 +141,7 @@ func TestTurnKeyEveryHarness(t *testing.T) {
 			e, _ := toolsEngine(t, d, &walls)
 			req := Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames}
 			if copied {
-				req.Copy, req.Cache, req.Temp = true, filepath.Join(realDir(t), "cache"), realDir(t)
+				req.Boxed, req.Cache = true, filepath.Join(realDir(t), "cache")
 			}
 			turn, err := e.Start(req)
 			if err != nil {
@@ -266,7 +266,7 @@ func TestAgyToolsFolder(t *testing.T) {
 		folder := realDir(t)
 		req := Request{Harness: "agy", Folder: folder, Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames}
 		if copied {
-			req.Copy, req.Cache, req.Temp = true, filepath.Join(realDir(t), "cache"), realDir(t)
+			req.Boxed, req.Cache = true, filepath.Join(realDir(t), "cache")
 		}
 		turn, err := e.Start(req)
 		if err != nil {
@@ -317,7 +317,7 @@ func TestAgyToolsFolderNotThroughLink(t *testing.T) {
 	if err := os.Symlink(project, cache); err != nil {
 		t.Fatal(err)
 	}
-	if turn, err := e.Start(Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, Copy: true, Temp: realDir(t), Cache: cache}); err == nil {
+	if turn, err := e.Start(Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, Boxed: true, Cache: cache}); err == nil {
 		<-turn.Done()
 		t.Error("the turn started with its cache a link out")
 	}
@@ -342,7 +342,7 @@ func TestAgyToolsFolderNotThroughALinkedTemp(t *testing.T) {
 		d := t.TempDir()
 		var walls []Wall
 		e, _ := toolsEngine(t, d, &walls)
-		req := Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, Copy: true, Temp: realDir(t),
+		req := Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, Boxed: true,
 			Cache: filepath.Join(realDir(t), "cache")}
 		// Without the link it starts: the refusal below is the link's.
 		turn, err := e.Start(req)
@@ -396,7 +396,7 @@ func TestToolNamesAreAskedFor(t *testing.T) {
 				return []string{"call_api"}, nil
 			}}
 			if copied {
-				req.Copy, req.Cache, req.Temp = true, filepath.Join(realDir(t), "cache"), realDir(t)
+				req.Boxed, req.Cache = true, filepath.Join(realDir(t), "cache")
 			}
 			turn, err := e.Start(req)
 			if err != nil {

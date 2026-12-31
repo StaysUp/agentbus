@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -160,6 +161,52 @@ func TestRelayedRefusalIsRecorded(t *testing.T) {
 	if last.Kind != event.ModelResponded || last.Status != http.StatusForbidden || !strings.Contains(last.Error, "no claude subscription") ||
 		last.Session != "s1" || last.Turn != "t_1" {
 		t.Fatalf("model.responded %+v", last)
+	}
+	if last.ErrorOf != nil || resp.Header.Get(ReplyHeader) != ReplyControl {
+		t.Errorf("control's own words are by %+v, marked %q", last.ErrorOf, resp.Header.Get(ReplyHeader))
+	}
+}
+
+// Who wrote why a call was refused is told as it is recorded, by control's gateway
+// and by the runner's before it: the vendor its own refusal, and AgentBus one the
+// relay answers in the vendor's place, or for a vendor it cannot reach.
+func TestARefusalSaysWhoWroteIt(t *testing.T) {
+	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":{"type":"rate_limit_error","message":"slow down"}}`)
+	}))
+	defer vendor.Close()
+	for name, c := range map[string]struct {
+		vendor string
+		refuse *Refusal
+		by     *event.ErrorOf
+	}{
+		"the vendor":       {vendor.URL, nil, &event.ErrorOf{Author: event.ErrorService}},
+		"the relay":        {vendor.URL, &Refusal{Status: http.StatusForbidden, ContentType: "application/json", Body: []byte(`{"error":"no key is set on control"}`)}, nil},
+		"no vendor at all": {"http://127.0.0.1:1", nil, nil},
+	} {
+		srv, _, onControl, _ := relayFor(t, c.vendor, c.refuse)
+		up, _ := url.Parse(srv.URL + "/relay/anthropic")
+		onRunner := &event.Memory{}
+		g := New(up, anthropic.Adapter{}, onRunner)
+		runner := httptest.NewServer(g)
+		req, _ := http.NewRequest("POST", runner.URL+"/v1/messages", strings.NewReader(okRequest))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := rawClient().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		for where, mem := range map[string]*event.Memory{"control": onControl, "the runner": onRunner} {
+			evs := waitFor(t, mem, 2)
+			last := evs[len(evs)-1]
+			if last.Kind != event.ModelResponded || last.Error == "" || !reflect.DeepEqual(last.ErrorOf, c.by) {
+				t.Errorf("%s, on %s: %s %q is by %+v, want %+v", name, where, last.Kind, last.Error, last.ErrorOf, c.by)
+			}
+		}
+		runner.Close()
 	}
 }
 

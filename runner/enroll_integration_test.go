@@ -203,14 +203,14 @@ func TestRestartWaitEndsWithTheRunner(t *testing.T) {
 	}
 }
 
-// up's built-in runner (Config.Retire) stops when control does not answer its
+// up's built-in runner (Config.GiveUp) stops when control does not answer its
 // identity check or its first report: up may have stopped, and nothing else
 // makes a runner leave before Enroll returns. A control that answers 503 is
 // there, so that call is sent again.
 func TestRestartOfUpsRunnerStopsWithoutControl(t *testing.T) {
 	for _, check := range []bool{true, false} {
 		cfg, _, _ := restartWorld(t)
-		cfg.Retire = make(chan struct{})
+		cfg.Retire, cfg.GiveUp = make(chan struct{}), make(chan struct{}) // up's own runner
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		retried := false
@@ -232,7 +232,7 @@ func TestRestartOfUpsRunnerStopsWithoutControl(t *testing.T) {
 		}
 	}
 	cfg, _, _ := restartWorld(t)
-	cfg.Retire = make(chan struct{})
+	cfg.Retire, cfg.GiveUp = make(chan struct{}), make(chan struct{})
 	tr := &failOnce{fail: func(jobs.RunnerBeat) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: controlsHeader(),
 			Body: io.NopCloser(strings.NewReader(`{"error":"busy"}`))}, nil

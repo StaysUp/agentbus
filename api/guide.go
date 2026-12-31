@@ -75,8 +75,7 @@ const (
 	permissionsHeading = "### At the permissions level"
 	permissionsNote    = "They change the saved agents, the tools, the runners, the keys or the sign-ins. " +
 		"A key's policy decides them, as every route: a key that forbids permissions may not call them. " +
-		"A turn may call one when the key it acts with allows it. " +
-		"The key of an agent made to work in a copy forbids permissions, unless its maker gave it other lines."
+		"A turn may call one when the key it acts with allows it."
 )
 
 // removedRoute reports a route that only answers 410.

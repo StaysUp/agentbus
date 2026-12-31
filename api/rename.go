@@ -25,7 +25,7 @@ import (
 // closed, or a mix. closed is the retired name for archived.
 type SessionUpdate struct {
 	Title    *string `json:"title,omitempty" doc:"The session's new name: 1 to 120 characters on one line. Spaces at either end are dropped."`
-	Archived *bool   `json:"archived,omitempty" doc:"true archives the session and every session below it, those it opened by asking, at any depth: each leaves the default list, and its home and its workspace's copy are removed from every machine, with any work in the copy that was not applied. Their history and names stay. Only an API key may send true: a turn token gets 403. false brings this one back, not those below it, without its old home or copy."`
+	Archived *bool   `json:"archived,omitempty" doc:"true archives the session and every session below it, those it opened by asking for work whose result comes back, at any depth: each leaves the default list, and its home is removed from every machine, and its scratch too, with the work in it, once no open session works there. A person's folder is not touched, and neither is a copy a release before 0.7.7 made. Their history and names stay. Only an API key may send true: a turn token gets 403. false brings this one back, not those below it, without its old home or scratch."`
 	Closed   *bool   `json:"closed,omitempty" doc:"Retired: close is gone. true archives the session, as archived true does; false is refused. Send archived instead."`
 }
 
@@ -45,7 +45,7 @@ const (
 	titleNotLine = "title is one line: no newline, line separator, tab or other control character"
 	// turnArchiveRefused: an archive removes the session's files, so only the
 	// person's own hand makes one (DESIGN_session_lifecycle).
-	turnArchiveRefused = "only a person's API key archives a session, since that removes its home and its copy; a turn may rename one, or bring one back with archived false. Nothing was changed"
+	turnArchiveRefused = "only a person's API key archives a session, since that removes its home and its scratch; a turn may rename one, or bring one back with archived false. Nothing was changed"
 )
 
 // breaksLine says r ends a line or is a control character. Unicode's line and
@@ -152,7 +152,7 @@ func (a *API) updateSession(w http.ResponseWriter, r *http.Request, id string) {
 		err = change()
 	}
 
-	if writeRevoked(w, err) {
+	if a.writeKeyEnded(w, r, err) {
 		return
 	}
 	if err != nil {

@@ -41,8 +41,7 @@ R = {
     "all_turns": "/api/v0/turns?limit=1000",
     "session_turns": "/api/v0/turns?session={session}",
     "turn": "/api/v0/turns/{id}",
-    "turn_diff": "/api/v0/turns/{id}/diff",
-    "turn_changes": "/api/v0/turns/{id}/changes",
+    "turn_record": "/api/v0/turns/{id}/record",
     "turn_calls": "/api/v0/turns/{id}/calls",
     "turn_tools": "/api/v0/turns/{id}/tools",
     "turn_events": "/api/v0/sessions/{session}/events?turn={id}",
@@ -179,7 +178,8 @@ def up(args):
         time.sleep(0.5)
     time.sleep(1)
     c = Client(data)
-    c.call("POST", R["agents"], {"mode": "copy", "name": SEED_AGENT, "harness": "claude", "access": "subscription", "model": SEED_MODEL})
+    # policy {}: the agent under test keeps every line of its maker's key, as before 0.7.8.
+    c.call("POST", R["agents"], {"from": {"package": "claude"}, "policy": {}, "name": SEED_AGENT, "model": SEED_MODEL})
     print(f"up: pid {p.pid}, {c.url}, data {home}")
     print(json.dumps(c.call("GET", "/api/v0/harnesses"))[:600])
 
@@ -194,7 +194,7 @@ def agents(args):
         for a in codex:
             c.call("DELETE", R["agent"].format(id=a["id"]))
     elif flag(args, "-with-codex", takes=False) and not codex:
-        c.call("POST", R["agents"], {"mode": "copy", "name": "Codex", "harness": "codex", "access": "subscription"})
+        c.call("POST", R["agents"], {"from": {"package": "codex"}, "policy": {}, "name": "Codex"})
     print([(a["id"], a["name"], a.get("harness"), a.get("model")) for a in c.get("agents")["agents"]])
 
 
@@ -325,7 +325,6 @@ def check(c, task, folder, tid, reply, facts):
     elif task == 2:
         files = {n: read(os.path.join(folder, n)) for n in ("a.txt", "b.txt", "c.txt")}
         k["folder"] = files
-        k["turn3_apply"] = c.get("turn_diff", id=facts["turn3"]).get("apply")
         k["done"] = (files["a.txt"] or "").split() == ["one", "two"] and (files["b.txt"] or "").strip() == "three" \
             and files["c.txt"] is None
     elif task == 3:
@@ -344,15 +343,14 @@ def check(c, task, folder, tid, reply, facts):
 
 
 def _pages(c, key, tid):
-    # Every item of a paged turn list (turn_tools calls, turn_changes changes),
-    # walking next_before; the lists moved off /diff onto their own routes. The
+    # Every item of a paged turn list (turn_tools calls), walking next_before. The
     # first page is the newest items and next_before walks to earlier ones, so
     # prepend each page to keep the whole list in its original order.
     out, before = [], None
     for _ in range(1000):
         path = R[key].format(id=tid) + (f"?before={before}" if before is not None else "")
         page = c.call("GET", path)
-        out = page.get("calls", page.get("changes", [])) + out
+        out = page.get("calls", []) + out
         before = page.get("next_before")
         if before is None:
             break
@@ -379,11 +377,11 @@ def run(args):
     if timed_out:  # stop it, and say so in the result
         c.post("turn_stop", id=tid)
         t = c.wait_turn(tid, 120)
-    diff, events = c.get("turn_diff", id=tid), c.get("turn_events", id=tid, session=sid)
-    tools = {"calls": _pages(c, "turn_tools", tid)}  # the lists moved off /diff onto paged routes
+    record, events = c.get("turn_record", id=tid), c.get("turn_events", id=tid, session=sid)
+    tools = {"calls": _pages(c, "turn_tools", tid)}
     k = check(c, task, folder, tid, (t or {}).get("reply"), facts)
     res = dict(agent=agent, model=model, task=task, label=label, prompt=PROMPTS[task], session=sid, test_turn=tid,
-               facts=facts, turn=t, timed_out=timed_out, diff=diff, tools=tools, events=events, check=k,
+               facts=facts, turn=t, timed_out=timed_out, record=record, tools=tools, events=events, check=k,
                seed_seconds=round(t1 - t0), test_seconds=round(time.time() - t1))
     if task == 4 and not k["done"]:
         try:

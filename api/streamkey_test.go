@@ -84,7 +84,7 @@ func TestARevokeEndsTheOpenStream(t *testing.T) {
 				if which != "its own" {
 					gone = above.ID
 				}
-				if _, err := x.q.RevokeKey(queue.DefaultTeam, gone, time.Now()); err != nil { // no event of it yet
+				if _, err := x.q.RevokeKey(queue.DefaultTeam, gone); err != nil { // no event of it yet
 					t.Fatal(err)
 				}
 				if c.event {

@@ -1,6 +1,5 @@
-// Package queuetest opens a queue for tests as control has it once it started:
-// with the person's first key, the root, and with it the built-in agents, so a
-// turn that names a harness has a key to act with. Only tests use it.
+// Package queuetest opens a queue for tests with the person's first key, the root,
+// and the agents claude, codex and agy (General). Only tests use it.
 package queuetest
 
 import (
@@ -22,8 +21,10 @@ func Open(path string, now func() time.Time, owner ids.OwnerID, agents ...string
 	}
 	has, err := q.HasKeys(queue.DefaultTeam)
 	if err == nil && !has {
-		if _, _, err = q.CreateKey(queue.DefaultTeam, "root", false, policy.Root(), "", "hash-of-the-test-root", q.Now()); err == nil {
-			err = Agents(q, agents...)
+		if _, err = q.CreateKey(queue.DefaultTeam, "root", policy.Root(), nil, "hash-of-the-test-root", q.Now()); err == nil {
+			if err = General(q, owner); err == nil {
+				err = Agents(q, agents...)
+			}
 		}
 		if err == nil {
 			_, err = q.SettleDue(100, func(queue.Due) error { return nil }, nil)
@@ -36,10 +37,24 @@ func Open(path string, now func() time.Time, owner ids.OwnerID, agents ...string
 	return q, nil
 }
 
+// General saves an agent of each harness with a login of its own, whose id and
+// name are the harness's, so a test may name one: Direct, so it works in the
+// workspace it is pointed at, and in the box of whoever asks it. No install has such an agent.
+func General(q *queue.Queue, owner ids.OwnerID) error {
+	for _, h := range []string{"claude", "codex", "agy"} {
+		data := `{"id":"` + h + `","name":"` + h + `","owner":{"kind":"person","id":"` + string(owner) + `"},"harness":"` + h +
+			`","access":"subscription","mode":"direct","box":"asker","home":"person"}`
+		if _, err := q.AddAgent(h, json.RawMessage(data), policy.Spec{}, agentrow.Change{Keys: []string{h}}, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Agents saves a bare agent row for each id, made by the root.
 func Agents(q *queue.Queue, ids ...string) error {
 	for _, id := range ids {
-		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
+		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}, nil); err != nil {
 			return err
 		}
 	}

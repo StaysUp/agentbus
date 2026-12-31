@@ -78,6 +78,9 @@ type toolResult struct {
 	// status is the HTTP status of the route a call tool reached, for the
 	// record's tool.served only.
 	status int
+	// said says the text is the answer of an integration's tool, an error of its
+	// own too, and not AgentBus's words.
+	said bool
 }
 
 // POST /api/v0/mcp
@@ -157,6 +160,11 @@ func (a *API) mcp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		st, ok := a.servedByName(p.Name)
+		if !ok && a.readAgain(r, p.Name) {
+			// Its integration's package offers it, and the service lists it
+			// now: read once more before a refusal (readAgain).
+			st, ok = a.servedByName(p.Name)
+		}
 		if !ok {
 			res, theirs, err := a.unserved(callerOf(r), p.Name)
 			if err != nil {
@@ -222,7 +230,14 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 			if !c.lists(st.rt) {
 				continue
 			}
-			title = st.rt.summary
+			if st.def.From != nil {
+				// A package's tool is for turns, as an app is.
+				if !listedApp(c) {
+					continue
+				}
+			} else {
+				title = st.rt.summary
+			}
 		}
 		out = append(out, mcpTool{Name: st.def.Name, Title: title, Description: st.def.Description,
 			InputSchema: st.def.Inputs, Annotations: st.annot})
@@ -230,8 +245,8 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 	return out
 }
 
-// listedApp says an app (a tool with no single route) is in a caller's list.
-// Apps are for agents only: a turn token (Turn set).
+// listedApp says an app (a tool with no single route), or a package's tool,
+// is in a caller's list. They are for agents only: a turn token (Turn set).
 // An API key has no turn grant and never sees or runs an
 // app; it has read_api and call_api. (Each app's steps need a turn's folder and
 // session, which only a turn token carries.)
@@ -326,7 +341,13 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 	}
 	g := callerOf(r)
 	own := g.Session
-	method, target, body, why := toolRequestFrom(st.def, args, own)
+	var method, target, why string
+	var body []byte
+	if st.def.From != nil {
+		method, target, body, why = packageRequest(&g.Grant, st, args, callID) // packagetool.go
+	} else {
+		method, target, body, why = toolRequestFrom(st.def, args, own)
+	}
 	if why != "" {
 		return toolFail(why)
 	}
@@ -340,8 +361,11 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 	}
 	inner.Host, inner.RemoteAddr = r.Host, r.RemoteAddr
 	inner.Header.Set("Authorization", r.Header.Get("Authorization"))
-	if ua := r.Header.Get("User-Agent"); ua != "" {
-		inner.Header.Set("User-Agent", ua)
+	// With what says a web page made the call, as runCall sends it.
+	for _, h := range []string{"User-Agent", "Origin", "Sec-Fetch-Site"} {
+		if v := r.Header.Get(h); v != "" {
+			inner.Header.Set(h, v)
+		}
 	}
 	if body != nil {
 		inner.Header.Set("Content-Type", "application/json")
@@ -353,7 +377,11 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 	text := strings.TrimSpace(rec.body.String())
 	if rec.code >= 400 {
 		res := toolFail(toolStatus(rec.code) + ": " + text)
-		res.status = rec.code
+		if st.def.From == nil {
+			// tool.served names a call_api call's status, and has never
+			// named ask_agent's.
+			res.status = rec.code
+		}
 		return res
 	}
 	if text == "" {

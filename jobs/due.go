@@ -1,6 +1,6 @@
 package jobs
 
-// turn.asked, turn.taken, on.registered and on.removed: control's record of
+// turn.asked, turn.taken, on.registered, on.removed and on.skipped: control's record of
 // what changed in the queue with no other event, so a client that follows the
 // record need not poll GET /api/v0/turns and GET /api/v0/ons; and
 // runner.asked, runner.declined, runner.gone and runner.back, so it need not
@@ -115,31 +115,60 @@ func dueEvent(d queue.Due) event.Event {
 		return e
 	case queue.DueKeyRevoked:
 		return keyEvent("evt_kr_", event.KeyRevoked, d.APIKey, byOf(d.Actor), time.Unix(0, d.At))
+	case queue.DueSignInMade, queue.DueSignInEnded:
+		return signInEvent(d)
+	case queue.DueLabelSet:
+		return event.Event{ID: "evt_ls_" + d.ID, Kind: event.RunnerLabelSet, Time: time.Unix(0, d.At).UTC(), Runner: d.Machine, Label: d.Label, By: byOf(d.Actor)}
+	case queue.DueLabelRemoved:
+		return event.Event{ID: "evt_lr_" + d.ID, Kind: event.RunnerLabelRemoved, Time: time.Unix(0, d.At).UTC(), Runner: d.Machine, Label: d.Label, By: byOf(d.Actor)}
 	}
 	if d.What == queue.DueTurnAsked || d.What == queue.DueTurnTaken {
 		j := d.Job
 		ws, mode := placeOf(j)
 		e := event.Event{ID: "evt_tq_" + j.ID, Kind: event.TurnAsked, Time: time.Unix(0, d.At).UTC(), Turn: j.Turn, JobSession: j.Session,
 			JobWorkspace: ws, AgentID: j.Spec.AgentID, Origin: jobOrigin(j), Message: j.Links.Message,
-			KeyID: j.Links.KeyID, KeyName: j.Links.KeyName, AgentKeyID: j.Spec.AgentKey, Policy: mode}
+			KeyID: j.Links.KeyID, KeyName: j.Links.KeyName, SignIn: signInOf(j), AgentKeyID: j.Spec.AgentKey, Policy: mode}
 		if d.What == queue.DueTurnTaken {
 			e.ID, e.Kind, e.Runner = "evt_tk_"+j.ID, event.TurnTaken, d.By
 		}
 		return e
 	}
 	o := d.On
-	e := event.Event{ID: "evt_on_" + o.ID, Kind: event.OnRegistered, Time: time.Unix(0, o.Created).UTC(), JobSession: o.Session,
-		On: &event.On{ID: o.ID, Event: o.Event, Watches: o.Filter.Session, Subject: o.Subject, Report: o.Report}}
+	e := event.Event{ID: "evt_on_" + o.ID, Kind: event.OnRegistered, Time: time.Unix(0, o.Created).UTC(), JobSession: o.Session, On: onOf(o)}
+	if first := o.FirstDue(); !first.IsZero() {
+		e.On.Due = &first
+	}
 	if m := o.Maker; m.Turn != "" {
 		e.By = &event.By{Kind: event.ByAgent, Session: m.Session, Turn: m.Turn, Agent: ids.AgentID(d.Agent)}
 	} else if m.Key != "" {
-		e.By = &event.By{Kind: event.ByPerson, KeyID: m.Key, KeyName: d.Key}
+		e.By = &event.By{Kind: event.ByPerson, KeyID: m.Key, KeyName: d.Key, SignIn: m.SignIn}
 	}
 	if d.What == queue.DueOnRemoved {
 		e.ID, e.Kind, e.Time, e.By = "evt_of_"+o.ID, event.OnRemoved, time.Unix(0, d.Off).UTC(), nil
-		e.On.Reason = d.Why
+		e.On.Reason, e.On.Due = d.Why, nil
+	}
+	if k := o.Skipped; d.What == queue.DueOnSkipped && k != nil {
+		// Its id is fixed by the timer and the due time.
+		e.ID, e.Kind, e.Time, e.By = "evt_os_"+o.ID+"_"+strconv.FormatInt(k.Due.UnixNano(), 10), event.OnSkipped, k.At.UTC(), nil
+		e.On.Reason, e.On.Due, e.Error = k.Reason, &k.Due, k.Error
+		if k.Error != "" {
+			e.ErrorOf = &event.ErrorOf{Author: event.ErrorAgentBus, Kind: event.WhyRefused}
+		}
+		if k.Turn != "" { // of an on over an event: fixed by the turn
+			e.ID, e.On.Due, e.On.Turn = "evt_os_"+o.ID+"_"+k.Turn, nil, k.Turn
+		}
 	}
 	return e
+}
+
+// onOf is o as the record names it: never a timer's prompt.
+func onOf(o queue.On) *event.On {
+	on := &event.On{ID: o.ID, Event: o.Event, Watches: o.Filter.Session, Subject: o.Subject, Report: o.Report,
+		Automation: o.Action.Name, WatchesAgent: o.Filter.Agent, WatchesAutomation: o.Filter.Automation}
+	if t := o.Timer; t != nil {
+		on.Every, on.Cron, on.Timezone, on.At = t.Every, t.Cron, t.Timezone, t.At
+	}
+	return on
 }
 
 // agentChanged is the settings.changed of a change of a saved agent. It has no
@@ -183,6 +212,30 @@ func byOf(raw json.RawMessage) *event.By {
 // keyEvent is the event of a key's making or end. Its id is fixed by the key,
 // which is made once and ends once. Made or changed, it holds the key's own
 // lines and their version.
+// signInEvent is the signin.created or signin.ended of d: its key, its id, its
+// label, why it ended, and who did it. Never its secret or its hash. The end of a
+// key's own secret, which a new one replaced, is the key's key.secret_replaced.
+func signInEvent(d queue.Due) event.Event {
+	s := d.SignIn
+	if s.Why == queue.SecretReplaced {
+		return event.Event{ID: "evt_sr_" + s.ID, Kind: event.KeySecretReplaced, Time: time.Unix(0, d.At).UTC(), KeyID: s.Key, KeyName: s.KeyName, By: byOf(d.Actor)}
+	}
+	e := event.Event{ID: "evt_sc_" + s.ID, Kind: event.SignInCreated, Time: time.Unix(0, d.At).UTC(), KeyID: s.Key, KeyName: s.KeyName,
+		SignIn: &event.SignInRef{ID: s.ID, Label: s.Label}, By: byOf(d.Actor)}
+	if d.What == queue.DueSignInEnded {
+		e.ID, e.Kind, e.SignIn.Reason = "evt_se_"+s.ID, event.SignInEnded, s.Why
+	}
+	return e
+}
+
+// signInOf is the sign-in j's turn was asked through, for its events.
+func signInOf(j queue.Job) *event.SignInRef {
+	if j.Links.SignIn == "" {
+		return nil
+	}
+	return &event.SignInRef{ID: j.Links.SignIn}
+}
+
 func keyEvent(prefix string, kind event.Kind, k queue.Key, by *event.By, at time.Time) event.Event {
 	e := event.Event{ID: prefix + k.ID, Kind: kind, Time: at.UTC(), KeyID: k.ID, KeyName: k.Name, AgentID: k.Agent, By: by}
 	if kind != event.KeyRevoked && k.Policy != nil {

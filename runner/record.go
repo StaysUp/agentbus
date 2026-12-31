@@ -132,8 +132,8 @@ func (at *attempt) forward(ctx context.Context, session string, final bool) (too
 	filter := store.Filter{Turn: at.job.Turn, TurnSession: session, Run: true}
 	for range 10000 {
 		if !final && ctx.Err() != nil {
-			// The runner stops or retires: what is not sent stays for the
-			// outbox (outbox.go). A post under way is not cut (post). A
+			// The runner stops: what is not sent stays for the outbox
+			// (outbox.go). A runner that retires goes on sending. A post under way is not cut (post). A
 			// final forward goes on: the finish waits on it (deliver), and
 			// ctx is the runner's, which a shutdown ends (Codex
 			// t_0348f68d5c0c5b80).
@@ -439,8 +439,9 @@ func hasExchange(data []byte) bool {
 // record is given up, the finish goes, and control closes the run whose end
 // it did not get (jobs.closeOpenRuns). That is Buildkite's rule for a job's
 // log chunks (agent/run_job.go: failed chunks are counted, the finish is not
-// held for them). No answer at all (control away, as in a restart, or a
-// proxy's 502 for it) is waited out like the finish, until the rule says
+// held for them). No answer at all (control away, as in a restart, a
+// proxy's 502 for it, or a 408 for a batch cut off on its way, callLimit) is
+// waited out like the finish, until the rule says
 // control is here and this batch does not get through (await.go), or its
 // replies cannot be read: then the wait ends with at.unreached set, the
 // record stays in the outbox for the drain (never given up by this), and a

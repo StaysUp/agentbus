@@ -88,8 +88,11 @@ type Info struct {
 	// OwnSandbox: outside AgentBus's wall it runs every command of a turn in
 	// a sandbox of its own (codex's --sandbox, read-only or workspace-write),
 	// so a command AgentBus runs for the turn would get more than the turn.
-	// Inside the wall (Turn.InWall) that sandbox is off.
+	// With its limits off (Turn.LimitsOff) that sandbox is off.
 	OwnSandbox bool
+	// LimitsOnAsRoot: run as root it refuses to start with its permission checks
+	// off, so a turn with no wall there keeps them (run's limitsFor).
+	LimitsOnAsRoot bool
 	// StatusArgs is its own sign-in status command: exit 0 signed in, 1
 	// not, unless ReadStatus reads its answer. Its output can name the
 	// account: only the fields Plan's Account lists are read, into a one-way
@@ -165,36 +168,29 @@ type Info struct {
 	// reached the way it is with the real HOME.
 	WallHome  bool
 	HomeLinks []string
-	// LocalLoginEnv and LocalLoginLinks are the local login: how a turn in
-	// its agent's own home (run.Request.AgentHome), on the tool's own login,
-	// reaches the person's login at its default place on this machine. A
-	// laptop convenience, not a general way to hand a login over: it covers
-	// the default places only, and a login the person keeps elsewhere (a
-	// CODEX_HOME of their own) is theirs and is not reached. LocalLoginEnv
-	// are variables, each NAME=value, that point the tool's login store
-	// back at the default one (claude's Keychain item); LocalLoginLinks are
-	// files of the person's home, relative to it, each in ConfigDir, linked
-	// into a folder of the turn's own that stands in for the config folder
-	// (ConfigEnv there), never into the agent's home (run's borrowsLogin):
-	// the agent's home of a tool that can keep a login there holds nothing
-	// of the person's login. Never a copy. The agent's home itself is the
-	// harness's switch: ConfigEnv at <agent home>/<ConfigDir>, or HOME
-	// there for a harness with no ConfigEnv.
-	LocalLoginEnv   []string
-	LocalLoginLinks []string
 	// HomeLogin, when set, says the tool can keep a login of its own in an
 	// agent's home (DESIGN_login_folders L1, L2): the person signs the agent
 	// in by running the vendor's own command with the switch at that home,
 	// the line the runner reports (HomeLoginLine), and the tool renews it
-	// there itself. AgentBus never
-	// reads, copies, writes or renews it. Nil: the agent's home always uses
-	// the local login (LocalLoginEnv, LocalLoginLinks). The switch is
-	// ConfigEnv at the home's config folder, or HOME at the home for a
-	// harness with no ConfigEnv (HomeSwitch). An agent home of a harness
-	// that has one never gets a link to the person's login (run's
-	// inAgentHome): on the person's login, a harness with no ConfigEnv
-	// cannot run there at all (LocalLoginInHome).
+	// there itself. AgentBus never reads, copies, writes or renews it. Every
+	// harness that offers its own login has one: a turn of an agent whose
+	// home is its own runs on the home's login or not at all, never on the
+	// person's (run's setUpAgentHome). The switch is ConfigEnv at the home's
+	// config folder, or HOME at the home for a harness with no ConfigEnv
+	// (HomeSwitch).
 	HomeLogin *HomeLogin
+	// MachineLogin, when set, says the tool reads the machine's own login
+	// (the one the runner's user logged in) while its config folder is an
+	// agent's own home: the variables set to these values, an empty one
+	// too, beside the switch (MachineLoginEnv). Measured per version in the
+	// harness's file. Nil: the tool finds no login from another config
+	// folder, so an agent with a home of its own on access subscription
+	// keeps a login of its own there (HomeLogin, AgentLoginOf).
+	MachineLogin map[string]string
+	// NoSessionInWall says a turn in a wall saves no session of the harness's
+	// own: its Args tell it so. Its run then records no resume id, and the next
+	// turn gets the earlier turns as text where own replay does not carry them.
+	NoSessionInWall bool
 	// ToolServer says the harness takes the tool server for one run
 	// (Turn.Tools), its key read from ToolsKeyEnv as every agent's CLI reads
 	// it. False: its turns cannot reach AgentBus, since an agent reaches it
@@ -272,6 +268,12 @@ type Info struct {
 	// Failures are the failures of this harness whose cause is known and
 	// that its own error line does not explain (Plain).
 	Failures []Failure
+	// SignInExpired is the text a failed turn's error line holds when the
+	// tool's own sign-in ran out, as the vendor writes it. What the turn
+	// then says depends on how it ran, which run/ knows and picks the
+	// sentence by (run.signInRanOut); the vendor's line stays in the
+	// turn's error_tail. Empty: the harness's text for it is not known.
+	SignInExpired string
 	// Plan is how its vendor says plan usage, and how its status command
 	// names the account (plan.go). Nil: no plan usage is read.
 	Plan *Plan
@@ -530,6 +532,18 @@ type Writes struct {
 	Protect []string
 }
 
+// Holds says one of folders holds a file of protect.
+func Holds(folders, protect []string) bool {
+	for _, f := range folders {
+		for _, p := range protect {
+			if p == f || strings.HasPrefix(p, strings.TrimSuffix(f, "/")+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Turn is what one turn's command line is built from.
 type Turn struct {
 	// Hint, when not empty, goes in as an instruction of the harness's own,
@@ -559,15 +573,27 @@ type Turn struct {
 	// turn loads them and may call them, reviews included (read-only retired,
 	// B12). Names only: never a server's settings, which may hold a token.
 	OwnServers []string
+	// OnlyTools says the turn loads no MCP server but the tool server
+	// (Tools): none of its config folder's, and none of the folder it works
+	// in (a project's .mcp.json). An agent with a home of its own made from
+	// 0.7.8 gets its servers as integrations, through the tool server. Only
+	// claude has a switch for it (--strict-mcp-config): codex and agy have
+	// none AgentBus uses, so theirs still load what the folder's files name.
+	OnlyTools bool
 	// InWall says AgentBus's own wall (package wall) holds every process of
 	// the turn. The harness's own sandbox is
 	// off, since macOS cannot build one Seatbelt sandbox inside another
 	// ("sandbox_apply: Operation not permitted", measured 2026-11-11 on macOS
 	// 13.0.1) and a nested bwrap weakens the outer one on Linux. Its own
 	// permission checks are off too, outside the folder as well: nobody is
-	// there to answer one, and the wall is the limit. Outside the wall the
-	// harness keeps both, with every command allowed.
+	// there to answer one, and the wall is the limit. It means more than that:
+	// what a harness does not save there, and what it refuses there. A rule of
+	// the limits alone reads LimitsOff.
 	InWall bool
+	// NoLimits says the turn runs with no wall and with those two off all the
+	// same: a new agent's with no box (run's limitsFor). Without it a turn with no
+	// wall keeps both, with every command allowed.
+	NoLimits bool
 	// Access is how the turn's agent reaches its model: "" or
 	// Subscription, OpenRouter or API. A harness whose flags differ by
 	// access reads it (agy's provider).
@@ -577,6 +603,12 @@ type Turn struct {
 	// (StdinPrompter), on no command line at all.
 	Prompt string
 }
+
+// LimitsOff says the harness's own sandbox and permission checks are off for t: in
+// AgentBus's wall, or with none for a turn of NoLimits. One whose folder is left out
+// of what it may edit (Writes.Edit) keeps them outside the wall, since they alone
+// keep it so.
+func (t Turn) LimitsOff() bool { return t.InWall || t.NoLimits && len(t.Writes.Edit) > 0 }
 
 // Replacement is one of a harness's own tools, or the tool in one mode, that
 // an AgentBus tool replaces on a turn with the tool server (Info.Replacements).
@@ -1275,16 +1307,6 @@ func HomeSwitch(info Info, home string) (name, value string, ok bool) {
 // own, and HomeLoginPins for a HOME switch).
 var HomeVars = []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
 
-// LocalLoginInHome says a turn of info in an agent's own home can run on
-// the person's login (the local login): always for a harness with no
-// HomeLogin, and for one with a ConfigEnv, whose local login is a folder of
-// the turn's own. False for a harness that keeps a login in an agent's home
-// with HOME as its switch: its home holds nothing of the person's login,
-// so a turn there runs on the home's own login or not at all.
-func LocalLoginInHome(info Info) bool {
-	return info.HomeLogin == nil || info.ConfigEnv != ""
-}
-
 // HomeEnv is the switch that points info's tool at an agent's home
 // (HomeSwitch), as NAME=value. Nil for a harness with no HomeLogin.
 func HomeEnv(info Info, home string) []string {
@@ -1387,9 +1409,7 @@ func shellWord(w string) string {
 // in the agent home home may see, each with the value AgentBus gives it:
 // the switch at the home (HomeSwitch), each Stores variable at its folder
 // in the home, each Set variable at its value, and each Clear variable,
-// each LocalLoginEnv variable not
-// already pointed into the home, and, for a HOME switch, each other of
-// HomeVars, at nothing. The one list:
+// and, for a HOME switch, each other of HomeVars, at nothing. The one list:
 // the turn and the probe take their environment
 // (HomeLoginEnv) and their settings layer (HomeCommand) from it, so what
 // the two layers hold cannot drift apart. Nil for a harness with no
@@ -1415,12 +1435,6 @@ func HomeLoginPins(info Info, home string) map[string]string {
 	}
 	for _, k := range info.HomeLogin.Clear {
 		pins[k] = ""
-	}
-	for _, kv := range info.LocalLoginEnv {
-		k, _, _ := strings.Cut(kv, "=")
-		if _, ok := pins[k]; !ok {
-			pins[k] = ""
-		}
 	}
 	return pins
 }

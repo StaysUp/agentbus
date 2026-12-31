@@ -1,34 +1,24 @@
 package queue
 
 // The shape of control's data: one row of meta, written as the file is made. A
-// file of another shape is not read. A program the person runs once gives a
-// file of 0.7.3 this one (tools/upgrade074), and a file with no such row is
-// from before 0.7.3.
-//
-// What changed in 0.7.4 is what the rows mean, not the tables: an agent says
-// itself that it runs with no box, and a Copy agent's key holds the lines its
-// mode took away before.
+// file of another shape is not read, and nothing here upgrades one: the release
+// a shape came with ships the program that does.
 
 import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 )
 
 // ShapeKey and Shape are the row of meta that says a jobs.db has this shape.
-// ShapeBefore is the one the upgrade program takes.
 const (
-	ShapeKey    = "shape"
-	Shape       = "0.7.4"
-	ShapeBefore = "0.7.3"
+	ShapeKey = "shape"
+	Shape    = "0.7.6"
 )
 
 var (
-	// ErrNotUpgraded: the file is of ShapeBefore.
-	ErrNotUpgraded = errors.New("queue: the data is of " + ShapeBefore)
-	// ErrTooOld: the file is from before ShapeBefore.
-	ErrTooOld = errors.New("queue: the data is from before " + ShapeBefore)
+	// ErrTooOld: the file is from before Shape.
+	ErrTooOld = errors.New("queue: the data is from before " + Shape)
 	// ErrOtherShape: the file names a shape this build does not know, such as
 	// a later release's.
 	ErrOtherShape = errors.New("queue: the data is of a release this one does not know")
@@ -64,9 +54,7 @@ func shapeOf(db rowReader) (empty bool, err error) {
 	switch v {
 	case Shape:
 		return false, nil
-	case ShapeBefore:
-		return false, ErrNotUpgraded
-	case "":
+	case "", "0.7.3", "0.7.4":
 		return false, ErrTooOld
 	}
 	return false, ErrOtherShape
@@ -89,23 +77,6 @@ func shape(db *sql.DB) error {
 	}
 	if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES (?, ?)`, ShapeKey, Shape); err != nil {
 		return fmt.Errorf("queue: write meta: %w", err)
-	}
-	return tx.Commit()
-}
-
-// newBuiltIns is builtInsTx at a start, below the live root if there is one.
-func newBuiltIns(db *sql.DB, now time.Time) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return fmt.Errorf("queue: make the built-in agents: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	root, err := rootOf(tx, DefaultTeam)
-	if err != nil || root == "" {
-		return err
-	}
-	if err := builtInsTx(tx, root, false, now); err != nil {
-		return err
 	}
 	return tx.Commit()
 }

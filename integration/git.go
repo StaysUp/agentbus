@@ -25,9 +25,8 @@ import (
 	"github.com/staysup/agentbus/credentials"
 )
 
-// gitVia sends the git form's calls, each on a connection of its own: on a
-// shared HTTP/2 one, a call whose service or turn stopped reading could hold
-// up another's. No reply is asked for compressed, so none
+// gitVia sends the git form's calls, each on a connection of its own, closed
+// after it, so a call's body ends with it. No reply is asked for compressed, so none
 // is unpacked here.
 var gitVia = credentials.NewSender(credentials.SenderOptions{OwnConn: true, DisableCompression: true})
 

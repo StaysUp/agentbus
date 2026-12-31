@@ -380,11 +380,13 @@ func TestStartIsExecveAlone(t *testing.T) {
 	}
 	took := 0
 	take := func() error { took++; return nil }
+	// With no folder named, the starter changes into none.
+	stay := func(dir string) bool { t.Errorf("the starter changed into %q, with none named", dir); return false }
 	env := []string{"PATH=/usr/bin:/bin", "AGENTBUS_WALL_ENV_A=1", "AGENTBUS_WALL_ENV_NODE_OPTIONS=--require x.cjs"}
-	if code := start([]string{"/somewhere/harness", "hi"}, env, take, refuse(syscall.ENOEXEC)); code != 126 {
+	if code := start([]string{"/somewhere/harness", "hi"}, env, take, stay, refuse(syscall.ENOEXEC)); code != 126 {
 		t.Errorf("a file execve refuses: exit %d, want 126", code)
 	}
-	if code := start([]string{"/somewhere/gone"}, env, take, refuse(syscall.ENOENT)); code != 127 {
+	if code := start([]string{"/somewhere/gone"}, env, take, stay, refuse(syscall.ENOENT)); code != 127 {
 		t.Errorf("a file that is not there: exit %d, want 127", code)
 	}
 	want := [][]string{{"/somewhere/harness", "/somewhere/harness", "hi"}, {"/somewhere/gone", "/somewhere/gone"}}
@@ -395,11 +397,11 @@ func TestStartIsExecveAlone(t *testing.T) {
 		t.Errorf("the command's environment %q", gotEnv)
 	}
 	calls = nil
-	if code := start([]string{"no-such-agentbus-test-program"}, env, take, refuse(nil)); code != 127 || len(calls) != 0 {
+	if code := start([]string{"no-such-agentbus-test-program"}, env, take, stay, refuse(nil)); code != 127 || len(calls) != 0 {
 		t.Errorf("a name not on PATH: exit %d, execve calls %q", code, calls)
 	}
 	// Not handed the runner's output: nothing runs.
-	if code := start([]string{"/bin/sh"}, env, func() error { return syscall.EBADF }, refuse(nil)); code != 126 || len(calls) != 0 {
+	if code := start([]string{"/bin/sh"}, env, func() error { return syscall.EBADF }, stay, refuse(nil)); code != 126 || len(calls) != 0 {
 		t.Errorf("no output to take: exit %d, execve calls %q", code, calls)
 	}
 }

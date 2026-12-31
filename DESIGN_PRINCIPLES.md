@@ -23,21 +23,46 @@ leaves the box: model calls, tools, delivery.
    AgentBus never trusts an agent to keep its own budget. How strongly a limit
    binds depends on the box the agent runs in, and the record says which box it
    was.
-5. **An agent acts with its owner's authority,** narrowed only by limits the
-   owner set.
+5. **Keys say who, credentials say how, work belongs to keys.** A key is an
+   identity with permissions: a person's, an agent's own, or one made below
+   another key, all under the same rules. Keys form a tree: a key holds its
+   parent's permissions, or fewer when narrowed on purpose, changes and ends
+   only what is its own or below it, and ends with its parent. An agent acts
+   with its own key; the asker's key decides only whom it may ask. A
+   credential is a way to act as a key: a cockpit sign-in, a key's secret, a
+   turn's token. It owns nothing and can end or be replaced while its key
+   lives. A tool's sign-in (Claude, Codex) is an outside service's credential,
+   kept in an agent's home. Sessions, turns, automations and runs are work,
+   and work gives no authority. It records its keys once, as it is made: the
+   key that made it, any key it acts with, and the keys of the work it was
+   made in. Ending any of them stops the work. A key is made to narrow, never
+   one for each session or automation.
 6. **People and their agents manage work, never machinery.** Where an agent runs
-   (the box) and how its work is delivered are adapters the owner chooses;
+   (the box) and how its work is delivered are adapters the person chooses;
    AgentBus records which ones each run used.
+33. **Control is a separate machine by design.** Running it with runners on one
+    machine is the user's responsibility. A design assumes that no agent runs
+    where control keeps the record, the keys and the policy, and adds nothing
+    to protect control from an agent on its own machine. One machine for both
+    stays an easy way to start, and the docs say what it means.
+32. **No silent fallbacks.** When something work needs is missing (a sign-in, a
+    key, a tool, a machine), the work stops and says what is missing and how to
+    fix it. It never quietly uses something else in its place. A fallback hides
+    the error and the edge. Failing closed is not a fallback: hiding everything
+    after a secret's name when unsure, or keeping the box on, is safe and can
+    be seen. Nor is a default, written down and shown, for a choice nobody made;
+    a choice that was made is never swapped for one. Taking a fallback out is a
+    fix, not a new limit (principle 28): the work it carried never ran as
+    asked.
 7. **Nothing leaves the box with your authority except through an edge that
    checks it and records it.** Model calls pass the gateway, tools the tools
-   edge, results delivery (a pull request, a push, a post, or Apply to a
-   folder). Each edge applies its rules. How strongly an edge binds depends on
+   edge, results delivery (a pull request, a push or a post). Each edge applies its rules. How strongly an edge binds depends on
    the box the agent runs in (principle 4). A call is allowed or refused at
    once: nothing waits for a person. "Ask me first" is a step in the work: an
    agent whose key cannot send ends its turn with the draft, and the person's
-   yes is a new turn, under their own key, to an agent that may send. For code
-   the draft is a pull request. A check is bound to the version of the work it
-   read.
+   yes is a new turn, asked with their key, to an agent whose key may send. For
+   code the draft is a pull request. A check is bound to the version of the work
+   it read.
 8. **Secrets never reach the record.** No credential, header value or token is
    written to an event, a log or a file.
 27. **We build the promises; everything else we adopt.** The promises are ours
@@ -70,9 +95,9 @@ leaves the box: model calls, tools, delivery.
 14. **The API describes itself.** The OpenAPI document at `/api/v0/openapi.json`
     is the contract. `docs/` holds only the guide the service serves.
 15. **Bundle out, not in.** AgentBus ships only its core. The box, delivery,
-    model routes and secret storage are adapters to what the owner already runs.
-    A package declares what it needs; AgentBus reports it found or missing and
-    never installs it. The owner picks the kind of box; an agent fills the box
+    model routes and secret storage are adapters to what the person already
+    runs. A package declares what it needs; AgentBus reports it found or missing and
+    never installs it. The person picks the kind of box; an agent fills it
     with what a package needs, so setup stays convenient. The person's own
     tools stay theirs.
 16. **Start simple, from what already works.** Build on what exists and on what
@@ -118,8 +143,8 @@ leaves the box: model calls, tools, delivery.
 30. **Until 1.0, no migration code.** Write no code that moves, converts or
     repairs data or settings from older releases, and keep no compatibility path
     for old shapes. The release notes say what changed and how to upgrade;
-    issues and usage reports tell us if someone struggles. The wall, Apply, keys
-    and tokens, and the record stay protected. At 1.0 we decide which upgrades
+    issues and usage reports tell us if someone struggles. The wall, keys and
+    tokens, and the record stay protected. At 1.0 we decide which upgrades
     AgentBus promises. An upgrade that changes stored data ships a one-time
     script outside the core, like `upgrade073` and `upgrade074`; upgrades and
     restarts need no special handling, because running turns survive a restart

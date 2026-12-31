@@ -19,21 +19,10 @@ import (
 // limitProxy is a proxy in front of control with a body limit, as nginx's
 // client_max_body_size: a runner call whose body is over limit bytes is
 // answered 413 in the proxy's own words (no mark of control's), for good.
-// records and finishes count the record batches and finishes it refused.
-//
-// Blob uploads pass whatever their size (blobCall): a blob goes whole (up
-// to blobs.MaxBlob) and a pack up to blobs.PackBytes, so the same limit
-// refuses a large changed file, or many small ones in one pack, and the turn
-// ends failed with its changes not kept. That is a case of its own, not
-// handled yet.
+// records counts the record batches it refused.
 type limitProxy struct {
-	srv               *httptest.Server
-	records, finishes atomic.Int32
-}
-
-// blobCall says path is a call to control's blob store.
-func blobCall(path string) bool {
-	return strings.HasPrefix(path, "/api/v0/runner/blobs") || strings.HasPrefix(path, "/api/v0/runner/packs")
+	srv     *httptest.Server
+	records atomic.Int32
 }
 
 func newLimitProxy(t *testing.T, control string, limit int64) *limitProxy {
@@ -42,12 +31,9 @@ func newLimitProxy(t *testing.T, control string, limit int64) *limitProxy {
 	u := mustURL(control)
 	rp := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(u) }, FlushInterval: -1}
 	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/v0/runner/") && !blobCall(r.URL.Path) && r.ContentLength > limit {
-			switch {
-			case strings.HasSuffix(r.URL.Path, "/record"):
+		if strings.HasPrefix(r.URL.Path, "/api/v0/runner/") && r.ContentLength > limit {
+			if strings.HasSuffix(r.URL.Path, "/record") {
 				p.records.Add(1)
-			case strings.HasSuffix(r.URL.Path, "/finish"):
-				p.finishes.Add(1)
 			}
 			io.Copy(io.Discard, r.Body)
 			http.Error(w, "413 Request Entity Too Large", http.StatusRequestEntityTooLarge)
@@ -59,13 +45,11 @@ func newLimitProxy(t *testing.T, control string, limit int64) *limitProxy {
 	return p
 }
 
-// A runner behind a proxy with a body limit: a turn with large changes and a
-// long record ends completed, control holds its record whole, and the
-// session's next turn starts and completes. The record goes in batches the
-// proxy lets through (the runner halves them on its 413), and the finish
-// goes with its changes' diffs cut (smallFinish). (Before: the finish was
-// tried for a lease and the turn ended runner_lost; the record never left
-// the outbox, and every next turn of the session failed with FlushFailed.)
+// A runner behind a proxy with a body limit: a turn with a long record ends
+// completed, control holds its record whole, and the session's next turn starts
+// and completes. The record goes in batches the proxy lets through (the runner
+// halves them on its 413). (Before, the record never left the outbox, and every
+// next turn of the session failed with FlushFailed.)
 func TestXProcBodyLimitProxy(t *testing.T) {
 	t.Parallel()
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,36 +60,23 @@ func TestXProcBodyLimitProxy(t *testing.T) {
 	defer vendor.Close()
 	const limit = 512 << 10
 	const fill = 700 << 10 // each message: the call's record is past the limit
-	// 40 files of 30 KB of text: their diffs, 1 MiB in all, past the limit.
-	const write = `i=0; while [ $i -lt 40 ]; do yes "a line of file $i" | head -c 30000 > f$i.txt; i=$((i+1)); done`
-	steps, _ := json.Marshal(map[string][]map[string]string{"big": {{"sh": write}}})
 	folder := t.TempDir()
 	x := startServerUpstream(t, vendor.URL, "claude")
-	x.setAgentEnv("ABTEST_FAKE_FILL="+strconv.Itoa(fill), "ABTEST_FAKE_STEPS="+string(steps), "ABTEST_FAKE_STDOUT=done",
+	x.setAgentEnv("ABTEST_FAKE_FILL="+strconv.Itoa(fill), "ABTEST_FAKE_STDOUT=done",
 		`ABTEST_FAKE_BODY={"model":"claude-x","messages":[{"role":"user","content":"one @FILL@"},{"role":"assistant","content":"two @FILL@"},{"role":"user","content":"three"}]}`)
 	proxy := newLimitProxy(t, x.base, limit)
 	x.addRunnerVia(proxy.srv.URL, "far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
-		"prompt": "big", "isolate": true})
+		"prompt": "big"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("turn: %d %+v", code, st)
 	}
 	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
 		t.Fatalf("the turn ended %s (%s), want completed; the runner's log:\n%s", state, why, x.runnerLogOf("far"))
 	}
-	if proxy.records.Load() == 0 || proxy.finishes.Load() == 0 {
-		t.Fatalf("the proxy refused %d record batches and %d finishes: the test does not reach its limit", proxy.records.Load(), proxy.finishes.Load())
-	}
-	// Its changes: every file, listed.
-	code, raw := x.get("/api/v0/turns/" + st.Turn + "/changes")
-	var ch struct {
-		Changes []struct {
-			Path string `json:"path"`
-		} `json:"changes"`
-	}
-	if code != 200 || json.Unmarshal(raw, &ch) != nil || len(ch.Changes) != 40 {
-		t.Fatalf("the turn's changes: %d, %d files, want 40", code, len(ch.Changes))
+	if proxy.records.Load() == 0 {
+		t.Fatal("the proxy refused no record batch: the test does not reach its limit")
 	}
 	// Its record, whole: the large call's two pieces, byte for byte.
 	var exchange string

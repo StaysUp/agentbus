@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/needs"
 	"github.com/staysup/agentbus/policy"
 )
 
@@ -36,17 +37,17 @@ func TestNeedsHoldsTheRolesLines(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(again.Lines(), want) {
 		t.Fatalf("read back: %v %s", err, b)
 	}
-	for needs, allow := range map[string]string{
+	for block, allow := range map[string]string{
 		"":                               `{}`,
 		"needs: {policy: {allow: []}}\n": `{"allow":[]}`,
 	} {
-		p, err := Parse([]byte(withNeeds(needs)))
+		p, err := Parse([]byte(withNeeds(block)))
 		if err != nil {
-			t.Errorf("%q: %v", needs, err)
+			t.Errorf("%q: %v", block, err)
 			continue
 		}
 		if b, _ := json.Marshal(p.Lines()); string(b) != allow {
-			t.Errorf("%q: lines %s, want %s", needs, b, allow)
+			t.Errorf("%q: lines %s, want %s", block, b, allow)
 		}
 	}
 }
@@ -94,7 +95,21 @@ func TestNeedsRefusals(t *testing.T) {
 		{"needs: {runner: [{name: codex, how: x, url: \"https://example.invalid/'onclick=x\"}]}\n", "needs.runner[0].url", "no quote"},
 		{"needs: {runner: [{name: codex, how: x, short: \"Get it\\u202Egro.elpmaxe\"}]}\n", "needs.runner[0].short", "invisible"},
 		{"needs: {runner: [{name: codex, how: \"Get\\u2028it\"}]}\n", "needs.runner[0].how", "invisible"},
-		{"needs: {runner: [{name: codex, how: x, version: 2}]}\n", "needs.runner[0].version", "is not supported"},
+		{"needs: {runner: [{name: codex, how: x, version: 2}]}\n", "needs.runner[0].version", "must be a version range"},
+		{"needs: {runner: [{name: codex, how: x, version: ''}]}\n", "needs.runner[0].version", "must be a version range"},
+		{"needs: {runner: [{name: codex, how: x, version: '^2'}]}\n", "needs.runner[0].version", "must be a version range"},
+		{"needs: {runner: [{name: codex, how: x, min: 2}]}\n", "needs.runner[0].min", "is not supported"},
+		{"needs: {runner: [{os: linux}]}\n", "needs.runner[0].how", "is required"},
+		{"needs: {runner: [{os: Linux, how: x}]}\n", "needs.runner[0].os", "must be linux, darwin (macOS) or windows"},
+		{"needs: {runner: [{os: linux, name: codex, how: x}]}\n", "needs.runner[0].name", "beside os"},
+		{"needs: {runner: [{os: linux, version: '>=6', how: x}]}\n", "needs.runner[0].version", "beside os"},
+		{"needs: {runner: [{os: linux, how: x}, {os: darwin, how: x}]}\n", "needs.runner[1].os", "listed twice"},
+		{"needs: {runner: [{name: codex, how: x, platforms: {}}]}\n", "needs.runner[0].platforms", "must be an object"},
+		{"needs: {runner: [{name: codex, how: x, platforms: {macos: {how: x}}}]}\n", "needs.runner[0].platforms.macos", "is not supported"},
+		{"needs: {runner: [{name: codex, how: x, platforms: {darwin: {}}}]}\n", "needs.runner[0].platforms.darwin", "must be an object"},
+		{"needs: {runner: [{name: codex, how: x, platforms: {darwin: {brew: x}}}]}\n", "needs.runner[0].platforms.darwin.brew", "is not supported"},
+		{"needs: {runner: [{name: codex, how: x, platforms: {darwin: {how: ' '}}}]}\n", "needs.runner[0].platforms.darwin.how", "not empty"},
+		{"needs: {runner: [{name: codex, how: x, platforms: {darwin: {url: 'http://x.invalid/'}}}]}\n", "needs.runner[0].platforms.darwin.url", "https address"},
 		{"needs: {runner: [{name: codex, how: x}, {name: codex, how: y}]}\n", "needs.runner[1].name", "listed twice"},
 		{"needs: {policy: {allow: [{action: startTurn, on: $inputs.harness}]}}\n", "needs.policy.allow[0].on", "takes no input"},
 		{"needs: {policy: {allow: [{action: startTurn, on: 'Agent::$inputs.harness'}]}}\n", "needs.policy.allow[0].on", "takes no input"},
@@ -201,5 +216,37 @@ func TestNeedsOfAnIntegration(t *testing.T) {
 		} else if r := refusal(t, err); r.Field != c.field {
 			t.Errorf("%q %q: %v, want field %s", c.needs, c.auth, r, c.field)
 		}
+	}
+}
+
+// A runner need carries a version range and texts of its own for a system, and
+// one entry may name an operating system.
+func TestARunnerNeedNamesAVersionASystemAndPlatforms(t *testing.T) {
+	p, err := Parse([]byte(withNeeds(`needs:
+  runner:
+    - {os: linux, short: Use a Linux machine, how: It runs on Linux.}
+    - name: claude
+      version: ">=2.1.300 <3"
+      short: Install or update Claude Code
+      url: https://code.claude.com/docs/en/setup
+      how: Run the installer.
+      platforms: {darwin: {how: brew upgrade --cask claude-code}}
+`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []RunnerNeed{
+		{OS: "linux", Short: "Use a Linux machine", How: "It runs on Linux."},
+		{Name: "claude", Version: ">=2.1.300 <3", Short: "Install or update Claude Code", URL: "https://code.claude.com/docs/en/setup", How: "Run the installer.",
+			Platforms: map[string]needs.Platform{"darwin": {How: "brew upgrade --cask claude-code"}}},
+	}
+	if !reflect.DeepEqual(p.Needs.Runner, want) {
+		t.Fatalf("read %+v, want %+v", p.Needs.Runner, want)
+	}
+	// Read back from its own JSON, as the API sends it.
+	p.Source = ""
+	b, _ := json.Marshal(p)
+	if again, err := Parse(b); err != nil || !reflect.DeepEqual(again.Needs.Runner, want) {
+		t.Fatalf("read back: %v %s", err, b)
 	}
 }

@@ -12,7 +12,7 @@ import (
 
 // joinBody is what agentbus join sends: no token.
 func joinBody(machine string) string {
-	return `{"name":"laptop","protocol":13,"capabilities":{"machine":"` + machine + `"}}`
+	return `{"name":"laptop","protocol":26,"capabilities":{"machine":"` + machine + `"}}`
 }
 
 func (e *env) join(t *testing.T, machine string, set func(*http.Request)) (*http.Response, string) {

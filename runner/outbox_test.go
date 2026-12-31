@@ -274,6 +274,22 @@ func TestOutboxGivesUpAfterRepeated5xx(t *testing.T) {
 	}
 }
 
+// A batch cut off on its way (408: control, or a proxy before it, did not get
+// it whole) was never read, so nothing decided it: no count, the attempt
+// stays, as while control is away. The outbox's age gives it up in the end
+// (OutboxMaxAge), never a count of 408s.
+func TestOutboxKeepsABatchCutOff(t *testing.T) {
+	w := newOutboxWorld(t)
+	w.stopped(t)
+	cut := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { controlFails(w, http.StatusRequestTimeout) })
+	for range recordTries + 1 {
+		w.runner(t, cut, nil).drainOutbox(context.Background())
+	}
+	if n := w.entries(t); n != 1 {
+		t.Fatalf("%d attempts in the outbox after batches cut off, want 1", n)
+	}
+}
+
 // Control away is not a 5xx: no count, the attempt stays.
 func TestOutboxKeepsAnAttemptWhileControlIsAway(t *testing.T) {
 	w := newOutboxWorld(t)

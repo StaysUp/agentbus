@@ -138,6 +138,7 @@ type sessionFold struct {
 	ran                                  map[string]atSeq[string] // by saved agent id: the harness of the latest turn on it
 	turnOrigin                           atSeq[string]            // the first turn.started's
 	createdOrigin                        atSeq[*event.Origin]
+	owners                               atSeq[[]string] // the first session.created's
 	firstText, createdTitle, rename      atSeq[string]
 	archived                             atSeq[[2]int64] // archived flag, time
 	// continues: AgentBus made the session (a session.created that names
@@ -214,6 +215,7 @@ func (f *fold) merge(g *fold) *fold {
 		}
 		x.turnOrigin.earlier(y.turnOrigin)
 		x.createdOrigin.earlier(y.createdOrigin)
+		x.owners.earlier(y.owners)
 		x.firstText.earlier(y.firstText)
 		x.createdTitle.later(y.createdTitle)
 		x.rename.later(y.rename)
@@ -362,6 +364,7 @@ func (f *fold) snapshot(store string) Snapshot {
 		if y.createdOrigin.v != nil {
 			x.OpenedBy = y.createdOrigin.v.Session
 		}
+		x.OwnerKeys = y.owners.v
 		if x.Origin == nil && y.createdOrigin.v != nil {
 			o := *y.createdOrigin.v
 			x.Origin = &o
@@ -392,14 +395,13 @@ func (f *fold) snapshot(store string) Snapshot {
 			ws = id // a migrated session's workspace is its own id
 		}
 		if at := f.sessions[ws]; at != nil && at.ownPlace && f.sandbox[ws].seq == 0 {
-			x.Scratch = ids.SessionID(ws)
+			x.Scratch, x.Placed = ids.SessionID(ws), true
 		} else {
 			// A session whose workspace has no workspace.created here is direct.
-			x.Workspace, x.Mode = ws, f.sandbox[ws].v
+			x.Workspace, x.Mode, x.Placed = ws, f.sandbox[ws].v, f.sandbox[ws].seq != 0
 			if x.Mode == "" {
 				x.Mode = ModeDirect
 			}
-			x.Sandbox = x.Mode != ModeDirect
 		}
 		// A call without a complete cost covers no usage, an incomplete
 		// output count and a model without a price: the cost step marks
@@ -644,6 +646,23 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		if json.Unmarshal([]byte(origin), &o) == nil {
 			f.session(id).createdOrigin.earlier(atSeq[*event.Origin]{seq, &o})
 		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	// The keys the session belongs to, as its first session.created says
+	// (SessionOpening reads the same one): empty before 0.7.6.
+	if err := each(`SELECT session, COALESCE(json_extract(data, '$.owners'), '[]'), MIN(seq) FROM events
+		WHERE `+inRange+` AND kind = 'session.created' GROUP BY session`, func(rows *sql.Rows) error {
+		var id, keys string
+		var v atSeq[[]string]
+		if err := rows.Scan(&id, &keys, &v.seq); err != nil {
+			return err
+		}
+		if json.Unmarshal([]byte(keys), &v.v) != nil {
+			v.v = nil
+		}
+		f.session(id).owners = v
 		return nil
 	}); err != nil {
 		return nil, err

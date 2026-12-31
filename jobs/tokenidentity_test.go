@@ -7,14 +7,13 @@ import (
 
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/settings"
 )
 
 // Only a turn's token does anything on the API: a job that is no turn, such as a
 // command a turn handed over (KindExec), names no session to its token, so
 // attemptJob gives it no grant.
 func TestOnlyATurnsTokenHoldsAGrant(t *testing.T) {
-	for _, kind := range []string{queue.KindExec, queue.KindApply, queue.KindUpdate, queue.KindFolder} {
+	for _, kind := range []string{queue.KindExec, queue.KindFolder, queue.KindRemove} {
 		if s := assignedSession(queue.Job{Kind: kind, Session: "s1", Turn: "c_1"}); s != "" {
 			t.Errorf("a %s job's token is of session %q, want none", kind, s)
 		}
@@ -48,12 +47,12 @@ func TestTurnTokenCarriesTheAgent(t *testing.T) {
 		agent ids.AgentID
 	}{
 		{"a saved agent's turn", "ag_0123456789abcdef"},
-		{"a turn named by harness alone", ""},
+		{"a general agent's turn", "claude"},
 	} {
 		if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: c.agent, AgentBox: "none", Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
-		_, a, ok, _, err := q.Take(rn.ID, 30*time.Second, queue.LaneInteractive)
+		_, a, ok, err := q.Take(rn.ID, 30*time.Second, queue.LaneInteractive)
 		if err != nil || !ok {
 			t.Fatalf("%s: take: %v %v", c.name, ok, err)
 		}
@@ -65,8 +64,8 @@ func TestTurnTokenCarriesTheAgent(t *testing.T) {
 			t.Fatalf("%s: live %v, agent %q, want %q, owner %q, chain %v", c.name, live, g.Agent, c.agent, g.Owner, g.Chain)
 		}
 		// The job is in the folder as it is: a Direct turn.
-		if g.Policy.Mode != settings.ModeDirect {
-			t.Fatalf("%s: mode %q, want direct", c.name, g.Policy.Mode)
+		if !g.InFolder {
+			t.Fatalf("%s: a turn in no folder, want one in it", c.name)
 		}
 		if _, err := q.End(rn.ID, a.ID, a.Number, queue.Finish{Status: queue.Finished}); err != nil {
 			t.Fatal(err)

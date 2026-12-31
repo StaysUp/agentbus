@@ -6,9 +6,9 @@ The basic direction. Not a dated plan. Each issue sits in a milestone, so you ca
 
 - **Any agent, any model.** Claude Code, Codex, Antigravity and OpenCode, and any model through OpenRouter.
 - **Agents work together.** One agent asks another, from any vendor, to answer, build or check its work.
-- **Each agent has a mode.** Direct works in your folder; Copy works in its own copy, and your code changes only when
-  you Apply.
-- **Start with an agent and a prompt.** No folder is needed, and archiving a session takes all it started with it.
+- **Work in your folder, or away from it.** On a folder of yours, an agent's edits land there at once. With no folder it
+  works in a scratch of the session's own.
+- **Start with an agent and a prompt.** Archiving a session takes all it started with it.
 - **Talk to a busy agent.** A message reaches it while it works.
 - **See everything.** Every model call, a live map of who asked whom, and what each agent, key, session and turn cost.
 - **One permission system.** Each agent has its own key, and the key's lines say what it may do, with integrations too.
@@ -19,12 +19,12 @@ The basic direction. Not a dated plan. Each issue sits in a milestone, so you ca
 
 - **0.7.6, tools and automations:** a tool is one action an agent can take, such as asking another agent, and you can add
   your own. An automation runs several in order: on a timer, after an event or when asked.
-- **0.7.7, notes and research:** two more integrations, so any agent can search a folder of markdown notes, or a
-  collection of research papers grouped by topic.
-- **0.7.8, agents work in your folders directly:** Copy and Apply are retired.
-- **0.7.9, work runs anywhere:** agents in containers, each turn sent to a machine that has what it needs, and sessions
-  that move to another machine.
-- **0.7.10, folders by rule:** choose which folders each agent may read, write or not see at all.
+- **0.7.7, agents work without copies:** an agent that needs a place of its own works in an empty scratch and opens a
+  pull request. This took the place of Copy and Apply, which are gone.
+- **0.7.8, agents from packages:** every new agent starts from a package, has a home of its own, and runs only on a
+  machine that has what it needs.
+- **0.7.9, the box goes:** what limits an agent is the machine it runs on, and what its key may do.
+- **0.7.10, knowledge:** any agent can search a folder of markdown notes and add to it, by your rules.
 
 ## Then
 

@@ -47,16 +47,13 @@ const (
 	transcriptRanHead = "[AgentBus: this conversation's earlier turns follow as text, oldest first: " +
 		"each message the person sent and the final reply the agent gave, and each command line that ran in the folder, " +
 		"with its exit code and output. Tool calls are left out. " + filesHere + "]\n\n"
-	// Where each head says the earlier turns' files are. That is not so for a
-	// turn whose copy was removed or reset since (headNow).
+	// Where each head says the earlier turns' files are.
 	filesHereSwitched = "Any files those agents changed are in your current folder."
 	filesHereLost     = "Any files changed in those turns are in your current folder."
 	filesHere         = "Any files changed are in your current folder."
-	// lostUnfinished is of the turns' files too: where the newest turn's are
-	// gone, it is lostUnfinishedGone.
-	lostUnfinished     = "The newest of these turns may not have finished and may have changed files in part: check the folder before going on."
-	lostUnfinishedGone = "The newest of the earlier turns may not have finished."
-	transcriptFoot     = "[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
+	// lostUnfinished is of the turns' files too.
+	lostUnfinished = "The newest of these turns may not have finished and may have changed files in part: check the folder before going on."
+	transcriptFoot = "[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
 	// transcriptNoneFit stands for the earlier turns when none fits beside
 	// the prompt, under a head that says the history is lost.
 	transcriptNoneFit = "[No earlier turn fits beside the new message, so none is shown.]\n\n"
@@ -179,35 +176,6 @@ func (e *Engine) agentLabel(id, harnessName, model string) string {
 		name += " (model " + model + ")"
 	}
 	return name
-}
-
-// headNow is head with its words on the earlier turns' files true for this
-// turn. news, when set, is what the turn is told of its copy (newCopyOf), and
-// stands in their place. Without it, when the copy some of turns ran in was
-// removed or reset since, as an agent was told on an earlier turn, they say up
-// to which turn, and claim only the files changed after it.
-func headNow(head, news string, turns []store.TranscriptTurn) string {
-	files, unfinished := news, lostUnfinishedGone
-	if news == "" {
-		gone, after := 0, false
-		for i, t := range turns {
-			if !hasWords(t) {
-				continue
-			}
-			if after = !t.CopyGone; t.CopyGone {
-				gone = i + 1
-			}
-		}
-		if gone == 0 {
-			return head
-		}
-		files = "The working folder was removed or reset after turn " + strconv.Itoa(gone) +
-			", so files changed up to then may not be in your current folder, even where the conversation shows them."
-		if after {
-			files, unfinished = files+" Files changed after that turn are.", lostUnfinished
-		}
-	}
-	return strings.NewReplacer(filesHereSwitched, files, filesHereLost, files, filesHere, files, lostUnfinished, unfinished).Replace(head)
 }
 
 // lostHead is transcriptLostHead naming the turn whose history is missing

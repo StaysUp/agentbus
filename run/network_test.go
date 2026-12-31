@@ -69,7 +69,7 @@ func TestHarnessUnkeptSettingRecorded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		turn, err := e.Start(Request{Harness: h, Folder: t.TempDir(), Copy: true, Temp: t.TempDir(), Prompt: "hi"})
+		turn, err := e.Start(Request{Harness: h, Folder: t.TempDir(), Boxed: true, Prompt: "hi"})
 		if err != nil {
 			t.Fatalf("%s: Start: %v", h, err)
 		}

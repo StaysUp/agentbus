@@ -269,7 +269,7 @@ func skipQuote(s string, k int) int {
 func (m *matcher) Replace(s string) string {
 	var sp spans
 	m.find(s, sp.add)
-	return sp.apply(s)
+	return sp.apply(s, nil)
 }
 
 // find calls add with the place of each value in s, however JSON spells it

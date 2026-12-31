@@ -184,7 +184,6 @@ func TestRunLocalReachesOneAddress(t *testing.T) {
 // address and the runner.
 func TestRunLocalSaysWhy(t *testing.T) {
 	gone, _ := localServer(t, nil)
-	gone.Close()
 	refuses := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
 	defer refuses.Close()
 	big, _ := localServer(t, func(http.ResponseWriter, *http.Request) string { return strings.Repeat("x", MaxMCPAnswer) })
@@ -194,6 +193,9 @@ func TestRunLocalSaysWhy(t *testing.T) {
 		<-r.Context().Done()
 		return ""
 	})
+	// Closed once the others are open: one that opens after may be given its port (seen on
+	// CI, 2026-12-28).
+	gone.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { <-arrived; cancel() }()
 	for _, c := range []struct {

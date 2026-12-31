@@ -75,7 +75,7 @@ func newBigList(tb testing.TB, bigTurns, small int) *bigList {
 		}
 		code := 0
 		add(event.Event{Kind: event.RunEnded, Session: sess, Turn: tid, Hold: hold, ExitCode: &code})
-		j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/f", Session: ids.SessionID(sess), Prompt: "do it"}, queue.Links{})
+		j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/f", Session: ids.SessionID(sess), Prompt: "do it"}, queue.Links{})
 		if err != nil {
 			tb.Fatal(err)
 		}
@@ -122,6 +122,19 @@ func (b *bigList) list(tb testing.TB, i int) {
 // after, one synced append per list included.
 func BenchmarkSessionsListBigSession(b *testing.B) {
 	l := newBigList(b, 2000, 300)
+	l.list(b, -1) // the first fold, from the start
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		l.list(b, i)
+	}
+}
+
+// GET /api/v0/sessions on a store of 3,000 sessions of three turns each, a
+// page of 100, as the cockpit asks for it after events arrive. It holds the
+// cost of mine (sessionsMine): two reads of the queue for the page, never
+// one per row.
+func BenchmarkSessionsListThousands(b *testing.B) {
+	l := newBigList(b, 1, 3000)
 	l.list(b, -1) // the first fold, from the start
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

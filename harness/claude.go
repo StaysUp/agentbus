@@ -46,18 +46,6 @@ func (claude) Info() Info {
 		// Claude Code keeps its settings, memory, plugins, transcripts and
 		// .claude.json under CLAUDE_CONFIG_DIR when it is set.
 		ConfigEnv: "CLAUDE_CONFIG_DIR", ConfigDir: ".claude",
-		// The local login (Info.LocalLoginEnv). With CLAUDE_CONFIG_DIR at a
-		// folder of its own, claude 2.1.341
-		// answered "Not logged in": it looks for another Keychain item,
-		// Claude Code-credentials-<8 hex>. With
-		// CLAUDE_SECURESTORAGE_CONFIG_DIR set empty as well it ran a whole
-		// turn on the default login, and made no new Keychain item
-		// (measured 2026-12-17, macOS 13, DESIGN_packages 16.7). On Linux
-		// the login is the file ~/.claude/.credentials.json, which claude may
-		// replace by rename when it renews it, so it is reached by this
-		// variable there too, never by a link (16.7 point 4; not measured on
-		// Linux).
-		LocalLoginEnv: []string{"CLAUDE_SECURESTORAGE_CONFIG_DIR="},
 		// A login of the agent's own (Info.HomeLogin): with
 		// CLAUDE_CONFIG_DIR at the home's config folder, claude keeps its
 		// claude.ai login there, "its own settings, session history, and
@@ -79,8 +67,9 @@ func (claude) Info() Info {
 		// (CLAUDE_CODE_OAUTH_REFRESH_TOKEN, _SCOPES), and a named profile or
 		// federation (ANTHROPIC_PROFILE, ANTHROPIC_FEDERATION_RULE_ID,
 		// ANTHROPIC_ORGANIZATION_ID). Pointed into the home: the Keychain
-		// item's folder (CLAUDE_SECURESTORAGE_CONFIG_DIR, the variable the
-		// local login uses) and the Anthropic profile folder
+		// item's folder (CLAUDE_SECURESTORAGE_CONFIG_DIR: set empty, claude
+		// uses the person's default login, 2.1.341, macOS 13, 2026-12-17)
+		// and the Anthropic profile folder
 		// (ANTHROPIC_CONFIG_DIR, whose active profile can rank above a
 		// claude.ai login), so neither reads the person's.
 		//
@@ -99,6 +88,22 @@ func (claude) Info() Info {
 		// last two in a folder's), read logged in; with the pins in
 		// --settings each read none. Managed settings stay above: they are
 		// the organisation's, and AgentBus does not override them.
+		// The machine's login from a config folder of the agent's own
+		// (Info.MachineLogin): CLAUDE_CONFIG_DIR at the agent's home and
+		// CLAUDE_SECURESTORAGE_CONFIG_DIR set and empty. Measured on claude
+		// 2.1.358 (macOS) and 2.1.353 (Linux), 2026-12-29, with made-up
+		// homes and a stand-in model: the login was found, nothing of the
+		// person's config folder loaded, and no login file was written into
+		// the agent's home; on Linux it reads ~/.claude/.credentials.json,
+		// and a renewal locks ~/.claude.lock and ~/.claude/.oauth_refresh.lock
+		// there. Left unset, the store is the config folder's, which holds
+		// no login ("Not logged in").
+		// The same pin goes in --settings: on Linux a settings.json in the
+		// agent's home that set the store elsewhere left claude logged out, and
+		// with the pin, empty, in --settings it was logged in again (claude
+		// auth status, 2.1.353 and 2.1.358, 2026-12-29; on macOS it was logged
+		// in either way). ANTHROPIC_CONFIG_DIR in the home changed nothing.
+		MachineLogin: map[string]string{"CLAUDE_SECURESTORAGE_CONFIG_DIR": ""},
 		HomeLogin: &HomeLogin{Login: []string{"auth", "login"}, Logout: []string{"auth", "logout"},
 			Clear: append([]string{"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
 				"CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_SCOPES",
@@ -140,7 +145,12 @@ func (claude) Info() Info {
 			{Default: "/private/tmp", Paths: []string{"cc-socks-*"},
 				Why: "Claude Code's socket folder in the shared /tmp, refused on purpose. It works without it."},
 		},
-		ToolServer: true,
+		ToolServer:      true,
+		NoSessionInWall: true,
+		// "--dangerously-skip-permissions cannot be used with root/sudo
+		// privileges for security reasons": how -p --permission-mode
+		// bypassPermissions ends as root (2.1.353 on Linux, live, 2026-12-30).
+		LimitsOnAsRoot: true,
 		// With the tool server, Claude Code's own agents are hidden, so
 		// AgentBus agents are the only agents the turn sees (his call,
 		// 2026-11-10). Claude Code 2.1.321 (2026-11-11, read from the tool
@@ -162,6 +172,11 @@ func (claude) Info() Info {
 		// 0.6.11, 2026-12-02: a walled turn in the real home reached it.
 		LoginCommand: "claude auth login",
 		Keychain:     []string{"Claude Code-credentials"},
+		// Its sign-in ran out: "OAuth access token has expired.
+		// Re-authenticate to continue." (seen 2026-12-28 on Linux, a boxed
+		// turn on the person's own login, which can read the login but not
+		// save a renewed one; its version was not noted; #545).
+		SignInExpired: "OAuth access token has expired",
 		// Anthropic's API takes a key in x-api-key
 		// (docs.anthropic.com/en/api/overview, read 2026-11-13).
 		APIKey: &APIKey{Name: "anthropic", Label: "Anthropic API key", URL: "https://api.anthropic.com", Header: "X-Api-Key", Format: FormatAnthropic},
@@ -375,19 +390,31 @@ func (claude) Args(t Turn) []string {
 	// bypass key in --settings, which wins over the project and user settings.json
 	// alike by command-line precedence.)
 	a := []string{"-p", "--output-format", "json"}
-	// In AgentBus's wall (Turn.InWall) Claude Code's own sandbox is off, as a
+	// With its limits off (Turn.LimitsOff) Claude Code's own sandbox is off, as a
 	// second --settings the engine folds into the gateway one
 	// (CombineSettings): one Seatbelt profile cannot hold a second. The flag
 	// outranks the person's settings.json and a cloned project's alike, so
 	// neither can turn it back on (2.1.332, 2026-11-28: re-check live).
-	if t.InWall {
+	if t.LimitsOff() {
 		a = append(a, "--settings", `{"sandbox":{"enabled":false}}`)
 	}
-	// In the wall its tools ask nothing, outside the folder too, so
+	// And its tools ask nothing, outside the folder too, so
 	// bypassPermissions (listed in claude --help, 2.1.332, 2026-11-28:
-	// re-check live).
-	if t.InWall {
+	// re-check live; 2.1.358, 2026-12-30).
+	if t.LimitsOff() {
 		a = append(a, "--permission-mode", "bypassPermissions")
+	}
+	// In the wall it saves no session: its projects folder is refused there
+	// (Info.Expected), and without this flag it drops the summary of a long
+	// conversation when that folder can't be made ("compact_error: EPERM ...
+	// mkdir .../projects/..."). The conversation then grows until the model
+	// refuses it (#877). Measured on 2.1.358, 2026-12-29, with writes to that
+	// folder refused: 3 of 3 summaries dropped without the flag, 3 of 3 taken
+	// with it. In an agent's own home, where the folder could be written, it
+	// saves none either, so no turn in the wall records a resume id
+	// (Info.NoSessionInWall).
+	if t.InWall {
+		a = append(a, "--no-session-persistence")
 	}
 	// The hint goes at the end of Claude Code's system prompt. Own replay
 	// keeps each request's system prompt as the agent sent it, and the
@@ -406,7 +433,10 @@ func (claude) Args(t Turn) []string {
 	// without asking; one Edit rule covers every built-in tool that
 	// edits files. Without it a -p turn cannot edit at all: nobody
 	// is there to approve.
-	allowed = append(allowed, editRules(t.Writes.Edit)...)
+	// With its limits off and no wall it needs none.
+	if t.InWall || !t.LimitsOff() {
+		allowed = append(allowed, editRules(t.Writes.Edit)...)
+	}
 	// The whole Bash tool: nobody is there to approve a command, and no rule
 	// of AgentBus's reads one. Without it Claude Code's own check refuses one
 	// (his finding, turn t_f088dacca881acf7, 2026-11-16). The person's config
@@ -430,6 +460,14 @@ func (claude) Args(t Turn) []string {
 	// The tool server comes in by --mcp-config on every turn that has it.
 	if t.Tools != "" {
 		a = append(a, "--mcp-config", claudeMCPConfig(t.Tools))
+	}
+	// --strict-mcp-config: only the servers of --mcp-config load, none of
+	// the config folder's or the project's .mcp.json (claude 2.1.353,
+	// 2026-12-29: a project server with enableAllProjectMcpServers ran
+	// without it and did not with it; the folder's CLAUDE.md, rules,
+	// skills and hooks loaded either way).
+	if t.OnlyTools {
+		a = append(a, "--strict-mcp-config")
 	}
 	// A review is a normal turn now (read-only retired, B12): it loads the
 	// person's own servers like any turn, in a session's home from Home

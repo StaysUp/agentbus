@@ -23,49 +23,6 @@ func (l *lifeRig) below(ws ids.WorkspaceID, opener string) string {
 	return s
 }
 
-// A copy that only sessions archived together share goes. One that an open
-// session outside them uses stays, and the homes still go.
-func TestArchiveTogetherTakesTheCopyTheyShare(t *testing.T) {
-	for _, outside := range []bool{false, true} {
-		l := newLifeRig(t)
-		r := l.machine()
-		ws := l.workspace(r)
-		parent := l.session(ws)
-		child := l.below(ws, parent)
-		grand := l.below(ws, child)
-		for _, s := range []string{parent, child, grand} {
-			l.ran(r, ws, s)
-		}
-		if outside {
-			l.ran(r, ws, l.session(ws))
-		}
-		// Sent before the archive, so it runs first.
-		sent := l.turn(r, ws, grand)
-		l.archive(parent, true)
-		j, a := l.take(r)
-		if j.ID != sent.ID {
-			t.Fatalf("outside %v: took %s, want the turn already sent", outside, j.Kind)
-		}
-		l.end(r, j, a, queue.Result{})
-		gone := map[string]bool{}
-		for range 3 {
-			j, a := l.take(r)
-			d := j.Spec.Remove
-			if d == nil || d.Copy == outside || d.Shared != outside {
-				t.Fatalf("outside %v: took %s %+v", outside, j.Kind, d)
-			}
-			gone[d.Session] = true
-			l.end(r, j, a, queue.Result{CopyGone: d.Copy, Removed: &queue.RemovedFiles{Home: true}})
-		}
-		if !gone[parent] || !gone[child] || !gone[grand] {
-			t.Errorf("outside %v: the homes that went: %v", outside, gone)
-		}
-		if closed := len(l.events(event.WorkspaceClosed)) > 0; closed == outside {
-			t.Errorf("outside %v: the workspace reads closed %v", outside, closed)
-		}
-	}
-}
-
 // The scratch two sessions share goes when they are archived together.
 func TestArchiveTogetherTakesTheScratch(t *testing.T) {
 	l := newLifeRig(t)
@@ -111,73 +68,16 @@ func TestArchiveTakesAChildThatHasNotRun(t *testing.T) {
 		}
 		if j.ID == first.ID {
 			order = append(order, "turn")
-		} else if d := j.Spec.Remove; d != nil && d.Session == child && d.Copy {
+		} else if d := j.Spec.Remove; d != nil && d.Session == child {
 			order = append(order, "remove")
 		}
-		l.end(r, j, a, queue.Result{CopyGone: j.Kind == queue.KindRemove, Removed: &queue.RemovedFiles{}})
+		l.end(r, j, a, queue.Result{Removed: &queue.RemovedFiles{}})
 	}
 	if strings.Join(order, " ") != "turn remove" {
 		t.Errorf("the child's work ran as %v, want its turn and then its removal", order)
 	}
 	if !l.isArchived(child) {
 		t.Error("its first turn brought it back")
-	}
-}
-
-// A session that a turn already sent opens after the archive is not part of it.
-// It stays open and keeps the copy it shares with its asker, and the copy goes
-// once it is archived too: after its turn, when that still waits. A session
-// brought back does not keep the old copy.
-func TestASessionOpenedAfterTheArchiveKeepsItsCopy(t *testing.T) {
-	for _, tc := range []string{"open", "archived since", "brought back"} {
-		t.Run(tc, func(t *testing.T) {
-			l := newLifeRig(t)
-			r := l.machine()
-			ws := l.workspace(r)
-			parent := l.session(ws)
-			child := l.below(ws, parent)
-			l.ran(r, ws, parent)
-			l.turn(r, ws, child)
-			running, a := l.take(r)
-			l.archive(parent, true)
-			late := ""
-			if tc == "brought back" {
-				l.turn(r, ws, parent)
-			} else {
-				late = l.below(ws, child)
-				l.turn(r, ws, late)
-			}
-			if tc == "archived since" {
-				l.archive(late, true)
-			}
-			l.end(r, running, a, queue.Result{})
-			keeps := tc != "brought back"
-			for range 2 {
-				j, a := l.take(r)
-				d := j.Spec.Remove
-				if d == nil || d.Copy == keeps || d.Shared != keeps {
-					t.Fatalf("took %s %+v, want the copy kept: %v", j.Kind, d, keeps)
-				}
-				l.end(r, j, a, queue.Result{CopyGone: d.Copy, Removed: &queue.RemovedFiles{Home: true}})
-			}
-			if !keeps {
-				return
-			}
-			if l.isArchived(late) != (tc == "archived since") {
-				t.Fatalf("the session opened since reads archived: %v", l.isArchived(late))
-			}
-			j, a := l.take(r)
-			if j.Session != late || j.Workspace == nil || j.Workspace.CopyClosed {
-				t.Fatalf("took %s %+v, want the later session's turn in the copy as it was", j.Kind, j.Workspace)
-			}
-			l.end(r, j, a, queue.Result{})
-			if tc == "open" {
-				l.archive(late, true)
-			}
-			if j, _ := l.take(r); j.Spec.Remove == nil || !j.Spec.Remove.Copy {
-				t.Errorf("the last one's archive: %+v, want the copy to go", j.Spec.Remove)
-			}
-		})
 	}
 }
 
@@ -259,75 +159,6 @@ func TestAScratchIsNotKeptForATurnItsRemovalEnds(t *testing.T) {
 		if went == 0 {
 			t.Errorf("%s: the scratch stays, with nothing left to use it", held)
 		}
-	}
-}
-
-// An ask opens its session and then sends its turn. An archive that falls
-// between the two archives the new session, and the turn brings it back: the
-// copy it shares with its asker stays for it. A session whose first turn was
-// already sent, brought back by a message, gets a fresh copy as any other.
-func TestAnAskAcrossTheArchiveKeepsItsCopy(t *testing.T) {
-	for _, sent := range []bool{false, true} {
-		l := newLifeRig(t)
-		r := l.machine()
-		ws := l.workspace(r)
-		parent := l.session(ws)
-		l.turn(r, ws, parent)
-		running, a := l.take(r)
-		late := l.below(ws, parent)
-		if sent {
-			l.turn(r, ws, late)
-		}
-		l.archive(parent, true)
-		if !l.isArchived(late) {
-			t.Fatal("the session opened before the archive is open")
-		}
-		turn := l.turn(r, ws, late)
-		if l.isArchived(late) {
-			t.Fatal("the ask's turn did not bring its session back")
-		}
-		l.end(r, running, a, queue.Result{})
-		removed := 0
-		for {
-			j, a := l.take(r)
-			if j.ID == turn.ID || j.ID == "" {
-				if j.ID == "" || !sent && (j.Workspace == nil || j.Workspace.CopyClosed) {
-					t.Errorf("sent %v: the ask's turn: %+v", sent, j.Workspace)
-				}
-				break
-			}
-			d := j.Spec.Remove
-			if d != nil {
-				removed++
-				if d.Copy != sent || d.Shared == sent {
-					t.Errorf("sent %v: the removal is %+v", sent, d)
-				}
-			}
-			l.end(r, j, a, queue.Result{CopyGone: d != nil && d.Copy, Removed: &queue.RemovedFiles{Home: true}})
-		}
-		if removed != 2 {
-			t.Errorf("sent %v: %d removals, want 2", sent, removed)
-		}
-	}
-}
-
-// A removal whose attempt started may have taken the copy already, so a session
-// opened since does not turn it into one that keeps it.
-func TestARemovalTriedAgainStillTakesTheCopy(t *testing.T) {
-	l := newLifeRig(t)
-	r := l.machine()
-	ws := l.workspace(r)
-	s := l.session(ws)
-	l.ran(r, ws, s)
-	l.archive(s, true)
-	first, _ := l.take(r)
-	l.below(ws, s)
-	l.pass(time.Hour)
-	if _, err := l.q.Sweep(); err != nil {
-		t.Fatal(err)
-	}
-	if j, _ := l.take(r); j.ID != first.ID || !j.Spec.Remove.Copy {
-		t.Errorf("tried again: %+v", j.Spec.Remove)
 	}
 }
 
@@ -470,7 +301,7 @@ func TestNoRetryInASessionArchivedWithItsParent(t *testing.T) {
 		l.append(event.Event{Kind: event.ModelResponded, Session: child, Turn: j.Turn, Exchange: x, Status: 502, Error: gateway.Unreached})
 		b, _ := json.Marshal(queue.Result{})
 		f := queue.Finish{Status: queue.Failed, Reason: queue.ReasonAgent, Session: child, Result: b,
-			Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: string(own)}}
+			Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: lifeRef}}
 		if _, _, err := l.q.Accept(r.ID, a.ID, a.Number, f); err != nil {
 			t.Fatal(err)
 		}
@@ -485,5 +316,42 @@ func TestNoRetryInASessionArchivedWithItsParent(t *testing.T) {
 		if got.Reason != want || l.isArchived(child) != archived {
 			t.Errorf("%s: the turn ended %q, the child archived %v; want %q", how, got.Reason, l.isArchived(child), want)
 		}
+	}
+}
+
+// An ask opens its session and then sends its turn. An archive that falls between
+// the two archives the new session, and the turn brings it back. Its home's
+// removal still stands before that turn, as the archive was first.
+func TestAnAskAcrossTheArchiveBringsItsSessionBack(t *testing.T) {
+	l := newLifeRig(t)
+	r := l.machine()
+	ws := l.workspace(r)
+	parent := l.session(ws)
+	l.turn(r, ws, parent)
+	running, a := l.take(r)
+	late := l.below(ws, parent)
+	l.archive(parent, true)
+	if !l.isArchived(late) {
+		t.Fatal("the session opened before the archive is open")
+	}
+	turn := l.turn(r, ws, late)
+	if l.isArchived(late) {
+		t.Fatal("the ask's turn did not bring its session back")
+	}
+	l.end(r, running, a, queue.Result{})
+	removed := 0
+	for {
+		j, a := l.take(r)
+		if j.Kind != queue.KindRemove {
+			if j.ID != turn.ID {
+				t.Errorf("took %s %s, want the ask's turn", j.Kind, j.ID)
+			}
+			break
+		}
+		removed++
+		l.end(r, j, a, queue.Result{Removed: &queue.RemovedFiles{Home: true}})
+	}
+	if removed != 2 {
+		t.Errorf("%d removals before the turn, want 2", removed)
 	}
 }

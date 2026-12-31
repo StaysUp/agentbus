@@ -43,7 +43,7 @@ func TestTwoTurnsAtOnceClaimOneCall(t *testing.T) {
 	// its sign-in again (queue/machines.go).
 	a := enroll(t, srv, 2)
 	for range 2 {
-		makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
+		makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"})
 		var taken TakenWork
 		if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 			t.Fatalf("take: %d", code)

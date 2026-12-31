@@ -1,14 +1,18 @@
 package main
 
 import (
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/wall"
 )
 
 // startWallSay has up say, where the person started it, what each online
-// runner's wall probe found: that turns in the box cannot start on that
+// runner's wall probe found: that agents in the box cannot run on that
 // machine and why, as soon as the runner reports it, and again when that
 // changes. up probes nothing itself: it reads the report each runner sent to
 // control (queue.Capabilities.Wall), the one GET /api/v0/runners lists and a
@@ -58,14 +62,36 @@ func wallSay(name string, said, w *queue.WallReport) []string {
 	switch {
 	case w.Problem != "":
 		if said == nil || said.Problem != w.Problem {
-			out = append(out, "Turns in the box cannot start on "+name+": "+w.Problem+". Turns with no box still run")
+			out = append(out, "Agents that still have the box cannot run on "+name+": "+w.Problem+". Other agents do not need it")
 		}
 		return out
 	case said != nil && said.Problem != "":
-		out = append(out, "Turns in the box can start on "+name+" now")
+		out = append(out, "Agents that still have the box can run on "+name+" now")
 	}
 	if w.NoSockets && (said == nil || !said.NoSockets) {
 		out = append(out, name+": "+wall.SocketsClosed)
 	}
 	return out
+}
+
+// boxSay is what up says at its start of the agents in list that still have the
+// box, or their asker's: which, that it goes, and what to do instead. "" when none has it.
+func boxSay(list []agents.Agent) string {
+	var names []string
+	for _, ag := range list {
+		if ag.Box != policy.BoxNone {
+			names = append(names, ag.Name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	const most = 5
+	who := strings.Join(names[:min(len(names), most)], ", ")
+	if more := len(names) - most; more > 0 {
+		who += " and " + strconv.Itoa(more) + " more"
+	}
+	return "These agents still run in the box: " + who + ". The box goes in 0.7.9, and from then on they run without it. " +
+		"What limits an agent is the machine it runs on, and what its key may do on control. " +
+		"Work you do not trust belongs on a machine that holds none of your keys"
 }

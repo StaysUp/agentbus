@@ -9,9 +9,9 @@ package queue
 // when the agent's turns run. The schema holds the rule that every agent has
 // one: agents.key is NOT NULL, and names a key of that same agent.
 //
-// Agent rows come in three states (agentrow): the person's; removed, whose key
-// has ended; and built in, one for each harness a turn may name by itself
-// (claude, the shell), so such a turn acts with a key too.
+// Agent rows come in two states (agentrow): the person's, and removed, whose key
+// has ended. A command is no agent, so it has no row: it acts with its caller's
+// key (box.go).
 
 import (
 	"crypto/rand"
@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/agentrow"
-	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 )
@@ -39,6 +38,9 @@ CREATE TABLE IF NOT EXISTS agents (
 	updated INTEGER NOT NULL,
 	FOREIGN KEY (key, id) REFERENCES api_keys(id, agent)
 );
+-- The agents whose turns are placed by needs, and those needs (needs.go): a take
+-- asks it for each queued turn, and reads no agent's row, whose role is long.
+CREATE INDEX IF NOT EXISTS agents_with_needs ON agents(id, json_extract(data, '$.from.needs')) WHERE json_extract(data, '$.from.needs') IS NOT NULL;
 -- One row per change of an agent: the settings.changed event the record gets
 -- (due.go). due is its mark, cleared once the record holds it.
 CREATE TABLE IF NOT EXISTS agent_changes (
@@ -52,20 +54,9 @@ CREATE TABLE IF NOT EXISTS agent_changes (
 );
 `
 
-// ErrNoAgentKey: a turn names an agent that has no row, so no key.
+// ErrNoAgentKey: a turn names an agent that has no row, so no key, or a command
+// has no caller whose key it could act with.
 var ErrNoAgentKey = errors.New("queue: the turn's agent has no key")
-
-// builtIns are the harnesses a turn may name by themselves: each with a
-// subscription of its own, and each with no model (the shell).
-func builtIns() []string {
-	var out []string
-	for _, h := range harness.All() {
-		if i := h.Info(); i.NoModel || harness.Offers(i, harness.Subscription) {
-			out = append(out, i.Name)
-		}
-	}
-	return out
-}
 
 // agentKeyName is the name of agent id's key.
 func agentKeyName(id string) string { return "agent " + id }
@@ -107,19 +98,32 @@ func (q *Queue) Agents() ([]agentrow.Row, error) {
 // AddAgent makes an agent and its key in one transaction, with their events
 // due, and answers the key's id. The key is made by the caller's acting key
 // (actingKey), and spec is its own lines, held to that key's as any new key's are
-// (policyUnder, *policy.Gap).
-func (q *Queue) AddAgent(id string, data json.RawMessage, spec policy.Spec, c agentrow.Change) (key string, err error) {
+// (policyUnder, *policy.Gap). fit, when not nil, gives the agent's data in place of data.
+func (q *Queue) AddAgent(id string, data json.RawMessage, spec policy.Spec, c agentrow.Change, fit agentrow.Fit[policy.Link]) (key string, err error) {
 	now := q.now()
 	err = q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, DefaultTeam, []string{c.Ref}); err != nil {
+		by, err := askerOf(c.Asker)
+		if err != nil {
 			return err
 		}
-		maker, err := actingKey(tx, DefaultTeam, c.Ref)
+		if err := q.askerLive(tx, DefaultTeam, by); err != nil {
+			return err
+		}
+		maker, err := actingKey(tx, DefaultTeam, by.ref())
 		if err != nil {
 			return err
 		}
 		if key, err = agentKeyTx(tx, id, maker, spec, c.By, now); err != nil {
 			return err
+		}
+		if fit != nil {
+			chain, err := chainOf(tx, DefaultTeam, key)
+			if err != nil {
+				return err
+			}
+			if data, err = fit(chain); err != nil {
+				return err
+			}
 		}
 		if err := putAgentTx(tx, id, data, agentrow.Saved, key, now); err != nil {
 			return err
@@ -133,46 +137,17 @@ func (q *Queue) AddAgent(id string, data json.RawMessage, spec policy.Spec, c ag
 	return key, nil
 }
 
-// SetAgent replaces agent id's data. Its key stays, and forbids each of lose too
-// from then on, in the same transaction: both land, or neither.
-func (q *Queue) SetAgent(id string, data json.RawMessage, lose []policy.Rule, c agentrow.Change) error {
-	return q.changeAgent(c, func(tx *sql.Tx, now time.Time) error {
-		if err := agentLosesTx(tx, id, lose, c.By, now); err != nil {
-			return err
-		}
+// SetAgent replaces agent id's data. Its key stays as it is.
+func (q *Queue) SetAgent(id string, data json.RawMessage, c agentrow.Change) error {
+	return q.changeAgent(id, c, func(tx *sql.Tx, now time.Time) error {
 		return oneRow(tx.Exec(`UPDATE agents SET data = ?, updated = ? WHERE id = ? AND state = ?`, string(data), nanos(now), id, agentrow.Saved))
 	})
-}
-
-// agentLosesTx makes the key of saved agent id forbid each of rules it does not
-// forbid yet. It only takes away, so whoever may edit the agent may do it. A key
-// that has ended, and one whose lines cannot be read, allow nothing already.
-func agentLosesTx(tx *sql.Tx, id string, rules []policy.Rule, by json.RawMessage, now time.Time) error {
-	if len(rules) == 0 {
-		return nil
-	}
-	k, err := scanKey(tx.QueryRow(`SELECT `+keyCols+` FROM api_keys WHERE team = ? AND revoked IS NULL AND id = (SELECT key FROM agents WHERE id = ? AND state = ?)`,
-		DefaultTeam, id, agentrow.Saved))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("queue: read key: %w", err)
-	}
-	if k.Policy == nil {
-		return nil
-	}
-	spec, added := k.Policy.Losing(rules)
-	if !added {
-		return nil
-	}
-	return setLinesTx(tx, DefaultTeam, k.ID, spec, by, now)
 }
 
 // RemoveAgent removes agent id and ends its key, and with it every key made
 // below it (live.go), in one transaction. Its data stays in its row.
 func (q *Queue) RemoveAgent(id string, c agentrow.Change) error {
-	return q.changeAgent(c, func(tx *sql.Tx, now time.Time) error {
+	return q.changeAgent(id, c, func(tx *sql.Tx, now time.Time) error {
 		if err := oneRow(tx.Exec(`UPDATE agents SET state = ?, updated = ? WHERE id = ? AND state = ?`, agentrow.Removed, nanos(now), id, agentrow.Saved)); err != nil {
 			return err
 		}
@@ -181,17 +156,42 @@ func (q *Queue) RemoveAgent(id string, c agentrow.Change) error {
 			return fmt.Errorf("queue: read agent: %w", err)
 		}
 		// A key revoked before its agent was removed has ended already.
-		if _, err := revokeTx(tx, DefaultTeam, key, c.By, now); err != nil && !errors.Is(err, ErrNotFound) {
+		if _, err := q.revokeTx(tx, DefaultTeam, key, c.By); err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
 		return nil
 	})
 }
 
-func (q *Queue) changeAgent(c agentrow.Change, f func(*sql.Tx, time.Time) error) error {
+// askerOf is the By a change of agentrow or integrationrow is asked by, nil for none.
+// Those packages know no type of the queue's, so another Asker is a fault of the code.
+func askerOf(a interface{ Asks() }) (*By, error) {
+	by, ok := a.(*By)
+	if a != nil && !ok {
+		return nil, errNoCause
+	}
+	return by, nil
+}
+
+// changeAgent is one change c of saved agent id, whose key the caller's must be or be
+// above (ErrNotAbove): the end of an agent is the end of its key.
+func (q *Queue) changeAgent(id string, c agentrow.Change, f func(*sql.Tx, time.Time) error) error {
 	now := q.now()
 	err := q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, DefaultTeam, []string{c.Ref}); err != nil {
+		by, err := askerOf(c.Asker)
+		if err != nil {
+			return err
+		}
+		if err := q.askerLive(tx, DefaultTeam, by); err != nil {
+			return err
+		}
+		var key string
+		if err := tx.QueryRow(`SELECT key FROM agents WHERE id = ? AND state = ?`, id, agentrow.Saved).Scan(&key); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return fmt.Errorf("queue: read agent: %w", err)
+		}
+		if err := rules(tx, DefaultTeam, by, []string{key}); err != nil {
 			return err
 		}
 		if err := f(tx, now); err != nil {
@@ -274,57 +274,11 @@ func valuelessKeyTx(tx *sql.Tx, name, agent, maker string, spec policy.Spec, by 
 	return key, nil
 }
 
-// builtInsTx gives every built-in harness that has no row one, with a key made
-// by root. again also gives a new key to one whose key has ended: only when a
-// new root was made, since the old root took them all with it.
-func builtInsTx(tx *sql.Tx, root string, again bool, now time.Time) error {
-	for _, name := range builtIns() {
-		var state, key string
-		err := tx.QueryRow(`SELECT state, key FROM agents WHERE id = ?`, name).Scan(&state, &key)
-		found := err == nil
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("queue: read agent: %w", err)
-		}
-		if found {
-			if !again || state != agentrow.BuiltIn {
-				continue
-			}
-			if err := live(tx, DefaultTeam, []string{key}); err == nil {
-				continue
-			} else if !errors.Is(err, ErrTreeRevoked) {
-				return err
-			}
-		}
-		if key, err = agentKeyTx(tx, name, root, policy.Spec{}, nil, now); err != nil {
-			return err
-		}
-		if !found {
-			if err := putAgentTx(tx, name, nil, agentrow.BuiltIn, key, now); err != nil {
-				return err
-			}
-			continue
-		}
-		if _, err := tx.Exec(`UPDATE agents SET key = ?, updated = ? WHERE id = ?`, key, nanos(now), name); err != nil {
-			return fmt.Errorf("queue: write agent: %w", err)
-		}
-	}
-	return nil
-}
-
-// agentOfSpec is the id of the agent row a turn of spec acts as: its saved
-// agent, or the harness it names by itself.
-func agentOfSpec(spec Spec) string {
-	if spec.AgentID != "" {
-		return string(spec.AgentID)
-	}
-	return spec.Harness
-}
-
 // keyOfAgent is the key the agent of a turn of spec acts with. ErrNoAgentKey
 // when no row holds the agent: such a turn is never made.
 func keyOfAgent(db rowReader, spec Spec) (string, error) {
 	var key string
-	err := db.QueryRow(`SELECT key FROM agents WHERE id = ?`, agentOfSpec(spec)).Scan(&key)
+	err := db.QueryRow(`SELECT key FROM agents WHERE id = ?`, string(spec.AgentID)).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNoAgentKey
 	}
@@ -348,10 +302,8 @@ func keyOfTurn(db rowReader, team, turn string) (string, error) {
 	return key, nil
 }
 
-// actingKey is the key that makes what caller ref makes: a turn's agent's key;
-// for a cockpit sign-in the key that made it, since a sign-in only holds its
-// maker's key in a browser, so rotating sign-ins ends nothing they made; an
-// API key itself; and the root for the person with none.
+// actingKey is the key that makes what caller ref makes: a turn's agent's key,
+// an API key itself, and the root for the person with none.
 func actingKey(db rowReader, team, ref string) (string, error) {
 	switch {
 	case ref == "":
@@ -359,22 +311,7 @@ func actingKey(db rowReader, team, ref string) (string, error) {
 	case !isKey(ref):
 		return keyOfTurn(db, team, ref)
 	}
-	k, err := scanKey(db.QueryRow(`SELECT `+keyCols+` FROM api_keys WHERE team = ? AND id = ?`, team, ref))
-	if err != nil {
-		return "", fmt.Errorf("queue: read key: %w", err)
-	}
-	return k.acting(), nil
-}
-
-// acting is the key k acts with: for a cockpit sign-in the key it holds in the
-// browser, its maker; any other key itself. A sign-in holds no lines of its own,
-// and none can be given to it (UpdateKey). One whose row holds some all the same,
-// or some that cannot be read, acts as itself, so that they bind what it makes.
-func (k Key) acting() string {
-	if k.SignIn && k.MadeBy != "" && k.Policy != nil && k.Policy.Allow == nil && len(k.Policy.Forbid) == 0 {
-		return k.MadeBy
-	}
-	return k.ID
+	return ref, nil
 }
 
 // AgentsBelow are the agents whose key is key or one made below it, at any

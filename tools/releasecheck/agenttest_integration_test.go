@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -79,6 +78,13 @@ func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		// As control answers one made from a package: the harness is the package's.
+		from, _ := b["from"].(map[string]any)
+		if from == nil || b["harness"] != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		b["harness"] = from["package"]
 		a.made = append(a.made, b)
 		_ = json.NewEncoder(w).Encode(map[string]any{"agent": map[string]any{"id": "a" + strconv.Itoa(len(a.made))}})
 	default:
@@ -168,7 +174,7 @@ func (u *upRun) lsofCalls(t *testing.T) string {
 // agenttest.py up and agents -with-codex on 0.6.16: up waited for a
 // permissions.toml no new data folder has, and both creates sent no mode,
 // which the API refuses (CodeRabbit on #381, 2026-12-10).
-func TestAgenttestUpSavesCopyAgents(t *testing.T) {
+func TestAgenttestUpSavesItsAgents(t *testing.T) {
 	api := &fakeAPI{}
 	u := startUp(t, fakeAgentbus, 1, api)
 	if err := testwait.Recv(t, "up to end", u.done); err != nil {
@@ -183,8 +189,8 @@ func TestAgenttestUpSavesCopyAgents(t *testing.T) {
 	api.mu.Lock()
 	defer api.mu.Unlock()
 	want := []map[string]any{
-		{"mode": settings.ModeCopy, "name": "Claude Haiku", "harness": "claude", "access": "subscription", "model": "haiku"},
-		{"mode": settings.ModeCopy, "name": "Codex", "harness": "codex", "access": "subscription"},
+		{"from": map[string]any{"package": "claude"}, "policy": map[string]any{}, "name": "Claude Haiku", "harness": "claude", "model": "haiku"},
+		{"from": map[string]any{"package": "codex"}, "policy": map[string]any{}, "name": "Codex", "harness": "codex"},
 	}
 	if !reflect.DeepEqual(api.made, want) {
 		t.Errorf("saved %v, want %v", api.made, want)

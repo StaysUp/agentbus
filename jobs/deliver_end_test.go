@@ -30,12 +30,12 @@ func TestDoneDeliversTheEnd(t *testing.T) {
 			}
 			// The on is made before the turn ends: a turn that had ended
 			// when an on was made is not its to tell (queue.markBefore).
-			j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
+			j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, queue.Links{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			turn, session := j.Turn, j.Session
-			if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: "s_target", Harness: "claude", Folder: "/target", Prompt: "ask"}, queue.Links{}); err != nil {
+			if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: "s_target", Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/target", Prompt: "ask"}, queue.Links{}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: session}, "s_target", queue.OnReportDone, "", queue.Maker{}, 0); err != nil {
@@ -44,7 +44,7 @@ func TestDoneDeliversTheEnd(t *testing.T) {
 			appendEvent(event.Event{ID: "created", Kind: event.SessionCreated, Session: session})
 			if want == queue.TurnFailed {
 				r := newRunner(t, q)
-				jb, a, ok, _, err := q.Take(r.ID, testLease, queue.LaneInteractive)
+				jb, a, ok, err := q.Take(r.ID, testLease, queue.LaneInteractive)
 				if err != nil || !ok || jb.ID != j.ID {
 					t.Fatalf("take: %s ok=%v err=%v", jb.ID, ok, err)
 				}

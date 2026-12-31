@@ -17,9 +17,14 @@ release, though it never sees a token.
 
 1. **Tag the cockpit first.** The release packs the cockpit at the tag of the same name
    (`tools/pack-cockpit.sh`), so `StaysUp/agentbus-cockpit` needs `vX.Y.Z` before this repo does.
-   **Tag the registry too.** The release packs the registry's packages at the tag of the same
-   name (`tools/pack-registry.sh`), so `StaysUp/agentbus-registry` needs `vX.Y.Z` as well. A dry
-   run packs the registry's `main`. In both, the build stops before anything is published when:
+   **Pack the registry, and tag it too.** The registry's packages are committed here, in
+   `packages/dist`, with the registry commit they came from. When the registry's `main` has moved,
+   run `sh tools/pack-registry.sh main` and land the change. Then tag that same registry commit:
+   `StaysUp/agentbus-registry` needs `vX.Y.Z` as well. The release compares `packages/dist` with
+   the registry at that tag (`tools/pack-registry.sh --check`), and a dry run compares it with the
+   registry's `main`. In both, the build stops before anything is published when:
+   - `packages/dist` differs from the registry, in a file or in the commit;
+   - the registry lacks a tool that `packages/default-tools.txt` names;
    - the registry lacks a package that `tools/release-packages.txt` names;
    - this version's `agentbus packages check` refuses a package;
    - a package copied into `packages/testdata/registry` for the tests is not the registry's file.
@@ -167,8 +172,7 @@ goreleaser has deprecated `brews` (formulas) for `homebrew_casks`. We keep `brew
 
 A cask does not fit yet. Homebrew marks a cask's download as quarantined, and macOS then refuses
 to run a binary that is not signed with a Developer ID and notarized. Today the `agentbus` binary
-is unsigned, and the bundled `git` is only ad-hoc signed (`codesign -dv` says `Signature=adhoc`).
-Node.js is already signed by its publisher. goreleaser's docs offer a post-install hook that
+is unsigned. The bundled Node.js is already signed by its publisher. goreleaser's docs offer a post-install hook that
 removes the quarantine mark instead; that skips Apple's check for everyone who installs, and
 Apple may stop it working, so we do not use it.
 
@@ -185,8 +189,5 @@ What a signed cask needs:
 5. **Code work, ours:**
    - A `notarize.macos` block in `.goreleaser.yaml`, enabled when `MACOS_SIGN_P12` is set. It
      signs and notarizes the darwin `agentbus` binaries, and runs on the Linux runner.
-   - The bundle's `git` signed too. goreleaser signs only what it builds, so `tools/pack-tools.sh`
-     needs a signing step for the darwin bundles. Signing changes the file, so `wall/tools.lock`
-     must hold the signed bundle's sum, and the bundle number goes up.
    - Then swap `brews` for `homebrew_casks` (same tap, `directory: Casks`, and `conflicts` with
      the old formula), and add a note that moves formula users over.

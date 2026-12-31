@@ -44,6 +44,10 @@ type Decision struct {
 	Key   string
 }
 
+// Line is Rule without the key that holds it, for a text that is kept: who reads that
+// may not read the key.
+func (d Decision) Line() string { return strings.TrimLeft(strings.TrimPrefix(d.Rule, d.Key), ": ") }
+
 // Root is the root key's lines: every level, on anything. Every action has a
 // level, so it holds everything. up writes the person's first key with it.
 func Root() Spec {

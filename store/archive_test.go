@@ -190,6 +190,31 @@ func TestRowNamesWhoOpenedTheSession(t *testing.T) {
 	}
 }
 
+// A session whose opener hears nothing of it is below none: its row names no opener,
+// and an archive of that one leaves it and what is below it.
+func TestAnArchiveLeavesARootSession(t *testing.T) {
+	s := newStore(t)
+	born(t, s, "top", "")
+	mustAppend(t, s, event.Event{ID: "sc_root", Kind: event.SessionCreated, Session: "root", Workspace: "ws_root", Time: time.Unix(1, 0), Owners: []string{"key_a"},
+		Origin: &event.Origin{Kind: event.OriginAsked, MadeIn: "top", Turn: "t_top"}})
+	born(t, s, "low", "root")
+	if _, _, err := s.SetArchived(event.Event{ID: "x", Session: "top", Time: time.Unix(2, 0), Archived: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := archivesOf(t, s); got != "top<" {
+		t.Errorf("%q", got)
+	}
+	snap, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range snap.Sessions {
+		if x.ID == "root" && x.OpenedBy != "" {
+			t.Errorf("its row says %q opened it", x.OpenedBy)
+		}
+	}
+}
+
 // A circle in the record, which none should hold, ends the walk.
 func TestArchiveOfACircleEnds(t *testing.T) {
 	s := newStore(t)

@@ -9,15 +9,13 @@ import "encoding/json"
 const (
 	// Saved is an agent the person has.
 	Saved = ""
-	// BuiltIn is a harness a turn may name by itself, such as claude or the
-	// shell. It is in no list of agents: it is here because every turn acts
-	// with its agent's key.
-	BuiltIn = "builtin"
-	// Removed is an agent that was removed. Its key has ended.
+	// Removed is an agent that was removed. Its key has ended. One with no
+	// Data was never an agent of the person's: a harness that a release before
+	// 0.7.6 let a turn name by itself.
 	Removed = "removed"
 )
 
-// Row is one agent. Data is the agent as JSON, empty for a built-in one.
+// Row is one agent. Data is the agent as JSON.
 type Row struct {
 	ID    string
 	Data  json.RawMessage
@@ -27,11 +25,19 @@ type Row struct {
 	Key string
 }
 
+// Asker is who asks for a change, as the queue knows them (*queue.By). It is no id:
+// a caller may belong to several keys, and an id names one.
+type Asker interface{ Asks() }
+
+// Fit is a new agent's data, decided in the write that makes its key by that key's
+// chain of links, the root first and its own last: what it says of the key is then
+// true as it is saved.
+type Fit[Link any] func(chain []Link) (json.RawMessage, error)
+
 // Change is who changes an agent, and what the record says of it.
 type Change struct {
-	// Ref is the key (key_...) or the turn (t_...) that asks; "" is the person
-	// with none.
-	Ref string
+	// Asker is who asks; nil is the person with no key.
+	Asker Asker
 	// By is the same as the record's event.By in JSON.
 	By json.RawMessage
 	// Keys are the names of what changed: the agent's id, id.field, or

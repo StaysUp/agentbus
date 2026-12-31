@@ -124,6 +124,14 @@ func (a *API) resolveServed(def toolreg.Tool) (servedTool, bool) {
 		// the MCP hint says so, but a call tool whose run fixes GET.
 		return servedTool{def: def, rt: nil, annot: annotations(def.Run.Kind == toolreg.RunCall && def.Run.Method == http.MethodGet)}, true
 	}
+	if def.From != nil {
+		// A package's one call (packagetool.go).
+		rt, bad := packageRoute(a.routes, def.Run)
+		if bad != nil {
+			return servedTool{}, false
+		}
+		return servedTool{def: def, rt: rt, annot: annotations(rt.method == http.MethodGet)}, true
+	}
 	rt := a.routeFor(def.Run.Method, def.Run.Path)
 	if rt == nil || !routeServableAsTool(rt) {
 		// The route is gone, or not servable as a tool (it ships no default
@@ -237,7 +245,7 @@ type ToolList struct {
 }
 
 const (
-	badTool    = "the body must be one JSON object: a tool with name, description, inputs, where and run"
+	badTool    = "the body must be one JSON object: a tool with name, description, inputs, where and run, or from alone, to add a tool package"
 	noSuchTool = "no such tool"
 	toolRoute0 = "run must name a route a built-in tool already exposes; another route (one that is not a tool, has a {call}/{n} path, or needs a header such as If-Match) cannot be served as a tool"
 )
@@ -253,10 +261,8 @@ func (a *API) listTools(w http.ResponseWriter, r *http.Request) {
 		// A stored tool whose route is not servable as a tool (a hidden route,
 		// or one since removed) is not served (resolveServed) and not listed,
 		// so a folder tool persisted from before 0.6.5 does not show here.
-		if d.Run.Kind == toolreg.RunAPI {
-			if rt := a.routeFor(d.Run.Method, d.Run.Path); rt == nil || !routeServableAsTool(rt) {
-				continue
-			}
+		if _, ok := a.resolveServed(d); !ok {
+			continue
 		}
 		out = append(out, ToolSummary{Name: d.Name, Description: d.Description, Where: d.Where})
 	}
@@ -278,9 +284,14 @@ func (a *API) getTool(w http.ResponseWriter, r *http.Request, id string) {
 
 // POST /api/v0/tools
 func (a *API) createTool(w http.ResponseWriter, r *http.Request) {
-	var t toolreg.Tool
-	if !decodeObject(r, &t) {
+	var body NewTool
+	if !decodeObject(r, &body) {
 		writeError(w, http.StatusBadRequest, badTool)
+		return
+	}
+	t, why := a.newTool(body)
+	if why != "" {
+		writeError(w, http.StatusBadRequest, why)
 		return
 	}
 	// An api tool may run only a route marked servable as a tool: one that
@@ -292,7 +303,7 @@ func (a *API) createTool(w http.ResponseWriter, r *http.Request) {
 	// (such as a settings write's If-Match) — none of which is marked. The call
 	// still runs with the caller's own token, so a custom tool can reach nothing
 	// the caller could not.
-	if t.Run.Kind == toolreg.RunAPI {
+	if t.Run.Kind == toolreg.RunAPI && t.From == nil {
 		if rt := a.routeFor(t.Run.Method, t.Run.Path); rt == nil || !routeServableAsTool(rt) {
 			writeError(w, http.StatusBadRequest, toolRoute0)
 			return
@@ -324,7 +335,7 @@ func (a *API) createTool(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	})
-	if a.toolFailed(w, err) {
+	if a.toolFailed(w, r, err) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, saved)
@@ -344,15 +355,15 @@ func (a *API) removeTool(w http.ResponseWriter, r *http.Request, id string) {
 		}
 		return err
 	})
-	if a.toolFailed(w, err) {
+	if a.toolFailed(w, r, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // toolFailed answers err, if there is one, and says whether it did.
-func (a *API) toolFailed(w http.ResponseWriter, err error) bool {
-	if writeRevoked(w, err) {
+func (a *API) toolFailed(w http.ResponseWriter, r *http.Request, err error) bool {
+	if a.writeKeyEnded(w, r, err) {
 		return true
 	}
 	var bad *toolreg.Invalid

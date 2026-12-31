@@ -29,7 +29,7 @@ func TestXProcAgentFromPackageToldItsWholeRole(t *testing.T) {
 	pkg := `{"package": "test_role", "kind": "agent", "version": 2, "title": "Test role",
 		"description": "Reviews a change.",
 		"inputs": {"type": "object", "properties": {"harness": {"type": "string", "enum": ["claude", "codex"]}}, "required": ["harness"]},
-		"spec": {"name": "Test role", "description": ` + string(quoted) + `, "harness": "$inputs.harness", "access": "subscription", "mode": "copy"}}`
+		"spec": {"name": "Test role", "description": ` + string(quoted) + `, "harness": "$inputs.harness", "access": "subscription", "mode": "direct"}}`
 	if err := os.WriteFile(filepath.Join(reg, "agents", "test_role.yaml"), []byte(pkg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -39,11 +39,11 @@ func TestXProcAgentFromPackageToldItsWholeRole(t *testing.T) {
 	if code != 200 || !strings.Contains(string(raw), `"package":"test_role"`) || strings.Contains(string(raw), "Check one more thing") {
 		t.Fatalf("the list: %d %s", code, raw)
 	}
-	code, raw = x.post("/api/v0/agents", map[string]any{"from": map[string]any{"package": "test_role"}, "with": map[string]any{"harness": "gemini"}})
+	code, raw = x.post("/api/v0/agents", map[string]any{"home": "person", "from": map[string]any{"package": "test_role"}, "with": map[string]any{"harness": "gemini"}})
 	if code != 400 || !strings.Contains(string(raw), "with.harness: must be one of claude, codex") {
 		t.Fatalf("a wrong input: %d %s", code, raw)
 	}
-	code, raw = x.post("/api/v0/agents", map[string]any{"from": map[string]any{"package": "test_role"}, "with": map[string]any{"harness": "claude"}})
+	code, raw = x.post("/api/v0/agents", map[string]any{"home": "person", "from": map[string]any{"package": "test_role"}, "with": map[string]any{"harness": "claude"}})
 	var made struct {
 		ID          string `json:"id"`
 		Description string `json:"description"`
@@ -53,7 +53,7 @@ func TestXProcAgentFromPackageToldItsWholeRole(t *testing.T) {
 			Version       int
 		} `json:"from"`
 	}
-	if code != 201 || json.Unmarshal(raw, &made) != nil || made.ID == "" || made.Description != role || made.Mode != "copy" ||
+	if code != 201 || json.Unmarshal(raw, &made) != nil || made.ID == "" || made.Description != role || made.Mode != "direct" ||
 		made.From == nil || made.From.Package != "test_role" || made.From.Version != 2 {
 		t.Fatalf("made from the package: %d %.300s", code, raw)
 	}
@@ -62,7 +62,7 @@ func TestXProcAgentFromPackageToldItsWholeRole(t *testing.T) {
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, `ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"pkg"}`)
 	x.addRunner("far", t.TempDir())
 	fs := x.folders()
-	code, st := x.startTurnX(map[string]any{"agent": made.ID, "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": "review it", "isolate": true})
+	code, st := x.startTurnX(map[string]any{"agent": made.ID, "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": "review it"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("the turn: %d %+v", code, st)
 	}

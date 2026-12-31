@@ -21,7 +21,7 @@ import (
 // turn named the key (0 of 1,451 calls on asked or delivered turns did).
 func TestKeyCarriedDownTheTreeEachWithItsPolicy(t *testing.T) {
 	e := newRetryEnv(t)
-	k, _, err := e.q.CreateKey(queue.DefaultTeam, "deploy", false, policy.Root(), "", "h-deploy", e.now())
+	k, err := e.q.CreateKey(queue.DefaultTeam, "deploy", policy.Root(), nil, "h-deploy", e.now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,17 +33,17 @@ func TestKeyCarriedDownTheTreeEachWithItsPolicy(t *testing.T) {
 		}
 		return j
 	}
-	person := mk(queue.Spec{Harness: "claude", Prompt: "plan it"}, queue.Links{KeyID: k.ID, KeyName: k.Name})
+	person := mk(queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "plan it"}, queue.Links{KeyID: k.ID, KeyName: k.Name})
 	person = e.run(t, queue.Finish{Status: queue.Finished}, nil)
 	chain := func(by queue.Job, depth int) *queue.Chain {
 		return &queue.Chain{Root: person.Session, Depth: depth, By: by.Turn, BySession: by.Session}
 	}
-	// Asked work runs in a copy: a Copy agent, then another it asks.
-	builder := mk(queue.Spec{Harness: "claude", Prompt: "build it", Isolate: true}, queue.Links{Chain: chain(person, 1)})
-	checker := mk(queue.Spec{Harness: "claude", Prompt: "check it", Isolate: true}, queue.Links{Chain: chain(builder, 2)})
+	// Asked work: an agent, then another it asks.
+	builder := mk(queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "build it"}, queue.Links{Chain: chain(person, 1)})
+	checker := mk(queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "check it"}, queue.Links{Chain: chain(builder, 2)})
 	// The checker's result, delivered back to the person's session, as an on
 	// the person's turn registered delivers it.
-	result := mk(queue.Spec{Harness: "claude", Prompt: "the result", Session: ids.SessionID(person.Session)},
+	result := mk(queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "the result", Session: ids.SessionID(person.Session)},
 		queue.Links{ResultOf: &queue.ResultOf{Job: checker.ID, Kind: queue.KindTurn, Turn: checker.Turn}, Chain: chain(person, 1), MadeBy: person.Turn})
 	result = e.run(t, agentFailed, func(j queue.Job) {
 		e.call(t, j, 1, 502, gateway.Unreached)
@@ -61,8 +61,8 @@ func TestKeyCarriedDownTheTreeEachWithItsPolicy(t *testing.T) {
 		policy string
 	}{
 		"the person's turn": {person, "direct"},
-		"the builder":       {builder, "copy"},
-		"the checker":       {checker, "copy"},
+		"the builder":       {builder, "direct"},
+		"the checker":       {checker, "direct"},
 		"the result":        {result, "direct"},
 		"the retry":         {retry, "direct"},
 	}
@@ -78,7 +78,7 @@ func TestKeyCarriedDownTheTreeEachWithItsPolicy(t *testing.T) {
 		if j.Spec.AgentKey == "" || j.Spec.AgentKey == k.ID {
 			t.Errorf("%s acts with key %q, want its agent's own", name, j.Spec.AgentKey)
 		}
-		if got := PolicyOf(j).Mode; got != w.policy {
+		if got := modeOf(j); got != w.policy {
 			t.Errorf("%s has policy %q, want %q", name, got, w.policy)
 		}
 	}
@@ -95,11 +95,11 @@ func TestKeyCarriedDownTheTreeEachWithItsPolicy(t *testing.T) {
 	// The key does not change what a request matches: the same idempotency
 	// key, sent again with the same body, finds the same job.
 	again := queue.Links{Chain: chain(person, 1)}
-	first, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "idem-1", queue.Spec{Harness: "claude", Prompt: "once", Isolate: true}, again)
+	first, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "idem-1", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "once"}, again)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, created, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "idem-1", queue.Spec{Harness: "claude", Prompt: "once", Isolate: true}, again)
+	second, created, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "idem-1", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "once"}, again)
 	if err != nil || created || second.ID != first.ID {
 		t.Fatalf("the same request again: %s created %v %v, want %s", second.ID, created, err, first.ID)
 	}
@@ -112,7 +112,7 @@ func TestKeyCarriedDownTheTreeEachWithItsPolicy(t *testing.T) {
 // key and on one asked with none.
 func TestRunnerCannotNameAKeyOrPolicy(t *testing.T) {
 	e := newOutcomeEnv(t)
-	k, _, err := e.q.CreateKey(queue.DefaultTeam, "deploy", false, policy.Root(), "", "h-deploy", time.Now())
+	k, err := e.q.CreateKey(queue.DefaultTeam, "deploy", policy.Root(), nil, "h-deploy", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestRunnerCannotNameAKeyOrPolicy(t *testing.T) {
 		{"asked with a key", queue.Links{KeyID: k.ID, KeyName: k.Name}, k.ID},
 		{"asked with none", queue.Links{}, ""},
 	} {
-		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, c.links); err != nil {
+		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, c.links); err != nil {
 			t.Fatal(err)
 		}
 		j, base := e.take(t, queue.KindTurn)

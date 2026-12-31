@@ -68,7 +68,7 @@ func dueNames(evs []event.Event) []string {
 func dueTurn(t *testing.T, q *queue.Queue, key, session string) queue.Job {
 	t.Helper()
 	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, key,
-		queue.Spec{Harness: "claude", Folder: "/x", Prompt: dueSecret, Session: ids.SessionID(session)}, queue.Links{})
+		queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: dueSecret, Session: ids.SessionID(session)}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestDueFactsKeepTheirOrderPastAFailure(t *testing.T) {
 // insert (queue/retry.go), and has its turn.asked too, with its origin.
 func TestContinueIsAsked(t *testing.T) {
 	e := newRetryEnv(t)
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: dueSecret}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: dueSecret}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
 	first := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
@@ -285,7 +285,7 @@ func TestRunDueWritesAtOnce(t *testing.T) {
 // and saved agent, or the person, with the key.
 func TestOnRegisteredSaysWho(t *testing.T) {
 	q, st := openQS(t)
-	k, _, err := q.CreateKey(queue.DefaultTeam, "deploy", false, policy.Root(), "", "h-deploy", time.Now())
+	k, err := q.CreateKey(queue.DefaultTeam, "deploy", policy.Root(), nil, "h-deploy", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestHiddenMessageIsAskedOnlyOnceItShows(t *testing.T) {
 			r := newRunner(t, q)
 			take := func(want string) queue.Attempt {
 				t.Helper()
-				j, a, ok, _, err := q.Take(r.ID, testLease, queue.LaneInteractive)
+				j, a, ok, err := q.Take(r.ID, testLease, queue.LaneInteractive)
 				if err != nil || !ok || j.ID != want {
 					t.Fatalf("take: %s %v %v, want %s", j.ID, ok, err, want)
 				}
@@ -350,10 +350,10 @@ func TestHiddenMessageIsAskedOnlyOnceItShows(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkDue(t, st, want)
-			fin := queue.Finish{Status: queue.Finished, Session: a.Session, Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: a.ID}}
+			fin := queue.Finish{Status: queue.Finished, Session: a.Session, Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: "fld_0123456789abcdef"}}
 			switch how {
 			case "taken in":
-				notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+				notes, err := q.AttemptNotes(r.ID, at.ID, at.Number)
 				if err != nil || len(notes) != 1 {
 					t.Fatalf("notes %+v %v", notes, err)
 				}
@@ -621,7 +621,7 @@ func TestAskOfAMessageIsWhenItWasFirstTaken(t *testing.T) {
 			t.Fatal(err)
 		}
 		at := clock.now()
-		j, a, ok, _, err := e.q.Take(r.ID, testLease, queue.LaneInteractive)
+		j, a, ok, err := e.q.Take(r.ID, testLease, queue.LaneInteractive)
 		if err != nil || !ok || j.ID != want {
 			t.Fatalf("take: %s %v %v, want %s", j.ID, ok, err, want)
 		}
@@ -632,7 +632,7 @@ func TestAskOfAMessageIsWhenItWasFirstTaken(t *testing.T) {
 		}
 		if j.Links.Steer != queue.SteerOffered {
 			if _, err := e.q.End(r.ID, a.ID, a.Number, queue.Finish{Status: queue.Finished, Session: j.Session,
-				Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: j.ID}}); err != nil {
+				Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: "fld_0123456789abcdef"}}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -699,7 +699,7 @@ func TestAGivenBackNoteIsAskedOnce(t *testing.T) {
 	}
 	// The session's copy is on this runner, so its next turn comes here.
 	if code := send(t, e.srv, e.tok, "POST", base+"/finish", FinishCall{Number: 1, Status: queue.Finished, Result: []byte(`{}`),
-		Session: string(a.Session), Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: a.ID}}, nil); code != 200 {
+		Session: string(a.Session), Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: "fld_0123456789abcdef"}}, nil); code != 200 {
 		t.Fatalf("finish: %d", code)
 	}
 	e.ended(t, a.ID)

@@ -275,7 +275,11 @@ func readings(s string) (texts [2]string, n int) {
 // hides less because another went first. known are values the caller knows
 // are secret; one shorter than 6 bytes is not looked for, as it would hide
 // ordinary words. String of its own result is that result.
-func String(s string, known ...string) string {
+func String(s string, known ...string) string { return hide(s, rest, nil, known...) }
+
+// hide is String, where rest is the place of what follows a name that says a secret
+// comes. values are the parts that are a whole value of JSON.
+func hide(s string, rest func(text string, i int) (int, int), values map[[2]int]bool, known ...string) string {
 	if s == "" {
 		return s
 	}
@@ -330,17 +334,17 @@ func String(s string, known ...string) string {
 				sp.add(m[0], m[1])
 			}
 		}
-		// What follows a label, a flag or a header name is hidden to the end
-		// of the text: a value may run on over any number of lines.
-		namedSpans(named, text, sp.add)
+		// What follows a label, a flag or a header name is hidden as far as
+		// rest says: a value may run on over any number of lines.
+		namedSpans(named, text, rest, sp.add)
 		for _, m := range headerLine.FindAllStringSubmatchIndex(text, -1) {
 			if SecretName(text[m[2]:m[3]]) {
 				sp.add(rest(text, m[4]))
 			}
 		}
-		namedSpans(flag, text, sp.add)
+		namedSpans(flag, text, rest, sp.add)
 	}
-	return sp.apply(s)
+	return sp.apply(s, values)
 }
 
 // allStarts is every place re matches in s, one match per start position,
@@ -371,12 +375,39 @@ func allStarts(re *regexp.Regexp, s string) [][2]int {
 }
 
 // rest is the place of the text from i to its end, or nothing when that is
-// exactly Marker: hidden already.
+// exactly Marker: hidden already, or when a JSON name's value starts at i and is
+// empty (emptyValue).
 func rest(s string, i int) (int, int) {
-	if i >= len(s) || s[i:] == Marker {
+	if i >= len(s) || s[i:] == Marker || emptyValue(s, i) {
 		return 0, 0
 	}
 	return i, len(s)
+}
+
+// emptyValue says the text from i is an empty string of compact JSON, the value of
+// the quoted name before it, and that the value ends there: {"NAME":"" or ,"NAME":""
+// and then a comma or a brace, with no white space. Any other text hides the rest. Such a name gives no secret, so what follows it is told by the other
+// names and shapes. A text with a \u escape after it hides the rest all the same: a
+// name may be spelled with one, and no name is read through it. AgentBus's own line that signs an agent's home in to claude
+// holds such names, and is copied and run (harness.HomeLoginLine).
+func emptyValue(s string, i int) bool {
+	v, ok := strings.CutPrefix(s[i:], `""`)
+	return ok && jsonNameEnd(s[:i]) && (strings.HasPrefix(v, ",") || strings.HasPrefix(v, "}")) && !strings.Contains(v, `\u`)
+}
+
+// jsonNameEnd says s ends with a whole name of compact JSON and its colon: a brace
+// or a comma, then the name in quotes, of letters, digits, _ and - alone.
+func jsonNameEnd(s string) bool {
+	s, ok := strings.CutSuffix(s, `":`)
+	if !ok {
+		return false
+	}
+	q := strings.LastIndexByte(s, '"')
+	if q < 1 || s[q-1] != '{' && s[q-1] != ',' {
+		return false
+	}
+	name := s[q+1:]
+	return name != "" && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == ""
 }
 
 var pemLine = regexp.MustCompile(`-----(BEGIN|END) ([A-Z0-9 ]+)-----`)
@@ -413,10 +444,10 @@ func isWord(w string) bool {
 }
 
 // namedSpans calls add with the place of what follows each match of re, a
-// secret's name and separator or its flag (group 1): everything to the end of
-// the text, whatever its shape. No reading of the value decides where a
+// secret's name and separator or its flag (group 1): the rest of the text (rest),
+// whatever its shape. No reading of the value decides where a
 // secret ends: it only hides more, and only in error text.
-func namedSpans(re *regexp.Regexp, s string, add func(i, j int)) {
+func namedSpans(re *regexp.Regexp, s string, rest func(string, int) (int, int), add func(i, j int)) {
 	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
 		add(rest(s, m[3]))
 	}

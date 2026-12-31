@@ -127,7 +127,7 @@ func lostScene(t *testing.T, e *lostEnv) lostTurns {
 	var bases []string
 	var jobs []queue.Job
 	for range 3 {
-		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
+		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
 		var taken TakenWork
@@ -385,7 +385,7 @@ func TestLostCloserMovesPastJobsNotLost(t *testing.T) {
 	e := newLostEnv(t)
 	var ended queue.Job
 	for range 3 {
-		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
+		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, queue.Links{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -460,7 +460,7 @@ func TestTakeClosesTheLostTurnBeforeTheNext(t *testing.T) {
 	const session = "0123456789abcdef"
 	var turns []queue.Job
 	for range 2 {
-		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Session: session, Prompt: "hi"}, queue.Links{})
+		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: session, Prompt: "hi"}, queue.Links{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -516,7 +516,7 @@ func TestLateStartIsNotStoredAfterTheNextTurnIsOut(t *testing.T) {
 	const session = "0123456789abcdef"
 	var turns []queue.Job
 	for range 2 {
-		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Session: session, Prompt: "hi"}, queue.Links{})
+		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: session, Prompt: "hi"}, queue.Links{})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -41,10 +41,12 @@ func TestPolicyVocabularyIsTheRoutes(t *testing.T) {
 			t.Errorf("machine action %s is at %s, and the vocabulary files %s at %q", k.name, k.level, name, vocab[name])
 		}
 	}
-	for _, name := range []string{"refreshModels", "runShell", "box"} { // box: 0.7.4 decides it
+	// addAutomation: POST /automations is checkAutomation for a dry run, and
+	// decides an add in its handler.
+	for _, name := range []string{"refreshModels", "runShell", "box", "addAutomation", "workspaceChanges"} { // box: 0.7.4 decides it; workspaceChanges guards old events
 		seen[name] = true
 	}
-	if vocab["refreshModels"] != policy.Write || vocab["runShell"] != policy.Permissions {
+	if vocab["refreshModels"] != policy.Write || vocab["runShell"] != policy.Permissions || vocab["addAutomation"] != policy.Permissions {
 		t.Errorf("refreshModels is at %s and runShell at %s, want write and permissions", vocab["refreshModels"], vocab["runShell"])
 	}
 	for name := range vocab {

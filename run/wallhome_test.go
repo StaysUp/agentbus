@@ -100,7 +100,7 @@ func TestAgyRunsInTheSessionsHomeInAWall(t *testing.T) {
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := e.Start(Request{Harness: "agy", Folder: realTemp(t), Copy: true, Temp: realTemp(t), Prompt: "hi", OwnLogin: true})
+	_, err := e.Start(Request{Harness: "agy", Folder: realTemp(t), Boxed: true, Prompt: "hi", OwnLogin: true})
 	if err == nil || got.Level == "" {
 		t.Fatalf("no wall was built: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestAgyRunsInTheSessionsHomeInAWall(t *testing.T) {
 
 	// claude on its own login: the person's home, never kept.
 	got = Wall{}
-	_, err = e.Start(Request{Harness: "claude", Folder: realTemp(t), Copy: true, Temp: realTemp(t), Prompt: "hi", OwnLogin: true})
+	_, err = e.Start(Request{Harness: "claude", Folder: realTemp(t), Boxed: true, Prompt: "hi", OwnLogin: true})
 	if err == nil || got.Level == "" {
 		t.Fatalf("no wall was built for claude: %v", err)
 	}
@@ -237,7 +237,7 @@ func TestWalledOwnLoginWithNoKeychainItemEndsAtOnce(t *testing.T) {
 				calls = append(calls, asked{home, item})
 				return c.found, c.known
 			}
-			_, err := e.Start(Request{Harness: "agy", Folder: realTemp(t), Copy: true, Temp: realTemp(t), Prompt: "hi", OwnLogin: true})
+			_, err := e.Start(Request{Harness: "agy", Folder: realTemp(t), Boxed: true, Prompt: "hi", OwnLogin: true})
 			if len(calls) != 1 || filepath.Dir(calls[0].home) != homes || calls[0].item != "gemini" {
 				t.Fatalf("the Keychain was asked %v, want once, for gemini, from a session's home in %s", calls, homes)
 			}
@@ -263,7 +263,7 @@ func TestWalledOwnLoginWithNoKeychainItemEndsAtOnce(t *testing.T) {
 
 			// claude on its own login: not asked.
 			calls = nil
-			_, _ = e.Start(Request{Harness: "claude", Folder: realTemp(t), Copy: true, Temp: realTemp(t), Prompt: "hi", OwnLogin: true})
+			_, _ = e.Start(Request{Harness: "claude", Folder: realTemp(t), Boxed: true, Prompt: "hi", OwnLogin: true})
 			if len(calls) != 0 {
 				t.Errorf("the Keychain was asked for claude: %v", calls)
 			}

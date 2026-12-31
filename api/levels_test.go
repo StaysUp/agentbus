@@ -22,7 +22,7 @@ func TestEveryOperationNamesItsLevel(t *testing.T) {
 	for _, l := range policy.Levels() {
 		words[l.String()] = true
 	}
-	perCall := []string{"mcp", "startMachineAction", "integrationGet", "integrationPost", "integrationGitGet", "integrationGitPost"}
+	perCall := []string{"mcp", "startMachineAction", "integrationGet", "integrationPost", "integrationGitGet", "integrationGitPost", "addAutomation"}
 	want := map[string]string{"listSecrets": "permissions", "listKeys": "permissions", "createIntegration": "permissions",
 		"startTurn": "write", "discardWorkspace": "delete", "closeWorkspace": "delete", "listModels": "read", "openapi": "read"}
 	n := 0
@@ -99,8 +99,8 @@ func TestTableRefusesARouteWithoutItsLevel(t *testing.T) {
 func TestSecretsListRefusesAWalledTurn(t *testing.T) {
 	t.Parallel()
 	grants := map[string]run.Grant{
-		"abr_copy":   {Session: "s_asker", Turn: "t_copy", Root: "s_asker", Policy: policy.Of(policy.Copy)},
-		"abr_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
+		"abr_copy":   {Session: "s_asker", Turn: "t_copy", Root: "s_asker"},
+		"abr_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d", InFolder: true},
 	}
 	e, _ := rulesEnv(t, grants)
 	seedReach(t, e.store)

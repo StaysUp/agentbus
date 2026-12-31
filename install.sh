@@ -11,10 +11,9 @@
 #                         AGENTBUS_VERSION. The GitHub release when unset.
 #
 # On Linux systems that restrict unprivileged user namespaces (Ubuntu 24.04
-# and later), agentbus needs an AppArmor profile for a Copy session's command
-# wall, its network allow-list and overlay copies without root. A profile is given only
-# to a binary that only root can change, so it is never written for one in
-# ~/.local/bin. Installing as root on such a system puts the binary in
+# and later), agentbus needs an AppArmor profile for the box, the wall round a
+# turn, without root. A profile is given only to a binary that only root can
+# change, so it is never written for one in ~/.local/bin. Installing as root on such a system puts the binary in
 # /usr/local/bin (unless AGENTBUS_INSTALL_DIR says otherwise), offers the
 # profile, and names any other agentbus that would run without it:
 #
@@ -28,9 +27,8 @@
 # To take it away: sudo apparmor_parser -R /etc/apparmor.d/agentbus && sudo rm /etc/apparmor.d/agentbus
 #
 # AgentBus brings its own tools: the wall around a turn's processes (srt and
-# the Node.js it runs on, and on Linux bwrap, socat and ripgrep) and the git
-# its copies keep their checkpoints with. They come in the release tarball,
-# pinned, and go beside the binary as
+# the Node.js it runs on, and on Linux bwrap, socat and ripgrep). They come in
+# the release tarball, pinned, and go beside the binary as
 # <install dir>/../libexec/agentbus-tools/<bundle>, where agentbus looks for
 # them. Nothing needs to be installed on the machine. A release without them
 # (an older AGENTBUS_VERSION) needs bwrap, socat and ripgrep on Linux: as root
@@ -212,8 +210,8 @@ glibc() {
 apparmor_profile() {
   cat <<PROFILE
 # AppArmor profile for agentbus, written by its install.sh: lets it make
-# user namespaces, for a Copy session's command wall, its network allow-list
-# and overlay copies without root. Its path must be one only root can change.
+# user namespaces, for the box, the wall round a turn, without root. Its path
+# must be one only root can change.
 
 abi <abi/4.0>,
 include <tunables/global>
@@ -325,14 +323,6 @@ fi
 
 # The tools first: a new binary checks its bundle, an old one never looks.
 install_tools "$dir"
-# The one-time upgrade of older data, which agentbus names when it needs it.
-# Before agentbus, so it is there. A release before 0.7.4 has none by this name.
-# An older upgrade073 beside it is left where it is.
-if [ -f "$tmp/upgrade074" ]; then
-  cp "$tmp/upgrade074" "$dir/.upgrade074.new"
-  chmod 755 "$dir/.upgrade074.new"
-  mv -f "$dir/.upgrade074.new" "$dir/upgrade074"
-fi
 # Copy then rename, so a running agentbus is never half overwritten.
 cp "$tmp/agentbus" "$dir/.agentbus.new"
 chmod 755 "$dir/.agentbus.new"
@@ -343,7 +333,7 @@ profiled=
 if [ "$os" = linux ] && needs_apparmor; then
   say ""
   say "This system's AppArmor allows user namespaces only to a program with a profile. Without one,"
-  say "agentbus cannot build a Copy session's command wall or its network allow-list, and a copy is a plain copy."
+  say "agentbus cannot build the box, so agents that still have it do not run. Other agents do not need it."
   # The path checked, printed and given the profile is one: the binary's
   # own, links resolved, so a command printed here is the one that passed.
   bin=$(readlink -f "$dir/agentbus" 2>/dev/null) || bin=
@@ -369,7 +359,7 @@ fi
 if [ "$os" = linux ] && ! glibc; then
   say ""
   say "This system's C library is not supported: AgentBus's tools need glibc (musl, as on Alpine, is not supported)."
-  say "agentbus runs, but Copy turns are refused here."
+  say "agentbus runs, but agents that still have the box do not run here. Other agents do not need it."
 elif [ "${AGENTBUS_WALL:-yes}" != no ] && [ -z "${tools_installed:-}" ]; then
   [ "$os" != linux ] || { say ""; linux_wall_tools; }
 fi

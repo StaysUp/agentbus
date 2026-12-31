@@ -50,7 +50,7 @@ func TestTurnRunsUnderControlsSettings(t *testing.T) {
 	}
 	// The turn.started names the settings the turn ran under.
 	e, st := newEngine(t)
-	turn, err := e.Start(Request{Harness: "claude", Folder: t.TempDir(), Copy: true, Temp: realDir(t), Prompt: "hi", Settings: ctl})
+	turn, err := e.Start(Request{Harness: "claude", Folder: t.TempDir(), Boxed: true, Prompt: "hi", Settings: ctl})
 	if err != nil {
 		t.Fatal(err)
 	}

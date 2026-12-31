@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/packages/packagestest"
 )
 
 // #764 across processes: control (agentbus server) and a runner (agentbus
@@ -55,14 +57,14 @@ func oneReadSaysWhy(t *testing.T, access string) {
 	}
 	bodies, _ := json.Marshal(map[string][]string{"first with the beta": {announcing}, "and then?": {xFresh(), second}})
 	x.setAgentEnv("ABTEST_FAKE_BODIES="+string(bodies), "ABTEST_FAKE_BETA=oauth-2025-04-20,per-turn-control-2026-07-01,inline-tools-2026-09-15")
-	agent := map[string]any{"mode": "direct", "box": "none", "name": "Caller", "harness": "claude", "access": access}
+	agent := map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "Caller", "harness": "claude", "access": access}
 	if access == "openrouter" {
 		agent["model"], agent["key_env"] = "claude-x", "AB_TEST_OR_KEY"
 		x.setModelKey("openrouter", "sk-or-v1-FAKE-CONTROL-KEY-0123456789")
 	}
 	x.addRunner("far", t.TempDir())
 	fs := x.folders()
-	code, raw := x.post("/api/v0/agents", agent)
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(agent))
 	var ag struct{ ID string }
 	if code/100 != 2 || json.Unmarshal(raw, &ag) != nil {
 		t.Fatalf("the agent: %d %s", code, raw)
@@ -76,7 +78,7 @@ func oneReadSaysWhy(t *testing.T, access string) {
 		waitFor(t, "the turn completed", func() bool { return x.turnState(st.Turn) == "completed" })
 		return st.Session, st.Turn
 	}
-	session, _ := run(map[string]any{"prompt": "first with the beta", "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "isolate": false})
+	session, _ := run(map[string]any{"prompt": "first with the beta", "folder_ref": fs[0].Ref, "machine": fs[0].Machine})
 	_, turn := run(map[string]any{"prompt": "and then?", "session": session})
 
 	_, raw = x.get("/api/v0/turns/" + turn + "/calls")

@@ -1,7 +1,7 @@
 package runner
 
-// What this runner reports of itself (queue.Capabilities): its machine, its
-// isolation backends, its CLIs as its own probe finds them, its inventory,
+// What this runner reports of itself (queue.Capabilities): its machine,
+// its CLIs as its own probe finds them, its inventory,
 // and its machine's id with the folders it holds.
 //
 // The beat and the report (protocol 9, queue/report.go). The probe loop runs
@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/harness"
-	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/queue"
@@ -52,12 +51,8 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 		}
 	}
 	c := &queue.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, CLIs: harnesses, Inventory: MachineInventory()}
-	if r.cfg.Workdir != "" {
-		// How this machine makes copies, worked out here (DESIGN_0_6_11
-		// 3.1b): control reads it and decides nothing of it.
-		why := isolation.OverlayHere(r.cfg.Workdir)
-		c.Copies = &queue.CopiesReport{Overlay: why == "", OverlayWhy: why}
-	}
+	// How the machine would make a copy is not reported: none is made, and
+	// finding it out wrote to the folder the old copies are in.
 	// The last walk of the runner's folder, only to a control that reads it:
 	// one of protocol 15 refuses a report with a key it does not know.
 	r.probeMu.Lock()
@@ -75,6 +70,9 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 		c.Logins = logins
 	}
 	c.Scratch = r.cfg.Scratch != ""
+	if r.retiring() {
+		c.Finishing = &queue.Finishing{Turns: int(r.turns.Load())}
+	}
 	if walled != nil {
 		c.Wall = &queue.WallReport{Engine: wall.Engine, Version: walled.Version, Levels: walled.Levels, Problem: walled.Problem, NoSockets: walled.NoSockets, InPlace: true}
 	}
@@ -89,11 +87,6 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 		for _, fo := range f.List(queue.MaxFolders) {
 			used := fo.Used
 			info := queue.FolderInfo{Ref: fo.Ref, Name: fo.Name, Used: &used, Missing: fo.Missing}
-			// The method a new copy of it gets here, as auto picks it.
-			if p, ok := f.Path(fo.Ref); ok && r.cfg.Workdir != "" && !fo.Missing {
-				plan := isolation.PlanFor(p, r.cfg.Workdir)
-				info.Method, info.Fallback = plan.Method, plan.Fallback
-			}
 			c.Folders = append(c.Folders, info)
 		}
 	}
@@ -182,7 +175,7 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		r.probeMu.Unlock()
 		if r.cfg.ProbeHold != "" {
 			r.cfg.Logf("test.probe_hold")
-			holdUntil(ctx, r.cfg.ProbeHold)
+			HoldUntil(ctx, r.cfg.ProbeHold)
 		}
 		// Another beat may have taken this probe to control already: this
 		// one then sends only a report that changed (beat).
@@ -433,10 +426,11 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 			b.Capabilities = c
 		}
 		var rep jobs.RunnerBeatReply
-		var stale jobs.StaleReport
+		var stale refusal
 		status, err := callErr(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/heartbeat", r.token, b, &rep, &stale)
 		switch {
 		case err == nil && status == http.StatusOK:
+			r.controlFits()
 			r.setInterval(rep.ProbeMS)
 			r.ctlProto.Store(int32(rep.Protocol))
 			r.ask = false
@@ -467,7 +461,9 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 			// Sent again with the next beat: the take loop's, once control
 			// answers a take again (loop), if no loop beats before.
 			r.ask = full
-			r.cfg.Logf("runner.report_failed status=%d", status)
+			if err != nil || status/100 == 2 || r.olderControl(ctx, status, "", stale.Error) == nil {
+				r.cfg.Logf("runner.report_failed status=%d", status)
+			}
 			// Control's status stands whenever it answered, even with a body
 			// that could not be read: a refusal is one. Only a 2xx whose body
 			// could not be read reads as no answer, to be sent again. A clean
@@ -527,29 +523,23 @@ func (r *Runner) folderPath(path, ref, machine string) (string, bool) {
 }
 
 // useFolders stamps each folder of this machine that job works in as used
-// now (folders.Use), so a folder in use stays listed: a turn, which makes or
-// opens its copy, an apply and its preview, an update and a command. A
-// folder job registers its folder, which stamps it; a close or a discard
-// ends work, and a home files job reads the machine's home, so neither is a
-// use.
+// now (folders.Use), so a folder in use stays listed: a turn and a command. A
+// folder job registers its folder, which stamps it, and a home files job reads
+// the machine's home, so neither is a use.
 func (r *Runner) useFolders(job queue.Job) {
 	f := r.cfg.Folders
 	if f == nil || job.Spec.Machine != f.Machine() {
 		return
 	}
 	switch job.Kind {
-	case queue.KindTurn, queue.KindApply, queue.KindPreview, queue.KindUpdate, queue.KindExec:
+	case queue.KindTurn, queue.KindExec:
 	default:
 		return
 	}
-	var refs []string
-	for _, p := range job.Spec.Places() {
-		refs = append(refs, p.Ref)
-	}
-	if len(refs) == 0 {
+	if job.Spec.FolderRef == "" {
 		return
 	}
-	if err := f.Use(refs...); err != nil {
+	if err := f.Use(job.Spec.FolderRef); err != nil {
 		r.cfg.Logf("folders.use job=%s: %v", job.ID, err)
 	}
 }

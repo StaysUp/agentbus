@@ -202,7 +202,7 @@ func TestServedGuideListsExactlyTheRoutes(t *testing.T) {
 	for _, frag := range []string{
 		"| `POST /api/v0/turns` | Start a turn. `{session?,agent?,prompt",
 		"`?session",
-		"| `POST /api/v0/workspaces/{id}/apply` |",
+		"| `POST /api/v0/turns/{id}/stop` |",
 		" → 202 `{",
 	} {
 		if !strings.Contains(body, frag) {
@@ -333,31 +333,19 @@ func TestGuideShowsOnlyRealCalls(t *testing.T) {
 	}
 }
 
-// The guide teaches the model's nouns. What leaves with copies (0.7.9) is named
-// only in the section about them, so taking that section out is the whole
-// change.
-func TestGuideNamesCopiesInOneSection(t *testing.T) {
+// The guide teaches the model's nouns: it names no copy, no workspace and no mode.
+func TestGuideNamesNoCopies(t *testing.T) {
 	t.Parallel()
-	const section = "\n## If your session works in a copy\n"
-	before, _, ok := strings.Cut(string(docs.LLMsIntro), section)
-	if !ok {
-		t.Fatalf("the guide has no section %q", strings.TrimSpace(section))
-	}
-	if got := regexp.MustCompile(`(?i)\b(workspaces?|cop(y|ies)|modes?)\b`).FindAllString(before, -1); len(got) > 0 {
-		t.Errorf("the guide names %q outside the section about copies", got)
+	if got := regexp.MustCompile(`(?i)\b(workspaces?|cop(y|ies)|modes?)\b`).FindAllString(string(docs.LLMsIntro), -1); len(got) > 0 {
+		t.Errorf("the guide names %q", got)
 	}
 }
 
-// The guide says how a session is archived, and, where it explains copies,
-// that work not applied goes with the copy.
-func TestGuideSaysWhatAnArchiveTakes(t *testing.T) {
+// The guide says how a session is archived.
+func TestGuideSaysHowToArchive(t *testing.T) {
 	t.Parallel()
-	text := string(docs.LLMsIntro)
-	if !strings.Contains(text, "\ncall_api PATCH /api/v0/sessions/S\n{\"archived\":true}\n") {
+	if !strings.Contains(string(docs.LLMsIntro), "\ncall_api PATCH /api/v0/sessions/S\n{\"archived\":true}\n") {
 		t.Error("the guide does not show how a session is archived")
-	}
-	if _, copies, _ := strings.Cut(text, "\n## If your session works in a copy\n"); !strings.Contains(copies, "Archiving the session removes the copy, with all work in it that was not applied.") {
-		t.Error("the guide does not say that work not applied goes with an archived session's copy")
 	}
 }
 

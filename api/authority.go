@@ -18,10 +18,10 @@ package api
 // A call through an integration is one action, use, on Integration::<name>, at
 // the level of the call's kind (integrations.go, useOf).
 //
-// A turn's mode says one thing: its edits land in a copy, or in place. A turn
-// whose edits land in a copy puts work only in the copies that are its own
-// (worksIn), and has the folders of its own workspace, no more of the machine
-// (agentLimits.machines). That goes with the modes, in 0.7.9.
+// A turn works in a folder of the person's or in none (run.Grant.InFolder). One
+// that works in none, in scratch, puts work only in its own scratch and the
+// workspaces its session made (worksIn), and has no folder of a machine
+// (agentLimits.machines).
 
 import (
 	"context"
@@ -55,6 +55,9 @@ const (
 	atJob
 	// atWorkspace: {id} is a workspace.
 	atWorkspace
+	// atRun: {id} is a run of an automation. It is of no session: the door
+	// asks about its automation.
+	atRun
 )
 
 // callerKey carries a request's caller from the door to its handler.
@@ -65,6 +68,56 @@ type callerKey struct{}
 type caller struct {
 	run.Grant
 	limits limits
+	// step, for the caller of a step of an automation's run (reactor.go).
+	step *stepOf
+	// from is what causes what the caller makes, beside its turn: the run of a step,
+	// or a due timer's on.
+	from queue.Cause
+	// saved says that what it is told goes into the record, where others read it: a
+	// step's caller and a due timer's. So it is told no key and no agent (endedWhy,
+	// refusalOf).
+	saved bool
+}
+
+// maker is who c is to an on it registers. One a key registers is made by that
+// key: what it delivers is made by it too, and goes with it when it is revoked
+// (queue.Live).
+func (c *caller) maker() queue.Maker {
+	key := ""
+	if c.Turn == "" {
+		key = c.Acts
+	}
+	return queue.MakerOf(c.cause(), c.Session, c.Turn, key).Through(c.SignIn)
+}
+
+// ownersOf are the keys a session c opens belongs to.
+func (a *API) ownersOf(c *caller) ([]string, error) {
+	if a.cfg.Queue == nil {
+		return nil, nil
+	}
+	return a.cfg.Queue.Owners(queue.DefaultTeam, c.maker())
+}
+
+// cause is what causes what c makes. This, runCause and timerCause are where a
+// queue.Cause is made (queue/carries.go).
+func (c *caller) cause() queue.Cause {
+	by := c.from
+	by.Turns = append([]string{c.Turn, c.KeyID}, by.Turns...)
+	return by
+}
+
+// runCause is what is below runs, the run of or those above it: a step of it is
+// below them all, and its result as far as the run itself. The run's automation is
+// on the way there.
+func (a *API) runCause(of *event.Automation, runs []string) (queue.Cause, error) {
+	keys, err := a.runKeys(runs)
+	return queue.Cause{Runs: runs, Via: append([]string{of.Name}, of.Via...), Owners: keys}, err
+}
+
+// timerCause is what caused the turn or the run firing f starts: whatever its on
+// is below. A turn whose end it is, it only follows.
+func timerCause(f queue.Firing) queue.Cause {
+	return queue.Cause{Ons: []string{f.On}, After: []string{f.Turn}}
 }
 
 // callerOf is r's caller. A request the door did not pass holds no grant: it
@@ -81,15 +134,18 @@ func callerOf(r *http.Request) *caller {
 func (c *caller) actor() *queue.By {
 	if c.Turn == "" {
 		// The person, through the API key named from control's table
-		// (never from the request).
-		return &queue.By{Kind: event.ByPerson, KeyID: c.KeyID, KeyName: c.KeyName}
+		// (never from the request), and the sign-in of it, if one.
+		return queue.PersonBy(c.cause(), c.KeyID, c.KeyName, c.SignIn)
 	}
-	return &queue.By{Kind: event.ByAgent, Session: c.Session, Turn: c.Turn, Agent: c.Agent}
+	return queue.AgentBy(c.cause(), c.Session, c.Turn, c.Agent)
 }
 
 // origin is the origin of what c makes (a session, a workspace): the agent's
-// turn that made it, or none for the owner's own.
+// turn that made it, the step of a run that did, or none for the owner's own.
 func (c *caller) origin() *event.Origin {
+	if s := c.step; s != nil {
+		return event.StepOrigin(s.Automation, s.Run, s.StepAsk.Step.Step, c.Session, c.Turn)
+	}
 	if c.Turn == "" {
 		return nil
 	}
@@ -173,6 +229,9 @@ func (a *API) refusalOf(c *caller, ask policy.Ask, d policy.Decision) Error {
 	case strings.HasSuffix(d.Rule, ": no allow matches"):
 		why = d.Key + " does not allow it"
 	}
+	if c.saved {
+		why = "a key it acts with does not allow it"
+	}
 	out := Error{Error: a.calls(c) + " may not " + what + ": " + why + ".", Action: ask.Action, On: ask.On, Rule: d.Rule, Side: sideAsker}
 	if c.Turn != "" && ask.Action != "startTurn" {
 		out.Side = sideAgent
@@ -183,8 +242,12 @@ func (a *API) refusalOf(c *caller, ask policy.Ask, d policy.Decision) Error {
 	return out
 }
 
-// calls is c by name, for a sentence: its agent's, or its key's.
+// calls is c by name, for a sentence: its agent's, or its key's. A text that is kept
+// names neither.
 func (a *API) calls(c *caller) string {
+	if c.saved {
+		return "This caller"
+	}
 	if c.Turn == "" {
 		if c.KeyName != "" {
 			return "The key " + c.KeyName
@@ -241,11 +304,11 @@ type limits interface {
 	ask(a *API, w http.ResponseWriter, body *TurnRequest) (links queue.Links, ok bool)
 	// watch checks a POST /api/v0/ons body, and gives the session the
 	// replies go to and who made the on. ok false has answered.
-	watch(a *API, w http.ResponseWriter, body *OnRequest) (to string, maker queue.Maker, ok bool)
+	watch(a *API, w http.ResponseWriter, body *OnRequest) (to string, ok bool)
 	// machines is the machine reach of the grant, for what is a machine's
 	// rather than a workspace's (its folders, its home): every machine, one
-	// machine (a Direct session's), or only the folders of its own workspace
-	// (a Copy session's).
+	// machine, or only the folders of its own workspace: none, for a turn in
+	// scratch.
 	machines(a *API) (machineReach, error)
 	// makes checks a workspace the body asks for. ok false has answered.
 	makes(a *API, w http.ResponseWriter, body *WorkspaceRequest) bool
@@ -260,12 +323,12 @@ type noLimits struct{}
 func (noLimits) ask(*API, http.ResponseWriter, *TurnRequest) (queue.Links, bool) {
 	return queue.Links{}, true
 }
-func (noLimits) watch(_ *API, w http.ResponseWriter, body *OnRequest) (string, queue.Maker, bool) {
+func (noLimits) watch(_ *API, w http.ResponseWriter, body *OnRequest) (string, bool) {
 	if body.Session == "" {
 		writeError(w, http.StatusBadRequest, "session is required: where to deliver the replies")
-		return "", queue.Maker{}, false
+		return "", false
 	}
-	return body.Session, queue.Maker{}, true
+	return body.Session, true
 }
 func (noLimits) machines(*API) (machineReach, error) { return machineReach{every: true}, nil }
 func (noLimits) makes(*API, http.ResponseWriter, *WorkspaceRequest) bool {
@@ -288,7 +351,7 @@ func (l agentLimits) ask(a *API, w http.ResponseWriter, body *TurnRequest) (queu
 // turn there, so the session it goes to is held as any work it sends is
 // (worksInSession). Registering it is free; each turn it delivers is work its
 // turn asked for (queue/asked.go, deliverResult).
-func (l agentLimits) watch(a *API, w http.ResponseWriter, body *OnRequest) (string, queue.Maker, bool) {
+func (l agentLimits) watch(a *API, w http.ResponseWriter, body *OnRequest) (string, bool) {
 	to := body.Session
 	if to == "" {
 		to = l.g.Session
@@ -300,15 +363,15 @@ func (l agentLimits) watch(a *API, w http.ResponseWriter, body *OnRequest) (stri
 	case !in:
 		writeError(w, http.StatusForbidden, turnDeliverRefused)
 	}
-	return to, queue.Maker{Session: l.g.Session, Turn: l.g.Turn}, err == nil && in
+	return to, err == nil && in
 }
 
 // machines: a turn that works in the folder as it is has every machine, as the
-// person does. One whose edits land in a copy has the folders of its own
-// workspace only, never the machine's home: a runner looks at a disk with no
+// person does. One in scratch has the folders of its own workspace only,
+// so none, and never the machine's home: a runner looks at a disk with no
 // box, so this is what keeps the box's folders the turn's own there too.
 func (l agentLimits) machines(a *API) (machineReach, error) {
-	if l.g.Direct() {
+	if l.g.InFolder {
 		return machineReach{every: true}, nil
 	}
 	ownID, found, err := a.workspaceOf(l.g.Session)
@@ -384,12 +447,13 @@ func (a *API) callerFor(g run.Grant) *caller {
 }
 
 // allow is the one door: it asks policy.Decide whether r's grant may do rt's
-// action on the object r names (askOf), and says why not. For a route that
-// changes what a copy holds (route.edits) it then asks whether the caller's
-// edits may land there (worksIn). The request it returns carries the caller,
-// for the handler.
+// action on the object r names (askOf), and says why not. The request it returns
+// carries the caller, for the handler.
 func (a *API) allow(w http.ResponseWriter, r *http.Request, rt *route, id string, g run.Grant) (*http.Request, bool) {
-	c := a.callerFor(g)
+	c, step := r.Context().Value(stepKey{}).(*caller)
+	if !step {
+		c = a.callerFor(g)
+	}
 	// The session query's shape is checked for every grant: the resource
 	// is read from it.
 	if rt.at == atSessionQuery {
@@ -407,9 +471,6 @@ func (a *API) allow(w http.ResponseWriter, r *http.Request, rt *route, id string
 			return nil, false
 		}
 	case !c.decideAsk(a, w, ask):
-		return nil, false
-	}
-	if rt.edits && !a.mayWorkIn(w, c, ids.WorkspaceID(id), turnEditsRefused) {
 		return nil, false
 	}
 	return r.WithContext(context.WithValue(r.Context(), callerKey{}, c)), true
@@ -480,6 +541,18 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 		}
 		return in(string(j.Spec.Session))
 	case atWorkspace:
+		return ask, true
+	case atRun:
+		name, found, err := a.automationOfRun(id)
+		if err != nil {
+			a.internal(w)
+			return ask, false
+		}
+		// One that is not there is asked as every automation's, and its handler
+		// answers 404.
+		if ask.On = policy.Every(policy.Automation); found {
+			ask.On = policy.Named(policy.Automation, name)
+		}
 		return ask, true
 	case atSessionQuery:
 		if q := r.URL.Query(); q.Has("session") {

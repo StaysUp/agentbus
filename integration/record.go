@@ -92,7 +92,7 @@ type Record struct {
 	// set since while it was kept. A request uses the version of the record
 	// it started with, so a request of an integration removed and added
 	// again never takes the new one's secret to the old one's host.
-	SecretVersion string    `json:"secret_version,omitempty" doc:"The version of the secret this integration is bound to: the one set last since it was added. A call takes that version only: one started before the secret changed is refused at the edge, and nothing is sent; call again. Absent when it takes none or none is set yet, and for a Copy or Sandbox turn, which may not know when a secret is set."`
+	SecretVersion string    `json:"secret_version,omitempty" doc:"The version of the secret this integration is bound to: the one set last since it was added. A call takes that version only: one started before the secret changed is refused at the edge, and nothing is sent; call again. Absent when it takes none or none is set yet, and for a turn whose agent's key forbids permissions, which may not know when a secret is set."`
 	MCP           *MCP      `json:"mcp,omitempty" doc:"The service's MCP server, and the tools offered from it."`
 	HTTP          *HTTP     `json:"http,omitempty" doc:"Paths of a request/response API passed through as they are. Never git's smart HTTP: that is the git form."`
 	Git           *Git      `json:"git,omitempty" doc:"The service's git repositories: a turn's git reaches them through control, which adds the secret and passes the bytes on. What a push may do is the service's to say, by its own rules and the token's rights."`
@@ -114,8 +114,8 @@ type MCP struct {
 type ServerTool struct {
 	Name        string         `json:"name" doc:"The tool's name at the server, such as create_pull_request. A turn calls it as <integration>_<name>."`
 	Kind        string         `json:"kind" doc:"What it does, from the package: tool:read, tool:write, tool:send or tool:delete."`
-	Description string         `json:"description,omitempty" doc:"The server's description, from the last read of its tools that succeeded: at the add, at a set of the secret since, or, with its server on the runner's own machine, as a turn first listed its tools."`
-	Inputs      map[string]any `json:"inputs,omitempty" doc:"The server's input schema, from the last read of its tools that succeeded: at the add, at a set of the secret since, or, with its server on the runner's own machine, as a turn first listed its tools. Absent: the server did not list the tool then, or AgentBus refused its description or schema for holding a credential, and the tool is not served."`
+	Description string         `json:"description,omitempty" doc:"The server's description, from the last read of its tools that succeeded: at the add, at a set of the secret since, as they were read again (POST /api/v0/integrations/{id}/tools, or a call of a tool not listed), or, with its server on the runner's own machine, as a turn first listed its tools."`
+	Inputs      map[string]any `json:"inputs,omitempty" doc:"The server's input schema, from the last read of its tools that succeeded: at the add, at a set of the secret since, as they were read again (POST /api/v0/integrations/{id}/tools, or a call of a tool not listed), or, with its server on the runner's own machine, as a turn first listed its tools. Absent: the server did not list the tool then, or AgentBus refused its description or schema for holding a credential, and the tool is not served."`
 }
 
 // HTTP is an integration's pass-through form.
@@ -541,6 +541,22 @@ func (r Record) Served() []ServerTool {
 	for _, t := range r.MCP.Tools {
 		if t.Inputs != nil {
 			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// Unserved are the names of the tools of r's MCP form that its package offers
+// and Served leaves out: the last read of its server's tools did not list them,
+// or listed them with a credential in them, or there has been no read yet.
+func (r Record) Unserved() []string {
+	if r.MCP == nil {
+		return nil
+	}
+	var out []string
+	for _, t := range r.MCP.Tools {
+		if t.Inputs == nil {
+			out = append(out, t.Name)
 		}
 	}
 	return out

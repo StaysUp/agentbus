@@ -67,7 +67,7 @@ func newPieceProxy(t *testing.T, control string, limit int64, hold int32) *piece
 	u := mustURL(control)
 	rp := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(u) }, FlushInterval: -1}
 	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		runnerCall := strings.HasPrefix(r.URL.Path, "/api/v0/runner/") && !blobCall(r.URL.Path)
+		runnerCall := strings.HasPrefix(r.URL.Path, "/api/v0/runner/")
 		if runnerCall && p.limit > 0 && r.ContentLength > p.limit {
 			io.Copy(io.Discard, r.Body)
 			http.Error(w, "413 Request Entity Too Large", http.StatusRequestEntityTooLarge)
@@ -117,7 +117,7 @@ func bigReplies(t *testing.T, x *xproc, session string) {
 func bigTurn(t *testing.T, x *xproc) turnStart {
 	t.Helper()
 	fs := x.folders()
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": "big", "isolate": false})
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": "big"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("turn: %d %+v", code, st)
 	}

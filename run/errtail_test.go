@@ -81,14 +81,14 @@ func TestErrorReason(t *testing.T) {
 	if tail := errorTail([]byte(b), false); strings.Contains(tail, "invalid model") {
 		t.Fatalf("the tail still holds the error line; the test needs a longer list:\n%s", tail)
 	}
-	got := errorReason([]byte(b), false, 1)
+	got, _ := errorReason([]byte(b), false, 1)
 	if !strings.HasPrefix(got, `error: invalid model selection (--model "x")`) || strings.Contains(got, "AbCdEf0123456789") {
 		t.Fatalf("reason %q", got)
 	}
-	if got := errorReason([]byte("  Gemini 3.1 Pro (Low)\n"), false, 2); got != "the agent exited with code 2 and wrote no reason to its error output" {
+	if got, _ := errorReason([]byte("  Gemini 3.1 Pro (Low)\n"), false, 2); got != "the agent exited with code 2 and wrote no reason to its error output" {
 		t.Fatalf("a list only: %q", got)
 	}
-	if got := errorReason([]byte("b2c3d4 secret rest\nError: boom\n"), true, 1, "sk-or-v1-a1b2c3d4"); got != "Error: boom" {
+	if got, _ := errorReason([]byte("b2c3d4 secret rest\nError: boom\n"), true, 1, "sk-or-v1-a1b2c3d4"); got != "Error: boom" {
 		t.Fatalf("cut: %q", got)
 	}
 }
@@ -148,7 +148,7 @@ func TestErrorKnownBeforeCut(t *testing.T) {
 	const key = "FAKEopaque0123456789abcdef"
 	redact.Known.Remember(key)
 	b := []byte("Error: " + strings.Repeat("x ", 140) + key + "\n")
-	for _, got := range []string{errorReason(b, false, 1), errorTail(b, false)} {
+	for _, got := range []string{line(errorReason(b, false, 1)), errorTail(b, false)} {
 		if strings.Contains(got, "FAKEopaque") || strings.Contains(got, "6789abcdef") {
 			t.Fatalf("kept part of the key: %q", got)
 		}
@@ -184,7 +184,7 @@ func TestSecretValuesSkipPlainNames(t *testing.T) {
 // before the tail keeps the last lines, which drops the label. Made up.
 func TestErrorTailLabelOnTheLineBefore(t *testing.T) {
 	b := []byte("Error: api_key:\nFAKEmultiline0123456789\n" + strings.Repeat("detail\n", 19))
-	for _, got := range []string{errorTail(b, false), errorReason(b, false, 1)} {
+	for _, got := range []string{errorTail(b, false), line(errorReason(b, false, 1))} {
 		if strings.Contains(got, "FAKEmultiline") {
 			t.Fatalf("kept the key: %q", got)
 		}
@@ -209,7 +209,7 @@ func TestResultReason(t *testing.T) {
 	s := &idScanner{harness: claude}
 	io.WriteString(s, `{"type":"assistant"}`+"\n"+
 		`{"type":"result","is_error":true,"result":"Failed to authenticate: OAuth token has expired. Run `+"`claude auth login`"+`","session_id":"61f68158-eab5-46b8-ae9c-3417fb19b695"}`)
-	if got := resultReason(s.Failed()); got != "Failed to authenticate: OAuth token has expired. Run `claude auth login`" {
+	if got, _ := resultReason(s.Failed()); got != "Failed to authenticate: OAuth token has expired. Run `claude auth login`" {
 		t.Fatalf("claude's error end: %q", got)
 	}
 	if s.ID() != "61f68158-eab5-46b8-ae9c-3417fb19b695" {
@@ -218,18 +218,21 @@ func TestResultReason(t *testing.T) {
 	// A normal end leaves none.
 	ok := &idScanner{harness: claude}
 	io.WriteString(ok, `{"type":"result","is_error":false,"result":"done"}`+"\n")
-	if ok.Failed() != "" || resultReason(ok.Failed()) != "" {
+	if line, whole := resultReason(ok.Failed()); ok.Failed() != "" || line != "" || whole != "" {
 		t.Fatalf("a normal end: %q", ok.Failed())
 	}
 	// Many lines, a colour code, a key the turn handled and one shaped like
 	// a key, and a length past the bound: one clean line, cut at a space.
 	text := "\x1b[31mrequest failed\x1b[0m with key sk-live-ab12cd34ef56 and tok_handled_42\nsecond line\n" + strings.Repeat("word ", 200)
-	got := resultReason(text, "tok_handled_42")
+	got, whole := resultReason(text, "tok_handled_42")
 	if strings.ContainsAny(got, "\n\x1b") || strings.Contains(got, "sk-live-ab12cd34ef56") || strings.Contains(got, "tok_handled_42") ||
 		!strings.HasPrefix(got, "[31mrequest failed") && !strings.HasPrefix(got, "request failed") || len(got) > event.ErrorLineMax {
 		t.Fatalf("cleaned: %q", got)
 	}
-	long := resultReason(strings.Repeat("word ", 200))
+	if !strings.HasSuffix(whole, strings.Repeat("word ", 199)+"word") || strings.Contains(whole, "sk-live-ab12cd34ef56") || strings.Contains(whole, "tok_handled_42") || strings.Contains(whole, "\x1b") {
+		t.Fatalf("whole: %q", whole)
+	}
+	long, _ := resultReason(strings.Repeat("word ", 200))
 	if len(long) > event.ErrorLineMax || !strings.HasSuffix(long, "…") {
 		t.Fatalf("bounded: %d %q", len(long), long)
 	}
@@ -253,7 +256,7 @@ func TestErrorTailCutInsideAPrivateKey(t *testing.T) {
 	if !strings.HasSuffix(got, "\nError: the key could not be read") {
 		t.Errorf("the reason is not kept:\n%s", got)
 	}
-	if got := errorReason(b, true, 1); got != "Error: the key could not be read" {
+	if got, _ := errorReason(b, true, 1); got != "Error: the key could not be read" {
 		t.Errorf("reason %q", got)
 	}
 	// CodeRabbit on #229: body lines may end in spaces or tabs (RFC 7468).
@@ -281,7 +284,34 @@ func TestErrorTailPrivateKeyCutBeforeItsEnd(t *testing.T) {
 	if got := errorTail(b, true); got != redact.Marker {
 		t.Errorf("tail %q", got)
 	}
-	if got := errorReason(b, true, 1); got != redact.Marker {
+	if got, _ := errorReason(b, true, 1); got != redact.Marker {
 		t.Errorf("reason %q", got)
+	}
+}
+
+func line(why string, _ bool) string { return why }
+
+// An agent's own line is said to be, and its exit code, which AgentBus words, is not.
+func TestErrorReasonSaysWhoseItIs(t *testing.T) {
+	for b, want := range map[string]bool{"Error: boom\n": true, "": false} {
+		if why, said := errorReason([]byte(b), false, 1); said != want {
+			t.Errorf("%q is the agent's: %v, want %v", why, said, want)
+		}
+	}
+}
+
+// The line our words replace is the tail's last, once, and the tail keeps its bounds.
+func TestTailWithKeepsTheLineWithinItsBounds(t *testing.T) {
+	for _, c := range [][3]string{{"", "why", "why"}, {"a\nb", "why", "a\nb\nwhy"}, {"a\nwhy\nb", "why", "a\nwhy\nb"}} {
+		if got := tailWith(c[0], c[1]); got != c[2] {
+			t.Errorf("tailWith(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
+		}
+	}
+	got := tailWith(strings.Repeat("x\n", ErrorTailLines), "why")
+	if n := len(strings.Split(got, "\n")); n > ErrorTailLines || !strings.HasSuffix(got, "\nwhy") {
+		t.Errorf("a full tail: %d lines, %q", n, got)
+	}
+	if got := tailWith(strings.Repeat("y", ErrorTailMax), "why"); len(got) > ErrorTailMax || !strings.HasSuffix(got, "why") {
+		t.Errorf("a long tail: %d bytes", len(got))
 	}
 }
