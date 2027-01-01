@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/credentials"
+	"github.com/staysup/agentbus/docs"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 )
@@ -113,5 +114,28 @@ func TestAGeneralPackagesAgentChangesWhatItsMakerMay(t *testing.T) {
 	tok = "tok_" + x.turnBy(t, alice.Key, `{"agent":"P_claude","prompt":"again"}`).Turn
 	if code, raw := secret(tok, "c"); code != http.StatusForbidden || !strings.Contains(raw, alice.ID) {
 		t.Errorf("its maker may not set a secret, and it: %d %s", code, raw)
+	}
+}
+
+// The guide names no service's git: it sends an agent to the integration's
+// package, and there an agent that pushes finds the command, with
+// push.negotiate (#1028).
+func TestAnAgentFindsHowToPushInThePackage(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	if !strings.Contains(string(docs.LLMsIntro), "`/api/v0/packages/{kind}/{id}` with kind\n`integration`") ||
+		strings.Contains(string(docs.LLMsIntro), "integrations/github/git") {
+		t.Error("the guide does not send an agent to the package for git, or names GitHub's")
+	}
+	for _, name := range []string{"claude", "builder"} {
+		tok := asPackageAgent(t, x, token, name)
+		code, raw := with(t, x.env, tok, "GET", "/api/v0/packages/integration/github", "")
+		var p packages.Package
+		if code != http.StatusOK || json.Unmarshal([]byte(raw), &p) != nil {
+			t.Fatalf("%s reads the package: %d %s", name, code, raw)
+		}
+		if !strings.Contains(p.Description, "-c push.negotiate=true push") || !strings.Contains(p.Description, "$AGENTBUS_URL/api/v0/integrations/github/git/<owner>/<repo>.git") {
+			t.Errorf("%s: the package does not say how to push: %s", name, p.Description)
+		}
 	}
 }
