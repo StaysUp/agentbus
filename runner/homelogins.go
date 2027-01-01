@@ -171,7 +171,13 @@ func (r *Runner) probeHomes(ctx context.Context) []queue.HomeLogin {
 					r.cfg.Logf("runner.home_login_record error=unwritable")
 				}
 			}
-			out = append(out, queue.HomeLogin{Agent: agent, Harness: info.Name, Login: login, Own: own || login == harness.LoginYes,
+			// One a turn found ended reads no, as the machine's does
+			// (endedLogins).
+			ended := login != harness.LoginNo && r.cfg.Engine.LoginEnded(info, agent, nil)
+			if ended {
+				login = harness.LoginNo
+			}
+			out = append(out, queue.HomeLogin{Agent: agent, Harness: info.Name, Login: login, Ended: ended, Own: own || ended || login == harness.LoginYes,
 				Home: home, Line: harness.HomeLoginLine(info, home, r.cfg.LookPath, path)})
 		}
 	}

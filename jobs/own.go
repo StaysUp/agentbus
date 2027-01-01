@@ -80,6 +80,10 @@ func (s *Server) loginChoice(rn queue.Runner, j queue.Job) queue.LoginChoice {
 // On the person's login, rn's row for the tool says whether it is logged in
 // there; unknown lets it start, and the tool's own error then says what
 // happened.
+//
+// A login a turn found ended (its row says so) is the runner's to refuse, on
+// either: it looks at the login as the turn starts (run.Engine), so one the
+// person made again since the last probe works at once.
 func (s *Server) loginOf(rn queue.Runner, j queue.Job) (home bool, why string) {
 	sp, bad := s.agentOf(j)
 	if bad != "" {
@@ -95,15 +99,15 @@ func (s *Server) loginOf(rn queue.Runner, j queue.Job) (home bool, why string) {
 	// machine's row says whether the tool is logged in there.
 	if sp.AgentHome == queue.HomeAgent && sp.AgentLogin != harness.AgentLoginMachine {
 		row, _ := rn.HomeLogin(sp.AgentID, sp.Harness, now)
-		if row.Login == harness.LoginNo && row.Own {
+		if row.Login == harness.LoginNo && row.Own && !row.Ended {
 			return true, run.SignedOutHome(h.Info(), rn.Name)
 		}
 		return true, ""
 	}
-	switch rn.ReadCLI(sp.Harness, now).Login {
-	case harness.LoginNo:
+	switch rd := rn.ReadCLI(sp.Harness, now); {
+	case rd.Login == harness.LoginNo && !rd.Ended:
 		return false, NotLoggedIn(h.Info(), rn.Name)
-	case harness.LoginIneligible:
+	case rd.Login == harness.LoginIneligible:
 		return false, NotEligible(h.Info(), rn.Name)
 	}
 	return false, ""

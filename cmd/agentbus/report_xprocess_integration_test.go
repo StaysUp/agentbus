@@ -46,6 +46,7 @@ type xRunner struct {
 		Version  string     `json:"version"`
 		SignedIn *bool      `json:"signed_in"`
 		Login    string     `json:"login"`
+		Ended    bool       `json:"ended"`
 		Since    *time.Time `json:"since"`
 		Reason   string     `json:"reason"`
 	} `json:"harnesses"`

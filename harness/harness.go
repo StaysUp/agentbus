@@ -228,6 +228,17 @@ type Info struct {
 	// row says it is not logged in, such as "codex login". Empty: the tool
 	// is logged in by running it and following its prompts.
 	LoginCommand string
+	// LoginEnv is the variable that gives the tool a login of its vendor's
+	// ahead of any it stored, for a machine nobody logs in on by hand. Empty:
+	// none is known.
+	LoginEnv string
+	// InKeychain: on macOS the tool keeps its login in the login Keychain, so a
+	// login file there does not say when the login changed, and AgentBus goes by
+	// the tool's status command alone (run's loginStamp). An old .credentials.json
+	// beside Claude Code's Keychain item stayed as it was when that login ended and
+	// when the person logged in again (2.1.358, macOS 26.7.1, 2027-01-01, made-up
+	// logins): a mark by that file would have refused the new one.
+	InKeychain bool
 	// Leftover is the folder, in control's subscriptions folder, that a
 	// Connect before 0.6.11 kept as the tool's home there (agy's): no turn
 	// edits it, and AgentBus never removes it. Empty: none.

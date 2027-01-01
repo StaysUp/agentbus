@@ -269,6 +269,8 @@ type Engine struct {
 	// (agenthome.go).
 	agentHomes agentHomeLocks
 	temps      turnTemps // the live turns' temp folders (turntemp.go)
+	began      string    // names this engine: another one, after a restart, has another (loginStamp)
+	loginWords loginWords
 }
 
 // New returns the engine. It closes every turn's hold that the service's
@@ -309,7 +311,7 @@ func New(cfg Config) (*Engine, error) {
 			return nil, err
 		}
 	}
-	e := &Engine{cfg: cfg}
+	e := &Engine{cfg: cfg, began: randomHex(8)}
 	e.runs.grace, e.runs.logf = cfg.RunGrace, cfg.Logf
 	// What a crash of this runner left in its own folder of turns' temp
 	// folders. A root that cannot be used is logged here, and the runner's
@@ -1131,6 +1133,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	cmd := exec.Command(l.Path)
 	asked := askedBy(t.origin)
 	cmd.Env = turnEnv(l.Env, os.Environ())
+	machineEnv := cmd.Env // the runner's own, before the turn's
 	noModel := h.Info().NoModel
 	if noModel {
 		// A harness with no model runs a command line someone else wrote: it
@@ -1245,6 +1248,32 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			return nil, refuse(http.StatusBadRequest, homeFilesWhy(set.grantsWhy))
 		}
 		cmd.Env, agentHomeMoved, agentHome = set.env, set.moved, set.dir
+	}
+	// A login an earlier turn found ended, and that stands as it did then,
+	// starts no tool (endedlogin.go). It is asked here, not of control, whose
+	// report is up to a probe old: a login made again a moment ago starts.
+	on := credential{ownLogin: t.ownLogin, homeLogin: t.ownLogin && agentHome != "" && homeLoginOf(t.agentLogin) == ownHomeLogin, access: t.access}
+	if i := h.Info(); on.ownLogin && agentHome == "" && envValue(machineEnv, i.LoginEnv) != "" {
+		on.loginEnv = i.LoginEnv // a turn in its agent's home has it taken out
+	}
+	holds := func() heldLogin {
+		i := h.Info()
+		switch {
+		case on.homeLogin:
+			return e.heldLogin(i, t.agentID, nil)
+		case on.ownLogin && (agentHome == "" || (envValue(machineEnv, i.ConfigEnv) == "" && envValue(machineEnv, i.LoginEnv) == "")):
+			// A turn in its agent's home runs on the machine's default login,
+			// the stored one (harness.Info.MachineLogin). With the runner's
+			// own config folder elsewhere, or a login in its environment, that
+			// is not the login its report names, so nothing is kept of it.
+			return e.heldLogin(i, "", machineEnv)
+		}
+		return heldLogin{}
+	}
+	held := holds()
+	if held.ended() {
+		e.cfg.Logf("run.refused agent=%s reason=login_ended", t.harness)
+		return nil, refuse(http.StatusBadRequest, noLongerWorks(h.Info(), e.runnerName(), on))
 	}
 	// A home made from 0.7.8 on holds nothing of the person's: the folder's
 	// own files (CLAUDE.md, .claude/) still load, but no MCP server but the
@@ -1783,7 +1812,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			// reason, but into the tail beside a login that ran out: that is why the
 			// turn failed, and the two are too long for one line.
 			note := memoryNote(killsBefore, killsAfter, killsKnown && killsKnownAfter)
-			status, vendorWhy, err := e.cfg.Store.LastAnswer(t.session, t.id)
+			status, vendorWhy, _, err := e.cfg.Store.LastAnswer(t.session, t.id)
 			if err != nil {
 				e.cfg.Logf("run.last_answer_unread session=%s turn=%s", t.session, t.id)
 			}
@@ -1791,7 +1820,6 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			if said {
 				own = line
 			}
-			on := credential{ownLogin: t.ownLogin, homeLogin: t.ownLogin && agentHome != "" && homeLoginOf(t.agentLogin) == ownHomeLogin, access: t.access}
 			if why = loginEnded(h.Info(), own, status, vendorWhy, runnerName, on); why != "" {
 				whose = &event.ErrorOf{Author: event.ErrorAgentBus, Kind: event.WhyLogin}
 				if said {
@@ -1813,6 +1841,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 				why = withMemoryNote(plain, note)
 			}
 		}
+		// Before the turn's end is stored: the session's next turn may start
+		// on it.
+		e.noteLogin(held, holds, t.session, t.id, t.harness, whose != nil && whose.Kind == event.WhyLogin)
 		// A harness with no model: its result is the end of its output, kept
 		// on its run.ended so the record holds what it printed (a person's
 		// "!" line reads it there; an asked one's result carries it too).

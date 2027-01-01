@@ -98,6 +98,9 @@ func checkCLIs(rows []harness.Report) string {
 		if h.Installed != h.Login.Known() || (!h.Installed && h.Version != "") {
 			return "an installed clis row has login yes, no, ineligible or unknown; one not installed has no login and no version"
 		}
+		if h.Ended && h.Login != harness.LoginNo {
+			return "a clis row's login is no when it is ended"
+		}
 		reg, ok := harness.Get(h.Name)
 		if ok && len(reg.Info().StatusArgs) == 0 && h.Installed && h.Login != harness.LoginUnknown {
 			return "a clis row of a harness with no status command (" + h.Name + ") has login unknown"
@@ -173,6 +176,9 @@ const ReportEvery = 5
 // Reading is one CLI's login on one runner, as control reads it now.
 type Reading struct {
 	Login harness.LoginState
+	// Ended: Login is no because a turn found that it no longer works
+	// (harness.Report.Ended).
+	Ended bool
 	// Since is when the value last changed, by control's clock: when the
 	// runner's report first said it, or when the report went stale or the
 	// runner was refused. Zero when control cannot say.
@@ -223,7 +229,7 @@ func (r Runner) ReadCLI(name string, now time.Time) Reading {
 	if row == nil {
 		return Reading{Login: harness.LoginUnknown, Reason: ReasonNotReported}
 	}
-	out := Reading{Login: row.Login, Since: r.Since[name]}
+	out := Reading{Login: row.Login, Ended: row.Ended, Since: r.Since[name]}
 	switch {
 	case !row.Installed:
 		out.Login, out.Reason = harness.LoginUnknown, ReasonNotInstalled
@@ -340,13 +346,13 @@ type BeatAnswer struct {
 }
 
 // sameCLIs says rows a and b read the same to a client: each row's name,
-// whether it is found, its version, its login and its models. Plan readings
+// whether it is found, its version, its login, whether that ended, and its models. Plan readings
 // and when the models were read are left out, so a reading taken again
 // changes nothing.
 func sameCLIs(a, b []harness.Report) bool {
 	return slices.EqualFunc(a, b, func(x, y harness.Report) bool {
 		return x.Name == y.Name && x.Installed == y.Installed && x.Version == y.Version &&
-			x.Login == y.Login && slices.Equal(x.Models, y.Models)
+			x.Login == y.Login && x.Ended == y.Ended && slices.Equal(x.Models, y.Models)
 	})
 }
 

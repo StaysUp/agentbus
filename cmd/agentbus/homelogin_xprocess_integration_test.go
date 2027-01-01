@@ -272,7 +272,7 @@ func (g *homeLoginRig) refused(t *testing.T, agent, prompt string) string {
 // homeRow is one logins row of GET /api/v0/runners.
 type homeRow struct {
 	Login, Home, Line string
-	Own               bool
+	Own, Ended        bool
 }
 
 // homeLogin is the row GET /api/v0/runners reads for agent and harness on
@@ -285,7 +285,7 @@ func (g *homeLoginRig) homeLogin(t *testing.T, agent, harnessName string) homeRo
 			Name   string `json:"name"`
 			Logins []struct {
 				Agent, Harness, Login, Home, Line string
-				Own                               bool
+				Own, Ended                        bool
 			} `json:"logins"`
 		} `json:"runners"`
 	}
@@ -295,7 +295,7 @@ func (g *homeLoginRig) homeLogin(t *testing.T, agent, harnessName string) homeRo
 	for _, r := range page.Runners {
 		for _, l := range r.Logins {
 			if (g.runner == "" || r.Name == g.runner) && l.Agent == agent && l.Harness == harnessName {
-				return homeRow{Login: l.Login, Home: l.Home, Line: l.Line, Own: l.Own}
+				return homeRow{Login: l.Login, Home: l.Home, Line: l.Line, Own: l.Own, Ended: l.Ended}
 			}
 		}
 	}

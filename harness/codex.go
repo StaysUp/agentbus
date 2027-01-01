@@ -29,7 +29,9 @@ func (codex) Info() Info {
 		// unless the person set cli_auth_credentials_store (slice 3,
 		// 2026-12-02), and renews it itself while in use.
 		LoginCommand: "codex login",
-		OwnSandbox:   true,
+		// Read ahead of the stored login (HomeLogin's Clear, below).
+		LoginEnv:   "CODEX_ACCESS_TOKEN",
+		OwnSandbox: true,
 		// Off on every turn, in every mode (Args): its own subagents (his
 		// call, 2026-12-02: AgentBus is how agents ask agents), and the
 		// person's ChatGPT apps and plugins.
@@ -61,8 +63,11 @@ func (codex) Info() Info {
 		// own words: "unexpected status 401 Unauthorized: Your
 		// authentication token has expired. Please sign in again., url: ..."
 		// (the same run). The status is the fact; the words are the
-		// endpoint's.
-		SignInExpired: []string{"unexpected status 401 Unauthorized"},
+		// endpoint's. A login codex could not renew ends the turn with "Your
+		// access token could not be refreshed. Please log out and sign in
+		// again." and no status (codex-cli 0.180.0, macOS, 2026-12-31, a made-up
+		// login a month old); its program holds other endings of that sentence.
+		SignInExpired: []string{"unexpected status 401 Unauthorized", "Your access token could not be refreshed"},
 		Access:        standardAccess("Codex's own login", []string{}, "OpenAI API key"),
 		Replay:        FormatOpenAI,
 		// codex on OpenRouter sends its input items without the content

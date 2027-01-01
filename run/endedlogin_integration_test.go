@@ -1,0 +1,468 @@
+//go:build integration
+
+package run
+
+// A login that has ended (#989), on the engine: a turn finds it, and the next
+// one on it starts no tool until it changed or works again.
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
+)
+
+// The stand-in login's two values. Neither may be in the record, the log, an
+// error or a file of the runner's.
+const (
+	endedLoginValue = "STANDIN-LOGIN-THAT-ENDED"
+	freshLoginValue = "STANDIN-LOGIN-THAT-WORKS"
+)
+
+// loginCodex is a stand-in codex whose login ends. It adds a line to $RAN each
+// time it starts, does what the file $MEANWHILE says, and then ends its turn by
+// its login: well on the one that works, else as codex-cli 0.164.0 ends one its
+// endpoint answered 401.
+const loginCodex = `login="${CODEX_HOME:-$HOME/.codex}/auth.json"
+echo ran >> "$RAN"
+held=$(cat "$login" 2>/dev/null)
+[ -n "$CODEX_ACCESS_TOKEN" ] && held=$CODEX_ACCESS_TOKEN
+[ -f "$MEANWHILE" ] && . "$MEANWHILE"
+if [ "$held" = ` + freshLoginValue + ` ]; then
+	echo '{"type":"turn.completed"}'
+	exit 0
+fi
+echo '{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: sign in again"}}'
+exit 1`
+
+// loginRig is one runner's folders with loginCodex on them, which outlive an
+// engine: start makes the next one, as a runner that starts again does.
+type loginRig struct {
+	t                        *testing.T
+	e                        *Engine
+	st                       *store.Store
+	person, ran, meanwhile   string
+	homes, made, tool, codex string
+	calls                    int // the calls answered made up
+}
+
+func newLoginRig(t *testing.T) *loginRig {
+	t.Helper()
+	dir := realDir(t)
+	g := &loginRig{t: t, person: filepath.Join(dir, "person"), ran: filepath.Join(dir, "ran"), meanwhile: filepath.Join(dir, "meanwhile"),
+		homes: filepath.Join(dir, "agents"), made: filepath.Join(dir, "homes-made"), tool: filepath.Join(dir, "codex")}
+	g.codex = filepath.Join(g.person, ".codex", "auth.json")
+	for k, v := range map[string]string{"HOME": g.person, "CODEX_HOME": "", "RAN": g.ran, "MEANWHILE": g.meanwhile,
+		"CODEX_ACCESS_TOKEN": "", "CODEX_API_KEY": "", "OPENAI_API_KEY": ""} {
+		t.Setenv(k, v)
+	}
+	if err := os.WriteFile(g.tool, []byte("#!/bin/sh\n"+loginCodex+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g.start()
+	return g
+}
+
+func (g *loginRig) start() {
+	g.t.Helper()
+	g.e, g.st = scriptEngine(g.t, loginCodex, func(c *Config) {
+		c.Wire = func(string, string, Access) (Launch, error) { return Launch{Path: g.tool}, nil }
+		c.AgentHomes, c.HomesMade = g.homes, g.made
+		c.RunnerName = func() string { return "build-box" }
+		c.Logf = func(f string, a ...any) { g.t.Logf(f, a...) }
+	})
+}
+
+// logIn writes value to the login file, as the tool's own login command does. The
+// file's time is set a second on, so no clock tick decides whether it changed.
+func logIn(t *testing.T, file, value string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	was, _ := os.Stat(file)
+	if err := os.WriteFile(file, []byte(value), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if was == nil {
+		return
+	}
+	at := was.ModTime().Add(time.Second)
+	if err := os.Chtimes(file, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// home makes agent's home and answers its login file.
+func (g *loginRig) home(agent ids.AgentID) string {
+	g.t.Helper()
+	dir, why := g.e.homes().Make(agent)
+	if why != "" {
+		g.t.Fatal(why)
+	}
+	return filepath.Join(dir, ".codex", "auth.json")
+}
+
+// starts is how often the tool was started.
+func (g *loginRig) starts() int {
+	b, _ := os.ReadFile(g.ran)
+	return bytes.Count(b, []byte("\n"))
+}
+
+func (g *loginRig) begin(req Request) (*Turn, error) {
+	req.Harness, req.Folder, req.Prompt = "codex", realDir(g.t), "hi"
+	return g.e.Start(req)
+}
+
+// waiting starts a turn on the machine's login that holds login, "" for the one
+// in the file, and waits: end lets it go on to its end, and answers it.
+func (g *loginRig) waiting(login string) (turn *Turn, end func() store.Turn) {
+	g.t.Helper()
+	gate := filepath.Join(realDir(g.t), "go")
+	script := "LOGIN=" + login + `; rm "$MEANWHILE"; while [ ! -f ` + gate + ` ]; do sleep 0.02; done; held=${LOGIN:-$held}`
+	if err := os.WriteFile(g.meanwhile, []byte(script+"\n"), 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+	turn, err := g.begin(Request{OwnLogin: true})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	testwait.Until(g.t, "the turn to wait", func() bool { _, err := os.Stat(g.meanwhile); return err != nil })
+	return turn, func() store.Turn {
+		g.t.Helper()
+		if err := os.WriteFile(gate, nil, 0o600); err != nil {
+			g.t.Fatal(err)
+		}
+		return g.ended(turn)
+	}
+}
+
+// answered records a call of turn and that the vendor answered it with status, or,
+// with 0, that it never did.
+func (g *loginRig) answered(turn *Turn, status int) {
+	g.t.Helper()
+	g.calls++
+	call := fmt.Sprintf("ex_%d", g.calls)
+	evs := []event.Event{{ID: "ev_asked_" + call, Kind: event.ModelRequested, Exchange: call}}
+	if status != 0 {
+		evs = append(evs, event.Event{ID: "ev_said_" + call, Kind: event.ModelResponded, Exchange: call, Status: status})
+	}
+	for _, ev := range evs {
+		ev.Time, ev.Session, ev.Turn = time.Now().UTC(), turn.Session, turn.ID
+		if _, _, err := g.st.Append(ev); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+}
+
+// ends runs req to its end and answers it as the record has it.
+func (g *loginRig) ends(req Request) store.Turn {
+	g.t.Helper()
+	turn, err := g.begin(req)
+	if err != nil {
+		g.t.Fatalf("Start: %v", err)
+	}
+	return g.ended(turn)
+}
+
+func (g *loginRig) ended(turn *Turn) store.Turn {
+	g.t.Helper()
+	testwait.Recv(g.t, "the turn to end", turn.Done())
+	list, err := g.st.Turns(store.TurnQuery{Session: turn.Session, Limit: 2})
+	if err != nil || len(list.Turns) != 1 {
+		g.t.Fatalf("Turns: %d turns, %v, want the one turn", len(list.Turns), err)
+	}
+	return list.Turns[0]
+}
+
+// refused starts req, which must start no tool, and answers why.
+func (g *loginRig) refused(what string, req Request) string {
+	g.t.Helper()
+	was := g.starts()
+	turn, err := g.begin(req)
+	if err == nil {
+		g.t.Fatalf("%s: the turn started, and ended %q", what, g.ended(turn).Error)
+	}
+	var r *Refusal
+	if !errors.As(err, &r) || r.Status != http.StatusBadRequest {
+		g.t.Fatalf("%s: %v, want a refusal", what, err)
+	}
+	if n := g.starts(); n != was {
+		g.t.Fatalf("%s: the tool was started", what)
+	}
+	return r.Msg
+}
+
+func (g *loginRig) works(what string, req Request) {
+	g.t.Helper()
+	if got := g.ends(req); got.State != "completed" {
+		g.t.Fatalf("%s: the turn ended %s, %q", what, got.State, got.Error)
+	}
+}
+
+// Once a turn failed because its login ended, the next turn on that login
+// starts no tool and says the same, in another session and after the runner
+// started again, until the person logged in.
+func TestATurnOnALoginThatEndedDoesNotStart(t *testing.T) {
+	const agent, other = ids.AgentID("a_0123456789abcdef"), ids.AgentID("a_fedcba9876543210")
+	for _, c := range []struct {
+		name, says string
+		req        Request
+		login      func(*loginRig) string
+	}{
+		{"the machine's", "Codex's login on build-box no longer works. Run `codex login` there, then send again.",
+			Request{OwnLogin: true}, func(g *loginRig) string { return g.codex }},
+		{"an agent's own", "Codex's login for this agent on build-box no longer works. Copy the login line from the agent's page in the cockpit, under Logins, and run it there, then send again in a minute.",
+			Request{OwnLogin: true, AgentHome: true, AgentID: agent, AgentLogin: harness.AgentLoginHome}, func(g *loginRig) string { return g.home(agent) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newLoginRig(t)
+			login := c.login(g)
+			logIn(t, login, freshLoginValue)
+			g.works("before it ended", c.req)
+
+			logIn(t, login, endedLoginValue)
+			got := g.ends(c.req)
+			if want := c.says + " Codex said: unexpected status 401 Unauthorized: sign in again"; got.State != store.RunFailed || got.Error != recorded(want) {
+				t.Fatalf("the turn whose login ended: %s\n%q\nwant\n%q", got.State, got.Error, want)
+			}
+			if why := g.refused("the next turn", c.req); why != c.says {
+				t.Errorf("the next turn says\n%q\nwant\n%q", why, c.says)
+			}
+			g.start()
+			if why := g.refused("after the runner started again", c.req); why != c.says {
+				t.Errorf("after the runner started again it says %q", why)
+			}
+
+			// Another login of the same tool here is not this one.
+			req := Request{OwnLogin: true, AgentHome: true, AgentID: other, AgentLogin: harness.AgentLoginHome}
+			logIn(t, g.home(other), freshLoginValue)
+			g.works("another agent's own login", req)
+
+			// The runner's own files say nothing of the login.
+			_ = filepath.WalkDir(g.made, func(p string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				if b, _ := os.ReadFile(p); bytes.Contains(b, []byte("STANDIN")) {
+					t.Errorf("%s holds the login's value", p)
+				}
+				return nil
+			})
+
+			logIn(t, login, freshLoginValue)
+			g.works("after the person logged in", c.req)
+			g.works("and the one after", c.req)
+		})
+	}
+}
+
+// A person who logs in again while the turn that finds the login ended still
+// runs is asked for nothing more.
+func TestALoginRenewedWhileItsTurnFailsStartsTheNext(t *testing.T) {
+	g := newLoginRig(t)
+	logIn(t, g.codex, endedLoginValue)
+	// The stand-in read its login, and then the file changed: its time is set
+	// apart by hand, so no clock tick decides.
+	if err := os.WriteFile(g.meanwhile, []byte("printf "+freshLoginValue+` > "$login"; touch -t 203001010000 "$login"`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.ends(Request{OwnLogin: true}); got.State != store.RunFailed || !strings.Contains(got.Error, "no longer works") {
+		t.Fatalf("the turn whose login ended: %s, %q", got.State, got.Error)
+	}
+	g.works("the next turn", Request{OwnLogin: true})
+}
+
+// Turns on one login run side by side and end in any order. What the vendor said
+// last of the login counts, not which turn ended last: a login it then took works,
+// and one it then refused has ended.
+func TestTheVendorsLastAnswerOnALoginCounts(t *testing.T) {
+	const took, refused = http.StatusOK, http.StatusUnauthorized
+	for _, c := range []struct {
+		name   string
+		first  int  // the first answer, to the turn that ends last
+		second int  // the second, to the turn that ends first
+		starts bool // whether the next turn starts
+	}{
+		{"refused, then taken", refused, took, true},
+		{"taken, then refused", took, refused, false},
+		{"refused twice", refused, refused, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newLoginRig(t)
+			logIn(t, g.codex, endedLoginValue)
+			turn := func(status int) (*Turn, func() store.Turn) {
+				if status == took {
+					return g.waiting(freshLoginValue)
+				}
+				return g.waiting("")
+			}
+			state := map[int]string{took: "completed", refused: store.RunFailed}
+			one, endOne := turn(c.first)
+			two, endTwo := turn(c.second)
+			g.answered(one, c.first)
+			g.answered(two, c.second)
+			if got := endTwo(); got.State != state[c.second] {
+				t.Fatalf("the second turn ended %s, %q", got.State, got.Error)
+			}
+			if got := endOne(); got.State != state[c.first] {
+				t.Fatalf("the first turn ended %s, %q", got.State, got.Error)
+			}
+			if !c.starts {
+				g.refused("the next turn", Request{OwnLogin: true})
+				return
+			}
+			g.ends(Request{OwnLogin: true})
+		})
+	}
+}
+
+// A login the vendor took works, whatever became of the turn's next call: no
+// answer, a plan limit or a fault of the vendor's says nothing of the login.
+func TestALoginTheVendorTookWorksWhateverCameNext(t *testing.T) {
+	for name, next := range map[string]int{"no answer": 0, "a plan limit": http.StatusTooManyRequests, "a fault": http.StatusInternalServerError} {
+		t.Run(name, func(t *testing.T) {
+			g := newLoginRig(t)
+			logIn(t, g.codex, endedLoginValue)
+			refused, endRefused := g.waiting("")
+			took, endTook := g.waiting(freshLoginValue)
+			g.answered(refused, http.StatusUnauthorized)
+			g.answered(took, http.StatusOK)
+			g.answered(took, next)
+			endTook()
+			if got := endRefused(); got.State != store.RunFailed {
+				t.Fatalf("the turn refused before ended %s", got.State)
+			}
+			g.ends(Request{OwnLogin: true})
+		})
+	}
+}
+
+// A turn that already ran when another found the login ended, and whose vendor
+// then took it, says it works: the next turn starts.
+func TestALoginTheVendorTakesAgainStartsTheNext(t *testing.T) {
+	g := newLoginRig(t)
+	logIn(t, g.codex, endedLoginValue)
+	running, end := g.waiting(freshLoginValue)
+	if got := g.ends(Request{OwnLogin: true}); got.State != store.RunFailed {
+		t.Fatalf("the second turn ended %s", got.State)
+	}
+	g.refused("the third turn", Request{OwnLogin: true})
+	g.answered(running, http.StatusOK)
+	if got := end(); got.State != "completed" {
+		t.Fatalf("the first turn ended %s, %q", got.State, got.Error)
+	}
+	g.ends(Request{OwnLogin: true})
+}
+
+// The person logged in again while a turn ran, and that login ended too. The
+// older turn's own end says nothing of it.
+func TestALateTurnOnAnOlderLoginLeavesTheMark(t *testing.T) {
+	g := newLoginRig(t)
+	logIn(t, g.codex, endedLoginValue)
+	_, end := g.waiting("")
+	logIn(t, g.codex, endedLoginValue)
+	if got := g.ends(Request{OwnLogin: true}); got.State != store.RunFailed {
+		t.Fatalf("the turn on the newer login ended %s", got.State)
+	}
+	if got := end(); got.State != store.RunFailed {
+		t.Fatalf("the turn on the older login ended %s", got.State)
+	}
+	g.refused("the next turn", Request{OwnLogin: true})
+}
+
+// A runner may hold two logins of Claude Code: a token in its environment, and the
+// stored one, which alone a turn in its agent's home may use. The stored one's end
+// says nothing of the token, and the agent's next turn starts once it was renewed.
+func TestAStoredLoginThatEndedBesideATokenThatWorks(t *testing.T) {
+	const agent = ids.AgentID("a_0123456789abcdef")
+	e, st := signInEngine(t, `[ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] && exit 0
+[ "$(cat "$HOME/.claude/.credentials.json")" = `+freshLoginValue+` ] && exit 0
+`+expiredClaude, "build-box")
+	claude, _ := harness.Get("claude")
+	info := claude.Info()
+	for _, k := range slices.Concat(info.HomeLogin.Clear, slices.Collect(maps.Keys(info.HomeLogin.Stores))) {
+		t.Setenv(k, "")
+	}
+	t.Setenv(info.LoginEnv, "STANDIN-TOKEN")
+	login := filepath.Join(os.Getenv("HOME"), info.HomeLogin.Files[0])
+	inItsHome := Request{OwnLogin: true, AgentHome: true, AgentID: agent, AgentLogin: harness.AgentLoginMachine}
+
+	logIn(t, login, endedLoginValue)
+	if got := endedTurn(t, e, st, inItsHome); got.State != store.RunFailed || !strings.Contains(got.Error, "no longer works. Run `claude auth login` there,") {
+		t.Fatalf("the turn whose login ended: %s, %q", got.State, got.Error)
+	}
+	if e.LoginEnded(info, "", os.Environ()) {
+		t.Error("the token is reported ended")
+	}
+	if got := endedTurn(t, e, st, Request{OwnLogin: true}); got.State != "completed" {
+		t.Errorf("a turn on the token: %s, %q", got.State, got.Error)
+	}
+	logIn(t, login, freshLoginValue)
+	if got := endedTurn(t, e, st, inItsHome); got.State != "completed" {
+		t.Errorf("after the person logged in again: %s, %q", got.State, got.Error)
+	}
+}
+
+// A login the runner's own environment holds (claude setup-token's, codex's
+// access token) changes only when the runner starts again. The tool's login
+// command does not change it, so a person is told what does.
+func TestAnEndedLoginInTheEnvironmentHoldsUntilTheRunnerStartsAgain(t *testing.T) {
+	g := newLoginRig(t)
+	t.Setenv("CODEX_ACCESS_TOKEN", endedLoginValue)
+	req := Request{OwnLogin: true}
+	const says = "Codex's login on build-box no longer works. The runner there takes it from CODEX_ACCESS_TOKEN: set a new one, start the runner again, then send again."
+	if got := g.ends(req); got.State != store.RunFailed || got.Error != recorded(says+" Codex said: unexpected status 401 Unauthorized: sign in again") {
+		t.Errorf("the turn whose login ended: %s\n%q\nwant it to start\n%q", got.State, got.Error, says)
+	}
+	if why := g.refused("the next turn", req); why != says {
+		t.Errorf("the next turn says\n%q\nwant\n%q", why, says)
+	}
+	// A login in the tool's own file does not change which one it uses.
+	logIn(t, g.codex, freshLoginValue)
+	g.refused("with a login in the file", req)
+
+	t.Setenv("CODEX_ACCESS_TOKEN", freshLoginValue)
+	g.start()
+	g.works("after the runner started with another", req)
+}
+
+// Another failure is no login that ended, and neither is a key's: the next turn
+// starts.
+func TestAnotherFailureStopsNoTurn(t *testing.T) {
+	g := newLoginRig(t)
+	logIn(t, g.codex, freshLoginValue)
+	if err := os.WriteFile(g.meanwhile, []byte(`echo '{"type":"turn.failed","error":{"message":"unexpected status 429 Too Many Requests"}}'; exit 1`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if got := g.ends(Request{OwnLogin: true}); got.State != store.RunFailed || strings.Contains(got.Error, "no longer works") {
+			t.Fatalf("a plan limit: %s, %q", got.State, got.Error)
+		}
+	}
+	if err := os.Remove(g.meanwhile); err != nil {
+		t.Fatal(err)
+	}
+	logIn(t, g.codex, endedLoginValue)
+	for range 2 {
+		if got := g.ends(Request{Access: harness.API, StandIn: "abs_standin"}); got.State != store.RunFailed || !strings.Contains(got.Error, "was refused") {
+			t.Fatalf("a refused key: %s, %q", got.State, got.Error)
+		}
+	}
+	logIn(t, g.codex, freshLoginValue)
+	g.works("the machine's login after a key failed", Request{OwnLogin: true})
+}

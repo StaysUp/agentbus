@@ -53,6 +53,10 @@ func TestReportRowNames(t *testing.T) {
 		{[]harness.Report{row("agy", harness.LoginNo)}, true},
 		{[]harness.Report{row("claude", harness.LoginIneligible)}, false},
 		{[]harness.Report{row("opencode", harness.LoginIneligible)}, false},
+		// A login a turn found ended is a no.
+		{[]harness.Report{{Name: "claude", Installed: true, Login: harness.LoginNo, Ended: true}}, true},
+		{[]harness.Report{{Name: "claude", Installed: true, Login: harness.LoginYes, Ended: true}}, false},
+		{[]harness.Report{{Name: "claude", Ended: true}}, false},
 		// Plan readings: on a logged-in row of a harness whose status
 		// command prints them, each window once, read_at set.
 		{[]harness.Report{planRow("agy", harness.LoginYes, planAt("gemini-weekly", 5))}, true},
@@ -162,6 +166,46 @@ func TestReportGoesStale(t *testing.T) {
 	}
 	if rd, _ := read(); rd.Login != harness.LoginYes {
 		t.Fatalf("after a probed beat: %+v", rd)
+	}
+}
+
+// #989: a machine whose tool's login a turn found ended is not listed as logged in
+// for that tool, a client hears of it, and a report too old to trust says nothing
+// of it.
+func TestALoginThatEndedIsNotLoggedIn(t *testing.T) {
+	q, c := open(t)
+	r := capsRunner(t, q, nil, nil)
+	const agent = "a_0123456789abcdef"
+	beat := func(gen int64, ended bool) (BeatAnswer, Reading, HomeLogin) {
+		t.Helper()
+		cli, home := row("codex", harness.LoginYes), HomeLogin{Agent: agent, Harness: "codex", Login: harness.LoginYes, Own: true}
+		if ended {
+			cli.Login, cli.Ended, home.Login, home.Ended = harness.LoginNo, true, harness.LoginNo, true
+		}
+		a, err := q.RunnerBeat(r.ID, Beat{Generation: gen, ProbeEvery: time.Minute, Probed: true, HomesProbed: true,
+			Report: &Capabilities{OS: "linux", CLIs: []harness.Report{cli}, Logins: []HomeLogin{home}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, _ := a.Runner.HomeLogin(agent, "codex", c.now())
+		return a, a.Runner.ReadCLI("codex", c.now()), l
+	}
+	beat(1, false)
+	a, rd, home := beat(2, true)
+	if rd.Login != harness.LoginNo || !rd.Ended || home.Login != harness.LoginNo || !home.Ended || !a.Changed {
+		t.Errorf("ended: the machine's %+v, the home's %+v, told %v", rd, home, a.Changed)
+	}
+	if traits := a.Runner.Traits(c.now()); slices.Contains(traits, "CLI_CODEX_LOGGED_IN") || !slices.Contains(traits, "CLI_CODEX") {
+		t.Errorf("ended: traits %v", traits)
+	}
+	c.add(time.Hour)
+	home, _ = a.Runner.HomeLogin(agent, "codex", c.now())
+	if rd := a.Runner.ReadCLI("codex", c.now()); rd.Login != harness.LoginUnknown || rd.Ended || home.Login != harness.LoginUnknown || home.Ended {
+		t.Errorf("an old report: the machine's %+v, the home's %+v", rd, home)
+	}
+	a, rd, home = beat(3, false)
+	if rd.Login != harness.LoginYes || rd.Ended || home.Login != harness.LoginYes || home.Ended || !a.Changed {
+		t.Errorf("logged in again: the machine's %+v, the home's %+v, told %v", rd, home, a.Changed)
 	}
 }
 

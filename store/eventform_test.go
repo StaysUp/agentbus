@@ -150,9 +150,9 @@ func TestDataIsReadWithBeside(t *testing.T) {
 // dataForSQL are the reads of data alone, each a subquery that only the same
 // statement's SQL takes a field from, and one line that is no SQL.
 var dataForSQL = map[string]bool{
-	", data FROM events WHERE session = ?1 AND turn = ?2":                                                    true, // LastAnswer
-	"SELECT data FROM last WHERE kind = 'vendor.called'":                                                     true, // LastAnswer
-	"SELECT r.data FROM last JOIN events r ON r.session = ?1 AND r.turn = ?2 AND r.kind = 'model.responded'": true, // LastAnswer
-	"SELECT data FROM events":      true, // Continuation
-	", data, err := e.CleanJSON()": true, // Go, not SQL
+	", data FROM events WHERE session = ?1 AND turn = ?2":                                               true, // LastAnswer
+	", data FROM last WHERE kind = 'vendor.called'":                                                     true, // LastAnswer
+	", r.data FROM last JOIN events r ON r.session = ?1 AND r.turn = ?2 AND r.kind = 'model.responded'": true, // LastAnswer
+	"SELECT data FROM events":                                                                           true, // Continuation
+	", data, err := e.CleanJSON()":                                                                      true, // Go, not SQL
 }

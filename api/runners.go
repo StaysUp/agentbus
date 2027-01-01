@@ -100,14 +100,15 @@ type RunnerProbe struct {
 // LoginReading is one CLI's login on one runner, as control reads it now
 // (queue.Runner.ReadCLI).
 type LoginReading struct {
-	Login  string     `json:"login" doc:"yes, no, ineligible or unknown: whether the CLI is logged in there, from its own status command, by its exit code alone unless the harness reads its output (agy usage). ineligible: logged in, with an account the vendor says is not eligible (agy only). unknown says reason. A turn is refused only on a known no or ineligible."`
+	Login  string     `json:"login" doc:"yes, no, ineligible or unknown: whether the CLI is logged in there, from its own status command, by its exit code alone unless the harness reads its output (agy usage), and no when a turn found that the login no longer works (ended). ineligible: logged in, with an account the vendor says is not eligible (agy only). unknown says reason. A turn is refused only on a known no or ineligible."`
+	Ended  bool       `json:"ended,omitempty" doc:"True when login is no because a turn found that it no longer works, though the CLI still says it is logged in. It stands until the person logs in there again or the login works again. A turn that needs it ends failed before the CLI starts, saying how to log in."`
 	Since  *time.Time `json:"since,omitempty" doc:"When login last took this value, by control's clock: when the report first said it, or when it went unknown because the report went stale or the machine was refused. Absent when control cannot say."`
 	Reason string     `json:"reason,omitempty" doc:"Why login is unknown: not_reported (no report of this machine yet, or no row of this CLI in it), stale (its report is 3 probe intervals old), older_agentbus (the machine runs an older AgentBus; update it there), not_installed, no_status_command (the CLI has no offline status command), no_login (no access of the CLI uses its own login, as OpenCode on a key: there is nothing to sign in to, and a client shows no sign-in for it), or no_answer (its status command gave no clear answer). Absent for yes and no."`
 }
 
 // loginReading is rd for the API, and signed_in for the compat field.
 func loginReading(rd queue.Reading) (LoginReading, *bool) {
-	v := LoginReading{Login: string(rd.Login), Reason: rd.Reason}
+	v := LoginReading{Login: string(rd.Login), Ended: rd.Ended, Reason: rd.Reason}
 	if !rd.Since.IsZero() {
 		t := rd.Since.UTC()
 		v.Since = &t

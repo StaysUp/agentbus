@@ -56,6 +56,9 @@ func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 		{"own, no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginNo, Own: true,
 			Home: "/r/a", Line: "CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login"}},
 			"Claude Code is logged out for this agent on r." + how, true},
+		// #989: the runner says that a login ended, by the login as the turn
+		// starts, so one made again since the report works at once.
+		{"own, ended", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginNo, Own: true, Ended: true}}, "", true},
 		{"own, unknown", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginUnknown, Own: true}}, "", true},
 		{"agy, not probed", queue.HomeAgent, nil, "", true},
 		{"agy, unknown", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginUnknown}}, "", true},
@@ -106,6 +109,7 @@ func TestReportLoginsChecked(t *testing.T) {
 		{{Agent: "a_1", Harness: "opencode", Login: harness.LoginYes}},
 		{{Agent: "../x", Harness: "claude", Login: harness.LoginYes}},
 		{{Agent: "a_1", Harness: "claude", Login: harness.LoginIneligible}},
+		{{Agent: "a_1", Harness: "claude", Login: harness.LoginYes, Ended: true}},
 		{{Agent: "a_1", Harness: "claude", Login: harness.LoginYes}, {Agent: "a_1", Harness: "claude", Login: harness.LoginNo}},
 	} {
 		if msg := (queue.Capabilities{Logins: ls}).Check(); msg == "" {

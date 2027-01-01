@@ -156,6 +156,9 @@ func (claude) Info() Info {
 		// per CLAUDE_CONFIG_DIR besides, so an own-login turn sets none of
 		// ours); on Linux in .credentials.json.
 		LoginCommand: "claude auth login",
+		// claude setup-token's, for a machine with no browser. It ranks above
+		// the stored login ("Authentication precedence", as HomeLogin's Clear).
+		LoginEnv: "CLAUDE_CODE_OAUTH_TOKEN", InKeychain: true,
 		// Its sign-in ran out: "OAuth access token has expired.
 		// Re-authenticate to continue." (seen 2026-12-28 on Linux, a boxed
 		// turn on the person's own login, which can read the login but not
