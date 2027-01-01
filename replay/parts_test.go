@@ -31,6 +31,7 @@ var shapeReaders = map[string]bool{
 // a history, not of a request, whether it is a person's.
 var shapeCallers = map[string]bool{
 	"freshLayout": true, "personEnd": true, "chatPromptAt": true, "summarised": true, "isPrompt": true,
+	"couldBePrompt": true,
 }
 
 func TestOnlyTheParserReadsARequestsShape(t *testing.T) {
