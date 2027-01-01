@@ -201,7 +201,8 @@ as in a package: `why` on the agent shows it.
 An edit that adds a need a session's machine lacks holds that session: its
 queued turns wait, and say why in `wait_why`, a new turn there is refused, and
 neither goes to another machine. A turn already running ends where it is. Remove
-the need, or give the machine the label, and the waiting turns run.
+the need, or give the machine the label, and the waiting turns run. What an agent
+with `needs` of its own needs is told only to a key that may read the agent.
 
 An agent's description is its role, up to 16 KiB. A Claude Code or
 Codex turn is told the whole role. OpenCode and Antigravity turns get no instructions (see Known

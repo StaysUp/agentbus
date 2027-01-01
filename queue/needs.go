@@ -170,11 +170,11 @@ type Placement struct {
 	all   []Runner
 	names func(machine string) bool
 
-	// Agent is whose needs they are, and File says they came in a package file of
-	// the person's own (Placements, needsRefusal). No list of packages shows them,
-	// so only who may read the agent is told them.
-	Agent ids.AgentID
-	File  bool
+	// Agent is whose needs they are, and Private says no list of packages shows them
+	// all: they came in a package file of the person's own, or some are the agent's
+	// own. Only who may read the agent is told them.
+	Agent   ids.AgentID
+	Private bool
 	// own says some of list is the agent's own, which no list of packages shows:
 	// a sentence with no room for what is needed sends the reader to the agent.
 	own bool
@@ -325,7 +325,7 @@ func getting(thing needs.RunnerNeed, place string, label bool) [3]string {
 func (p Placement) For(has, names func(machine string) bool) Placement {
 	if !p.tied && !p.Run {
 		to := PlaceTurn(p.list, "", slices.DeleteFunc(slices.Clone(p.all), func(r Runner) bool { return !has(r.MachineID()) }), p.now)
-		to.Agent, to.File, to.own = p.Agent, p.File, p.own
+		to.Agent, to.Private, to.own = p.Agent, p.Private, p.own
 		p = to
 	}
 	p.names = names
@@ -370,7 +370,7 @@ func (p Placement) whose(agent string) string {
 	return agent + "'s package"
 }
 
-// private ends a sentence for one who may not be told what is needed (Placement.File).
+// private ends a sentence for one who may not be told what is needed (Placement.Private).
 const private = "What it needs is shown to whoever may read the agent."
 
 func (p Placement) none(head, short string) string {
@@ -432,7 +432,7 @@ func (p Placement) lack(named bool) (needsWhat string, get [3]string) {
 // on them, reads that the reader may read the agent.
 func (p Placement) WaitWhy(named, reads bool) string {
 	why := p.waitWhy(named)
-	if why != "" && p.File && !reads {
+	if why != "" && p.Private && !reads {
 		return "Waits: no machine it may run on is known to have all that its agent needs now. " + private
 	}
 	return why
@@ -503,10 +503,10 @@ func (e *NeedsError) Machine() string {
 // Error names no agent, no package and no machine, and says nothing of what a
 // machine has but that the need is not met: it is for a caller who may not read
 // them, and for the record, where others read it. It says nothing of what a
-// package file needs either (Placement.File).
+// package file, or the agent itself, needs either (Placement.Private).
 func (e *NeedsError) Error() string {
 	switch {
-	case !e.place.File:
+	case !e.place.Private:
 		return e.Unnamed()
 	case e.place.tied:
 		return "This agent cannot run on its session's machine, which lacks something the agent needs. " + private
@@ -556,7 +556,7 @@ func (e *NeedsError) Named() string {
 // what a sentence calls the agent and its package.
 type needy struct {
 	turn, agent, name, pkg string
-	file                   bool // from a package file (Placement.File)
+	file                   bool // from a package file (Placement.Private)
 	list                   []needs.RunnerNeed
 	// from are its package's needs, as the agent keeps them, and own the
 	// agent's own: list is not its package's alone when own has any.
@@ -574,7 +574,8 @@ func needyOfLists(n needy, from, own []needs.RunnerNeed, on string) needy {
 // placed is PlaceTurn of n, with whose needs they are.
 func (n needy) placed(tied string, all []Runner, now time.Time) Placement {
 	p := PlaceTurn(n.list, tied, all, now)
-	p.Agent, p.File, p.own = ids.AgentID(n.agent), n.file, len(n.own) > 0
+	p.Agent, p.own = ids.AgentID(n.agent), len(n.own) > 0
+	p.Private = n.file || p.own
 	return p
 }
 

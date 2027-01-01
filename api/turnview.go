@@ -45,7 +45,7 @@ type Turn struct {
 	// that waits for its agent's needs, or for a machine whose runner is
 	// finishing or does not run.
 	WaitReason string `json:"wait_reason,omitempty" doc:"For a queued turn: why it waits, besides jobs ahead of it, when that is known. runner_finishing: the runner of the machine it will run on (machine) was asked to stop and finishes its running turns first, taking no new ones, as at an upgrade (finishing in GET /api/v0/runners): the runner is being replaced, and the turn starts on the next one once those turns have ended. needs_unmet: no connected machine it may run on has all that its agent needs (from.needs and needs on the agent), or none has said yet; it starts on the first that has. Needs never end a turn. machine_offline: only one machine may run it (machine), and that one is not connected, for a turn of an agent and a command alike: it joined and its runner has not run yet, or it ran and went away; the turn starts once its runner runs. A removed machine is none of these. More reasons may come: read one you do not know by wait_why. Absent when nothing is known of it, as for a turn that waits for a free runner."`
-	WaitWhy    string `json:"wait_why,omitempty" doc:"wait_reason in words for the person, such as: The runner of build-box is being replaced: new turns start when its running turns end (1 still running). For needs_unmet it says what is missing and how to get it, in at most 300 bytes, and names a machine and what is on it only to a key that may list machines (listRunners). For machine_offline it says what to run on the machine, as not_running in GET /api/v0/runners does, and with no name or address to a key that may not list machines. What an agent made from a package file needs is told only to a key that may read the agent (getAgent or listAgents). A step of an automation, whose answer the record keeps, is told neither. Absent with wait_reason."`
+	WaitWhy    string `json:"wait_why,omitempty" doc:"wait_reason in words for the person, such as: The runner of build-box is being replaced: new turns start when its running turns end (1 still running). For needs_unmet it says what is missing and how to get it, in at most 300 bytes, and names a machine and what is on it only to a key that may list machines (listRunners). For machine_offline it says what to run on the machine, as not_running in GET /api/v0/runners does, and with no name or address to a key that may not list machines. What an agent made from a package file needs, or one with needs of its own, is told only to a key that may read the agent (getAgent or listAgents). A step of an automation, whose answer the record keeps, is told neither. Absent with wait_reason."`
 }
 
 // TurnList is a page of turns.
@@ -343,7 +343,7 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 			t.Machine = fixed[t.ID]
 			bound = bound || t.Machine != ""
 			if p, ok := placed[t.ID]; ok {
-				if why := p.For(view.has, view.names).WaitWhy(listsMachines(c), !p.File || a.seesAgent(c, p.Agent)); why != "" {
+				if why := p.For(view.has, view.names).WaitWhy(listsMachines(c), !p.Private || a.seesAgent(c, p.Agent)); why != "" {
 					t.WaitReason, t.WaitWhy = waitNeedsUnmet, why
 				}
 			}

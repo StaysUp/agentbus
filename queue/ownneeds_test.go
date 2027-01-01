@@ -150,7 +150,8 @@ func TestAnEditThatAddsANeedHoldsTheSessionsTurns(t *testing.T) {
 }
 
 // A data folder of 0.8.1 has the index of the package's needs alone. It opens,
-// loses that one and gets the index of both lists, which a take then uses.
+// loses that one and gets the index of both lists, which a take then uses. An
+// agent saved there is held to its package's needs as before, and may get its own.
 func TestAnOlderDataFolderGetsTheIndexOfBothLists(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "jobs.db")
@@ -158,6 +159,8 @@ func TestAnOlderDataFolderGetsTheIndexOfBothLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	needingAgent(t, q, "a_old", needLinux)
+	first, second := turnOfAgent(t, q, "a_old", "claude"), turnOfAgent(t, q, "a_old", "claude")
 	// As 0.8.1 left it.
 	if _, err := q.db.Exec(`DROP INDEX agents_needs;
 		CREATE INDEX agents_with_needs ON agents(id, json_extract(data, '$.from.needs')) WHERE json_extract(data, '$.from.needs') IS NOT NULL`); err != nil {
@@ -204,5 +207,23 @@ func TestAnOlderDataFolderGetsTheIndexOfBothLists(t *testing.T) {
 	}
 	if got := strings.Join(plan, "; "); !strings.Contains(got, "COVERING INDEX agents_needs") {
 		t.Errorf("a take reads an agent's row: %s", got)
+	}
+	mac := enrolled(t, q, machineOf("mac", macID, "darwin", "claude 2"))
+	box := enrolled(t, q, machineOf("box", boxID, "linux", "claude 2"))
+	if id := takes(t, q, mac); id != "" {
+		t.Errorf("the mac took %s, whose agent needs Linux", id)
+	}
+	if id := takes(t, q, box); id != first.ID {
+		t.Errorf("the box took %q, want %s", id, first.ID)
+	}
+	editAgent(t, q, "a_old", []needs.RunnerNeed{needLinux}, []needs.RunnerNeed{needOn})
+	if id := takes(t, q, box); id != "" {
+		t.Errorf("the box took %s, whose agent now needs always-on too", id)
+	}
+	if _, err := q.SetLabelBy(DefaultTeam, boxID, "always-on", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if id := takes(t, q, box); id != second.ID {
+		t.Errorf("the labelled box took %q, want %s", id, second.ID)
 	}
 }

@@ -240,14 +240,16 @@ func TestAFilesLinesAreHeldToTheMaker(t *testing.T) {
 	}
 }
 
-// What an agent made from a file needs is in no list of packages, so a refusal and
-// a wait say it only to a key that may read the agent, whether it may list machines
-// or not. A listed package's needs are told to anybody.
+// What an agent made from a file needs is in no list of packages, and neither is what
+// an agent needs of its own, so a refusal and a wait say it only to a key that may read
+// the agent, whether it may list machines or not. A listed package's needs are told to
+// anybody.
 func TestAFilesNeedsAreToldToWhoMayReadTheAgent(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	const needs = `{"runner":[{"name":"claude","version":">=3","how":"h","platforms":{"darwin":{"short":"Ask Sam","url":"https://sam.example.invalid/"}}}]}`
+	const list = `[{"name":"claude","version":">=3","how":"h","platforms":{"darwin":{"short":"Ask Sam","url":"https://sam.example.invalid/"}}}]`
+	const needs, own = `{"runner":` + list + `}`, `,"needs":` + list
 	servePackage(t, e, "1", needs)
 	has := func(version string) {
 		t.Helper()
@@ -258,14 +260,18 @@ func TestAFilesNeedsAreToldToWhoMayReadTheAgent(t *testing.T) {
 	noMachines := keyWith(t, e, token, "no machines", `"policy":{"forbid":[{"action":"listRunners"}]}`).Key
 	for _, c := range []struct {
 		name, body string
-		file       bool
-	}{{"file", withFile(porter(needs, ""), `,"name":"Filed"`), true}, {"listed", `{"from":{"package":"test_role"},"name":"Listed"}`, false}} {
+		private    bool
+	}{
+		{"file", withFile(porter(needs, ""), `,"name":"Filed"`), true},
+		{"listed", `{"from":{"package":"test_role"},"name":"Listed"}`, false},
+		{"own beside a listed package's", `{"from":{"package":"test_role"},"name":"Both"` + strings.Replace(own, ">=3", ">=3.0", 1) + `}`, true},
+	} {
 		ag := saveAgent(t, e, "POST", "/api/v0/agents", c.body)
 		sess := e.newSession(t, "/tmp", false)
 		has("3.1")
 		queued := startTurnOf(t, e, sess, ag.ID)
 		has("2.1.353")
-		for tok, told := range map[string]bool{token: true, noMachines: true, oneRead: true, noAgents: !c.file} {
+		for tok, told := range map[string]bool{token: true, noMachines: true, oneRead: true, noAgents: !c.private} {
 			code, raw := with(t, e, tok, "POST", "/api/v0/turns", `{"session":"`+sess+`","prompt":"more"}`)
 			reason, why := waitsOf(t, e, tok, queued)
 			if code != http.StatusConflict || reason != "needs_unmet" || why == "" {
@@ -285,11 +291,20 @@ func TestAFilesNeedsAreToldToWhoMayReadTheAgent(t *testing.T) {
 
 // An automation's step reads a waiting turn with a key that may read the agent, and
 // the run keeps the answer for others: it says that the turn waits for its needs,
-// and nothing of what the file names.
+// and nothing of what the file, or the agent itself, names.
 func TestARunKeepsNothingOfAFilesNeeds(t *testing.T) {
 	t.Parallel()
+	for name, body := range map[string]string{
+		"file": withFile(porter(`{"runner":[{"name":"samtool","how":"h"}]}`, ""), `,"name":"Filed"`),
+		"own":  `{"from":{"package":"claude"},"name":"Own","needs":[{"name":"samtool","how":"h"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) { t.Parallel(); runKeepsNoNeeds(t, body) })
+	}
+}
+
+func runKeepsNoNeeds(t *testing.T, body string) {
 	x := newAutoEnv(t)
-	ag := saveAgent(t, x.env, "POST", "/api/v0/agents", withFile(porter(`{"runner":[{"name":"samtool","how":"h"}]}`, ""), `,"name":"Filed"`))
+	ag := saveAgent(t, x.env, "POST", "/api/v0/agents", body)
 	_, waits, _ := postTurnBody(t, x.env, `{"agent":"`+string(ag.ID)+`","prompt":"hi"}`)
 	if reason, why := waitsOf(t, x.env, token, waits.Turn); reason != "needs_unmet" || !strings.Contains(why, "samtool") {
 		t.Fatalf("the person is told %q %q", reason, why)
