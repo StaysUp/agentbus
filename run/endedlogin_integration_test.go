@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,21 +152,29 @@ func (g *loginRig) waiting(login string) (turn *Turn, end func() store.Turn) {
 	}
 }
 
-// answered records a call of turn and that the vendor answered it with status, or,
-// with 0, that it never did.
-func (g *loginRig) answered(turn *Turn, status int) {
+// asked records a call of turn. said records that the vendor answered it with status.
+func (g *loginRig) asked(turn *Turn) (said func(status int)) {
 	g.t.Helper()
 	g.calls++
 	call := fmt.Sprintf("ex_%d", g.calls)
-	evs := []event.Event{{ID: "ev_asked_" + call, Kind: event.ModelRequested, Exchange: call}}
-	if status != 0 {
-		evs = append(evs, event.Event{ID: "ev_said_" + call, Kind: event.ModelResponded, Exchange: call, Status: status})
-	}
-	for _, ev := range evs {
+	add := func(ev event.Event) {
+		g.t.Helper()
+		ev.ID, ev.Exchange = "ev_"+string(ev.Kind)+call, call
 		ev.Time, ev.Session, ev.Turn = time.Now().UTC(), turn.Session, turn.ID
 		if _, _, err := g.st.Append(ev); err != nil {
 			g.t.Fatal(err)
 		}
+	}
+	add(event.Event{Kind: event.ModelRequested})
+	return func(status int) { g.t.Helper(); add(event.Event{Kind: event.ModelResponded, Status: status}) }
+}
+
+// answered records a call of turn and that the vendor answered it with status, or,
+// with 0, that it never did.
+func (g *loginRig) answered(turn *Turn, status int) {
+	g.t.Helper()
+	if said := g.asked(turn); status != 0 {
+		said(status)
 	}
 }
 
@@ -348,6 +357,66 @@ func TestALoginTheVendorTookWorksWhateverCameNext(t *testing.T) {
 				t.Fatalf("the turn refused before ended %s", got.State)
 			}
 			g.ends(Request{OwnLogin: true})
+		})
+	}
+}
+
+// Of two calls a turn makes at once, one is refused and the other, whose reply is over
+// later, is taken. Which the vendor answered first is not known, so the login may
+// work: the next turn starts. One that is refused and no more marks the login.
+func TestACallTakenBesideTheRefusedOneLeavesNoMark(t *testing.T) {
+	g := newLoginRig(t)
+	logIn(t, g.codex, endedLoginValue)
+	turn, end := g.waiting("")
+	side, last := g.asked(turn), g.asked(turn)
+	last(http.StatusUnauthorized)
+	side(http.StatusOK)
+	end()
+
+	turn, end = g.waiting("")
+	g.answered(turn, http.StatusOK)
+	g.answered(turn, http.StatusUnauthorized)
+	end()
+	g.refused("the turn after one that was refused last", Request{OwnLogin: true})
+}
+
+// What only a turn's tool said of its login is as old as the tool's exit, though the
+// turn is settled later. Another turn the vendor took meanwhile says the login works.
+// A call of its own from before, written down only then, does not.
+func TestAnEndedLoginIsAsOldAsItsToolsExit(t *testing.T) {
+	for name, beside := range map[string]bool{"another turn is taken": true, "its own call is written down": false} {
+		t.Run(name, func(t *testing.T) {
+			g := newLoginRig(t)
+			var slow atomic.Value // the session whose turn settles only on release
+			settling, release := make(chan struct{}), make(chan struct{})
+			g.e.SetSettle(func(session, _ string) bool {
+				if slow.Load() == session {
+					close(settling)
+					<-release
+				}
+				return true
+			})
+			logIn(t, g.codex, endedLoginValue)
+			failed, endFailed := g.waiting("")
+			taken, endTaken := failed, func() store.Turn { return store.Turn{} }
+			if beside {
+				taken, endTaken = g.waiting(freshLoginValue)
+			}
+			slow.Store(failed.Session)
+			over := make(chan store.Turn, 1)
+			go func() { over <- endFailed() }()
+			testwait.Recv(t, "the failed turn to settle", settling)
+			g.answered(taken, http.StatusOK)
+			endTaken()
+			close(release)
+			if got := testwait.Recv(t, "the failed turn to end", over); got.State != store.RunFailed {
+				t.Fatalf("the turn whose login ended: %s", got.State)
+			}
+			if beside {
+				g.ends(Request{OwnLogin: true})
+			} else {
+				g.refused("the next turn", Request{OwnLogin: true})
+			}
 		})
 	}
 }

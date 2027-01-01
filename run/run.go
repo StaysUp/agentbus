@@ -1734,6 +1734,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	res := &Turn{Session: t.session, ID: t.id, BaseURL: baseURL, temp: turnTemp.pathOf(), done: make(chan struct{})}
 	go func() {
 		err := cmd.Wait()
+		left := e.cfg.Store.Last() // what the tool said came before this (noteLogin)
 		killsAfter, killsKnownAfter := e.cfg.MemoryKills()
 		closeStdin()
 		e.replaced.clear(t.session, t.id)
@@ -1843,7 +1844,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 		// Before the turn's end is stored: the session's next turn may start
 		// on it.
-		e.noteLogin(held, holds, t.session, t.id, t.harness, whose != nil && whose.Kind == event.WhyLogin)
+		e.noteLogin(held, holds, t.session, t.id, t.harness, whose != nil && whose.Kind == event.WhyLogin, left)
 		// A harness with no model: its result is the end of its output, kept
 		// on its run.ended so the record holds what it printed (a person's
 		// "!" line reads it there; an asked one's result carries it too).

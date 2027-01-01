@@ -349,9 +349,10 @@ runs: it names the tool, the machine and the command to log in with, then what t
 then on that login reads Not logged in, and a turn that needs it says so before the tool starts,
 until you log in there again. A login that the runner takes from its own environment
 (`CLAUDE_CODE_OAUTH_TOKEN` or `CODEX_ACCESS_TOKEN`) changes only when you set a new one and start
-the runner again. For a login that Claude Code or Antigravity keeps in the macOS Keychain,
-AgentBus goes by what the tool says of it: Claude Code removes a login that Anthropic no longer
-renews, and then says it is not logged in. The rest of your setup comes along, since the turn
+the runner again. For a login that Claude Code or Antigravity keeps in the macOS Keychain, or
+Antigravity in a Linux keyring, AgentBus goes by what the tool says of it: Claude Code removes a
+login that Anthropic no longer renews, and then says it is not logged in. The same goes when an API
+key for the tool is set where the runner starts. The rest of your setup comes along, since the turn
 runs in your real home: `CLAUDE.md`, hooks, plugins, skills, and logins such as `gh`, `aws`,
 `ssh` and `gitconfig`.
 

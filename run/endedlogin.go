@@ -70,9 +70,10 @@ func (e *Engine) heldLogin(info harness.Info, agent ids.AgentID, env []string) h
 // stored one, and changes only when the runner starts again. Another variable
 // there that picks a credential (HomeLogin.Clear), or names another place for a
 // stored one (HomeLogin.Stores), makes the login here one the tool may not use,
-// so no file of it says anything. Neither does a file on macOS
-// for a tool that keeps its login in the Keychain (Info.InKeychain), but in an
-// agent's home of a tool that finds no Keychain there (no ConfigEnv: agy).
+// so no file of it says anything. Neither does a file for a tool that keeps its
+// login in the system's own store (Info.InKeychain): claude's on macOS, agy's on
+// any, for a keyring may hold it on Linux. In an agent's home agy finds no such
+// store, and keeps a file.
 func (e *Engine) loginStamp(info harness.Info, goos, dir string, env []string, inHome bool) string {
 	if info.LoginEnv != "" && envValue(env, info.LoginEnv) != "" {
 		return "environment " + e.began
@@ -87,7 +88,7 @@ func (e *Engine) loginStamp(info harness.Info, goos, dir string, env []string, i
 			return ""
 		}
 	}
-	if goos == "darwin" && info.InKeychain && (!inHome || info.ConfigEnv != "") {
+	if byHome := info.ConfigEnv == ""; info.InKeychain && (byHome && !inHome || !byHome && goos == "darwin") {
 		return ""
 	}
 	if !filepath.IsAbs(dir) {
@@ -136,8 +137,14 @@ type loginWord struct {
 // noteLogin keeps what a turn that ran on l found of it: a login refused last is
 // marked, and one taken last loses the mark of an earlier turn, or of one that ran
 // beside this one. holds answers the turn's login as it stands now: once the person
-// has logged in again, the turn says nothing of the login that is there.
-func (e *Engine) noteLogin(l heldLogin, holds func() heldLogin, session, turn, harnessName string, ended bool) {
+// has logged in again, the turn says nothing of the login that is there. left is the
+// record's end as the turn's tool exited, before the turn was settled.
+//
+// An answer is written down once its reply is over, so of two calls a turn made at
+// once it is not known which the vendor answered first. One taken that is written
+// down after the refusal leaves no mark: a login that did end costs one more turn,
+// and one that works, refused, would cost every turn until the person logs in.
+func (e *Engine) noteLogin(l heldLogin, holds func() heldLogin, session, turn, harnessName string, ended bool, left int64) {
 	if l.stamp == "" {
 		return
 	}
@@ -145,7 +152,9 @@ func (e *Engine) noteLogin(l heldLogin, holds func() heldLogin, session, turn, h
 	if ended {
 		status, _, seq, err := e.cfg.Store.LastAnswer(session, turn)
 		if at = seq; err != nil || status != http.StatusUnauthorized {
-			at = e.cfg.Store.Last() // only the tool said so, as it ended
+			at = left // only the tool said so
+		} else if took, err := e.cfg.Store.LastTaken(session, turn); err == nil && took > at {
+			ended, at = false, took
 		}
 	} else {
 		// Whatever came of the turn's calls after it: none of that is the login's.
