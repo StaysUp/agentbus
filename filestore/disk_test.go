@@ -245,3 +245,22 @@ func TestDiskStaysInItsFolder(t *testing.T) {
 		t.Fatalf("the put wrote %d files out of its folder", len(e))
 	}
 }
+
+// A file past MaxSize is damaged even where its name is the hash of its first
+// bytes, as many as Read reads: a part is never answered as the whole.
+func TestDiskNeverAnswersAPartOfAFile(t *testing.T) {
+	s, dir := disk(t)
+	part := bytes.Repeat([]byte{'x'}, filestore.MaxSize+1)
+	h := filestoretest.Hash(part)
+	if err := os.Mkdir(filepath.Join(dir, h[:2]), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, more := range []string{"", "more"} {
+		if err := os.WriteFile(filepath.Join(dir, h[:2], h), append(bytes.Clone(part), more...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := s.Read(context.Background(), h); !errors.Is(err, filestore.ErrDamaged) || b != nil {
+			t.Fatalf("read with %q after the part = %d bytes, %v; want ErrDamaged and none", more, len(b), err)
+		}
+	}
+}

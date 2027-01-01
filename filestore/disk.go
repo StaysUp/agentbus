@@ -85,8 +85,9 @@ func (d *Disk) Read(ctx context.Context, h string) ([]byte, error) {
 	if err != nil {
 		return nil, ErrStorage
 	}
-	// A file past MaxSize is read to MaxSize+1 bytes, which never have h.
-	if sum(b) != h {
+	// A file past MaxSize is read to MaxSize+1 bytes, and h may be the hash
+	// of just those: its size is checked too.
+	if len(b) > MaxSize || sum(b) != h {
 		return nil, ErrDamaged
 	}
 	if err := ctx.Err(); err != nil {
