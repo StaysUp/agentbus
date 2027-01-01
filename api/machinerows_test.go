@@ -216,3 +216,43 @@ func TestATurnIsToldItsOwnMachineAlone(t *testing.T) {
 		}
 	}
 }
+
+// What an agent or a vendor said is told as it was said, though it reads like AgentBus's own
+// reason for a removed machine. AgentBus's own is told without the machine's name.
+func TestOnlyAgentBusOwnReasonLosesTheMachine(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	reader := x.keyOf(t, token, "reader", onTree(x.alice.key.ID, "read")...).Key
+	text := queue.RunnerRemovedWhy("sample")
+	for turn, c := range map[string]struct {
+		of   *event.ErrorOf
+		want string
+	}{
+		"t_agent":   {&event.ErrorOf{Author: event.ErrorTurn}, text},
+		"t_vendor":  {&event.ErrorOf{Author: event.ErrorService}, text},
+		"t_own":     {&event.ErrorOf{Author: event.ErrorAgentBus, Kind: event.WhyRefused}, queue.UnnamedRemoved(text)},
+		"t_unknown": {nil, queue.UnnamedRemoved(text)},
+	} {
+		for _, e := range []event.Event{
+			{ID: turn + "t", Kind: event.TurnStarted, Session: x.alice.session, Turn: turn, Time: x.at, AgentID: x.alice.agent},
+			{ID: turn + "s", Kind: event.RunStarted, Session: x.alice.session, Turn: turn, Time: x.at},
+			{ID: turn + "e", Kind: event.RunEnded, Session: x.alice.session, Turn: turn, Time: x.at, State: "failed", Error: text, ErrorOf: c.of},
+		} {
+			if _, _, err := x.store.Append(e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var one struct{ Turn struct{ Error string } }
+		code, raw := with(t, x.env, reader, "GET", "/api/v0/turns/"+turn, "")
+		if _ = json.Unmarshal([]byte(raw), &one); one.Turn.Error != c.want {
+			t.Errorf("%s: the turn says %d %q, want %q", turn, code, one.Turn.Error, c.want)
+		}
+		var list struct{ Events []event.Event }
+		_, raw = with(t, x.env, reader, "GET", "/api/v0/sessions/"+x.alice.session+"/events?limit=500", "")
+		_ = json.Unmarshal([]byte(raw), &list)
+		i := slices.IndexFunc(list.Events, func(e event.Event) bool { return e.ID == turn+"e" })
+		if i < 0 || list.Events[i].Error != c.want {
+			t.Errorf("%s: its event is at %d, want the error %q: %s", turn, i, c.want, raw)
+		}
+	}
+}

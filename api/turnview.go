@@ -314,7 +314,7 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 	var waits []string
 	for i := range turns {
 		t := &turns[i]
-		t.Error = see.removedTold(t.Error, t.ID)
+		t.Error = see.removedTold(t.Error, t.ErrorOf, t.ID)
 		// Only a machine's id is answered, never a sign-in's (run_...).
 		if queue.ConnectorShape.MatchString(taken[i]) {
 			t.Machine = taken[i]

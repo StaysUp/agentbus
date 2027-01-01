@@ -205,9 +205,10 @@ func (r *eventReader) mayNameMachine(data []byte) bool {
 
 // removedTold is text, why turn did not run or go on, as the caller is told it: a sentence
 // that names a removed machine names it to who may know that machine. A caller with no line
-// on a tree is told it, as ever.
-func (r *eventReader) removedTold(text, turn string) string {
-	if r.all || !r.c.namesTree() || !queue.NamesRemoved(text) {
+// on a tree is told it, as ever. of is who wrote it: what a turn or a service said is theirs,
+// whatever it reads like.
+func (r *eventReader) removedTold(text string, of *event.ErrorOf, turn string) string {
+	if of.Content() || r.all || !r.c.namesTree() || !queue.NamesRemoved(text) {
 		return text
 	}
 	if turn != "" && r.a.cfg.Queue != nil {
@@ -223,7 +224,7 @@ func (r *eventReader) removedTold(text, turn string) string {
 
 // hideRemoved is removedTold of e's error.
 func (r *eventReader) hideRemoved(e *event.Event) {
-	if text := r.removedTold(e.Error, e.Turn); text != e.Error {
+	if text := r.removedTold(e.Error, e.ErrorOf, e.Turn); text != e.Error {
 		r.sent["error"] = text
 	}
 }
