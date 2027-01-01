@@ -16,17 +16,20 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 )
 
 var (
 	// ErrRunnerOnline: an online runner is not removed.
 	ErrRunnerOnline = errors.New("queue: the runner is online")
-	// ErrMayNotApprove: the maker of a join code may let no machine in now.
+	// ErrMayNotApprove: the maker of a join code may let no machine in now, or
+	// not the one it made the code for.
 	ErrMayNotApprove = errors.New("queue: the code's maker may not approve a machine")
-	// ErrMachineKnown: control knows the machine, and the code was not made
-	// for it.
-	ErrMachineKnown = errors.New("queue: the machine is no new one")
+	// ErrMachineTaken: a code made for no machine does not let in one by that
+	// id: one is joined now, or was removed and is not the maker's. It is one
+	// error for both, so nobody is told which.
+	ErrMachineTaken = errors.New("queue: the code lets in no machine by that id")
 	// ErrOtherMachine: the code was made for another machine.
 	ErrOtherMachine = errors.New("queue: the code is another machine's")
 )
@@ -43,9 +46,10 @@ type Join struct {
 	By    *By
 	Actor json.RawMessage
 	// Only is the machine the code was made for: Caps must name it
-	// (ErrOtherMachine). With none, a machine control has known is refused
-	// (ErrMachineKnown): nobody sees what Caps names before it is in, and the
-	// row and the sessions of the one it names would be its own.
+	// (ErrOtherMachine), and it must be By's to change still (mayTakeTx). With
+	// none, the machine must be new to control, or removed and By's to change
+	// (ErrMachineTaken): what Caps names is only what the caller says it is, and
+	// the sessions of the machine it names become its own.
 	Only string
 	// Server is the address the machine reached control at (ServerOK), "" for
 	// none.
@@ -68,13 +72,21 @@ func (q *Queue) Join(team string, j Join) (Runner, error) {
 		if j.Only != "" && j.Only != j.Caps.Machine {
 			return ErrOtherMachine
 		}
+		may, err := mayTakeTx(tx, team, key, ids.MachineID(j.Caps.Machine))
+		if err != nil {
+			return err
+		}
+		if j.Only != "" && !may {
+			return ErrMayNotApprove
+		}
 		if j.Only == "" {
-			known, err := machineKnown(tx, team, j.Caps.Machine)
-			if err != nil {
+			// One that is joined stays as it is, whoever made the code.
+			_, err := machineRowTx(tx, team, j.Caps.Machine)
+			if err != nil && !errors.Is(err, ErrNotFound) {
 				return err
 			}
-			if known {
-				return ErrMachineKnown
+			if err == nil || !may {
+				return ErrMachineTaken
 			}
 		}
 		labels, _ := json.Marshal(j.Labels)
@@ -123,15 +135,25 @@ func (q *Queue) mayApproveTx(tx *sql.Tx, team string, by *By) (string, error) {
 	return key, nil
 }
 
+// mayTakeTx says key may let in the machine that calls itself machine: a new one, or
+// one that is key's to change (machineMade), by key's lines as they are now.
+func mayTakeTx(tx *sql.Tx, team, key string, machine ids.MachineID) (bool, error) {
+	made, err := machineMade(tx, team, machine)
+	if err != nil || made == nil {
+		return err == nil, err
+	}
+	chain, err := chainOf(tx, team, key)
+	if err != nil {
+		return false, err
+	}
+	return policy.Decide(chain, policy.Ask{Action: "approveMachine", On: policy.Named(policy.Machine, string(machine)), Made: made}).Allow, nil
+}
+
 // MachineKnown says control has a runner's row of machine, a removed one
 // included: its sessions are the machine's still.
 func (q *Queue) MachineKnown(team, machine string) (bool, error) {
-	return machineKnown(q.rd, team, machine)
-}
-
-func machineKnown(db rowReader, team, machine string) (bool, error) {
 	var known bool
-	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM runners WHERE team = ? AND `+machineCol+` = ?)`, team, machine).Scan(&known); err != nil {
+	if err := q.rd.QueryRow(`SELECT EXISTS (SELECT 1 FROM runners WHERE team = ? AND `+machineCol+` = ?)`, team, machine).Scan(&known); err != nil {
 		return false, fmt.Errorf("queue: read runners: %w", err)
 	}
 	return known, nil

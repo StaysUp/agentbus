@@ -381,7 +381,7 @@ func TestAJoinThatFailsKeepsTheIdentity(t *testing.T) {
 		change func(*loginDeps)
 		want   string
 	}{
-		"a plain code":    {"", logged, "Make a code for this machine, " + machine},
+		"a plain code":    {"", logged, "does not add a machine by this id, " + machine},
 		"another machine": {"con_00000000000000ff", logged, "was made for another machine"},
 		"a wrong code":    {"", func(d *loginDeps) { logged(d); d.getenv = func(string) string { return "abe_wrong" } }, "wrong, used or expired"},
 		"control away": {"", func(d *loginDeps) {

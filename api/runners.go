@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -36,7 +37,7 @@ type RunnerInfo struct {
 	ID     string `json:"id" doc:"The machine's id (con_ and 16 hex digits): the id the machine makes once and keeps in its data folder, so it stays the same when the machine signs in again. Every route names the machine by it (GET /api/v0/runners/{id}, remove, turns-at-once), as do a session's machine, GET /api/v0/harnesses, GET /api/v0/folders and the runner.* events. The same as machine."`
 	Name   string `json:"name" doc:"The name it enrolled with, such as its machine's."`
 	// KeyID is queue.Runner.Key.
-	KeyID string `json:"key_id,omitempty" names:"key,leave" doc:"The key the machine joined with, set once as it joined: the one that made its join code (before 0.8.1, or the one that approved it by hand), or the root key for the runner of agentbus up. It says whose machine it is, and nothing acts on it yet. Absent for a machine that joined before this was recorded, and when your key may not read that key (getKey)."`
+	KeyID string `json:"key_id,omitempty" names:"key,leave" doc:"The key the machine joined with, set once as it joined: the one that made its join code (before 0.8.1, or the one that approved it by hand), or the root key for the runner of agentbus up. It says whose machine it is: that key and those above it alone may change it. Absent for a machine that joined before this was recorded, and when your key may not read that key (getKey)."`
 	Role  string `json:"role" doc:"runner: the one program of its machine, which holds its folders and runs its sessions. connector: a connector of a build before 0.5, which takes no work from this build."`
 	// Machine is the machine's id, the same as ID: a new session names it.
 	Machine  string    `json:"machine" doc:"The machine's id, the same as id: a new session on this machine names it as machine, with a folder typed for that machine."`
@@ -185,7 +186,7 @@ func (a *API) getRunner(w http.ResponseWriter, r *http.Request, id string) {
 			return
 		}
 	}
-	writeError(w, http.StatusNotFound, "no machine by that id")
+	writeError(w, http.StatusNotFound, noMachine)
 }
 
 // runnerReports is every runner control knows, each its report as the
@@ -316,13 +317,16 @@ func runnerInfo(rn queue.Runner, now time.Time) RunnerInfo {
 // JoinCodeRequest is the body of POST /api/v0/runners/codes, which may be left
 // out.
 type JoinCodeRequest struct {
-	Machine string `json:"machine,omitempty" doc:"The one machine the code lets in, by its id (con_ and 16 hex digits): a machine control knows, listed or removed, that joins again. Absent, the code adds one new machine."`
+	Machine string `json:"machine,omitempty" doc:"The one machine the code lets in, by its id (con_ and 16 hex digits): a machine of yours that control knows, listed or removed, and that joins again. Absent, the code adds one new machine, or takes back one of yours that was removed."`
 }
 
 // JoinCode is POST /api/v0/runners/codes's reply.
 type JoinCode struct {
 	Code string `json:"code" doc:"The join code, this once. It lets one machine join, once, for 10 minutes. Give it to agentbus join on standard input or in its environment, never on the command line."`
 }
+
+// noMachine is the answer for a machine that is not there, or that the caller may not know of.
+const noMachine = "no machine by that id"
 
 // POST /api/v0/runners/codes
 func (a *API) newJoinCode(w http.ResponseWriter, r *http.Request) {
@@ -337,13 +341,19 @@ func (a *API) newJoinCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Machine != "" {
+		// Whose the machine is, asked again as the code is used (queue.Join).
+		const missing = noMachine + ": a new machine joins with a code that names none"
+		c := callerOf(r)
+		if !c.decideOr(a, w, question{do: "approveMachine", of: c.machine(ids.MachineID(body.Machine))}, missing) {
+			return
+		}
 		known, err := a.cfg.Queue.MachineKnown(queue.DefaultTeam, body.Machine)
 		if err != nil {
 			a.internal(w)
 			return
 		}
 		if !known {
-			writeError(w, http.StatusNotFound, "no machine by that id: a new machine joins with a code that names none")
+			writeError(w, http.StatusNotFound, missing)
 			return
 		}
 	}
@@ -375,7 +385,7 @@ func (a *API) removeRunner(w http.ResponseWriter, r *http.Request, id string) {
 	switch {
 	case a.writeKeyEnded(w, r, err):
 	case errors.Is(err, queue.ErrNotFound):
-		writeError(w, http.StatusNotFound, "no machine by that id")
+		writeError(w, http.StatusNotFound, noMachine)
 	case errors.Is(err, queue.ErrRunnerOnline):
 		writeError(w, http.StatusConflict, "that runner is online: stop it on its machine first, then remove it a minute later")
 	case err != nil:
@@ -419,7 +429,7 @@ func (a *API) setTurnsAtOnce(w http.ResponseWriter, r *http.Request, id string) 
 	switch {
 	case a.writeKeyEnded(w, r, err):
 	case errors.Is(err, queue.ErrNotFound):
-		writeError(w, http.StatusNotFound, "no machine by that id")
+		writeError(w, http.StatusNotFound, noMachine)
 	case err != nil:
 		a.internal(w)
 	default:
@@ -468,7 +478,7 @@ func (a *API) changeMachineLabel(w http.ResponseWriter, r *http.Request, id stri
 	switch {
 	case a.writeKeyEnded(w, r, err):
 	case errors.Is(err, queue.ErrNotFound):
-		writeError(w, http.StatusNotFound, "no machine by that id")
+		writeError(w, http.StatusNotFound, noMachine)
 	case errors.Is(err, queue.ErrLabelNotSet):
 		a.labelNotSet(w, id, label)
 	case errors.Is(err, queue.ErrTooManyLabels):

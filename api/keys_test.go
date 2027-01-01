@@ -1373,6 +1373,9 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 				return
 			}
 			gone := makeKeyAs(t, e, token, "rev-"+rt.op)
+			if rt.res == policy.Machine { // its own, so the door passes it
+				giveMachine(t, e, strings.Split(tc.path, "/")[4], gone.ID)
+			}
 			var before string
 			rec := serveHooked(t, e, gone.Key, rt.method, tc.path, tc.body, tc.hdrs, func() {
 				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone.ID, ""); code != http.StatusNoContent {
@@ -1423,6 +1426,9 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 			// Now run the exact same request with a live key to prove it reaches
 			// the real write and the revoked attempt did not mutate the target.
 			live := makeKeyAs(t, e, token, "live-"+rt.op)
+			if rt.res == policy.Machine {
+				giveMachine(t, e, strings.Split(tc.path, "/")[4], live.ID)
+			}
 			switch rt.op {
 			case "updateAgent", "removeAgent", "removeAutomation", "removeOn", "endSignIn": // the first key made what they name, or holds it
 				live.Key = token

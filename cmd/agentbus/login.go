@@ -317,7 +317,9 @@ func join(args []string, root string, stdout, stderr io.Writer, d loginDeps) (_ 
 		fmt.Fprintf(stderr, "agentbus join: the join code was made for another machine. This machine has not joined. Make a code for this one, %s, then run agentbus join again\n", caps.Machine)
 		return no(1)
 	case status == http.StatusConflict:
-		fmt.Fprintf(stderr, "agentbus join: that control knows this machine already, and this join code adds a new one only, so nothing changed. Make a code for this machine, %s, then run agentbus join again\n", caps.Machine)
+		fmt.Fprintf(stderr, "agentbus join: this join code does not add a machine by this id, %s, so nothing changed. "+
+			"If this machine was on that control before, it needs a code made for that id, by who added it or by who runs that control: POST /api/v0/runners/codes with machine. "+
+			"To add it as a new machine, set %s to a new folder and run agentbus join again with a new code\n", caps.Machine, runnerHomeEnv)
 		return no(1)
 	case status != http.StatusCreated:
 		fmt.Fprintf(stderr, "agentbus join: control refused the join (HTTP %d)\n", status)

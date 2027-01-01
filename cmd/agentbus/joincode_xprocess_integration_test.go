@@ -102,7 +102,7 @@ func TestXProcAMachineJoinsWithACode(t *testing.T) {
 	statePath := filepath.Join(stateOf(home), runnerState)
 	before, _ := os.ReadFile(statePath)
 	out, err = join(makeCode(maker, ""), "far", home, false)
-	refused("a listed machine with a plain code", out, err, "Make a code for this machine, "+f.Machine)
+	refused("a listed machine with a plain code", out, err, "needs a code made for that id")
 	if after, _ := os.ReadFile(statePath); !bytes.Equal(before, after) {
 		t.Error("the refused join changed the machine's identity")
 	}
@@ -169,4 +169,66 @@ func TestXProcAMachineJoinsWithACode(t *testing.T) {
 	})
 	holds("a log", []byte(x.logText()))
 	holds("what join printed", []byte(said.String()))
+}
+
+// A removed machine comes back with a plain code of the key it joined with, run on that
+// machine. Another key's code is refused there, and both are told what to do in one line.
+func TestXProcARemovedMachineComesBackForItsOwnKey(t *testing.T) {
+	t.Parallel()
+	x := startServer(t)
+	key := func(name string) (id, value string) {
+		t.Helper()
+		var k struct{ ID, Key string }
+		if code, raw := x.post("/api/v0/keys", map[string]any{"name": name}); code != http.StatusCreated || json.Unmarshal(raw, &k) != nil {
+			t.Fatalf("make a key: %d", code)
+		}
+		return k.ID, k.Key
+	}
+	_, alice := key("alice")
+	bobID, bob := key("bob")
+	home := t.TempDir()
+	join := func(maker string) (string, error) {
+		t.Helper()
+		var c struct{ Code string }
+		if code, raw := doAs(t, x, maker, "POST", "/api/v0/runners/codes", nil); code != 200 || json.Unmarshal(raw, &c) != nil {
+			t.Fatalf("make a join code: %d", code)
+		}
+		cmd := exec.Command(x.bin, "join", x.base, "-name", "box", addOnly)
+		cmd.Env = append(ownEnv(t).Environ(), runnerFolderEnv(home), joinCodeEnv+"="+c.Code)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	list := func() (l struct {
+		Runners []struct {
+			ID    string
+			KeyID string `json:"key_id"`
+		}
+	}) {
+		t.Helper()
+		if code, raw := x.get("/api/v0/runners"); code != 200 || json.Unmarshal(raw, &l) != nil {
+			t.Fatalf("machines: %d %s", code, raw)
+		}
+		return l
+	}
+	if out, err := join(bob); err != nil {
+		t.Fatalf("join: %v\n%s", err, out)
+	}
+	machine := list().Runners[0].ID
+	if code, raw := doAs(t, x, alice, "POST", "/api/v0/runners/"+machine+"/remove", nil); code != http.StatusForbidden {
+		t.Errorf("alice removes bob's machine: %d %s", code, raw)
+	}
+	if code, raw := doAs(t, x, bob, "POST", "/api/v0/runners/"+machine+"/remove", nil); code != http.StatusNoContent {
+		t.Fatalf("bob removes it: %d %s", code, raw)
+	}
+	before, _ := os.ReadFile(filepath.Join(stateOf(home), runnerState))
+	out, err := join(alice)
+	if after, _ := os.ReadFile(filepath.Join(stateOf(home), runnerState)); err == nil || !strings.Contains(out, "needs a code made for that id") || !bytes.Equal(before, after) || len(list().Runners) != 0 {
+		t.Errorf("alice's code on bob's removed machine: %v\n%s", err, out)
+	}
+	if out, err := join(bob); err != nil {
+		t.Fatalf("bob's code: %v\n%s", err, out)
+	}
+	if l := list().Runners; len(l) != 1 || l[0].ID != machine || l[0].KeyID != bobID {
+		t.Errorf("machines: %+v, want %s back as bob's", l, machine)
+	}
 }

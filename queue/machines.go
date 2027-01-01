@@ -41,6 +41,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/staysup/agentbus/ids"
 )
 
 // machineCol is a runner row's machine id in SQL, as MachineID reads it:
@@ -177,7 +179,8 @@ func machineRowTx(tx *sql.Tx, team, machine string) (string, error) {
 }
 
 // ErrMachineHeld: a report names another machine than its sign-in's, or a
-// sign-in that named no machine names one another sign-in holds. Only a new
+// sign-in that named no machine names one another sign-in holds, or a removed
+// one of another key's. Only a new
 // sign-in with a code made for it moves a machine (adoptMachineTx).
 var ErrMachineHeld = errors.New("queue: the machine belongs to another sign-in")
 
@@ -202,6 +205,25 @@ func reportMachineTx(tx *sql.Tx, team, id, was string, rep *Capabilities) (bool,
 		return false, fmt.Errorf("queue: read runners: %w", err)
 	}
 	if n > 0 {
+		return false, ErrMachineHeld
+	}
+	// A removed one is claimed by a sign-in of a key it belongs to alone, as a
+	// join takes it back.
+	var key string
+	if err := tx.QueryRow(`SELECT key FROM runners WHERE id = ?`, id).Scan(&key); err != nil {
+		return false, fmt.Errorf("queue: read runner: %w", err)
+	}
+	if key == "" {
+		return true, nil // the root's
+	}
+	may, err := mayTakeTx(tx, team, key, ids.MachineID(got))
+	if errors.Is(err, ErrTreeRevoked) {
+		may, err = false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !may {
 		return false, ErrMachineHeld
 	}
 	return true, nil

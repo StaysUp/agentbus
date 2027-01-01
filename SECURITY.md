@@ -119,7 +119,14 @@ keys may have one, and nothing says so.
 thing, shows it to every key below that one, for the action it names. A line
 with no `on` shares nothing. It never gives a right that another line refuses.
 
-What sight does not hold yet: machines and their folders, integrations,
+**A machine belongs to the key it joined with,** and to every key above that
+one. Only those may remove it, set its labels or its turns at once, or make a
+join code for it, and their lines must allow that too. Another key is refused,
+an agent of the same key too. Every key may still read the list of machines and
+run work on each of them. No line shares a machine yet. A machine with no key
+recorded, from before 0.8, is the first key's.
+
+What sight does not hold yet: reading machines, and their folders, integrations,
 settings, the names of secrets, plan usage, and a workspace no session works in.
 Lines alone decide those. Two keys whose
 agents run on one machine still share that machine: see below what an agent can
@@ -160,7 +167,7 @@ works in a folder of yours, or in a scratch when its session has no folder.
 | Have a session's replies delivered | yes | yes, to its own session and those that belong to its key | the same, but only to a session in its own scratch |
 | Make a workspace on a folder | yes | yes | no |
 | See and check the folders of a machine | yes | yes | no |
-| Change agents, secrets and machines, and list the names of secrets | yes | yes | yes |
+| Change agents, secrets and its own key's machines, and list the names of secrets | yes | yes | yes |
 | Add or remove an integration | yes | yes | yes |
 | Make and revoke keys | yes | yes | yes |
 | Archive a session, which removes its files | yes | no (a guard: it acts as you) | no |
@@ -509,8 +516,16 @@ with a join code, made ahead with a key that may approve a machine. Making the
 code is the approval: no machine waits for another. Whoever holds the code can
 add one machine with it, once, for 10 minutes, and nobody sees that machine
 first. So give it only to the machine it is for. The machine's row says which key
-made its code. It never signs anyone in, and
-it does not replace a machine control knows unless it was made for that one.
+made its code. It never signs anyone in.
+
+A machine's id is only what the machine says it is, so a code never proves it. A
+code that names no machine takes over none that is joined. It takes back a
+removed one only when whoever made the code may change that machine, which
+control asks as the code is used. Otherwise the join is refused, in the same
+words for a joined machine and for a removed one. So whoever holds such a code
+can learn that an id is in use here, and not whose it is or that it was removed.
+With no code nobody learns even that. A machine taken back has its sessions
+again. It belongs to the key that made the code.
 
 ## What an agent can reach on its machine
 
@@ -698,7 +713,8 @@ when a fix is out.
 - **A key's line that does not hold.** AgentBus doing what a line on the key, or
   on one above it, refuses.
 - **Joining.** A machine that takes work without a join code, or that takes
-  another machine's place with a code not made for it.
+  another machine's place with a code not made for it. A key that changes or
+  takes a machine of a key it is not above.
 - **A secret in the record** that the rules above say is hidden.
 
 **Not a vulnerability, and welcome as a public issue or pull request:**

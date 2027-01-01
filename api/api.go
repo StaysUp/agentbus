@@ -1132,7 +1132,7 @@ func checkIn(rt route) string {
 // its level (policy.Level), the level the vocabulary files its op under
 // (policy.ActionLevel), so no route is open or closed by an omission and
 // Decide reads the route as the table shows it; and that the resource type it
-// names is one of policy.ResourceTypes. A transport (perCall) is at read, and
+// names is one of policy.ResourceTypes, or a machine. A transport (perCall) is at read, and
 // each machine action's kind names its own action and level under the same
 // rule. The runner protocol's routes take a runner's own token, never a key,
 // and name neither.
@@ -1156,7 +1156,7 @@ func checkActions(table []route, kinds []machineKind) error {
 		if rt.perCall && rt.level != policy.Read {
 			return fmt.Errorf("api: %s %s carries calls of their own, so its level is read", rt.method, rt.path)
 		}
-		if rt.res != "" && !slices.Contains(policy.ResourceTypes, rt.res) {
+		if rt.res != "" && rt.res != policy.Machine && !slices.Contains(policy.ResourceTypes, rt.res) {
 			return fmt.Errorf("api: %s %s names %s, no type of resource", rt.method, rt.path, rt.res)
 		}
 	}

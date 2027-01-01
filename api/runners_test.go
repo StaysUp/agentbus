@@ -288,6 +288,7 @@ func TestMachineLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 	installer := makeKeyAs(t, e, token, "installer")
+	giveMachine(t, e, machine, installer.ID)
 	reader := func() string {
 		code, raw := with(t, e, token, "POST", "/api/v0/keys", `{"name":"reader","policy":{"allow":[{"action":"read"}]}}`)
 		var m MadeKey

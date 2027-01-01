@@ -424,7 +424,7 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 			{"POST", "/api/v0/agents", `{"from":{"package":"test_lead"},"with":{"harness":"claude"}}`},
 			{"DELETE", "/api/v0/agents/a1", ""},
 			{"POST", "/api/v0/tools", "{}"},
-			{"POST", "/api/v0/runners/r1/remove", ""},
+			{"POST", "/api/v0/runners/codes", ""},
 			{"PUT", "/api/v0/subscriptions/anthropic/key", "{}"},
 			{"GET", "/api/v0/subscriptions", ""},
 			{"PUT", "/api/v0/secrets/model/anthropic", `{"value":"FAKE-copy-turn-secret-0123456789"}`},

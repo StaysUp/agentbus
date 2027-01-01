@@ -31,7 +31,7 @@ type JoinRequest struct {
 }
 
 // NewJoinCode makes a one-time code by made that lets one machine join: the
-// machine named, or, with "", one control does not know. It is an enrollment
+// machine named, or, with "", a new one or a removed one that is by's to change. It is an enrollment
 // token by its shape, which every record hides (redact).
 func (s *Server) NewJoinCode(by *queue.By, machine string) string {
 	code := tokenshape.EnrollTokenPrefix + queue.NewID("") + queue.NewID("") + queue.NewID("") + queue.NewID("")
@@ -67,9 +67,9 @@ func checkName(name string) bool {
 
 // join lets in the machine that brings a join code. The code is used up first,
 // whatever comes of it, so of two machines with one code one joins. Its maker is
-// asked again, in the transaction that lets the machine in (queue.Join). A code
-// that is wrong, used or expired, and one whose maker may approve no machine now,
-// get one answer.
+// asked again, in the transaction that lets the machine in (queue.Join): may it
+// still approve a machine, and is this one its to change. A code that is wrong,
+// used or expired, and one whose maker may not now, get one answer.
 func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	// No token is read: a machine that joins has none yet.
 	var b JoinRequest
@@ -110,8 +110,8 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, noCode)
 	case errors.Is(err, queue.ErrOtherMachine):
 		fail(w, http.StatusForbidden, "the join code was made for another machine")
-	case errors.Is(err, queue.ErrMachineKnown):
-		fail(w, http.StatusConflict, "control knows this machine already, and a plain join code adds a new one only: make a code for this machine")
+	case errors.Is(err, queue.ErrMachineTaken):
+		fail(w, http.StatusConflict, "this join code does not add a machine by this id: a machine that was on this control needs a code made for it, by the key it joined with or one above it")
 	case err != nil:
 		s.internal(w)
 	default:

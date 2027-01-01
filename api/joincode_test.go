@@ -209,10 +209,10 @@ func TestAJoinCodeIsHeldToItsMakersKey(t *testing.T) {
 	}
 }
 
-// A plain code adds a new machine only. Sent with the id of a machine control
-// knows, listed or removed, it joins nothing, and the machine keeps its token.
+// A plain code takes over no machine that is listed: sent with its id, it joins
+// nothing, and the machine keeps its token.
 // A code made for the machine moves it to the new sign-in, and lets in no other.
-func TestAPlainJoinCodeTakesNoKnownMachine(t *testing.T) {
+func TestAPlainJoinCodeTakesNoListedMachine(t *testing.T) {
 	t.Parallel()
 	var now atomic.Int64
 	now.Store(time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC).UnixNano())
@@ -243,9 +243,6 @@ func TestAPlainJoinCodeTakesNoKnownMachine(t *testing.T) {
 	now.Add(int64(2 * queue.RunnerFresh))
 	if code, raw := with(t, e, token, "POST", "/api/v0/runners/"+newBox+"/remove", ""); code != http.StatusNoContent {
 		t.Fatalf("remove: %d %s", code, raw)
-	}
-	if status, _, raw := joinWith(t, e, joinCodeAs(t, e, token, ""), newBox); status != http.StatusConflict {
-		t.Errorf("a plain code with a removed machine's id: %d %s, want 409", status, raw)
 	}
 	if status, _, raw := joinWith(t, e, joinCodeAs(t, e, token, newBox), newBox); status != http.StatusCreated {
 		t.Errorf("a removed machine, with its code: %d %s", status, raw)

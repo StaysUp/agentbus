@@ -350,6 +350,10 @@ func TestEveryRouteIsDecided(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := keyWith(t, x.env, token, "shared", "").ID
+	if _, err := x.q.RegisterRunner(queue.DefaultTeam, "box", nil, queue.HashToken("tok-box1"), &queue.Capabilities{Machine: box1}); err != nil {
+		t.Fatal(err)
+	}
+	giveMachine(t, x.env, box1, none.ID)
 	n := 0
 	for _, rt := range routes {
 		if rt.public || rt.self {
@@ -374,6 +378,8 @@ func TestEveryRouteIsDecided(t *testing.T) {
 			id = "ar_1"
 		case rt.res == policy.KeyType:
 			id = key
+		case rt.res == policy.Machine:
+			id = box1
 		}
 		code, raw := with(t, x.env, none.Key, rt.method, pathOf(rt, id), "")
 		if rt.always && rt.op != "endSignIn" {
