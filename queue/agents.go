@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS agents (
 	state   TEXT NOT NULL DEFAULT '',
 	key     TEXT NOT NULL UNIQUE,
 	updated INTEGER NOT NULL,
+	-- How often the agent was changed, its making and removal too (agentChangedTx).
+	version INTEGER NOT NULL DEFAULT 0,
 	FOREIGN KEY (key, id) REFERENCES api_keys(id, agent)
 );
 -- The agents whose turns are placed by needs, and those needs, their package's
@@ -76,7 +78,7 @@ func newKeyID() (string, error) {
 
 // Agents are every agent row, in the order they were made.
 func (q *Queue) Agents() ([]agentrow.Row, error) {
-	rows, err := q.rd.Query(`SELECT id, data, state, key FROM agents ORDER BY ord, id`)
+	rows, err := q.rd.Query(`SELECT id, data, state, key, version FROM agents ORDER BY ord, id`)
 	if err != nil {
 		return nil, fmt.Errorf("queue: read agents: %w", err)
 	}
@@ -84,7 +86,7 @@ func (q *Queue) Agents() ([]agentrow.Row, error) {
 	for rows.Next() {
 		var r agentrow.Row
 		var data sql.NullString
-		if err := rows.Scan(&r.ID, &data, &r.State, &r.Key); err != nil {
+		if err := rows.Scan(&r.ID, &data, &r.State, &r.Key, &r.Version); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("queue: read agents: %w", err)
 		}
@@ -104,6 +106,12 @@ func (q *Queue) Agents() ([]agentrow.Row, error) {
 // (actingKey), and spec is its own lines, held to that key's as any new key's are
 // (policyUnder, *policy.Gap).
 func (q *Queue) AddAgent(id string, data json.RawMessage, spec policy.Spec, c agentrow.Change) (key string, err error) {
+	key, _, err = q.AddAgentAt(id, data, spec, c)
+	return key, err
+}
+
+// AddAgentAt is AddAgent, answering the agent's version too.
+func (q *Queue) AddAgentAt(id string, data json.RawMessage, spec policy.Spec, c agentrow.Change) (key string, version int64, err error) {
 	now := q.now()
 	err = q.tx(func(tx *sql.Tx) error {
 		by, err := askerOf(c.Asker)
@@ -123,17 +131,24 @@ func (q *Queue) AddAgent(id string, data json.RawMessage, spec policy.Spec, c ag
 		if err := putAgentTx(tx, id, data, agentrow.Saved, key, now); err != nil {
 			return err
 		}
-		return agentChangedTx(tx, c, now)
+		version, err = agentChangedTx(tx, id, c, now)
+		return err
 	})
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	q.tell()
-	return key, nil
+	return key, version, nil
 }
 
 // SetAgent replaces agent id's data. Its key stays as it is.
 func (q *Queue) SetAgent(id string, data json.RawMessage, c agentrow.Change) error {
+	_, err := q.SetAgentAt(id, data, c)
+	return err
+}
+
+// SetAgentAt is SetAgent, answering the version the change made.
+func (q *Queue) SetAgentAt(id string, data json.RawMessage, c agentrow.Change) (version int64, err error) {
 	return q.changeAgent(id, c, func(tx *sql.Tx, now time.Time) error {
 		return oneRow(tx.Exec(`UPDATE agents SET data = ?, updated = ? WHERE id = ? AND state = ?`, string(data), nanos(now), id, agentrow.Saved))
 	})
@@ -142,7 +157,7 @@ func (q *Queue) SetAgent(id string, data json.RawMessage, c agentrow.Change) err
 // RemoveAgent removes agent id and ends its key, and with it every key made
 // below it (live.go), in one transaction. Its data stays in its row.
 func (q *Queue) RemoveAgent(id string, c agentrow.Change) error {
-	return q.changeAgent(id, c, func(tx *sql.Tx, now time.Time) error {
+	_, err := q.changeAgent(id, c, func(tx *sql.Tx, now time.Time) error {
 		if err := oneRow(tx.Exec(`UPDATE agents SET state = ?, updated = ? WHERE id = ? AND state = ?`, agentrow.Removed, nanos(now), id, agentrow.Saved)); err != nil {
 			return err
 		}
@@ -156,6 +171,7 @@ func (q *Queue) RemoveAgent(id string, c agentrow.Change) error {
 		}
 		return nil
 	})
+	return err
 }
 
 // askerOf is the By a change of agentrow or integrationrow is asked by, nil for none.
@@ -169,10 +185,13 @@ func askerOf(a interface{ Asks() }) (*By, error) {
 }
 
 // changeAgent is one change c of saved agent id, whose key the caller's must be or be
-// above (ErrNotAbove): the end of an agent is the end of its key.
-func (q *Queue) changeAgent(id string, c agentrow.Change, f func(*sql.Tx, time.Time) error) error {
+// above (ErrNotAbove): the end of an agent is the end of its key. It answers the
+// version it made. An agent no longer at the version c names is left as it is
+// (agentrow.ErrChanged): the compare and the write are one transaction, which
+// holds the write lock from its start, so no other write comes in between.
+func (q *Queue) changeAgent(id string, c agentrow.Change, f func(*sql.Tx, time.Time) error) (version int64, err error) {
 	now := q.now()
-	err := q.tx(func(tx *sql.Tx) error {
+	err = q.tx(func(tx *sql.Tx) error {
 		by, err := askerOf(c.Asker)
 		if err != nil {
 			return err
@@ -181,7 +200,8 @@ func (q *Queue) changeAgent(id string, c agentrow.Change, f func(*sql.Tx, time.T
 			return err
 		}
 		var key string
-		if err := tx.QueryRow(`SELECT key FROM agents WHERE id = ? AND state = ?`, id, agentrow.Saved).Scan(&key); errors.Is(err, sql.ErrNoRows) {
+		var at int64
+		if err := tx.QueryRow(`SELECT key, version FROM agents WHERE id = ? AND state = ?`, id, agentrow.Saved).Scan(&key, &at); errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		} else if err != nil {
 			return fmt.Errorf("queue: read agent: %w", err)
@@ -189,15 +209,20 @@ func (q *Queue) changeAgent(id string, c agentrow.Change, f func(*sql.Tx, time.T
 		if err := rules(tx, DefaultTeam, by, []string{key}); err != nil {
 			return err
 		}
+		if c.If != agentrow.Any && c.If != agentrow.VersionOf(at) {
+			return agentrow.ErrChanged
+		}
 		if err := f(tx, now); err != nil {
 			return err
 		}
-		return agentChangedTx(tx, c, now)
+		version, err = agentChangedTx(tx, id, c, now)
+		return err
 	})
-	if err == nil {
-		q.tell()
+	if err != nil {
+		return 0, err
 	}
-	return err
+	q.tell()
+	return version, nil
 }
 
 // oneRow is a write's error, or ErrNotFound when it changed no row.
@@ -225,18 +250,25 @@ func putAgentTx(tx *sql.Tx, id string, data json.RawMessage, state, key string, 
 	return nil
 }
 
-// agentChangedTx notes change c for the record, in the change's own
-// transaction, so neither is kept without the other.
-func agentChangedTx(tx *sql.Tx, c agentrow.Change, now time.Time) error {
+// agentChangedTx notes change c of agent id for the record, in the change's own
+// transaction, so neither is kept without the other, and answers the agent's new
+// version: one more than its row's. The count is the agent's own, never the seq
+// of agent_changes, which would tell who reads it of changes to agents they may
+// not see. No version comes back: a removed agent's row stays, so its id is never
+// made again.
+func agentChangedTx(tx *sql.Tx, id string, c agentrow.Change, now time.Time) (version int64, err error) {
 	keys, err := json.Marshal(c.Keys)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if _, err := tx.Exec(`INSERT INTO agent_changes(id, time, keys, actor, package, due) VALUES (?, ?, ?, ?, ?, `+nextDue+`)`,
 		NewID("evt_"), nanos(now), string(keys), string(c.By), string(c.Package)); err != nil {
-		return fmt.Errorf("queue: write agent change: %w", err)
+		return 0, fmt.Errorf("queue: write agent change: %w", err)
 	}
-	return nil
+	if err := tx.QueryRow(`UPDATE agents SET version = version + 1 WHERE id = ? RETURNING version`, id).Scan(&version); err != nil {
+		return 0, fmt.Errorf("queue: write agent: %w", err)
+	}
+	return version, nil
 }
 
 // agentKeyTx makes the key of agent id, made by key maker, with its own lines

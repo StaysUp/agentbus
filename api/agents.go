@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
@@ -55,6 +56,7 @@ type SavedAgent struct {
 	CannotRunOn []MachineRefusal   `json:"cannot_run_on,omitempty" doc:"Each machine that lacks something of from.needs or needs, with why: a turn or a new session of the agent there is refused with 409. A machine that has not said yet what it has is not in it: a turn there waits. Absent when there is none, for an agent with neither, and when your key may not list the machines (listRunners)."`
 	Created     time.Time          `json:"created"`
 	Updated     time.Time          `json:"updated"`
+	Version     string             `json:"version" doc:"The agent's version: a count of this agent's own changes. It moves up by one with each and never repeats. GET /api/v0/agents/{id} sends it as ETag too. Send it quoted in If-Match, such as If-Match: \"17\", to edit or remove the agent from what you read."`
 	Warnings    []string           `json:"warnings,omitempty" doc:"On the reply to a create: what in its key's policy matches nothing now. On the reply to a rename: the policy lines that name the agent by its old name, and so match nothing now."`
 }
 
@@ -104,7 +106,80 @@ func (a *API) saved(c *caller, ag agents.Agent, found func() (machinesNow, error
 		why = a.endedWhy(c, ended) + keyEndedSo
 	}
 	return SavedAgent{Viewed: viewOf(ag.ID), Ready: why == "", Why: why, NeedsNote: note, CannotRunOn: cannotRunOn(c, ag, found), ID: ag.ID, Name: ag.Name, Description: ag.Description, Owner: ag.Owner, Harness: ag.Harness, Access: ag.Access, Model: ag.Model,
-		KeyEnv: ag.KeyEnv, KeyID: ag.KeyID, From: ag.From, Needs: ag.Needs, Mode: ag.Mode, Home: ag.Home, Login: ag.Login, Memory: ag.Memory, Created: ag.Created, Updated: ag.Updated}
+		KeyEnv: ag.KeyEnv, KeyID: ag.KeyID, From: ag.From, Needs: ag.Needs, Mode: ag.Mode, Home: ag.Home, Login: ag.Login, Memory: ag.Memory, Created: ag.Created, Updated: ag.Updated, Version: string(ag.Tag())}
+}
+
+// agentVersionDoc says how an agent's write names the version it read.
+const agentVersionDoc = "Name the version you read in If-Match: the agent's ETag, or the version field of GET /api/v0/agents, quoted; * replaces whatever is there. " +
+	"A version the agent is no longer at gets 412, and nothing changes: another write came in between. " +
+	"A write without If-Match is accepted in this release, as *, and will be refused with 428 in a later one. "
+
+// agentWriteHeaders are the request headers an agent's write reads.
+var agentWriteHeaders = []param{{name: "If-Match", doc: "The agent's version, quoted, as ETag sends it, or * to replace whatever is there. " +
+	"Optional in this release; a later release refuses a write without it with 428."}}
+
+var (
+	agentChanged = fail(http.StatusPreconditionFailed, "The agent changed since the version in If-Match was read. GET it again and apply your change to what is there now.")
+	agentNoMatch = fail(http.StatusPreconditionRequired, "If-Match is not one quoted version or *.")
+)
+
+// agentIfMatchRequired refuses an agent's write that sends no If-Match with
+// 428, as a secret's write is. Off in this release, so a cockpit that sends
+// none keeps working; set it true to refuse, and change the routes' docs.
+const agentIfMatchRequired = false
+
+// agentChangedMsg is the 412 of a write whose If-Match is not the agent's
+// version.
+const agentChangedMsg = "the agent changed since the version in If-Match was read; GET it again and apply your change to what is there now"
+
+// agentMatch is the version an agent's write names in If-Match, or false
+// once it has answered. While agentIfMatchRequired is off, a write with no
+// If-Match is taken as If-Match: *. One that is there and names no version, an
+// empty one too, never is.
+func agentMatch(w http.ResponseWriter, r *http.Request) (agentrow.Version, bool) {
+	sent := r.Header.Values("If-Match")
+	if len(sent) == 0 && !agentIfMatchRequired {
+		return agentrow.Any, true
+	}
+	if len(sent) == 1 {
+		if v, ok := ifMatch(sent[0]); ok {
+			return v, true
+		}
+	}
+	writeError(w, http.StatusPreconditionRequired, "send If-Match with the ETag of your GET, or * to replace whatever is there")
+	return agentrow.Any, false
+}
+
+// ifMatch is the version an If-Match of m names, and false when it names none.
+// The version is an HTTP entity tag (RFC 9110, 8.8.3): the bytes between
+// two double quotes, compared as written. Nothing in it is unescaped, so
+// "\x31" is not "1", and a tag in other quotes ('1', `1`) names none.
+func ifMatch(m string) (agentrow.Version, bool) {
+	m = strings.TrimSpace(m)
+	if m == "*" {
+		return agentrow.Any, true
+	}
+	if len(m) < 3 || m[0] != '"' || m[len(m)-1] != '"' {
+		return agentrow.Any, false
+	}
+	v := m[1 : len(m)-1]
+	for i := 0; i < len(v); i++ {
+		// etagc: %x21 / %x23-7E / obs-text
+		if c := v[i]; c < 0x21 || c == '"' || c == 0x7f {
+			return agentrow.Any, false
+		}
+	}
+	if v == "*" {
+		return agentrow.Any, false
+	}
+	return agentrow.Version(v), true
+}
+
+// setAgentVersion sends ag's version as the ETag.
+func setAgentVersion(w http.ResponseWriter, ag agents.Agent) {
+	w.Header().Set("ETag", strconv.Quote(string(ag.Tag())))
+	// A page on another origin reads it only when it is exposed.
+	w.Header().Set("Access-Control-Expose-Headers", "ETag")
 }
 
 func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {
@@ -141,6 +216,7 @@ func (a *API) getSaved(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	out := a.saved(callerOf(r), ag, a.onRunners(callerOf(r)), map[string]error{})
+	setAgentVersion(w, ag)
 	a.writeShown(w, callerOf(r), http.StatusOK, &out, "getAgent")
 }
 
@@ -288,6 +364,7 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 	out := a.saved(callerOf(r), ag, a.onRunners(callerOf(r)), map[string]error{})
 	out.Policy = &lines
 	out.Warnings = a.warningsOf(callerOf(r), ag.KeyID, lines)
+	setAgentVersion(w, ag)
 	a.writeShown(w, callerOf(r), http.StatusCreated, &out, "createAgent")
 }
 
@@ -356,6 +433,10 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAgents)
 		return
 	}
+	match, ok := agentMatch(w, r)
+	if !ok {
+		return
+	}
 	data, err := io.ReadAll(r.Body)
 	var f AgentRequest
 	if err != nil || !decodeObjectBytes(data, &f) {
@@ -378,7 +459,7 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 	of := callerOf(r).agent(ids.AgentID(id)) // by the name it had
-	ag, err := a.agentsAs(r).Update(ids.AgentID(id), agents.Fields(f))
+	ag, err := a.agentsAs(r).UpdateIf(ids.AgentID(id), agents.Fields(f), match)
 	if a.notAbove(w, r, question{do: "updateAgent", of: of}, err) || a.agentFailed(w, r, err) {
 		return
 	}
@@ -386,6 +467,7 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 	if renamed {
 		out.Warnings = a.linesNaming(callerOf(r), old.Name)
 	}
+	setAgentVersion(w, ag)
 	a.writeShown(w, callerOf(r), http.StatusOK, &out, "updateAgent")
 }
 
@@ -419,10 +501,14 @@ func (a *API) removeSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAgents)
 		return
 	}
+	match, ok := agentMatch(w, r)
+	if !ok {
+		return
+	}
 	// Its key ends with it. The key.revoked in the record then has each machine
 	// remove the agent's own home (jobs/lifecycle.go).
 	of := callerOf(r).agent(ids.AgentID(id))
-	err := a.agentsAs(r).Remove(ids.AgentID(id))
+	err := a.agentsAs(r).RemoveIf(ids.AgentID(id), match)
 	if a.notAbove(w, r, question{do: "removeAgent", of: of}, err) || a.agentFailed(w, r, err) {
 		return
 	}
@@ -446,6 +532,8 @@ func (a *API) agentFailed(w http.ResponseWriter, r *http.Request, err error) boo
 		writeError(w, http.StatusBadRequest, bad.Why)
 	case errors.Is(err, agents.ErrNotFound):
 		writeError(w, http.StatusNotFound, noAgent)
+	case errors.Is(err, agentrow.ErrChanged):
+		writeError(w, http.StatusPreconditionFailed, agentChangedMsg)
 	case errors.Is(err, agents.ErrFull):
 		writeError(w, http.StatusConflict, tooManyAgs)
 	default:

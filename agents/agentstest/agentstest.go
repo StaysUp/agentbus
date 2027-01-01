@@ -32,7 +32,7 @@ func SavedCopy(t testing.TB, b agents.Backend, s *agents.Store, id ids.AgentID) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := b.SetAgent(string(id), data, agentrow.Change{Keys: []string{string(id) + ".mode"}}); err != nil {
+	if _, err := b.SetAgentAt(string(id), data, agentrow.Change{Keys: []string{string(id) + ".mode"}}); err != nil {
 		t.Fatalf("agentstest: the agent could not be saved in Copy mode: %v", err)
 	}
 	again, err := agents.Open(b, ag.Owner, nil)
@@ -62,7 +62,7 @@ func SavedBefore(t testing.TB, b agents.Backend, s *agents.Store, id ids.AgentID
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := b.SetAgent(string(id), data, agentrow.Change{Keys: []string{string(id) + ".login"}}); err != nil {
+	if _, err := b.SetAgentAt(string(id), data, agentrow.Change{Keys: []string{string(id) + ".login"}}); err != nil {
 		t.Fatalf("agentstest: the agent could not be saved as before 0.7.8: %v", err)
 	}
 	again, err := agents.Open(b, ag.Owner, nil)
@@ -99,7 +99,7 @@ func SavedBoxed(t testing.TB, b agents.Backend, s *agents.Store, id ids.AgentID,
 	if row, err = json.Marshal(fields); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.SetAgent(string(id), row, agentrow.Change{Keys: []string{string(id) + ".box"}}); err != nil {
+	if _, err := b.SetAgentAt(string(id), row, agentrow.Change{Keys: []string{string(id) + ".box"}}); err != nil {
 		t.Fatalf("agentstest: the agent could not be saved with box %q: %v", word, err)
 	}
 	if again, err = agents.Open(b, ag.Owner, nil); err != nil {

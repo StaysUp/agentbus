@@ -87,6 +87,10 @@ type Agent struct {
 	// KeyID is the id of the agent's own key, from its row (Backend), never
 	// from this JSON: the row is the one owner of it.
 	KeyID string `json:"-"`
+	// Version counts the agent's own changes, from its row
+	// (agentrow.Row.Version), never from this JSON. A write that names it
+	// (UpdateIf, RemoveIf) is refused once another changed the agent.
+	Version int64 `json:"-"`
 	// From is the package the agent was made from, kept as made. Nothing
 	// reads it when a turn runs: the agent's own fields are the whole agent.
 	From *event.PackageRef `json:"from,omitempty"`
@@ -96,6 +100,9 @@ type Agent struct {
 	Created time.Time          `json:"created"`
 	Updated time.Time          `json:"updated"`
 }
+
+// Tag is a's version as a write names it.
+func (a Agent) Tag() agentrow.Version { return agentrow.VersionOf(a.Version) }
 
 // Home values (Agent.Home).
 const (
@@ -261,14 +268,16 @@ func NameWhy(name string) string {
 }
 
 // Backend keeps the agents and their keys: control's queue (queue/agents.go).
-// Each write is one transaction, and refuses a caller whose key has ended.
+// Each write is one transaction, and refuses a caller whose key has ended, and
+// a change of an agent no longer at the version it names (agentrow.ErrChanged).
 type Backend interface {
 	Agents() ([]agentrow.Row, error)
-	// AddAgent makes the agent and its key, with its own lines, and answers the
-	// key's id.
-	AddAgent(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change) (key string, err error)
-	// SetAgent replaces the agent's data. Its key stays as it is.
-	SetAgent(id string, data json.RawMessage, c agentrow.Change) error
+	// AddAgentAt makes the agent and its key, with its own lines, and answers the
+	// key's id and the agent's version.
+	AddAgentAt(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change) (key string, version int64, err error)
+	// SetAgentAt replaces the agent's data, and answers its new version. Its key
+	// stays as it is.
+	SetAgentAt(id string, data json.RawMessage, c agentrow.Change) (version int64, err error)
 	// RemoveAgent removes the agent and ends its key.
 	RemoveAgent(id string, c agentrow.Change) error
 }
@@ -366,7 +375,7 @@ func Open(b Backend, owner event.Owner, now func() time.Time) (*Store, error) {
 			if err := json.Unmarshal(r.Data, &a); err != nil || string(a.ID) != r.ID || !idShape.MatchString(r.ID) {
 				return nil, fmt.Errorf("agents: the stored agent %s cannot be read", strconv.Quote(r.ID))
 			}
-			a.KeyID, a.Mode = r.Key, policy.StoredMode(a.Mode)
+			a.KeyID, a.Version, a.Mode = r.Key, r.Version, policy.StoredMode(a.Mode)
 			s.list = append(s.list, a)
 		}
 	}
@@ -485,7 +494,7 @@ func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) 
 			return Agent{}, err
 		}
 	}
-	if a.KeyID, err = s.b.AddAgent(string(a.ID), data, lines, c); err != nil {
+	if a.KeyID, a.Version, err = s.b.AddAgentAt(string(a.ID), data, lines, c); err != nil {
 		return Agent{}, fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
 	s.list = append(append([]Agent(nil), s.list...), a)
@@ -501,6 +510,13 @@ func (s *Store) Update(id ids.AgentID, f Fields) (Agent, error) {
 
 // Update is Store.Update, its change made by e's caller.
 func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
+	return e.UpdateIf(id, f, agentrow.Any)
+}
+
+// UpdateIf is Update of an agent still at the version match (Agent.Tag), which
+// its database compares in the write itself. At another one nothing changes, and
+// the error is agentrow.ErrChanged.
+func (e Editor) UpdateIf(id ids.AgentID, f Fields, match agentrow.Version) (Agent, error) {
 	s := e.s
 	if why := Check(&f); why != "" {
 		return Agent{}, &Invalid{why}
@@ -541,7 +557,9 @@ func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
 	if err != nil {
 		return Agent{}, err
 	}
-	if err := s.b.SetAgent(string(id), data, e.change(changedFields(s.list[i], list[i])...)); err != nil {
+	c := e.change(changedFields(s.list[i], list[i])...)
+	c.If = match
+	if list[i].Version, err = s.b.SetAgentAt(string(id), data, c); err != nil {
 		return Agent{}, fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
 	s.list = list
@@ -554,7 +572,10 @@ func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
 func (s *Store) Remove(id ids.AgentID) error { return Editor{s: s}.Remove(id) }
 
 // Remove is Store.Remove, its change made by e's caller.
-func (e Editor) Remove(id ids.AgentID) error {
+func (e Editor) Remove(id ids.AgentID) error { return e.RemoveIf(id, agentrow.Any) }
+
+// RemoveIf is Remove of an agent still at the version match, as UpdateIf.
+func (e Editor) RemoveIf(id ids.AgentID, match agentrow.Version) error {
 	s := e.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -562,7 +583,9 @@ func (e Editor) Remove(id ids.AgentID) error {
 	if i < 0 {
 		return ErrNotFound
 	}
-	if err := s.b.RemoveAgent(string(id), e.change(string(id), string(id)+settings.RemovedKey)); err != nil {
+	c := e.change(string(id), string(id)+settings.RemovedKey)
+	c.If = match
+	if err := s.b.RemoveAgent(string(id), c); err != nil {
 		return fmt.Errorf("agents: the agent could not be removed: %w", err)
 	}
 	s.removed[id], s.were[id] = s.list[i].KeyID, s.list[i].Name
