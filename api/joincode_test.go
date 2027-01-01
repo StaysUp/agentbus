@@ -272,3 +272,26 @@ func TestMachinesWithOneCodeAtOnce(t *testing.T) {
 		t.Fatalf("%d joined, %d listed, want 1", joined, len(m.Runners))
 	}
 }
+
+// With -url, a join code comes with the command to run on the machine, which
+// starts with that address; with none it comes with no command, since control
+// cannot know the address another machine opens it by.
+func TestJoinCodeNamesTheURL(t *testing.T) {
+	t.Parallel()
+	for _, u := range []string{"", "https://ctl.test"} {
+		e := newJobsEnv(t)
+		e.api.cfg.URL = u
+		code, raw := with(t, e, token, "POST", "/api/v0/runners/codes", "")
+		var c JoinCode
+		if code != http.StatusOK || json.Unmarshal([]byte(raw), &c) != nil || c.Code == "" {
+			t.Fatalf("-url %q: %d %s", u, code, raw)
+		}
+		want := ""
+		if u != "" {
+			want = "agentbus join https://ctl.test -code-stdin"
+		}
+		if c.Command != want || strings.Contains(c.Command, c.Code) {
+			t.Errorf("-url %q: command %q, want %q", u, c.Command, want)
+		}
+	}
+}

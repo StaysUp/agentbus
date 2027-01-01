@@ -60,8 +60,8 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"A result it asks for comes back to a session as a later turn. The token stops working when the turn's child exits. " +
 	"An asked turn finds who asked it in its instructions and in its own turn's origin. " +
 	"Its folder may not hold the asker's work: GET /api/v0/turns/{id}/tools says what that turn did.\n" +
-	"- On loopback, the default, the `Host` must be `127.0.0.1`, `localhost` or `[::1]` with the service's port, or the answer is 403. " +
-	"On another address, such as `0.0.0.0`, any `Host` is accepted and the token is the guard.\n" +
+	"- On loopback, the default, the `Host` must be `127.0.0.1`, `localhost` or `[::1]` with the service's port, a name given with `-host` with that port, or the host of the address given with `-url` (such as `control.example` for `-url https://control.example`, behind a proxy), or the answer is 403. " +
+	"On another address, such as `0.0.0.0`, any `Host` is accepted and the token is the guard. `X-Forwarded-*` and `Forwarded` are never read.\n" +
 	"- A browser page from any origin may call the API: CORS answers `Access-Control-Allow-Origin: *` and allows `Authorization`. " +
 	"No cookies are used, so the token is the guard. `agentbus up -origin <url>` locks it to that one origin. " +
 	"A preflight (`OPTIONS`) under `/api/` gets 204 without a token and allows `Authorization`, `Content-Type` and `If-Match`; " +
@@ -884,7 +884,7 @@ func repliesOf(rt route) []reply {
 // accessReplies are the 403 and, for a route with a token, the 401 that the
 // service answers before rt.
 func accessReplies(rt route) []reply {
-	forbidden := fail(http.StatusForbidden, "The service is on loopback and the Host header does not name it on 127.0.0.1, localhost or [::1].")
+	forbidden := fail(http.StatusForbidden, "The service is on loopback and the Host header does not name it: not 127.0.0.1, localhost or [::1] with its port, nor a -host name, nor the host of its -url.")
 	forbidden.name = "ForbiddenHost"
 	if !rt.public && !rt.self {
 		forbidden.doc += " Or a turn that works in no folder asked to put work outside its own scratch; or a policy refused the call: then action, on, rule, side and chain say what refused it."

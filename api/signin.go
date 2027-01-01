@@ -33,7 +33,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -128,7 +127,7 @@ func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
 		notAllowed(w, "POST")
 		return
 	}
-	if !sameOrigin(r) {
+	if !a.ownOrigin(r) {
 		writeError(w, http.StatusForbidden, "a sign-in code is taken only from this service's own address")
 		return
 	}
@@ -285,24 +284,6 @@ func fromPage(r *http.Request) bool {
 		return true
 	}
 	return r.Header.Get("Origin") != ""
-}
-
-// sameOrigin reports whether r comes from a page on this service's own
-// address, or from no page at all (a program on this machine sends no
-// Origin). A browser sends Origin on every POST, and Sec-Fetch-Site too.
-func sameOrigin(r *http.Request) bool {
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
-		return false
-	}
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" {
-		return false
-	}
-	return strings.EqualFold(u.Host, r.Host)
 }
 
 // Public reports whether ServeHTTP answers r without a token: the docs and

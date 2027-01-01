@@ -87,6 +87,12 @@ control on a machine of its own, with runners on other machines:
 together, that is your responsibility: an agent there can read control's keys and
 act as you.
 
+**Behind an HTTPS proxy or tunnel.** Keep control on loopback and tell it the
+address people open: `agentbus server -url https://control.example`. Point the
+proxy at `http://127.0.0.1:8787` and have it keep the `Host` header. The
+sign-in link, and the command that joins a machine, then start with that
+address.
+
 ## Quickstart
 
 From nothing to two vendors talking about the same work. You need `claude` and `codex` installed,
@@ -326,8 +332,8 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
   An agent's shell can reach the internet, and use a login it finds on the machine.
 - **Saved vendor keys and tokens are not encrypted on disk.** They are files in the data folder that
   only your user can read.
-- **On an address other than this machine's, AgentBus speaks plain HTTP.** Put TLS in front of it
-  before you join machines over a network.
+- **On an address other than this machine's, AgentBus speaks plain HTTP.** Put TLS in front of it,
+  with `-url`, before you join machines over a network.
 - **Antigravity and OpenCode do not get an agent's role yet,** only AgentBus's tools. Say in the
   message what you want from them. Antigravity also keeps its own subagents on, and OpenCode makes
   no edits when its folder is below a git repository's root.

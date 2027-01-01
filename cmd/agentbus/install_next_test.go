@@ -30,6 +30,43 @@ func TestInstallSaysUpOpenNext(t *testing.T) {
 	}
 }
 
+// #1001: on Linux with no display there is no browser to open, so the last
+// lines name both choices, one line each: up for control and agents here,
+// server for control alone. On a Linux desktop and on macOS they say up -open,
+// as before.
+func TestInstallNamesServerWithNoDisplay(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(filepath.Join(root(t), "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn := shFunc(t, string(b), "next_steps")
+	run := func(os, display, wayland string) string {
+		t.Helper()
+		cmd := exec.Command("sh", "-euc", `say() { printf '%s\n' "$*"; }
+os=`+os+` quoted_bin=/h/bin/agentbus
+`+fn+"next_steps")
+		cmd.Env = append(ownEnv(t).Environ(), "DISPLAY="+display, "WAYLAND_DISPLAY="+wayland)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %q %q: %v: %s", os, display, wayland, err, out)
+		}
+		return string(out)
+	}
+	const open = "Next: '/h/bin/agentbus' up -open\n"
+	headless := run("linux", "", "")
+	lines := strings.Split(strings.TrimSuffix(headless, "\n"), "\n")
+	if len(lines) < 2 || !strings.HasPrefix(lines[0], "Next: '/h/bin/agentbus' up ") || !strings.Contains(lines[0], "agents on this machine") ||
+		!strings.HasPrefix(lines[1], "  or: '/h/bin/agentbus' server ") || !strings.Contains(lines[1], "control alone") || strings.Contains(headless, "-open") {
+		t.Errorf("Linux with no display: %q", headless)
+	}
+	for _, c := range [][3]string{{"linux", ":0", ""}, {"linux", "", "wayland-0"}, {"darwin", "", ""}} {
+		if got := run(c[0], c[1], c[2]); !strings.HasPrefix(got, open) || strings.Contains(got, " server ") {
+			t.Errorf("%s DISPLAY=%q WAYLAND_DISPLAY=%q: %q", c[0], c[1], c[2], got)
+		}
+	}
+}
+
 // The one install.sh serves every version a person asks for: a release up to
 // 0.7.8 may build the box, so it still gets the AppArmor profile, or the command
 // for it. A later one hears nothing of it.

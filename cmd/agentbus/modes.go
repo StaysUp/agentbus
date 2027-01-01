@@ -79,8 +79,8 @@ func nameOK(name string) bool {
 	return name == "" || jobs.RunnerNameOK(name)
 }
 
-const usage = `usage: agentbus up     [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-name NAME] [-replay=false] [-open]
-       agentbus server [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-replay=false]
+const usage = `usage: agentbus up     [-listen 127.0.0.1:8787] [-url https://control.example] [-origin http://localhost:5173] [-name NAME] [-replay=false] [-open]
+       agentbus server [-listen 127.0.0.1:8787] [-url https://control.example] [-origin http://localhost:5173] [-replay=false]
        agentbus runner -server URL [-name NAME] [-folder DIR]... [-hide DIR]... [-labels a,b] [-listen 127.0.0.1:0] [-replay=false]
        agentbus open   [-print]   (a new one-time sign-in link for the running up or server; opens it here)
        agentbus join URL [-add-only] [runner's flags]    (on a machine, once, with a join code from the cockpit's Machines page: it joins the control at URL and runs its runner. agentbus login URL does the same)
@@ -134,11 +134,12 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 	}
 	listen := fl.String("listen", listenDefault, "address to listen on: an IP, with or without a port (8787 if none); 0.0.0.0 is reachable from the network, with the token guarding the API")
 	replayOn := fl.Bool("replay", true, "continue claude, codex and opencode sessions by own replay (the gateway sends the earlier turn's history); false uses the vendor's resume")
-	var origin *string
+	var origin, publicURL *string
 	var hostList folderFlags
 	if c.mode != modeRunner {
 		origin = fl.String("origin", "", "lock the API to this one browser origin, such as http://localhost:5173; without it any origin may call the API, and the token still guards every call")
-		fl.Var(&hostList, "host", "another name the API answers to on loopback, such as host.lima.internal, the name a Lima VM reaches this machine's loopback by; repeat it for each one")
+		fl.Var(&hostList, "host", "another name of this machine's loopback the API answers to, with control's own port, such as host.lima.internal, the name a Lima VM reaches this machine's loopback by; repeat it for each one. Behind a proxy use -url")
+		publicURL = fl.String("url", "", "the address people and other machines open control by, such as https://control.example when a proxy or tunnel on this machine serves it: control stays on loopback, answers to that name, takes a sign-in from that origin, and starts every link and command it prints with it")
 	}
 	capacity := new(int)
 	retiredMaxRuns := new(int)
@@ -208,6 +209,7 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 	if origin != nil {
 		c.origin = *origin
 		c.hosts = hostList
+		c.url = *publicURL
 	}
 	if c.mode == modeRunner {
 		u, err := url.Parse(*server)

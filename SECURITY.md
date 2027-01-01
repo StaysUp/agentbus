@@ -527,6 +527,22 @@ can learn that an id is in use here, and not whose it is or that it was removed.
 With no code nobody learns even that. A machine taken back has its sessions
 again. It belongs to the key that made the code.
 
+**Behind a proxy (`-url`).** Control on loopback behind a proxy or tunnel on
+its machine is told the address people open, such as `-url
+https://control.example`. Then the `Host` may name that host too, and a
+sign-in is taken from that origin exactly, its scheme and port included: a
+page on `http://control.example`, on another port, or on a name that only ends
+in it is refused, as every other name is. The `Host` check keeps a web page
+from reaching control through a name it points at loopback (DNS rebinding);
+upper case of control's own name is the same name, a trailing dot is not.
+AgentBus reads no `X-Forwarded-*` or `Forwarded` header, and uses no cookie:
+the cockpit's sign-in is a bearer token, so nothing depends on the proxy's
+scheme. Through such a proxy every caller reaches control from loopback, so
+control decides nothing by the caller's address: it serves no path to a
+vendor, its relay takes a call only with a running turn's stand-in, and a
+machine joins only with a join code. On another `-listen` address
+`-url` leaves the `Host` check off, as before.
+
 ## What an agent can reach on its machine
 
 An agent runs as your user account, in a folder of yours or in a scratch its
