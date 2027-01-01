@@ -208,18 +208,20 @@ func chainOf(db rowReader, team, key string) ([]policy.Link, error) {
 // first. A key's is its own and that of every key above it. A turn's is its
 // agent's key's: as it was when the turn started, while the turn runs, and
 // before that as it is now.
-func (q *Queue) Chain(team, ref string) ([]policy.Link, error) {
+func (q *Queue) Chain(team, ref string) ([]policy.Link, error) { return chainFor(q.rd, team, ref) }
+
+func chainFor(db rowReader, team, ref string) ([]policy.Link, error) {
 	if ref == "" || isKey(ref) {
-		return chainOf(q.rd, team, ref)
+		return chainOf(db, team, ref)
 	}
-	if chain, err := pinned(q.rd, team, ref); err != nil || len(chain) > 0 {
+	if chain, err := pinned(db, team, ref); err != nil || len(chain) > 0 {
 		return chain, err
 	}
-	key, err := keyOfTurn(q.rd, team, ref)
+	key, err := keyOfTurn(db, team, ref)
 	if err != nil {
 		return nil, err
 	}
-	return chainOf(q.rd, team, key)
+	return chainOf(db, team, key)
 }
 
 // pinned is the chain turn started with, while its attempt runs; none for a

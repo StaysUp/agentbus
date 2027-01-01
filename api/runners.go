@@ -45,7 +45,7 @@ type RunnerInfo struct {
 	LastSeen time.Time `json:"last_seen" doc:"When it last asked control for work. When it never has (never_connected), when it joined."`
 	// NeverConnected and NotRunning are queue.Runner's Never and NotRunning.
 	NeverConnected bool            `json:"never_connected,omitempty" doc:"True when the machine joined and its runner has not run since, so control knows nothing of what is installed there. False for one that ran and went away. Absent when false."`
-	NotRunning     string          `json:"not_running,omitempty" doc:"While online is false: why, and what to run on the machine, in at most 300 bytes for a person. Such as: mac has joined, but its runner is not running. Run on it: agentbus runner -server and the address the machine joined at. Every other answer about this machine says it in the same words. Absent while it is online."`
+	NotRunning     string          `json:"not_running,omitempty" doc:"While online is false: why, and what to run on the machine, in at most 300 bytes for a person. Such as: mac has joined, but its runner is not running. Run on it: agentbus runner -server and the address the machine joined at, in backticks, as it is to be run. If it joined with AGENTBUS_RUNNER_HOME set, set that first: control does not know that folder. Every other answer about this machine says it in the same words. Absent while it is online."`
 	Enrolled       time.Time       `json:"enrolled" doc:"When it enrolled."`
 	Capacity       int             `json:"capacity" doc:"Its machine's turns at once: the most delegated turns it runs at once. The value set on its row (PUT /api/v0/runners/{id}/turns-at-once), or when nobody set one, the default its runner reported (inventory.turns). Turns the person sends are not counted."`
 	CapacitySet    bool            `json:"capacity_set" doc:"True when capacity is a value set on its row, by the person or carried over from a setting made before 0.6.11; false when it is the machine's default."`
@@ -384,6 +384,8 @@ func (a *API) removeRunner(w http.ResponseWriter, r *http.Request, id string) {
 	err := a.cfg.Jobs.RemoveRunnerBy(id, askedBy(r))
 	switch {
 	case a.writeKeyEnded(w, r, err):
+	case errors.Is(err, queue.ErrMachineRefused):
+		a.machineRefused(w, r, "removeRunner", id)
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noMachine)
 	case errors.Is(err, queue.ErrRunnerOnline):
@@ -392,6 +394,17 @@ func (a *API) removeRunner(w http.ResponseWriter, r *http.Request, id string) {
 		a.internal(w)
 	default:
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// machineRefused answers action on machine id that the door let pass and the write then
+// refused, since the machine changed hands or was removed between: as the door does, of
+// the machine as it is now.
+func (a *API) machineRefused(w http.ResponseWriter, r *http.Request, action, id string) {
+	c := callerOf(r)
+	if c.decide(a, w, action, c.machine(ids.MachineID(id))) {
+		// It changed hands again since.
+		writeError(w, http.StatusConflict, "the machine changed hands as this was asked, so nothing changed: ask again")
 	}
 }
 
@@ -428,6 +441,8 @@ func (a *API) setTurnsAtOnce(w http.ResponseWriter, r *http.Request, id string) 
 	rn, err := a.cfg.Queue.SetTurnsAtOnceBy(queue.DefaultTeam, id, n, askedBy(r))
 	switch {
 	case a.writeKeyEnded(w, r, err):
+	case errors.Is(err, queue.ErrMachineRefused):
+		a.machineRefused(w, r, "setTurnsAtOnce", id)
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noMachine)
 	case err != nil:
@@ -470,13 +485,15 @@ func (a *API) changeMachineLabel(w http.ResponseWriter, r *http.Request, id stri
 		writeError(w, http.StatusNotFound, "this service keeps no job queue")
 		return
 	}
-	set := a.cfg.Queue.SetLabelBy
+	set, action := a.cfg.Queue.SetLabelBy, "setMachineLabel"
 	if remove {
-		set = a.cfg.Queue.RemoveLabelBy
+		set, action = a.cfg.Queue.RemoveLabelBy, "removeMachineLabel"
 	}
 	rn, err := set(queue.DefaultTeam, id, label, askedBy(r), actorOf(r))
 	switch {
 	case a.writeKeyEnded(w, r, err):
+	case errors.Is(err, queue.ErrMachineRefused):
+		a.machineRefused(w, r, action, id)
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noMachine)
 	case errors.Is(err, queue.ErrLabelNotSet):

@@ -1,9 +1,13 @@
 package queue
 
 import (
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/event"
 )
 
 // A machine that joined and never ran is told apart from one that ran and went
@@ -30,7 +34,7 @@ func TestAMachineThatJoinedAndNeverRan(t *testing.T) {
 			t.Errorf("%s: seen %v, %v", when, seen, err)
 		}
 	}
-	const joined = "mac has joined, but its runner is not running. Run on it: `agentbus runner -server " + url + "`."
+	const joined = "mac has joined, but its runner is not running. Run on it: `agentbus runner -server " + url + "`." + ownFolder
 	says("just joined", joined, true)
 	c.add(2 * time.Minute)
 	if gone, err := q.MarkGone(); err != nil || len(gone) != 0 {
@@ -45,7 +49,7 @@ func TestAMachineThatJoinedAndNeverRan(t *testing.T) {
 	if _, err := q.MarkGone(); err != nil {
 		t.Fatal(err)
 	}
-	says("it stopped", "mac was connected and went away: its runner has stopped, or cannot reach control. Run on it: `agentbus runner -server "+url+"`.", false)
+	says("it stopped", "mac was connected and went away: its runner has stopped, or cannot reach control. Run on it: `agentbus runner -server "+url+"`."+ownFolder, false)
 	m.settle(q)
 	if got, want := m.of(machine), []string{"enrolled " + machine, "gone " + machine}; !slices.Equal(got, want) {
 		t.Errorf("the record: %q, want %q", got, want)
@@ -62,7 +66,7 @@ func TestAnOlderRowThatNeverRan(t *testing.T) {
 	}
 	c.add(2 * time.Minute)
 	r, err := q.Machine(DefaultTeam, macID)
-	if want := "again has joined, but its runner is not running. Run agentbus runner on it, with -server and the address of this control."; err != nil || r.NotRunning(c.now()) != want {
+	if want := "again has joined, but its runner is not running. Run agentbus runner on it, with -server and control's address." + ownFolder; err != nil || r.NotRunning(c.now()) != want {
 		t.Errorf("%q, %v, want %q", r.NotRunning(c.now()), err, want)
 	}
 }
@@ -97,6 +101,45 @@ func TestServerOK(t *testing.T) {
 	} {
 		if ServerOK(s) != want {
 			t.Errorf("%q: %v", s, !want)
+		}
+	}
+}
+
+// What a person is told to run is the command alone in backticks, which a screen copies,
+// and after it what to do where the runner folder was chosen by hand. That holds for a
+// long name and address too, in fewer words of why, and no sentence is over its length.
+func TestTheCommandToRunStandsAloneAndSaysWhatItLeavesOut(t *testing.T) {
+	t.Parallel()
+	command := regexp.MustCompile("`[^`]*`")
+	const url = "https://bus.example.invalid"
+	if !strings.Contains(ownFolder, " AGENTBUS_RUNNER_HOME set, ") {
+		t.Errorf("what the command leaves out: %q", ownFolder)
+	}
+	for name, c := range map[string]struct {
+		name, server string
+		command      bool
+	}{
+		"as most are":         {"mac", url, true},
+		"a longer one":        {strings.Repeat("m", 40), url + "/" + strings.Repeat("p", 50), true},
+		"too long for it all": {strings.Repeat("m", 128), "https://" + strings.Repeat("h", serverMax-8), false},
+		"no address kept":     {"mac", "", false},
+	} {
+		for what, r := range map[string]Runner{
+			"never ran": never(machineOf(c.name, macID, "darwin"), c.server),
+			"went away": away(machineOf(c.name, macID, "darwin")),
+		} {
+			r.Server = c.server
+			got := r.NotRunning(needClock)
+			if len(got) > event.ErrorLineMax || !strings.HasPrefix(got, c.name+" ") {
+				t.Errorf("%s, %s: %d bytes: %q", name, what, len(got), got)
+			}
+			run := command.FindAllString(got, -1)
+			if c.command && (len(run) != 1 || run[0] != "`agentbus runner -server "+c.server+"`" || !strings.HasSuffix(got, run[0]+"."+ownFolder)) || !c.command && len(run) != 0 {
+				t.Errorf("%s, %s: %q", name, what, got)
+			}
+			if strings.Contains(got, "agentbus runner") && !strings.HasSuffix(got, ownFolder) {
+				t.Errorf("%s, %s: a command that does not say what it leaves out: %q", name, what, got)
+			}
 		}
 	}
 }

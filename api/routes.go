@@ -796,7 +796,7 @@ var routes = slices.Concat([]route{
 			"Its sessions, jobs and their events stay in the record, but its sessions take no more turns or reviews: a turn or review of one waiting now ends failed, and a new one gets 409, each saying the machine was removed, until the same machine joins again with its data folder. A runner.removed event is stored. " +
 			"An online runner is refused: stop it on its machine first. To add the machine again, run agentbus join on it, with a code its key or one above makes. " + machineDoc + "It is at permissions, for an API key and a turn alike. No body is read.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No machine by that id."),
-			fail(409, "It is online."), storeFailed},
+			fail(409, "It is online. Or it changed hands as this was asked, so nothing changed: ask again."), storeFailed},
 		serve: (*API).removeRunner},
 	{method: "PUT", path: "/api/v0/runners/{id}/turns-at-once", op: "setTurnsAtOnce", level: policy.Permissions, res: policy.Machine, in: inNone,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
@@ -806,9 +806,10 @@ var routes = slices.Concat([]route{
 			"or send null to return to its default, which its runner works out (half its CPUs, at least 2 and at most 8) and reports. Nobody has to set it. " +
 			"The value is stored once, on the machine's row on control: a runner's beat never changes it, it stays when the machine signs in again with the same data folder, and the runner needs no restart. The next turn it takes holds to it. " +
 			"Delegated turns past it wait in the queue, oldest first; none is refused. Turns the person sends are not counted. " + machineDoc + "It is at permissions, for an API key and a turn alike.",
-		body:    TurnsAtOnce{},
-		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its new capacity."), badRequest, fail(404, "No machine by that id."), storeFailed},
-		serve:   (*API).setTurnsAtOnce},
+		body: TurnsAtOnce{},
+		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its new capacity."), badRequest, fail(404, "No machine by that id."),
+			fail(409, "The machine changed hands as this was asked, so nothing changed: ask again."), storeFailed},
+		serve: (*API).setTurnsAtOnce},
 	{method: "PUT", path: "/api/v0/runners/{id}/labels/{label}", op: "setMachineLabel", level: policy.Permissions, res: policy.Machine, in: inNone,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
@@ -819,7 +820,7 @@ var routes = slices.Concat([]route{
 			"Each set is recorded as a runner.label_set event with the machine, the label and who set it. Setting a label the machine already holds through the API changes nothing and records nothing, so it is safe to repeat. At most 64 labels are set on one machine. " +
 			machineDoc + "It is at permissions, for an API key and a turn alike. No body is read.",
 		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its labels."), badRequest, fail(404, "No machine by that id."),
-			fail(409, "The machine holds 64 labels set through the API."), storeFailed},
+			fail(409, "The machine holds 64 labels set through the API. Or it changed hands as this was asked, so nothing changed: ask again."), storeFailed},
 		serve: (*API).setMachineLabel},
 	{method: "DELETE", path: "/api/v0/runners/{id}/labels/{label}", op: "removeMachineLabel", level: policy.Permissions, res: policy.Machine, in: inNone,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
@@ -828,7 +829,8 @@ var routes = slices.Concat([]route{
 		doc: "Remove a label set on the machine through the API (PUT /api/v0/runners/{id}/labels/{label}), as when what it names was uninstalled. It is recorded as a runner.label_removed event with the machine, the label and who removed it. " +
 			"A label its runner's -labels gives is the runner's own: it cannot be removed here, and the 404 says so; change -labels on the machine. " + machineDoc + "It is at permissions, for an API key and a turn alike. No body is read.",
 		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its labels."), badRequest,
-			fail(404, "No machine by that id, or no such label set on it through the API."), storeFailed},
+			fail(404, "No machine by that id, or no such label set on it through the API."),
+			fail(409, "The machine changed hands as this was asked, so nothing changed: ask again."), storeFailed},
 		serve: (*API).removeMachineLabel},
 	{method: "GET", path: "/api/v0/folders", op: "listFolders", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Machines",
