@@ -429,6 +429,28 @@ automations. Your root key sees all of them. To share, name the thing on the key
   own sessions it does nothing: name the agent there.
 - On a key that did not make the thing, such a line only narrows.
 
+**To let one key see all that another's tree holds,** put a line on the key that
+should see. This auditor reads what Team A and every key below it made, and may
+change none of it:
+
+```json
+{"name": "auditor", "policy": {"allow": [{"action": "read", "on": "Tree::Team A"}]}}
+```
+
+- `Tree::` takes one key's id or its name, with no `*`. An id is safer: a name
+  that two keys have gives nothing.
+- It works with every level and action, in `forbid` and in `except` too.
+- Add `{"action": "stopTurn", "on": "Tree::Team A"}` and it may stop a turn there,
+  and nothing more.
+- Only who sees that tree can give it. The keys below the auditor do not get it.
+- A list is all a key may do, here too. Add the other lines it needs. An agent
+  needs `{"action": "mcp"}`, with no `on`, for its tools.
+- Reading a key is at `permissions`, so `read` shows no keys. Add `listKeys` and
+  `getKey` on the tree for that. The list of automations holds those the key may
+  run, so it needs `runAutomation` there.
+- Whoever may ask an agent with such a line reads through it. Do not share it with
+  keys that see less.
+
 **An integration is used by a line too.** The action is `use` on `Integration::github`. Each call is
 also at a level: a clone or a fetch is `read`, a push or a new pull request is `write`, and a
 new issue or a comment, which posts as you, is `send`. This keeps an agent to reading GitHub:

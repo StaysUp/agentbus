@@ -98,11 +98,35 @@ key alone, and it reaches one step:
 - When the maker's key is revoked, its agents' keys end with it and they take no
   new turn. One that still finishes sees what it saw.
 
-**So no agent sees the whole organisation, or its whole team.** An agent made to
-watch others, such as an auditor, reads only what the key that made it made
-itself. Make it with the key whose work it should read. An automation acts with
-the key that added it, so one added with the root key or a team's key lists all
-below that key. The agents its steps ask still read with their own keys.
+**A line on a tree lets a key see more.** `allow read on Tree::<key>`, on the key
+that should see, shows it the whole tree of that key: what it and every key
+below it made, and will make. Without such a line no agent sees the whole
+organisation, or its whole team.
+
+- The line gives what its action names and nothing else. With `read` a key reads
+  all of it and can send, stop or change nothing there.
+- Nobody gives more than they see. The line counts only while the key directly
+  above sees that whole tree, by its place or by such a line of its own, and so
+  on up to the root key. It is asked at each request. When the sight above ends,
+  or the named key is revoked, this one's ends too.
+- It holds for that one key. The keys below it do not get it, and an agent's key
+  does not get it from its maker.
+- A name must be that of one live key. When two keys have the name, an allow line
+  gives nothing and a forbid line covers both. Use the key's id.
+- It gives nobody another's keys, agents, automations or timers to change. Those
+  are changed with a key they belong to, or one above it. Machines are the
+  exception: see below.
+- A key's own row lists the ids of the keys that were given sight over it
+  (`seen_by`).
+- A turn that runs keeps the lines it started with, these too. To end its sight
+  at once, stop the turn or revoke its key.
+
+**Whoever may ask an agent reads through it.** An agent with such a line answers
+with what it can see, whoever asks. So do not share it with keys that see less.
+
+An automation acts with the key that added it, so one added with the root key or
+a team's key lists all below that key. The agents its steps ask still read with
+their own keys.
 
 **Of a key it does not see, a key is told the id at most.** Its own row lists the
 ids of the keys above it, and a refusal by one of their lines names that key by
@@ -115,16 +139,20 @@ is its own on the whole control, so making one with a name that is taken is
 refused. So is an idempotency key that is used. A key's name is not its own: two
 keys may have one, and nothing says so.
 
-**A key shares by a line.** An allow line with an `on`, on the key that made the
+**A key shares by a line.** An allow line with an `on` that is no tree, on the key that made the
 thing, shows it to every key below that one, for the action it names. A line
 with no `on` shares nothing. It never gives a right that another line refuses.
 
 **A machine belongs to the key it joined with,** and to every key above that
-one. Only those may remove it, set its labels or its turns at once, or make a
-join code for it, and their lines must allow that too. Another key is refused,
-an agent of the same key too. Every key may still read the list of machines and
-run work on each of them. No line shares a machine yet. A machine with no key
-recorded, from before 0.8, is the first key's.
+one. Only those, and a key with a line on a tree the machine is in, may remove
+it, set its labels or its turns at once, or make a join code for it. Their lines
+must allow that too. Another key is refused, an agent of the same key too. So
+`permissions on Tree::<key>` hands over the care of that key's machines, and
+`read` changes none. To take a machine over by a join code, a key also needs
+`approveMachine` with no `on`. The machine is then that key's. Every key whose
+lines let it read with no `on` still reads the list of machines and runs work on
+each of them. No line names one machine yet. A machine with no key recorded,
+from before 0.8, is the first key's.
 
 What sight does not hold yet: reading machines, and their folders, integrations,
 settings, the names of secrets, plan usage, and a workspace no session works in.
