@@ -281,7 +281,7 @@ func (s *Set) unorder(v string) {
 // PinHash pins a credential known only by its SHA-256 sum, in hex: a value
 // of 64 hex digits, a word on its own in the text, whose sum this is, is
 // hidden. Control keeps API keys as their sums; a key made before 0.6.15
-// has no prefix the shapes know it by (redact.go). Never forgotten. A sum
+// has no prefix that says what it is (ownShape). Never forgotten. A sum
 // that is not 64 hex digits is ignored.
 func (s *Set) PinHash(sumHex string) {
 	b, err := hex.DecodeString(strings.TrimSpace(sumHex))
@@ -389,14 +389,8 @@ func (s *Set) replacer() *matcher {
 // shapeOnly is the matcher of a set with no value: it finds ownShape.
 var shapeOnly = &matcher{}
 
-// find calls add with the place of each of the set's values in str.
-func (s *Set) find(str string, add func(i, j int)) {
-	if r := s.replacer(); r != nil {
-		r.find(str, add)
-	}
-}
-
-// Hide is str with every value of the set replaced by Marker.
+// Hide is str with every value of the set replaced by Marker, however JSON
+// spells it (nested), so str may be JSON, or text that holds some.
 func (s *Set) Hide(str string) string {
 	r := s.replacer()
 	if r == nil || str == "" {
@@ -407,8 +401,9 @@ func (s *Set) Hide(str string) string {
 
 // HideJSON is b, JSON, with every value of the set replaced by Marker in the
 // strings rule matches, each decoded first, so an escaped value is found too
-// (\u0046 for F). Only a string that held a value is encoded again; every
-// other byte stays as it was, and the result is valid JSON when b is.
+// (\u0046 for F), also in JSON a string holds (Hide). Only a string that held
+// a value is encoded again; every other byte stays as it was, and the result
+// is valid JSON when b is.
 // changed says whether any value was hidden.
 func (s *Set) HideJSON(b []byte, rule *JSONRule) (out []byte, changed bool) {
 	r := s.replacer()

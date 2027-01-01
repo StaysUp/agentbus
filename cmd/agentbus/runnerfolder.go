@@ -17,11 +17,11 @@ import (
 //
 //	<runner folder>/
 //	  state/   the runner's own: its store, identity, folders.json, outbox,
-//	           finishes, home records, wall files, blob cache and logs.
-//	           Hidden whole from every walled turn (wall.Spec.Data).
-//	  work/    what turns use: copies/ (isolation's folder) and homes/
-//	           (agents/ and sessions/). A walled turn sees only its own part
-//	           (wall.Spec.Own).
+//	           finishes, home records, blob cache and logs (and walls/,
+//	           what a release before 0.8 left).
+//	  work/    what turns use: copies/ (what a release before 0.7.7 left), scratch/,
+//	           caches/ (one per agent) and homes/ (agents/ and
+//	           sessions/).
 //
 // AGENTBUS_HOME names control's data folder only, and a runner never reads it.
 const runnerHomeEnv = "AGENTBUS_RUNNER_HOME"
@@ -31,6 +31,8 @@ const (
 	runnerStateDir   = "state"
 	runnerWorkDir    = "work"
 	workCopiesDir    = "copies"
+	workScratchDir   = "scratch" // each session's scratch, for a session with no folder
+	workCachesDir    = "caches"  // the agents' caches of the box, before 0.8, which the runner clears
 	workHomesDir     = "homes"
 	agentHomesDir    = "agents"
 	sessionHomesDir  = "sessions"
@@ -83,8 +85,18 @@ func realRunnerFolder(root string) (string, error) {
 func stateOf(root string) string { return filepath.Join(root, runnerStateDir) }
 func workOf(root string) string  { return filepath.Join(root, runnerWorkDir) }
 
-// copiesIn is where the runner with work folder work makes its copies.
+// copiesIn is where a release before 0.7.7 made its copies in the work folder work.
+// Nothing is made there now, and what is there is the person's to remove.
 func copiesIn(work string) string { return filepath.Join(work, workCopiesDir) }
+
+// scratchIn is where the runner with work folder work keeps the scratch folder of
+// each session with no working folder.
+func scratchIn(work string) string { return filepath.Join(work, workScratchDir) }
+
+// cachesIn is where, in the work folder work, turns in the box kept each
+// agent's build and package cache before 0.8. No turn fills one now; the
+// runner clears them (runner/cache.go).
+func cachesIn(work string) string { return filepath.Join(work, workCachesDir) }
 
 // sessionHomesIn and agentHomesIn are where the runner with work folder work
 // keeps session homes and agent homes, a folder each, so what cleans session
@@ -97,7 +109,7 @@ func agentHomesIn(work string) string { return filepath.Join(work, workHomesDir,
 // makeWork makes work/ and its folders before any turn runs, and answers
 // where session homes are.
 func makeWork(work string) (string, error) {
-	for _, dir := range []string{work, copiesIn(work), filepath.Join(work, workHomesDir), sessionHomesIn(work), agentHomesIn(work)} {
+	for _, dir := range []string{work, scratchIn(work), cachesIn(work), filepath.Join(work, workHomesDir), sessionHomesIn(work), agentHomesIn(work)} {
 		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 			return "", fmt.Errorf("%s could not be made", dir)
 		}

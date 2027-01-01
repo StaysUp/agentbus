@@ -35,13 +35,13 @@ type Harness struct {
 	// Access lists every kind of access, in the order a form shows them.
 	Access []AccessOption `json:"access" doc:"Each way the harness can reach a model, in the order a form shows them."`
 	// AlwaysOff is the registry's Info.AlwaysOff, as data for the Agents tab.
-	AlwaysOff []AlwaysOff `json:"always_off" doc:"What of the harness's own AgentBus turns off on every turn, in Direct, Copy and Sandbox alike. No setting changes it. Empty when it turns nothing off."`
+	AlwaysOff []AlwaysOff `json:"always_off" doc:"What of the harness's own AgentBus turns off on every turn. No setting changes it. Empty when it turns nothing off."`
 	// Tools is the registry's Info.ToolServer.
 	// UsesLogin is harness.UsesLogin of its registry entry.
 	UsesLogin bool `json:"uses_login" doc:"True when an agent on it can use the tool's own login on the machine that runs the turn (an access whose uses_login is true). False: it has no login to sign in to, as OpenCode, which runs on a key, and the shell, which reaches no model: a client shows no sign-in for it, and runners[].login reads unknown with reason no_login."`
 	// ForAgents is false for a harness with no model (Info.NoModel).
-	ForAgents bool `json:"for_agents" doc:"True when an agent can be saved on it. False for the shell, which reaches no model: a turn names it (run_command runs one), and a form that saves an agent does not offer it."`
-	Tools     bool `json:"tools" doc:"True when its turns get AgentBus's tools (ask_agent, review_turn, run_command, call_api), the only way an agent reaches AgentBus. False: its turns still answer and their replies reach whoever asked, but they cannot ask, review or read the record, so it cannot be a reviewer."`
+	ForAgents bool `json:"for_agents" doc:"True when an agent can be saved on it. False for the shell, which runs commands and reaches no model: a turn names it (run_command runs one), and no agent is saved on it."`
+	Tools     bool `json:"tools" doc:"True when its turns get AgentBus's tools (ask_agent, run_command, call_api), the only way an agent reaches AgentBus. False: its turns still answer and their replies reach whoever asked, but they cannot ask, review or read the record, so it cannot be a reviewer."`
 }
 
 // AlwaysOff is one thing of a harness's own that every turn has off.
@@ -74,8 +74,8 @@ type AccessOption struct {
 
 // RunnerHarness is one runner's report of one harness.
 type RunnerHarness struct {
-	Runner   string `json:"runner" doc:"The machine's id (con_ and 16 hex digits), as GET /api/v0/runners names it."`
-	Name     string `json:"name" doc:"The runner's name."`
+	Runner   string `json:"runner" names:"machine,leave" doc:"The machine's id (con_ and 16 hex digits), as GET /api/v0/runners names it."`
+	Name     string `json:"name" names:"machine,leave" doc:"The runner's name."`
 	Found    bool   `json:"found" doc:"The binary is on that runner's PATH."`
 	Version  string `json:"version,omitempty" doc:"From <bin> --version there."`
 	SignedIn *bool  `json:"signed_in,omitempty" doc:"Login as a yes or no: true for yes, false for no, absent for unknown. Kept beside login through 0.6.x; it goes in 0.7.0."`
@@ -98,7 +98,7 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	reports, _, err := a.runnerReports(r)
+	reports, _, _, err := a.runnersFor(r, "listHarnesses")
 	if err != nil {
 		a.internal(w)
 		return
@@ -216,7 +216,7 @@ func (a *API) listFolders(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
-	reports, _, err := a.runnerReports(r)
+	reports, _, _, err := a.runnersFor(r, "listFolders")
 	if err != nil {
 		a.internal(w)
 		return

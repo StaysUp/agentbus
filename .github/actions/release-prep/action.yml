@@ -1,16 +1,15 @@
 name: Release prep
 description: >
-  Sets up Go and Node.js, lets Docker run arm64 containers, and runs the three
-  before-hooks of .goreleaser.yaml (the cockpit, the registry's packages and
-  the tools bundles) as plain steps. The release workflow's build job uses it; goreleaser then runs
-  with --skip=before.
+  Sets up Go and Node.js and runs the two before-hooks of .goreleaser.yaml
+  (the cockpit and the registry's packages) as plain steps. The release
+  workflow's build job uses it; goreleaser then runs with --skip=before.
 
 inputs:
-  tag:
-    description: The cockpit tag to pack, such as v0.6.11. A tag of agentbus-cockpit.
+  cockpit:
+    description: The cockpit ref to pack, such as v0.6.11, or main for a dry run. A tag or branch of agentbus-cockpit.
     required: true
   registry:
-    description: The registry ref to pack, such as v0.7.0, or main for a dry run. A tag or branch of agentbus-registry.
+    description: The registry ref packages/dist must match, such as v0.7.0, or main for a dry run. A tag or branch of agentbus-registry.
     required: true
 
 runs:
@@ -24,34 +23,20 @@ runs:
         cache: false
 
     # actions/setup-node v7.2.0. tools/pack-cockpit.sh needs Node.js 20.19+
-    # or 22.12+: the version wall/tools.lock pins for the bundles.
+    # or 22.12+.
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
       with:
         node-version: "22.23.5"
 
-    # tools/pack-tools.sh builds the linux_arm64 bwrap and socat in an arm64
-    # container. The x64 runner runs it through QEMU, from Ubuntu's own
-    # package. The check runs the lock's builder image as arm64.
-    - name: Run arm64 containers
-      shell: bash
-      run: |
-        sudo apt-get update -q
-        sudo apt-get install -y -q qemu-user-static
-        builder=$(awk '$1 == "builder" { print $2 }' wall/tools.lock)
-        test "$(docker run --rm --platform linux/arm64 "$builder" uname -m)" = aarch64
-
     - name: Pack the cockpit
       shell: bash
       env:
-        TAG: ${{ inputs.tag }}
-      run: sh tools/pack-cockpit.sh "$TAG"
+        REF: ${{ inputs.cockpit }}
+      run: sh tools/pack-cockpit.sh "$REF"
 
-    - name: Pack the registry's packages
+    - name: Check the registry's packages
       shell: bash
       env:
         REF: ${{ inputs.registry }}
-      run: sh tools/pack-registry.sh "$REF"
+      run: sh tools/pack-registry.sh --check "$REF"
 
-    - name: Pack the tools bundles
-      shell: bash
-      run: sh tools/pack-tools.sh

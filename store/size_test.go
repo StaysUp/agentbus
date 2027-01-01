@@ -33,9 +33,9 @@ func TestRecordSize(t *testing.T) {
 		t.Errorf("data folder %q, want %q", first.DataFolder, abs)
 	}
 	// Grow it, and read it two hours on: growth is a day's worth.
-	big := strings.Repeat("x", 1<<20)
+	// Text of no pattern: the record keeps a repeated letter in a few bytes.
 	for i := range 3 {
-		msg, _ := json.Marshal(map[string]string{"role": "user", "content": fmt.Sprint(i) + big})
+		msg, _ := json.Marshal(map[string]string{"role": "user", "content": noise(i, 2<<20)})
 		if err := s.KeepCall(body.Call{Exchange: fmt.Sprint("x-", i), Session: "s1", Vendor: "anthropic", Time: t0,
 			Request: body.Request{Top: json.RawMessage(`{}`), Pieces: []body.Piece{{Kind: body.Message, Label: "user", JSON: msg}}}}); err != nil {
 			t.Fatal(err)

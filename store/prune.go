@@ -500,6 +500,9 @@ func (s *Store) RemoveTurn(session, turn string, h TurnHolding) (Removed, error)
 	if out.Events, err = count(`DELETE FROM events WHERE `+turnEvents, session, turn); err != nil {
 		return Removed{}, err
 	}
+	if err := s.resetSearch(tx); err != nil {
+		return Removed{}, fmt.Errorf("store: remove a turn: %w", err)
+	}
 	if _, err := tx.Exec(`DELETE FROM removing`); err != nil {
 		return Removed{}, fmt.Errorf("store: remove a turn: %w", err)
 	}
@@ -535,8 +538,8 @@ const (
 	sweepDelete = 200
 )
 
-// SweepPieces deletes every piece no call or reply names, and says how many
-// went. It reads what the calls and replies name once, from a reader, with no
+// SweepPieces deletes every run no call names and every piece no call or
+// reply names, and says how many pieces went. It reads what the calls and replies name once, from a reader, with no
 // lock held. While it runs, every write that names a piece (KeepCall,
 // KeepReply, KeepPiece) also notes that piece in the sweep's journal, under
 // the store's write lock it holds anyway. Each page then takes the write lock
@@ -562,24 +565,48 @@ func (s *Store) SweepPieces() (int64, error) {
 		s.sweepSeen = nil
 		s.mu.Unlock()
 	}()
-	named, err := s.namedPieces()
+	pieces, runs, err := s.named()
 	if err != nil {
 		return 0, err
 	}
 	if s.sweepRead != nil {
 		s.sweepRead()
 	}
+	if _, err := s.sweep(sweptRuns, runs); err != nil {
+		return 0, err
+	}
+	return s.sweep(sweptPieces, pieces)
+}
+
+// swept is a table a sweep deletes from: its rows are named by a hash.
+type swept struct {
+	page, del string // the statements, a hash given and answered in hex
+	note      string // what is before a hash in the journal (noteNamed)
+	// indexed says the search index names its rows by rowid.
+	indexed bool
+}
+
+var (
+	sweptPieces = swept{page: `SELECT hash FROM pieces WHERE hash > ? ORDER BY hash LIMIT ?`,
+		del: `DELETE FROM pieces WHERE hash = ?`, indexed: true}
+	sweptRuns = swept{page: `SELECT lower(hex(hash)) FROM call_runs WHERE hash > unhex(?) ORDER BY hash LIMIT ?`,
+		del: `DELETE FROM call_runs WHERE hash = unhex(?)`, note: runNote}
+)
+
+// sweep deletes the rows of t that named does not hold and no write has named
+// since, a page at a time.
+func (s *Store) sweep(t swept, named map[string]bool) (int64, error) {
 	var gone int64
 	after := ""
 	for {
-		orphans, last, err := s.orphansAfter(after, named)
+		orphans, last, err := s.orphansAfter(t, after, named)
 		if err != nil || last == "" {
 			return gone, err
 		}
 		after = last
 		for len(orphans) > 0 {
 			n := min(len(orphans), sweepDelete)
-			d, err := s.deleteOrphans(orphans[:n])
+			d, err := s.deleteOrphans(t, orphans[:n])
 			gone += d
 			if err != nil {
 				return gone, err
@@ -589,11 +616,11 @@ func (s *Store) SweepPieces() (int64, error) {
 	}
 }
 
-// orphansAfter reads, from a reader and with no lock, the page of pieces
+// orphansAfter reads, from a reader and with no lock, the page of t's rows
 // after the hash after, and says which of them named does not hold, and the
 // page's last hash ("" at the end).
-func (s *Store) orphansAfter(after string, named map[string]bool) (orphans []string, last string, err error) {
-	rows, err := s.r.Query(`SELECT hash FROM pieces WHERE hash > ? ORDER BY hash LIMIT ?`, after, sweepPage)
+func (s *Store) orphansAfter(t swept, after string, named map[string]bool) (orphans []string, last string, err error) {
+	rows, err := s.r.Query(t.page, after, sweepPage)
 	if err != nil {
 		return nil, "", fmt.Errorf("store: sweep pieces: %w", err)
 	}
@@ -616,7 +643,7 @@ func (s *Store) orphansAfter(after string, named map[string]bool) (orphans []str
 
 // deleteOrphans deletes, under the write lock, the candidates the sweep's
 // journal does not name, and says how many it deleted.
-func (s *Store) deleteOrphans(candidates []string) (int64, error) {
+func (s *Store) deleteOrphans(t swept, candidates []string) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -627,14 +654,14 @@ func (s *Store) deleteOrphans(candidates []string) (int64, error) {
 		return 0, fmt.Errorf("store: sweep pieces: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	del, err := tx.Prepare(`DELETE FROM pieces WHERE hash = ?`)
+	del, err := tx.Prepare(t.del)
 	if err != nil {
 		return 0, fmt.Errorf("store: sweep pieces: %w", err)
 	}
 	defer del.Close()
 	var gone int64
 	for _, h := range candidates {
-		if s.sweepSeen[h] {
+		if s.sweepSeen[t.note+h] {
 			continue
 		}
 		res, err := del.Exec(h)
@@ -644,13 +671,18 @@ func (s *Store) deleteOrphans(candidates []string) (int64, error) {
 		n, _ := res.RowsAffected()
 		gone += n
 	}
+	if gone > 0 && t.indexed {
+		if err := s.resetSearch(tx); err != nil {
+			return 0, fmt.Errorf("store: sweep pieces: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("store: sweep pieces: %w", err)
 	}
 	return gone, nil
 }
 
-// noteNamed notes, while a sweep runs, the pieces a write names, so the sweep
+// noteNamed notes, while a sweep runs, the pieces and runs a write names, so the sweep
 // keeps them (SweepPieces). Called with s.mu held.
 func (s *Store) noteNamed(hashes ...string) {
 	if s.sweepSeen == nil {
@@ -661,65 +693,44 @@ func (s *Store) noteNamed(hashes ...string) {
 	}
 }
 
-// namedPieces are the hashes every kept call and reply names: a call's
+// named are the hashes every kept call and reply names. pieces: a call's
 // pieces and the large values of its top, a reply's message, and a piece an
-// alias keeps. It reads through the readers, with no lock held.
-func (s *Store) namedPieces() (map[string]bool, error) {
-	named := map[string]bool{}
-	rows, err := s.r.Query(`SELECT pieces, top_pieces FROM calls`)
+// alias keeps. runs: those of its lists and its top's skeleton. It reads
+// through the readers, with no lock held: the runs after the calls, since
+// only a sweep deletes a run.
+func (s *Store) named() (pieces, runs map[string]bool, err error) {
+	pieces, runs = map[string]bool{}, map[string]bool{}
+	err = namedByCalls(s.r, func(kind namedKind, h string) error {
+		if kind == namedRun {
+			runs[h] = true
+		} else {
+			pieces[h] = true
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("store: sweep pieces: %w", err)
-	}
-	for rows.Next() {
-		var list string
-		var tops []byte
-		if err := rows.Scan(&list, &tops); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("store: sweep pieces: %w", err)
-		}
-		var refs []pieceRef
-		if err := json.Unmarshal([]byte(list), &refs); err != nil {
-			rows.Close()
-			// A list that cannot be read could name any piece: none goes.
-			return nil, fmt.Errorf("store: sweep pieces: a call's pieces cannot be read")
-		}
-		for _, p := range refs {
-			named[p.Hash] = true
-		}
-		ts, err := decodeTopPieces(tops)
-		if err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("store: sweep pieces: a call's top cannot be read")
-		}
-		for _, t := range ts {
-			named[t.hash] = true
-		}
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, fmt.Errorf("store: sweep pieces: %w", err)
+		return nil, nil, fmt.Errorf("store: sweep pieces: %w", err)
 	}
 	for _, q := range []string{`SELECT hash FROM replies`, `SELECT kept FROM piece_aliases`} {
 		rows, err := s.r.Query(q)
 		if err != nil {
-			return nil, fmt.Errorf("store: sweep pieces: %w", err)
+			return nil, nil, fmt.Errorf("store: sweep pieces: %w", err)
 		}
 		for rows.Next() {
 			var h string
 			if err := rows.Scan(&h); err != nil {
 				rows.Close()
-				return nil, fmt.Errorf("store: sweep pieces: %w", err)
+				return nil, nil, fmt.Errorf("store: sweep pieces: %w", err)
 			}
-			named[h] = true
+			pieces[h] = true
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
-			return nil, fmt.Errorf("store: sweep pieces: %w", err)
+			return nil, nil, fmt.Errorf("store: sweep pieces: %w", err)
 		}
 	}
-	return named, nil
+	return pieces, runs, nil
 }
 
 // ExchangeSession is the session of a call: the one whose turn claimed it

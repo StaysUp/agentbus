@@ -16,7 +16,7 @@ func TestGiveBackQueuesAnUnstartedClaimAtOnce(t *testing.T) {
 	r := runner(t, q, 1)
 	j := job(t, q, "")
 	const lease = 30 * time.Second
-	_, a, ok, _, err := q.Take(r.ID, lease, LaneInteractive)
+	_, a, ok, err := q.Take(r.ID, lease, LaneInteractive)
 	if err != nil || !ok {
 		t.Fatalf("take: %v %v", ok, err)
 	}
@@ -29,7 +29,7 @@ func TestGiveBackQueuesAnUnstartedClaimAtOnce(t *testing.T) {
 	if _, _, err := q.Start(r.ID, a.ID, a.Number, lease); err == nil {
 		t.Fatal("the claim given back started")
 	}
-	_, b, ok, _, err := q.Take(r.ID, lease, LaneInteractive)
+	_, b, ok, err := q.Take(r.ID, lease, LaneInteractive)
 	if err != nil || !ok || b.Number != a.Number+1 {
 		t.Fatalf("take again: %+v %v %v; want attempt %d", b, ok, err, a.Number+1)
 	}

@@ -164,28 +164,17 @@ func TestNestedAndOf(t *testing.T) {
 	}
 }
 
-// Through makes List read the processes with its reader, in place of the
-// kernel: a runner in a user namespace reads them through its parent. List
-// still leaves out its own process and pid 1, and passes the reader's error
-// on; Through(nil) puts the kernel's read back.
-func TestListReadsThrough(t *testing.T) {
-	t.Cleanup(func() { Through(nil) })
+// List leaves out its own process and pid 1, and passes the kernel read's
+// error on.
+func TestListLeavesOutItselfAndInit(t *testing.T) {
 	self := syscall.Getpid()
-	Through(func() ([]Proc, error) {
-		return []Proc{{PID: 1, Turn: "t_1"}, {PID: self, Turn: "t_1"}, {PID: self + 100000, Start: 7, Turn: "t_2"}}, nil
-	})
-	ps, err := List()
+	ps, err := others([]Proc{{PID: 1, Turn: "t_1"}, {PID: self, Turn: "t_1"}, {PID: self + 100000, Start: 7, Turn: "t_2"}}, nil)
 	if err != nil || len(ps) != 1 || ps[0].PID != self+100000 || ps[0].Start != 7 || ps[0].Turn != "t_2" {
-		t.Fatalf("List through = %+v, %v; want the one other process", ps, err)
+		t.Fatalf("List = %+v, %v; want the one other process", ps, err)
 	}
 	unread := fmt.Errorf("unread")
-	Through(func() ([]Proc, error) { return nil, unread })
-	if _, err := List(); err != unread {
-		t.Fatalf("List through a reader that failed: %v, want its error", err)
-	}
-	Through(nil)
-	if through.Load() != nil {
-		t.Fatal("Through(nil) left a reader")
+	if _, err := others(nil, unread); err != unread {
+		t.Fatalf("List of a read that failed: %v, want its error", err)
 	}
 }
 
@@ -225,5 +214,17 @@ func TestStopWaitsForWhatNoLongerShowsItsTag(t *testing.T) {
 	seen := Seen{10: {PID: 10, Start: 1}}
 	if got := seen.With([]Proc{{PID: 10, Start: 2}}); len(got) != 1 || got[0].Start != 2 {
 		t.Fatalf("a pid taken since reads %+v", got)
+	}
+}
+
+// Stop signals what started first before what started later, so a script comes
+// before the command it runs, on SIGTERM and on SIGKILL, whatever their pids.
+func TestStopSignalsAParentFirst(t *testing.T) {
+	ps := []Proc{{PID: 10, Start: 5, Turn: "t_a"}, {PID: 11, Start: 3, Turn: "t_a"}, {PID: 12, Start: 4, Turn: "t_a"}, {PID: 9, Start: 5, Turn: "t_a"}}
+	s := &stopScript{reads: [][]Proc{ps, ps, {}}, step: 600 * time.Millisecond}
+	s.use(t)
+	Stop(func(Proc) bool { return true }, time.Second)
+	if want := []string{"11 TERM", "12 TERM", "9 TERM", "10 TERM", "11 KILL", "12 KILL", "9 KILL", "10 KILL"}; !slices.Equal(s.sent, want) {
+		t.Fatalf("Stop sent %q, want %q", s.sent, want)
 	}
 }

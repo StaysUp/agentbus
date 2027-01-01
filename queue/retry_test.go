@@ -77,12 +77,12 @@ func TestDroppedContinueIsNoResult(t *testing.T) {
 			runEnd(t, q, r, asker)
 			// Its copy is kept, so its session takes the results.
 			if _, err := q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created) VALUES(?,?,?,?,?,0)`,
-				asker.Session, DefaultTeam, r.ID, "overlay", "/x"); err != nil {
+				asker.Session, DefaultTeam, r.ID, WorkspaceFolder, "/x"); err != nil {
 				t.Fatal(err)
 			}
 			work := job(t, q, "")
 			if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: work.Session}, asker.Session, report, "",
-				Maker{Session: asker.Session, Turn: asker.Turn}, &testLimits, last()); err != nil {
+				Maker{Session: asker.Session, Turn: asker.Turn}, last()); err != nil {
 				t.Fatal(err)
 			}
 			// The failed turn, its continue, and the newer turn that ran while
@@ -161,7 +161,7 @@ func watchOutage(t *testing.T, early bool) watchedOutage {
 	kept := func(j Job) Job {
 		t.Helper()
 		if _, err := q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created) VALUES(?,?,?,?,?,0) ON CONFLICT DO NOTHING`,
-			j.Session, DefaultTeam, r.ID, "overlay", "/x"); err != nil {
+			j.Session, DefaultTeam, r.ID, WorkspaceFolder, "/x"); err != nil {
 			t.Fatal(err)
 		}
 		return j
@@ -169,7 +169,7 @@ func watchOutage(t *testing.T, early bool) watchedOutage {
 	watch := func(session string, to Job) On {
 		t.Helper()
 		o, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: session}, to.Session, OnReportDone, "",
-			Maker{Session: to.Session, Turn: to.Turn}, &testLimits, last())
+			Maker{Session: to.Session, Turn: to.Turn}, last())
 		if err != nil {
 			t.Fatal(err)
 		}

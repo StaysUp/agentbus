@@ -1,8 +1,9 @@
 package run
 
 // An agent's last error lines, for its turn's run.ended when it exits
-// with an error: what it wrote to stderr, bounded, with anything shaped
-// like a secret hidden by package redact. Without it the record says only
+// with an error: what it wrote to stderr, bounded, with every
+// credential this process handled hidden (package redact). Without it the
+// record says only
 // "failed", and the reason sits in the runner's own log
 // (logs/runs/<session>.log).
 
@@ -45,35 +46,48 @@ func errorTail(b []byte, cut bool, hide ...string) string {
 	return out
 }
 
+// tailWith is tail with line, the agent's own error line, as its last one when it
+// does not hold it, within ErrorTailMax bytes and ErrorTailLines lines: the start
+// goes first. Both are cleaned already.
+func tailWith(tail, line string) string {
+	if strings.Contains(tail, line) {
+		return tail
+	}
+	return errorTail([]byte(tail+"\n"+line), false)
+}
+
 // errorReason is why a child that exited with code failed, for its
 // run.ended's error: the line of all of b, its stderr as kept, that
 // says so (event.ErrorLine), cleaned as errorLines cleans it, else its exit
 // code. Read from all that is kept, not from the tail: a harness can print
 // its error and then a list longer than the tail (agy 1.5.9 prints
 // "error: invalid model selection ..." and then 22 lines of its models).
-func errorReason(b []byte, cut bool, code int, hide ...string) string {
+// said is whether the agent wrote it.
+func errorReason(b []byte, cut bool, code int, hide ...string) (why string, said bool) {
 	if l := event.ErrorLine(strings.Join(errorLines(b, cut, hide...), "\n")); l != "" {
-		return l
+		return l, true
 	}
-	return event.ExitError(code)
+	return event.ExitError(code), false
 }
 
 // resultReason is the error a harness wrote on its stdout's error end
 // (harness.Info.ErrorEnd), for run.ended's error: cleaned as errorLines
 // cleans a stderr line, and cut to one line of at most event.ErrorLineMax
-// bytes, as event.ErrorLine picks it. "" when it wrote none.
-func resultReason(text string, hide ...string) string {
+// bytes, as event.ErrorLine picks it. whole is all of it, cleaned the same,
+// for the turn's error_tail: no stderr holds it. Both "" when it wrote none.
+func resultReason(text string, hide ...string) (line, whole string) {
 	if text == "" {
-		return ""
+		return "", ""
 	}
-	return event.ErrorLine(strings.Join(errorLines([]byte(text), false, hide...), "\n"))
+	whole = strings.Join(errorLines([]byte(text), false, hide...), "\n")
+	return event.ErrorLine(whole), whole
 }
 
 // errorLines are the non-empty lines of b, a child's stderr, as UTF-8 with
-// no control characters but tabs, with each of hide and anything shaped
-// like a secret replaced. cut says b lost its start (the buffer kept only
+// no control characters but tabs, with each of hide and every credential
+// this process handled replaced. cut says b lost its start (the buffer kept only
 // its last bytes): then its first line is dropped, as it may start inside a
-// secret that neither hide nor the shapes would know.
+// secret, which then equals no known value.
 func errorLines(b []byte, cut bool, hide ...string) []string {
 	if cut {
 		i := bytes.IndexByte(b, '\n')
@@ -92,10 +106,7 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 		}
 		return r
 	}, s)
-	// Before any cut, on the whole text, so a label and its value on the
-	// next line are seen together: every credential this process handled,
-	// then what looks like one. Hashes, ids, addresses and signatures stay
-	// whole.
+	// Before any cut, on the whole text, so none cuts a value.
 	s = redact.String(s, hide...)
 	var lines []string
 	for _, l := range strings.Split(s, "\n") {

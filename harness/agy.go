@@ -33,17 +33,6 @@ func (agy) Info() Info {
 		// invoke_subagent did not stop one. Its turns run, and each says so
 		// on its turn.started (his call, 2026-11-13; Unkept).
 		AlwaysOff: []Off{{Name: "subagents", Kept: false, Note: AgySubagentsUnkept}},
-		// tool:edit gives or withholds its edit rules (Edit, Args); agy
-		// asks no person, so an ask leaves edits off, as forbid does.
-		// Its deny of write_file and edit_file holds with its checks on, in
-		// the wall too. With them off (--dangerously-skip-permissions, a
-		// Copy turn) a deny is not known to hold: not checked live, so a
-		// Copy turn that may not edit does not start (Refusal).
-		// The gateway's guard does not read the Gemini format: forbid could
-		// be only agy's own prefix rule, which a command in another shape
-		// passes (Refusal).
-		Unguarded: true,
-		ToolRules: []ToolRule{{Name: "edit", Kept: Kept{InWall: true, Why: "agy cannot keep edits forbidden in a Copy turn, whose permission checks are off; take tool:edit off the forbid list, run it in Sandbox, or use claude"}}},
 		// Where agy sends its Code Assist calls (Wire sets it). On a Gemini
 		// key agy called GOOGLE_GEMINI_BASE_URL only, never CLOUD_CODE_URL
 		// (agy 1.5.21, 2026-12-01, both at local listeners).
@@ -80,50 +69,19 @@ func (agy) Info() Info {
 		// $HOME/.gemini; no variable moves that folder. A home of its own
 		// starts signed out (agy then prints a login link and waits).
 		ConfigDir: ".gemini",
-		// In a wall agy runs in the session's own home: before every
-		// command it rewrites ~/.gemini/antigravity-cli/bin/agentapi, which
-		// the person's unwalled agy and its scheduled tasks run later, so the
-		// real home can never be let to it. With HOME at a home holding a
-		// link to the person's login file it works, and that file is never
-		// rewritten: a second run reads it still (agy 1.5.25, 2026-12-07,
-		// srt 0.0.83, macOS 13; HOME moves agy's whole folder). On macOS
-		// since agy 1.5.29 the login is in the Keychain, reached through the
-		// home's Keychains link (agyLoginFile). agy 1.6.1 looks there only
-		// when the home holds its empty marker (agyUnifiedSession), so that
-		// is linked too.
-		WallHome:  true,
+		// Up to 0.7.8 a session's home linked the person's login file and
+		// agy 1.6.1's empty marker (agyUnifiedSession), and on macOS their
+		// Keychains folder. An agent's home that still holds one loses it
+		// (HomeLinks, run's UnlinkPerson).
 		HomeLinks: []string{agyLoginFile, agyUnifiedSession},
-		// What the record showed agy try in the person's home on 1.5.x
-		// (2026-12-08 to 12-11), refused on purpose (Expected): its
-		// self-update check, a file in ~/.local/bin, a folder on PATH; and
-		// its own folder, when agy runs outside its session's home (from
-		// another turn's shell).
-		Expected: []ExpectedDir{
-			{Default: ".local/bin", Paths: []string{".update_test*"},
-				Why: "agy checking whether it can update itself, refused on purpose: no folder on PATH is writable in the wall. It works without it."},
-			{Default: ".gemini", Paths: []string{"antigravity-cli"},
-				Why: "agy's own folder in the person's home, refused on purpose: a walled agy keeps its files in the session's own home."},
-		},
 		// agy has no login command: run agy and it asks for a Google
 		// sign-in. On macOS it keeps the login in the Keychain item
-		// "gemini"; on Linux in a file under ~/.gemini (slice 3 of 0.6.11,
-		// 2026-12-02: the unmodified agy passed Google's eligibility check
-		// on its own login, walled in Copy and Sandbox). From agy 1.5.29
-		// (self-updated 2026-12-11, macOS 13) the Keychain item is the only
-		// place: no login file is left under ~/.gemini, so with no item agy
-		// is not logged in (KeychainOnly). agy 1.6.1 (2026-12-20, macOS 13)
-		// keeps it in the same item, now with account "antigravity-unified",
-		// and also writes an empty file, agyUnifiedSession. It looks in the
-		// Keychain only when that file is in its home: a walled turn whose
-		// home had the Keychains link but not the file logged "You are not
-		// logged into Antigravity" at once, never asked the Keychain, and
-		// waited 60 s for a browser sign-in. With the file there, as a link
-		// to the person's, agy usage logged "authenticated via keyring" and
-		// exited 0; agy left the link and the person's file as they were.
-		// So a home without it is not logged in either (KeychainNeeds).
-		Keychain:      []string{"gemini"},
-		KeychainOnly:  true,
-		KeychainNeeds: []string{agyUnifiedSession},
+		// "gemini" (agy 1.5.29, self-updated 2026-12-11, macOS 13; no login
+		// file is left under ~/.gemini), from agy 1.6.1 with account
+		// "antigravity-unified", and it looks there only when its home holds
+		// the empty file agyUnifiedSession (2026-12-20, macOS 13). On Linux
+		// with no Secret Service it keeps the login in a file under ~/.gemini
+		// (slice 3 of 0.6.11, 2026-12-02).
 		// agy has no login subcommand: run with no arguments it asks for a
 		// Google sign-in ("Launch the CLI without arguments to sign in",
 		// agy usage signed out, 1.5.25).
@@ -157,7 +115,7 @@ func (agy) Info() Info {
 		// Keychain, timed out saving there after 5 s, and wrote the same
 		// file in the home; the person's Keychain item was left as it was.
 		// So the home holds nothing of the person's login: no HomeLinks and
-		// no Keychains link go into an agent's home (LocalLoginInHome).
+		// no Keychains link go into an agent's home.
 		//
 		// No login subcommand: run with no arguments agy asks for a Google
 		// sign-in (LoginCommand). No sign-out command. Clear: the SSH
@@ -193,6 +151,12 @@ func (agy) Info() Info {
 		// The tool server comes in as an MCP server of a folder of the
 		// turn's own, added to its workspace (ToolsFiles, Args).
 		ToolServer: true,
+		// Its tools that write a file. agy 1.6.4, 2026-12-30, on a local
+		// stand-in model, the same two for five of its models: it took an
+		// absolute path and file:///path, and refused a relative one and "~/x"
+		// ("must be an absolute path").
+		FileTools: FileTools{FileURL: true, Tools: []FileTool{
+			{Tool: "write_file", Field: "Path"}, {Tool: "edit_file", Field: "Path"}}},
 	}
 }
 
@@ -207,22 +171,20 @@ func (agy) Info() Info {
 // a header as written, with no variable filled in ($V, ${V}, ${env:V},
 // {env:V} and {{V}} each went out as typed), so the key is in the file.
 func (agy) ToolsFiles(t Turn, key string) map[string][]byte {
-	if t.Tools == "" || t.ToolsName == "" {
+	if t.Tools == "" {
 		return nil
 	}
 	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
-		t.ToolsName: map[string]any{"serverUrl": t.Tools, "headers": map[string]string{"Authorization": "Bearer " + key}},
+		ToolServer: map[string]any{"serverUrl": t.Tools, "headers": map[string]string{"Authorization": "Bearer " + key}},
 	}})
 	return map[string][]byte{agyToolsConfig: b}
 }
 
 // agyLoginFile is agy's own login, relative to the home (agy 1.5.25,
 // 2026-12-07). On macOS agy 1.5.29 keeps no such file: its login moved to
-// the Keychain item "gemini" (seen 2026-12-11), which a walled agy reaches
-// through the Keychains link every such home gets (run's machineHomeLinks).
-// The link stays for Linux, where agy with no Secret Service keeps its login
-// in this file (research 2026-11-11), and a person who has no file gets no
-// link.
+// the Keychain item "gemini" (seen 2026-12-11). On Linux, agy with no Secret
+// Service keeps its login in this file (research 2026-11-11). Named for the
+// links of HomeLinks only.
 const agyLoginFile = ".gemini/antigravity-cli/antigravity-oauth-token"
 
 // agyHomeLoginFile is where agy 1.6.1 keeps a login it stores in a file,
@@ -232,9 +194,8 @@ const agyHomeLoginFile = ".gemini/antigravity-cli/antigravity-oauth-token-unifie
 
 // agyUnifiedSession is the empty file agy 1.6.1 writes in its home when it
 // logs in (2026-12-20, macOS 13), and without which it never looks in the
-// Keychain (Info.KeychainNeeds). It holds nothing: the login stays in the
-// Keychain item. A session's home gets a link to the person's file
-// (HomeLinks), so it has the file exactly when the person's home does.
+// Keychain. It holds nothing: the login stays in the Keychain item. Named for
+// the links of HomeLinks only.
 const agyUnifiedSession = ".gemini/antigravity-unified-session"
 
 // agyToolsConfig is where in a workspace root agy reads MCP servers.
@@ -284,7 +245,6 @@ func (agy) WireOpenRouter(OpenRouterWire) (env, args []string) { return nil, nil
 
 // Edit: agy's permission rules hold paths, as Claude Code's do; a name that
 // cannot go in one gets no edit rule.
-// Temporary glue: mapping tool:edit to agy's edit rules.
 func (agy) Edit(folders, protect []string) ([]string, string) {
 	for _, f := range folders {
 		if !ruleSafe(f) {
@@ -319,9 +279,7 @@ func (agy) ResumeID(line []byte, current string) string {
 	return current
 }
 
-// Refuse: nothing of its own. The gateway's guard does not read the Gemini
-// format, so a turn with forbid or ask on a shell command is refused by the
-// rule for every harness (Info.Unguarded, Refusal).
+// Refuse: nothing.
 func (agy) Refuse(Turn) string { return "" }
 
 // AgySubagentsUnkept is what each agy turn records on its turn.started
@@ -330,13 +288,12 @@ const AgySubagentsUnkept = "Antigravity cannot turn its own subagents off, so th
 
 func (agy) Args(t Turn) []string {
 	a := []string{"--output-format", "json", "--settings", agySettings(t)}
-	// Copy has no allow or ask rules (his call, 2026-11-28; its forbids are
-	// the gateway's and the tool gate's, 2026-12-21): with its checks
-	// off every tool call is approved, outside the copy too (--dangerously-
+	// With its limits off (Turn.LimitsOff) its checks are off:
+	// every tool call is approved, outside the copy too (--dangerously-
 	// skip-permissions, listed in agy --help, 1.5.18, 2026-11-28: re-check
-	// live). A Sandbox turn keeps agy's checks. agy has no sandbox of its
-	// own to turn off in the wall: AgentBus never passes --sandbox.
-	if t.NoChecks {
+	// live; agy --help, 1.6.4, 2026-12-30). agy has no sandbox of its
+	// own to turn off: AgentBus never passes --sandbox.
+	if t.LimitsOff() {
 		a = append(a, "--dangerously-skip-permissions")
 	}
 	if t.ResumeID != "" {
@@ -374,25 +331,21 @@ func agySettings(t Turn) string {
 	var deny []string
 	// Every turn may call the MCP servers the person copied into the
 	// session's home (Home files), and the turn's tool server (ToolsFiles),
-	// whose calls control's tool gate decides. Read-only turns retired in
+	// whose calls control decides. Read-only turns retired in
 	// 0.6 (B12): a review runs like any turn, so it gets the mcp rule too.
 	allow = append(allow, "mcp(*)")
-	for _, f := range t.Writes.Edit {
-		allow = append(allow, "write_file("+f+")", "edit_file("+f+")")
-	}
-	for _, c := range t.Allow {
-		if c == "*" {
-			allow = append(allow, "command(*)") // every command; the gateway still gates forbid and ask
-			continue
-		}
-		if !strings.HasPrefix(c, "tool:") && !strings.HasPrefix(c, "api:") && ruleSafe(c) {
-			allow = append(allow, "command("+c+")")
+	if t.LimitsOff() {
+		allow = append(allow, "write_file(*)", "edit_file(*)")
+	} else {
+		for _, f := range t.Writes.Edit {
+			allow = append(allow, "write_file("+f+")", "edit_file("+f+")")
 		}
 	}
+	allow = append(allow, "command(*)")
 	for _, p := range t.Writes.Protect {
 		deny = append(deny, "write_file("+p+")", "edit_file("+p+")")
 	}
-	// A turn with no edit rule (edit = "none") may still not write its folder.
+	// A turn with no edit folder may still not write its folder.
 	if len(t.Writes.Edit) == 0 {
 		deny = append(deny, "write_file(*)", "edit_file(*)")
 	}
@@ -400,9 +353,9 @@ func agySettings(t Turn) string {
 	if len(deny) > 0 {
 		perm["deny"] = deny
 	}
-	// With its checks off (a Copy turn) agy reads and writes outside its
-	// folder too, as the wall allows (Copy has no allow or ask rules).
-	v := map[string]any{"allowNonWorkspaceAccess": t.NoChecks, "permissions": perm}
+	// With its checks off agy reads and writes outside its folder too, as the
+	// machine allows.
+	v := map[string]any{"allowNonWorkspaceAccess": t.LimitsOff(), "permissions": perm}
 	if t.Access == API {
 		// The Gemini API, with the key in GEMINI_API_KEY (WireAPI):
 		// "Set modelProvider: \"gemini\" in settings.json, export

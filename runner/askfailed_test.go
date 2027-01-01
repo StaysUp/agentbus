@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // timeoutErr is a transport's error for a request whose time ran out, as
@@ -33,12 +34,6 @@ func TestAskFailedNamesWhy(t *testing.T) {
 		_, _ = w.Write([]byte("not json"))
 	}))
 	defer garbled.Close()
-	closed, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	refusedURL := "http://" + closed.Addr().String()
-	closed.Close()
 	stopped, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -51,7 +46,7 @@ func TestAskFailedNamesWhy(t *testing.T) {
 	}{
 		{"timed out", context.Background(), &http.Client{Transport: failing{timeoutErr{}}}, "http://control.invalid", "control did not answer in time"},
 		{"no connection made", context.Background(), &http.Client{Transport: failing{&net.OpError{Op: "dial", Net: "tcp", Err: timeoutErr{}}}}, "http://control.invalid", "control could not be reached"},
-		{"refused", context.Background(), http.DefaultClient, refusedURL, "control refused the connection"},
+		{"refused", context.Background(), http.DefaultClient, testwait.NoServer, "control refused the connection"},
 		{"unreadable", context.Background(), http.DefaultClient, garbled.URL, "control's reply could not be read"},
 		{"stopped", stopped, http.DefaultClient, garbled.URL, "the runner stopped waiting for control"},
 	} {

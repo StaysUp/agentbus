@@ -4,16 +4,19 @@ package api
 // did once it started; the queue holds the turn from the moment it is asked
 // for. GET /api/v0/turns and /turns/{id} join
 // the two, so one turn id answers in every state: submitted, working,
-// waiting-for-approval, completed, failed or canceled. AgentBus sets each.
+// completed, failed or canceled. AgentBus sets each.
 
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -29,11 +32,20 @@ type Turn struct {
 	Reply  string `json:"reply,omitempty" doc:"Only on GET /api/v0/turns/{id}: the whole text of the reply to the turn's last model call, read from the record. A side call (side on its events, such as a harness's check of a command) is never that call, so its text is never the reply. Absent on the turn list, and absent here while that reply has not come, when it carried no text, or when the turn has no calls."`
 	// Replies are every answer the turn gave, oldest first (store.TurnAnswers).
 	Replies []store.Answer `json:"replies,omitempty" doc:"Only on GET /api/v0/turns/{id}: every answer the turn gave, oldest first, each with its whole text and the time of its turn.completed. A side call ends nothing, so it gives no answer. A turn can answer more than once, as when Claude Code resumes after its own background command ends; reply is the last answer's text once the turn has ended. Absent on the turn list, and absent here until the turn has answered."`
-	Kind    string         `json:"kind" doc:"turn. (B15: review is a normal turn — a review_turn app — not a kind of its own.)"`
-	Asked   *time.Time     `json:"asked,omitempty" doc:"When the turn was asked for. Absent for a turn this service did not run."`
-	Ahead   int            `json:"ahead,omitempty" doc:"For a queued turn: how many jobs are ahead of it in its workspace's lane, as POST /api/v0/turns describes. Absent when nothing in the lane is ahead."`
+	// FailedCalls are why the turn's model calls failed (store.FailedCalls).
+	FailedCalls []store.FailedCalls `json:"failed_calls,omitempty" doc:"Only on GET /api/v0/turns/{id}: why the turn's model calls failed, one entry for each error and status, with how many calls and the first and last. Side calls count too; a call the agent closed itself, as when its turn is stopped, does not. A turn that completed can have them: its agent tried again. GET /api/v0/turns/{id}/calls has each call. Absent on the turn list, and when no call failed."`
+	Kind        string              `json:"kind" doc:"turn. (B15: review is a normal turn, asked with ask_agent, not a kind of its own.)"`
+	Asked       *time.Time          `json:"asked,omitempty" doc:"When the turn was asked for. Absent for a turn this service did not run."`
+	Ahead       int                 `json:"ahead,omitempty" doc:"For a queued turn: how many jobs are ahead of it in its workspace's lane, as POST /api/v0/turns describes. Absent when nothing in the lane is ahead."`
 	// NotBefore is the job's, while it is queued and no runner has taken it.
 	NotBefore *time.Time `json:"not_before,omitempty" doc:"For a queued turn with a start time, such as one that continues a turn whose vendor could not be reached: the turn starts no earlier than this. Past it and still queued, it waits as any turn does. Absent when it has no start time, and once a runner took it or it ended."`
+	// Machine is filled by withMachines alone, for the list and the single turn.
+	Machine string `json:"machine,omitempty" names:"machine,leave" doc:"The machine the turn ran on (con_ and 16 hex digits), as id in GET /api/v0/runners names it: the runner on its turn.taken, the latest one if there are several. For a turn that still waits, the machine that will run it, when only one may: the one its folder or its session's earlier work is on. A machine removed since is still named. Absent otherwise means not known: any machine may still take the turn, it ended before a runner started on it, or the record does not say, as for a turn from before 0.7.2, the first to record turn.taken."`
+	// WaitReason and WaitWhy are filled by withMachines alone, for a turn
+	// that waits for its agent's needs, or for a machine whose runner is
+	// finishing or does not run.
+	WaitReason string `json:"wait_reason,omitempty" doc:"For a queued turn: why it waits, besides jobs ahead of it, when that is known. runner_finishing: the runner of the machine it will run on (machine) was asked to stop and finishes its running turns first, taking no new ones, as at an upgrade (finishing in GET /api/v0/runners): the runner is being replaced, and the turn starts on the next one once those turns have ended. needs_unmet: no connected machine it may run on has all that its agent needs (from.needs and needs on the agent), or none has said yet; it starts on the first that has. Needs never end a turn. machine_offline: only one machine may run it (machine), and that one is not connected, for a turn of an agent and a command alike: it joined and its runner has not run yet, or it ran and went away; the turn starts once its runner runs. A removed machine is none of these. More reasons may come: read one you do not know by wait_why. Absent when nothing is known of it, as for a turn that waits for a free runner."`
+	WaitWhy    string `json:"wait_why,omitempty" doc:"wait_reason in words for the person, such as: The runner of build-box is being replaced: new turns start when its running turns end (1 still running). For needs_unmet it says what is missing and how to get it, in at most 300 bytes, and names a machine and what is on it only to a key that may list machines (listRunners). For machine_offline it says what to run on the machine, as not_running in GET /api/v0/runners does, and with no name or address to a key that may not list machines. What an agent made from a package file needs, or one with needs of its own, is told only to a key that may read the agent (getAgent or listAgents). A step of an automation, whose answer the record keeps, is told neither. Absent with wait_reason."`
 }
 
 // TurnList is a page of turns.
@@ -64,12 +76,10 @@ func turnSession(j queue.Job) string {
 }
 
 // view is t with what its job adds. j is nil for a turn no job of this
-// service ran. held is the turns with a call held for a person now
-// (store.HeldTurns), read once for a page.
-func (a *API) view(t store.Turn, j *queue.Job, held map[string]bool) Turn {
+// service ran.
+func (a *API) view(t store.Turn, j *queue.Job) Turn {
 	v := Turn{Turn: t, Kind: queue.KindTurn}
 	if j == nil {
-		v.State = withHeld(v.State, v.ID, held)
 		return v
 	}
 	v.Kind = j.Kind
@@ -108,47 +118,12 @@ func (a *API) view(t store.Turn, j *queue.Job, held map[string]bool) Turn {
 			v.State, v.Error = queue.TurnFailed, queue.TimedOutWhy(j.Spec.TimeLimit)
 		}
 	}
-	if j.Ended == nil {
-		v.State = withHeld(v.State, v.ID, held)
-	}
 	return v
-}
-
-// withHeld is state as a turn with a call held for a person shows it:
-// waiting-for-approval while it works (A2A's auth-required). AgentBus sets
-// it, from the record's held calls (store.HeldTurns), so it holds exactly
-// as long as the call is held. Any other state is as it is.
-func withHeld(state, turn string, held map[string]bool) string {
-	if held[turn] && state == queue.TurnWorking {
-		return queue.TurnWaitingForApproval
-	}
-	return state
-}
-
-// jobState is the state of turn job j now, as its view shows it: the
-// queue's, or waiting-for-approval while a call of it is held and it has
-// not ended. A session's state is its latest
-// turn's, read so.
-func jobState(j queue.Job, held map[string]bool) string {
-	s := queue.TurnState(j.State)
-	if j.Ended == nil {
-		s = withHeld(s, j.Turn, held)
-	}
-	return s
-}
-
-// foundRef is the turn findTurn found, by its session: the record's, else
-// its job's. findTurn always gives one of them.
-func foundRef(rec *store.Turn, j *queue.Job) store.TurnRef {
-	if rec != nil {
-		return store.TurnRef{Session: rec.Session, Turn: rec.ID}
-	}
-	return store.TurnRef{Session: turnSession(*j), Turn: j.Turn}
 }
 
 // waiting is the turn of a job whose turn has not started: queued, or ended
 // before it started, with why.
-func (a *API) waiting(j queue.Job, held map[string]bool) Turn {
+func (a *API) waiting(j queue.Job) Turn {
 	sp := j.Spec
 	// No started: it has not started. asked says when it was asked for.
 	t := store.Turn{ID: j.Turn, Session: turnSession(j), Harness: sp.Harness, AgentID: sp.AgentID, Model: sp.Model,
@@ -160,7 +135,12 @@ func (a *API) waiting(j queue.Job, held map[string]bool) Turn {
 		t.Origin = &event.Origin{Kind: event.OriginRetry, Session: turnSession(j), Turn: l.Retry.Of}
 	case l.ResultOf != nil:
 		t.Origin = &event.Origin{Kind: event.OriginResult, Session: l.ResultOf.Session, Turn: l.ResultOf.Turn,
-			TurnKind: l.ResultOf.Kind, Agent: l.ResultOf.Agent, ReplyTo: l.ResultOf.ReplyTo}
+			TurnKind: l.ResultOf.Kind, Agent: l.ResultOf.Agent, ReplyTo: l.ResultOf.ReplyTo,
+			Automation: l.ResultOf.Automation, Run: l.ResultOf.Run}
+	case l.Fired != nil:
+		t.Origin = &event.Origin{Kind: event.OriginOn, On: l.Fired.On, Due: &l.Fired.Due}
+	case l.Step != nil:
+		t.Origin = event.StepOrigin(l.Step.Automation, l.Step.Run, l.Step.Step, l.AskedIn(), l.AskedBy())
 	case l.Chain != nil && l.Chain.By != "":
 		t.Origin = &event.Origin{Kind: event.OriginAsked, Session: l.Chain.BySession, Turn: l.Chain.By}
 	}
@@ -172,7 +152,7 @@ func (a *API) waiting(j queue.Job, held map[string]bool) Turn {
 			t.Stopped = true
 		}
 	}
-	v := a.view(t, &j, held)
+	v := a.view(t, &j)
 	if j.State == queue.Queued && j.Kind == queue.KindTurn {
 		v.Ahead, _ = a.turnsAhead(j.ID)
 		if !j.Taken {
@@ -213,6 +193,34 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		}
 		tq.Limit = n
 	}
+	// Each turn is asked of the caller's policy in its session, before the page is cut,
+	// so a page is full of what the caller may read. The door asked the session query's,
+	// when sent.
+	c := callerOf(r)
+	may := func(session string) bool { return c.keepsIn("listTurns", session) }
+	if tq.Session == "" && !(policy.SeesAll(c.Chain) && policy.Everything(c.Chain)) {
+		reads, kept := 0, make(map[string]bool)
+		tq.Keep = func(sessions []string) (map[string]bool, error) {
+			// A first read tells most callers all they need. One of few turns goes on, over
+			// others', and who made every session is kept with the session list.
+			var err error
+			if reads++; reads == 2 {
+				_, err = a.cfg.Store.Sessions(-1, 0, 1, func(all []store.Session) ([]store.Session, error) { return nil, c.knowRows(all) })
+			}
+			if err == nil {
+				err = c.know(sessions)
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, s := range sessions {
+				if _, asked := kept[s]; !asked {
+					kept[s] = may(s)
+				}
+			}
+			return kept, c.failed()
+		}
+	}
 	list, err := a.cfg.Store.Turns(tq)
 	if err != nil {
 		a.internal(w)
@@ -248,43 +256,158 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	// The held calls of the page's turns, read once for the page: a turn's
-	// waiting-for-approval.
-	turns := make([]store.TurnRef, 0, len(queued)+len(list.Turns)+len(never))
 	for _, j := range queued {
-		turns = append(turns, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
-	}
-	for _, t := range list.Turns {
-		turns = append(turns, store.TurnRef{Session: t.Session, Turn: t.ID})
-	}
-	for _, j := range never {
-		turns = append(turns, store.TurnRef{Session: turnSession(j), Turn: j.Turn})
-	}
-	held, err := a.cfg.Store.HeldTurns(turns)
-	if err != nil {
-		a.internal(w)
-		return
-	}
-	for _, j := range queued {
-		out.Turns = append(out.Turns, a.waiting(j, held))
+		out.Turns = append(out.Turns, a.waiting(j))
 	}
 	for _, t := range list.Turns {
 		// A turn that ended before it started goes where it was asked for,
 		// among the turns that started.
 		for len(never) > 0 && never[0].Created.After(t.Started) {
-			out.Turns = append(out.Turns, a.waiting(never[0], held))
+			out.Turns = append(out.Turns, a.waiting(never[0]))
 			never = never[1:]
 		}
 		var jp *queue.Job
 		if j, ok := jobs[t.ID]; ok && turnSession(j) == t.Session {
 			jp = &j
 		}
-		out.Turns = append(out.Turns, a.view(t, jp, held))
+		out.Turns = append(out.Turns, a.view(t, jp))
 	}
 	for _, j := range never {
-		out.Turns = append(out.Turns, a.waiting(j, held))
+		out.Turns = append(out.Turns, a.waiting(j))
+	}
+	// Those that did not start are the queue's, and asked here.
+	in := make([]string, len(out.Turns))
+	for i, t := range out.Turns {
+		in[i] = t.Session
+	}
+	if err := c.know(in); err != nil {
+		a.internal(w)
+		return
+	}
+	kept := out.Turns[:0]
+	for _, t := range out.Turns {
+		if may(t.Session) {
+			kept = append(kept, t)
+		}
+	}
+	out.Turns = kept
+	if err := errors.Join(a.withMachines(c, out.Turns), a.withOrigins(c, originsOf(out.Turns))); err != nil {
+		a.internal(w)
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// withMachines fills each turn's machine: from the record once a runner started
+// on it, else, while it waits, from the queue when only one machine may take it.
+// Each is one read for the page. It says why a turn waits, as c may read it.
+func (a *API) withMachines(c *caller, turns []Turn) error {
+	refs := make([]store.TurnRef, len(turns))
+	for i, t := range turns {
+		refs[i] = store.TurnRef{Session: t.Session, Turn: t.ID}
+	}
+	taken, err := a.cfg.Store.TurnMachines(refs)
+	if err != nil {
+		return err
+	}
+	see := a.seenBy(c)
+	var waits []string
+	for i := range turns {
+		t := &turns[i]
+		t.Error = see.removedTold(t.Error, t.ErrorOf, t.ID)
+		// Only a machine's id is answered, never a sign-in's (run_...).
+		if queue.ConnectorShape.MatchString(taken[i]) {
+			t.Machine = taken[i]
+		} else if t.StartedSeq == 0 && t.Ended == nil {
+			waits = append(waits, t.ID)
+		}
+	}
+	if len(waits) == 0 {
+		return nil
+	}
+	fixed, err := a.cfg.Queue.FixedMachines(queue.DefaultTeam, waits)
+	if err != nil {
+		return err
+	}
+	placed, err := a.cfg.Queue.Placements(queue.DefaultTeam, waits)
+	if err != nil {
+		return err
+	}
+	view, err := a.machinesFor(c, "listRunners")
+	if err != nil {
+		return err
+	}
+	bound := false // some waiting turn waits for one machine
+	for i := range turns {
+		if t := &turns[i]; t.Machine == "" && t.StartedSeq == 0 && t.Ended == nil {
+			t.Machine = fixed[t.ID]
+			bound = bound || t.Machine != ""
+			if p, ok := placed[t.ID]; ok {
+				if why := p.For(view.has, view.names).WaitWhy(listsMachines(c), !p.Private || a.seesAgent(c, p.Agent)); why != "" {
+					t.WaitReason, t.WaitWhy = waitNeedsUnmet, why
+				}
+			}
+		}
+	}
+	if !bound {
+		return nil
+	}
+	// A turn that waits for a machine whose runner is finishing says so
+	// (queue.Runner.FinishingNow): the runner reports it, this only reads it. So does
+	// one whose machine is not connected (queue.Runner.OfflineWhy). Not one whose
+	// needs the machine lacks: the next runner there cannot start it. A removed
+	// machine has no row here.
+	rows, err := a.cfg.Queue.MachineRows(queue.DefaultTeam)
+	if err != nil {
+		return err
+	}
+	now := a.cfg.Now()
+	waiting := make(map[string]bool, len(waits))
+	for _, id := range waits {
+		waiting[id] = true
+	}
+	type wait struct{ reason, why string }
+	why := map[string]wait{}
+	for _, rn := range rows {
+		named, name := view.names(rn.MachineID()), rn.Name
+		if !named {
+			name = "its machine"
+		}
+		if f := rn.FinishingNow(now); f != nil {
+			why[rn.MachineID()] = wait{waitRunnerFinishing, runnerFinishingWhy(name, f.Turns)}
+		} else if off := rn.OfflineWhy(now, named); off != "" {
+			why[rn.MachineID()] = wait{waitMachineOffline, off}
+		}
+	}
+	for i := range turns {
+		t := &turns[i]
+		if w, ok := why[t.Machine]; ok && waiting[t.ID] && t.WaitReason == "" {
+			t.WaitReason, t.WaitWhy = w.reason, w.why
+		}
+	}
+	return nil
+}
+
+// waitNeedsUnmet is a turn's wait_reason while no connected machine it may run on
+// has what its agent's package needs (queue.Placement.WaitWhy).
+const waitNeedsUnmet = "needs_unmet"
+
+// waitMachineOffline is a turn's wait_reason while the one machine that may run it is
+// not connected.
+const waitMachineOffline = "machine_offline"
+
+// waitRunnerFinishing is a turn's wait_reason while the runner of its
+// machine finishes its running turns before it stops.
+const waitRunnerFinishing = "runner_finishing"
+
+// runnerFinishingWhy is the wait_why of a turn that waits for the machine
+// name, whose runner is finishing with turns still running.
+func runnerFinishingWhy(name string, turns int) string {
+	why := "The runner of " + name + " is being replaced: new turns start when its running turns end"
+	if turns > 0 {
+		return why + " (" + strconv.Itoa(turns) + " still running)."
+	}
+	return why + "."
 }
 
 // neverStarted is the jobs whose turn ended before it started, such as a
@@ -333,8 +456,13 @@ func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
 	if err != nil || !found {
 		return
 	}
+	one := []Turn{t}
+	if err := errors.Join(a.withMachines(callerOf(r), one), a.withOrigins(callerOf(r), originsOf(one))); err != nil {
+		a.internal(w)
+		return
+	}
 	list := a.cfg.Store
-	writeJSON(w, http.StatusOK, OneTurn{list.ID(), list.Last(), t})
+	writeJSON(w, http.StatusOK, OneTurn{list.ID(), list.Last(), one[0]})
 }
 
 // oneTurn reads turn id, as its session query picks it. It has answered when
@@ -344,19 +472,14 @@ func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, 
 	if !ok {
 		return Turn{}, false, nil
 	}
-	held, err := a.cfg.Store.HeldTurns([]store.TurnRef{foundRef(rec, j)})
-	if err != nil {
-		a.internal(w)
-		return Turn{}, false, err
-	}
 	if rec == nil {
-		v := a.waiting(*j, held)
+		v := a.waiting(*j)
 		// A queued turn has no record yet: its whole prompt is the one it was
 		// asked with, from the job's spec.
 		v.Prompt = j.Spec.Prompt
 		return v, true, nil
 	}
-	v := a.view(*rec, j, held)
+	v := a.view(*rec, j)
 	// The single turn carries the whole prompt and reply, read from the
 	// record now; the list carries neither.
 	prompt, reply, found, err := a.cfg.Store.TurnText(v.Session, v.ID)
@@ -375,6 +498,14 @@ func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, 
 		a.internal(w)
 		return Turn{}, false, err
 	}
+	if v.FailedCalls, err = a.cfg.Store.FailedCalls(v.Session, v.ID); err != nil {
+		a.internal(w)
+		return Turn{}, false, err
+	}
+	// A call the agent closed, as when its turn was stopped, did not fail.
+	v.FailedCalls = slices.DeleteFunc(v.FailedCalls, func(f store.FailedCalls) bool {
+		return f.Status == 0 && f.Error == gateway.AgentClosed
+	})
 	return v, true, nil
 }
 
@@ -474,28 +605,16 @@ func callOfTurn(h func(*API, http.ResponseWriter, *http.Request, string)) func(*
 	}
 }
 
-// OneSession is the answer to GET /api/v0/sessions/<id>. Its detail, the copy,
-// is inside the session, as a turn's detail is inside the turn.
+// OneSession is the answer to GET /api/v0/sessions/<id>. Its detail is
+// inside the session, as a turn's detail is inside the turn.
 type OneSession struct {
 	Store   string  `json:"store" doc:"The store id. Send it back as store."`
 	Seq     int64   `json:"seq" doc:"The seq the session was computed at."`
 	Session Session `json:"session"`
 }
 
-// SessionCopy is where a session's turns run: for debugging, and to know
-// whether its copy is still there.
-type SessionCopy struct {
-	Runner  string     `json:"runner" doc:"The machine that holds it, by its id (con_ and 16 hex digits), as GET /api/v0/runners names it. Empty for a copy made by a runner that never named its machine."`
-	Kind    string     `json:"kind" doc:"copy: an isolated copy of the person's folder, removed when the session closes. worktree: a git worktree an older version made (the method retired in 0.6.12): its changes can be applied and it can be closed, but it takes no more turns. folder: the person's folder as it is, never removed."`
-	Name    string     `json:"name,omitempty" doc:"The copy's folder name on its runner, under the runner's data folder: sessions/<name>. Absent for kind folder."`
-	Folder  string     `json:"folder_ref,omitempty" doc:"For kind folder: the person's folder, used as it is, by its reference."`
-	Closed  *time.Time `json:"closed,omitempty" doc:"When the session was closed. It takes no more turns."`
-	Removed *time.Time `json:"removed,omitempty" doc:"When its runner removed the copy."`
-	Error   string     `json:"error,omitempty" doc:"Why the runner could not remove the copy."`
-}
-
 // GET /api/v0/sessions/<id>
-func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
+func (a *API) getSession(w http.ResponseWriter, r *http.Request, id string) {
 	// The one door: resolve the session to its workspace and answer 404 for an id
 	// the record knows no session by, so a workspace id cannot masquerade as a
 	// session and be shown with its copy.
@@ -520,8 +639,8 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 		}
 	}
 	closed := map[ids.WorkspaceID]time.Time{}
-	var cp *SessionCopy
-	if a.cfg.Queue != nil {
+	// A session with no folder has no copy: its runner is said on it below.
+	if a.cfg.Queue != nil && rec.Scratch == "" {
 		// The copy is the workspace's, so a session with no turn of its own still
 		// shows its workspace's copy.
 		wsp, ok, err := a.cfg.Queue.Workspace(queue.DefaultTeam, ws)
@@ -529,24 +648,39 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 			a.internal(w)
 			return
 		}
-		if ok {
-			// The copy belongs to its machine (queue/machines.go).
-			cp = &SessionCopy{Runner: wsp.Machine, Kind: wsp.Kind, Name: wsp.Space, Folder: wsp.FolderRef,
-				Closed: wsp.Closed, Removed: wsp.Removed, Error: wsp.RemovalError}
-			if wsp.Closed != nil {
-				closed[ws] = *wsp.Closed
-			}
+		if ok && wsp.Closed != nil {
+			closed[ws] = *wsp.Closed
 		}
 	}
 	// Archived comes from rec (the store snapshot's session.archived); closed
 	// is annotated from the queue.
 	out.Session = a.withClosed(rec, closed)
-	out.Session.Copy = cp
 	states, err := a.sessionStates([]store.Session{rec})
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	out.Session.State = states[id]
+	runners, err := a.scratchRunners([]store.Session{rec})
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	out.Session.State, out.Session.Runner = states[id], runners[rec.Scratch]
+	if err := a.sessionWhys(callerOf(r), []*Session{&out.Session}); err != nil {
+		a.internal(w)
+		return
+	}
+	if err := a.withAgentNames(callerOf(r), []*Session{&out.Session}); err != nil {
+		a.internal(w)
+		return
+	}
+	if err := a.withMine(callerOf(r), []*Session{&out.Session}); err != nil {
+		a.internal(w)
+		return
+	}
+	if err := a.withOrigins(callerOf(r), originsOfSessions([]*Session{&out.Session})); err != nil {
+		a.internal(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }

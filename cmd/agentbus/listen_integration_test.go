@@ -203,7 +203,7 @@ func TestRootServesTheCockpit(t *testing.T) {
 			t.Errorf("%s: /robots.txt: %d %s, want 404", listen, code, body)
 		}
 
-		link := signInLink(svc.addr, svc.api.NewSignInCode())
+		link := signInLink(svc.linkBase(), svc.api.NewSignInCode())
 		u, _ := url.Parse(link)
 		tradeCode := func() (int, string) {
 			req, _ := http.NewRequest("POST", "http://"+svc.addr+api.SignInPath, strings.NewReader(`{"code":"`+u.Query().Get("t")+`"}`))

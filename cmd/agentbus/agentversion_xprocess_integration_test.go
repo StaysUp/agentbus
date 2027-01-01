@@ -9,14 +9,16 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/packages/packagestest"
 )
 
 // Two clients edit one saved agent on a real control process (issue #609,
 // DESIGN_PRINCIPLES.md #23). Both read it; client A saves a new model from
 // its read; client B, still holding its read, saves a new name and gets 412,
 // and the agent keeps A's edit. On 59dad10 B's PUT answered 200 and put the
-// model back. The version is kept in control's settings database: after
-// control restarts, the agent's ETag is the same and B's old one is still
+// model back. The version is kept in control's jobs.db, in the
+// agent's row: after control restarts, the agent's ETag is the same and B's old one is still
 // refused.
 func TestXProcAgentEditFromAnOldReadIsRefused(t *testing.T) {
 	x := startServer(t)
@@ -61,7 +63,7 @@ func TestXProcAgentEditFromAnOldReadIsRefused(t *testing.T) {
 		return a, h.Get("ETag")
 	}
 
-	code, _, b := send("POST", "/api/v0/agents", "", map[string]any{"name": "Reviewer", "harness": "claude", "access": "subscription", "model": "sonnet", "mode": "copy"})
+	code, _, b := send("POST", "/api/v0/agents", "", packagestest.Fields(map[string]any{"name": "Reviewer", "harness": "claude", "access": "subscription", "model": "sonnet", "mode": "direct"}))
 	var made agent
 	if code != http.StatusCreated || json.Unmarshal(b, &made) != nil || made.ID == "" {
 		t.Fatalf("POST /api/v0/agents: %d %s", code, b)
@@ -86,7 +88,7 @@ func TestXProcAgentEditFromAnOldReadIsRefused(t *testing.T) {
 		t.Fatalf("after B's refused PUT: %+v ETag %s, want A's edit at %s", a, tag, edited)
 	}
 
-	// The version lives in control's settings database, not its memory.
+	// The version lives in control's database, not its memory.
 	x.whileStopped(func() {})
 	if a, tag := read(path); a.Model != "opus" || tag != edited {
 		t.Fatalf("after control restarted: %+v ETag %s, want A's edit at %s", a, tag, edited)

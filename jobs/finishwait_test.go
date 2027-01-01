@@ -40,7 +40,7 @@ func (r *heldRecord) AppendOnce(e event.Event) (bool, error) {
 // caller's leaving ends the wait. (Flake shape 1, 2026-12-20: under load the
 // finisher's pass outlasted the route's own 5 s limit, FinishWait, a guess.)
 func TestFinishWaitsForTheFinisherAsLongAsTheCaller(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,24 +54,25 @@ func TestFinishWaitsForTheFinisherAsLongAsTheCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	accept := func() (queue.Job, queue.Attempt) {
-		if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+		if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
-		j, a, ok, _, err := q.Take(r.ID, time.Hour, queue.LaneInteractive)
+		j, a, ok, err := q.Take(r.ID, time.Hour, queue.LaneInteractive)
 		if err != nil || !ok {
 			t.Fatalf("take: %v %v", ok, err)
 		}
 		if _, _, err := q.Start(r.ID, a.ID, a.Number, time.Hour); err != nil {
 			t.Fatal(err)
 		}
-		res, _ := json.Marshal(queue.Result{Changes: turnChanges("cp2")})
+		res, _ := json.Marshal(queue.Result{Session: j.Session})
+		openRun(t, st, j)
 		if _, _, err := q.Accept(r.ID, a.ID, a.Number, queue.Finish{Status: queue.Finished, Result: res}); err != nil {
 			t.Fatal(err)
 		}
 		return j, a
 	}
 	j, a := accept()
-	rec := &heldRecord{Store: st, name: changedID(j), held: make(chan struct{}, 1), release: make(chan struct{})}
+	rec := &heldRecord{Store: st, name: "evt_runend_" + a.ID + "_h", held: make(chan struct{}, 1), release: make(chan struct{})}
 	f := newFinisher(q, rec)
 	stop := make(chan struct{})
 	ran := make(chan struct{})
@@ -111,11 +112,11 @@ func TestFinishWaitsForTheFinisherAsLongAsTheCaller(t *testing.T) {
 }
 
 // A finish answers the job as its end left it, also when the one who waited
-// for the job dropped it the moment it ended, as a reader does a preview: the
+// for the job dropped it the moment it ended, as a reader does a home's list: the
 // runner heard "not found" for a finish that was taken (Fable's review,
 // 2026-12-23).
 func TestFinishAnswersAJobDroppedAsItEnded(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,10 +130,10 @@ func TestFinishAnswersAJobDroppedAsItEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := q.Create(queue.DefaultTeam, queue.KindPreview, "", queue.Spec{Machine: machine}, queue.Links{}); err != nil {
+	if _, _, err := q.Create(queue.DefaultTeam, queue.KindHome, "", queue.Spec{Machine: machine}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
-	j, a, ok, _, err := q.Take(r.ID, time.Hour, queue.LaneFolders)
+	j, a, ok, err := q.Take(r.ID, time.Hour, queue.LaneFolders)
 	if err != nil || !ok {
 		t.Fatalf("take: %v %v", ok, err)
 	}
@@ -141,16 +142,16 @@ func TestFinishAnswersAJobDroppedAsItEnded(t *testing.T) {
 	}
 	f := newFinisher(q, st)
 	done := f.expect(a.ID)
-	res, _ := json.Marshal(queue.Result{Preview: &queue.PreviewResult{}})
+	res, _ := json.Marshal(queue.Result{Home: []queue.HomeFile{}})
 	if _, _, err := q.Accept(r.ID, a.ID, a.Number, queue.Finish{Status: queue.Finished, Result: res}); err != nil {
 		t.Fatal(err)
 	}
 	f.pass()
-	if err := q.DropPreview(j.Team, j.ID); err != nil {
+	if err := q.DropHome(j.Team, j.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := q.Get(j.Team, j.ID); !errors.Is(err, queue.ErrNotFound) {
-		t.Fatalf("the preview is still there: %v", err)
+		t.Fatalf("the job is still there: %v", err)
 	}
 	// With no answer kept, await reads the job after the passes to come.
 	stop, ran := make(chan struct{}), make(chan struct{})

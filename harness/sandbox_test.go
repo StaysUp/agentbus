@@ -1,101 +1,92 @@
 package harness
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// The two facts of a walled turn, read apart by every harness: InWall turns
-// the harness's own sandbox off (Copy and Sandbox), NoChecks turns its own
-// permission checks off (Copy only). A Sandbox turn whose rules forbid
-// tool:edit (no edit rule) keeps the harness's own edit refusal; a Copy turn
-// has none. Codex keeps edits off only with its own sandbox, which cannot
-// start in the wall, so it refuses such a turn rather than run it.
-func TestSandboxKeepsTheVendorsChecks(t *testing.T) {
-	noEdit := func(copyTurn bool) Turn {
-		return Turn{InWall: true, NoChecks: copyTurn, Allow: []string{"git status"}, Prompt: "p"}
+// With its limits off (Turn.NoLimits, with an edit folder) a harness's own
+// sandbox and its own permission checks are off: nobody is there to answer a
+// check. With them on both stay as the harness has them.
+func TestOwnChecksOffOnlyWithLimitsOff(t *testing.T) {
+	off := map[string][]string{
+		"claude": {"bypassPermissions", `{"sandbox":{"enabled":false}}`},
+		"codex":  {"danger-full-access"},
+		"agy":    {"--dangerously-skip-permissions"},
 	}
-
-	t.Run("claude", func(t *testing.T) {
-		for _, copyTurn := range []bool{false, true} {
-			a := claude{}.Args(noEdit(copyTurn))
-			i := slices.Index(a, "--settings")
-			if i < 0 || a[i+1] != `{"sandbox":{"enabled":false}}` {
-				t.Errorf("copy %t: its own sandbox is not off in the wall: %q", copyTurn, a)
-			}
-			if bypass := slices.Contains(a, "bypassPermissions"); bypass != copyTurn {
-				t.Errorf("copy %t: bypassPermissions %t: %q", copyTurn, bypass, a)
-			}
-			edits := strings.Contains(strings.Join(a, " "), "Edit(")
-			if edits {
-				t.Errorf("copy %t: a turn with no edit rule allows edits: %q", copyTurn, a)
-			}
-		}
-		if Refusal(claude{}, noEdit(false)) != "" {
-			t.Error("claude refuses a Sandbox turn that may not edit: its own checks keep it")
-		}
-	})
-
-	t.Run("codex", func(t *testing.T) {
-		if why := Refusal(codex{}, noEdit(false)); why != codexWalledNoEdit {
-			t.Errorf("a Sandbox codex turn that may not edit: refusal %q, want %q", why, codexWalledNoEdit)
-		}
-		edit := noEdit(false)
-		edit.Writes = Writes{Edit: []string{"/f"}}
-		if why := Refusal(codex{}, edit); why != "" {
-			t.Errorf("a Sandbox codex turn that may edit is refused: %q", why)
-		}
-		copyTurn := noEdit(true)
-		copyTurn.Writes = Writes{Edit: []string{"/f"}}
-		if why := Refusal(codex{}, copyTurn); why != "" {
-			t.Errorf("a Copy codex turn is refused: %q", why)
-		}
-		if why := Refusal(codex{}, Turn{Prompt: "p"}); why != "" {
-			t.Errorf("a Direct codex turn that may not edit is refused: %q (its read-only sandbox keeps it)", why)
-		}
-	})
-
-	t.Run("opencode", func(t *testing.T) {
-		for _, copyTurn := range []bool{false, true} {
-			b, err := json.Marshal(opencodePermission(noEdit(copyTurn)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var m map[string]any
-			if err := json.Unmarshal(b, &m); err != nil {
-				t.Fatal(err)
-			}
-			if copyTurn {
-				if string(b) != `{"*":"allow","task":"deny"}` {
-					t.Errorf("a Copy turn's map %s, want every action allowed but its own subagents", b)
+	for name, words := range off {
+		h, _ := Get(name)
+		for _, noLimits := range []bool{true, false} {
+			a := h.Args(Turn{NoLimits: noLimits, Writes: Writes{Edit: []string{"/f"}}, Prompt: "p"})
+			for _, w := range words {
+				if slices.Contains(a, w) != noLimits {
+					t.Errorf("%s, limits off %v: %q in %q", name, noLimits, w, a)
 				}
-				continue
 			}
-			bash, _ := m["bash"].(map[string]any)
-			if _, all := m["*"]; all || m["edit"] != "deny" || bash["*"] != "deny" || bash["git status *"] != "allow" {
-				t.Errorf("a Sandbox turn's map %s, want edits denied and only git status allowed", b)
+			if name == "agy" {
+				if slices.Contains(a, "--sandbox") {
+					t.Errorf("agy's own sandbox is asked for: %q", a)
+				}
+				if free, _, _ := agySettingsOf(t, a); free != noLimits {
+					t.Errorf("agy, limits off %v: allowNonWorkspaceAccess %v", noLimits, free)
+				}
 			}
 		}
-	})
+	}
+}
 
-	t.Run("agy", func(t *testing.T) {
-		for _, copyTurn := range []bool{false, true} {
-			a := agy{}.Args(noEdit(copyTurn))
-			if skip := slices.Contains(a, "--dangerously-skip-permissions"); skip != copyTurn {
-				t.Errorf("copy %t: --dangerously-skip-permissions %t", copyTurn, skip)
-			}
-			if slices.Contains(a, "--sandbox") {
-				t.Errorf("copy %t: agy's own sandbox is asked for in the wall: %q", copyTurn, a)
-			}
-			off, _, deny := agySettingsOf(t, a)
-			if off != copyTurn {
-				t.Errorf("copy %t: allowNonWorkspaceAccess %t", copyTurn, off)
-			}
-			if !copyTurn && !slices.Contains(deny, "write_file(*)") {
-				t.Errorf("a Sandbox agy turn that may not edit denies %q, want write_file(*)", deny)
+// A turn of a new agent (Turn.NoLimits) has its harness's own limits off,
+// with no rule of its folder: the folder is no limit. Claude Code still saves
+// its session, which the next turn resumes. With no edit folder it keeps them
+// all: codex stays read-only.
+func TestOwnLimitsOffWithNoWall(t *testing.T) {
+	edit := Writes{Edit: []string{"/f"}}
+	for _, h := range All() {
+		got := strings.Join(h.Args(Turn{NoLimits: true, Writes: edit, Prompt: "p"}), "\x00")
+		if strings.Contains(got, "Edit(//f/**)") || strings.Contains(got, "_file(/f)") || strings.Contains(got, "--no-session-persistence") {
+			t.Errorf("%s: %q, want no rule of its folder and its session saved", h.Info().Name, got)
+		}
+		if got, want := h.Args(Turn{NoLimits: true, Prompt: "p"}), h.Args(Turn{Prompt: "p"}); !slices.Equal(got, want) {
+			t.Errorf("%s, no edit folder: %q, want its limits kept: %q", h.Info().Name, got, want)
+		}
+		if why := h.Refuse(Turn{NoLimits: true, Prompt: "p"}); why != "" {
+			t.Errorf("%s, no edit folder: refused: %s", h.Info().Name, why)
+		}
+	}
+	free := Turn{NoLimits: true, Writes: edit, Tools: "http://127.0.0.1:9"}
+	b, _ := opencodePermission(free).MarshalJSON()
+	if string(b) != `{"*":"allow","task":"deny"}` || (opencode{}).WantsToolNames(free) {
+		t.Errorf("opencode: %s, asks for the tools' names %v", b, (opencode{}).WantsToolNames(free))
+	}
+	if held := (Turn{NoLimits: true, Tools: "http://127.0.0.1:9"}); !(opencode{}).WantsToolNames(held) {
+		t.Error("opencode, no edit folder: does not ask for the tools' names it must allow one by one")
+	}
+}
+
+// A turn with no edit folder keeps the harness's own denies of its edit
+// tools, and no harness refuses a turn, with an edit folder or none.
+func TestNoEditFolder(t *testing.T) {
+	turn := Turn{Prompt: "p"}
+	a := claude{}.Args(turn)
+	i := slices.Index(a, "--disallowedTools")
+	if i < 0 {
+		t.Fatal("no --disallowedTools")
+	}
+	denied := strings.Split(a[i+1], ",")
+	for _, tool := range claudeEditTools {
+		if !slices.Contains(denied, tool) {
+			t.Errorf("claude's %s is not denied: %q", tool, denied)
+		}
+	}
+	if _, _, deny := agySettingsOf(t, agy{}.Args(turn)); !slices.Contains(deny, "write_file(*)") {
+		t.Errorf("agy denies %q, want write_file(*)", deny)
+	}
+	for _, h := range All() {
+		for _, w := range []Writes{{}, {Edit: []string{"/f"}}} {
+			if why := h.Refuse(Turn{Writes: w, Prompt: "p"}); why != "" {
+				t.Errorf("%s, edit %v: refused: %s", h.Info().Name, w.Edit, why)
 			}
 		}
-	})
+	}
 }

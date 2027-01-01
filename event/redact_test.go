@@ -11,27 +11,26 @@ import (
 	"time"
 )
 
-// The text fields Redacted runs the redactor over: each says why or how
-// something ended, in words that can be copied from a vendor's body, a Go
-// error or an agent's stderr.
+// The text fields that say why or how something ended, in words that can be
+// copied from a vendor's body, a Go error or an agent's stderr.
 var redactedFields = []string{
-	"Error", "ErrorTail", "StopReason", "RecoveredReason",
+	"Error", "ErrorType", "RequestID", "ErrorTail", "StopReason", "RecoveredReason",
 	"Changes.Error", "Applied.Error", "Applied.Conflicts.Why", "Failed.Error", "Removed.Error", "Updated.Error",
 	"Previewed.Conflicts.Why", "ToolsHidden.Why",
 }
 
 // The text fields left as they are, by why.
 var keptFields = map[string][]string{
-	// The conversation and the person's files: no guess by shape, only the
-	// exact credentials AgentBus handled, which the store hides everywhere.
+	// The conversation and the person's files.
 	"conversation": {"Text", "ToolInput", "ToolOutput", "Added.Text", "Context", "Output",
 		"Command.Line", "Command.Output", "Command.Stdout", "Command.Stderr", "Commands",
-		"Changes.Files.Diff", "Changes.Files.Content", "Previewed.Files.Diff", "Data", "Title", "OldTitle"},
+		"Changes.Files.Diff", "Changes.Files.Content", "Previewed.Files.Diff", "Data", "Title", "OldTitle", "Origin.Title", "Automation.Origin.Title",
+		"Automation.File", "Automation.Inputs", "Automation.With", "Automation.Answer", "Automation.Fields", "Automation.Outputs"},
 	// Ids, references, hashes and checkpoints AgentBus or a vendor made.
-	"ids": {"ID", "Session", "Exchange", "Turn", "Run", "Owner", "Approval", "Runner", "Hold", "ResumeID",
+	"ids": {"ID", "Session", "ArchivedWith", "Exchange", "Turn", "Run", "Owner", "Approval", "Runner", "Hold", "ResumeID",
 		"From.ID", "From.Turn", "To", "For.ID", "Message", "Origin.ReplyTo", "Added.Message", "Added.From.Session", "Added.From.Turn",
 		"Sessions", "Missing", "JobSession", "JobWorkspace", "FolderRef", "Workspace", "Machine", "AgentID", "AgentHome", "Changeset", "Checkpoint",
-		"Folders.FolderRef", "MadeFrom.Workspace", "MadeFrom.Checkpoint", "ReplayFrom", "RecoveredFrom", "ReviewsTurn", "ReviewsWorkspace",
+		"Folders.FolderRef", "MadeFrom.Workspace", "MadeFrom.Checkpoint", "ReplayFrom", "RecoveredFrom",
 		"RequestHash", "RulesVersion", "Command.ID", "Plan.Account", "Plan.Runner",
 		"Snapshot.Turns.Turn", "Snapshot.Turns.Changeset", "Snapshot.Turns.Checkpoint", "Snapshot.AppliedTurn",
 		"Snapshot.AppliedTo", "Snapshot.Update.From", "Snapshot.Update.To", "Snapshot.Update.HeadTurn",
@@ -40,7 +39,7 @@ var keptFields = map[string][]string{
 		"Changes.From", "Changes.To", "Changes.Files.SHA256", "Changes.Files.SHA256Before",
 		"Applied.Turns", "Applied.From", "Applied.To", "Applied.By.Session", "Applied.By.Turn",
 		"Applied.Against.Update", "Applied.Against.Markers", "Applied.Against.Left.Hash", "Applied.Against.Left.Update",
-		"PutAway.On", "PutAway.Event", "Join.ID", "On.ID", "On.Watches", "On.Subject", "Removed.Event", "Discarded.ResetTo", "Discarded.DroppedTurns",
+		"PutAway.On", "PutAway.Event", "Join.ID", "SignIn.ID", "On.ID", "Automation.ID", "Automation.Digest", "Automation.Run", "Automation.Runs", "Automation.KeyID", "Owners", "Automation.Session", "Automation.Turn", "Automation.On", "Automation.Started", "Automation.Event.Turn", "Automation.Event.Session", "Automation.Origin.Session", "Automation.Origin.Turn", "Automation.Origin.ReplyTo", "Automation.Origin.Run", "Automation.Origin.On", "Automation.Origin.MadeIn", "On.Turn", "Origin.Run", "Origin.On", "Origin.MadeIn", "On.Watches", "On.Subject", "Removed.Event", "Discarded.ResetTo", "Discarded.DroppedTurns",
 		"Discarded.By.Session", "Discarded.By.Turn", "Failed.By.Session", "Failed.By.Turn",
 		"Updated.From", "Updated.To", "Updated.FoldedTurns", "Updated.HeadTurn", "Updated.TheirsCheckpoint",
 		"Updated.MergedCheckpoint", "Updated.By.Session", "Updated.By.Turn", "Updated.Left.Hash", "Updated.Left.Update",
@@ -50,21 +49,31 @@ var keptFields = map[string][]string{
 		// The event a record.left_out stands for, by its id.
 		"LeftOut.Event",
 		// An API key's id, wherever the record names who acted (0.6.15).
-		"KeyID", "From.KeyID", "By.KeyID", "By.Session", "By.Turn", "Applied.By.KeyID", "Discarded.By.KeyID", "Failed.By.KeyID", "Updated.By.KeyID", "Added.From.KeyID"},
+		"KeyID", "AgentKeyID", "From.KeyID", "By.KeyID", "By.Session", "By.Turn", "Applied.By.KeyID", "Discarded.By.KeyID", "Failed.By.KeyID", "Updated.By.KeyID", "Added.From.KeyID",
+		// The keys that decided a refusal (action.refused), by id.
+		"PolicyChain"},
 	// Names and paths: of a model, a tool, a harness, a folder, a file, a
 	// setting, a policy entry, a call (method and path, never its query), a
 	// host, and the adapter's unknown shapes (names only, adapter.clean).
-	"names": {"Vendor", "Client", "Model", "ToolsOffered", "ToolName", "Rule", "Rules", "Server", "Tools",
-		"ToolsHidden.Name", "History.Model", "Call", "Host", "Setting", "Keys", "File", "Harness", "Folder",
+	"names": {"Automation.Name", "Automation.Trigger", "Automation.Step", "Automation.Tool", "Automation.Via", "Automation.Event.Agent", "Automation.Origin.Agent", "Automation.Origin.Automation", "Automation.Origin.Step", "On.Automation", "On.WatchesAgent", "On.WatchesAutomation", "Origin.Automation", "Origin.Step", "Vendor", "Client", "Model", "On.Every", "On.Cron", "On.Timezone", "On.At", "ToolsOffered", "ToolName", "Rule", "Rules", "Action", "Resource", "KeyPolicy", "Server", "Tools",
+		"ToolsHidden.Name", "History.Model", "Call", "Host", "Setting", "Keys", "File", "Harness", "Folder", "HomeWritten",
 		"KeyEnv", "Folders.Name", "Folders.Folder", "Refused.Path", "Refused.Process", "Refused.Operation", "Changes.Files.Path", "Applied.Files", "Applied.Conflicts.Path",
 		"Applied.Against.Left.Path", "Snapshot.Left.Path", "Updated.Conflicts", "Updated.Unresolved",
 		"Updated.Left.Path", "Updated.Unmergeable", "Previewed.Files.Path", "Previewed.Conflicts.Path",
 		"Origin.Agent", "Applied.By.Agent", "Discarded.By.Agent", "Failed.By.Agent", "Removed.Agent", "Updated.By.Agent", "Added.From.Agent", "Unexpected.Where", "Unexpected.Value", "Unexpected.Field",
-		"Plan.Subscription", "Plan.Connection", "Plan.Window", "Package.Package",
+		"Plan.Subscription", "Plan.Connection", "Plan.Window", "Package.Package", "Package.Source",
+		// What a package needs of a machine: the package's own words and
+		// names, checked to hold no secret (packages.Parse).
+		"Package.Needs.Name", "Package.Needs.Version", "Package.Needs.OS", "Package.Needs.How", "Package.Needs.Short", "Package.Needs.URL",
 		// A secret's name, never its value.
 		"Secret",
 		// An integration's name, a package's (packages.NameShape).
 		"Integration",
+		// A machine's label, a name or name@version of a fixed shape
+		// (queue.LabelOK).
+		"Label",
+		// A repository's name, from the turn's own request: matched.
+		"Repository",
 		// Made by the vendor (a tool call's id) or the caller (an idempotency
 		// key): matched, though they look like ids.
 		"ToolID", "IdempotencyKey",
@@ -72,15 +81,20 @@ var keptFields = map[string][]string{
 		// text, matched.
 		"Join.Name",
 		// An API key's name, which the person chose: matched, never its value.
-		"KeyName", "From.KeyName", "By.KeyName", "By.Agent", "Applied.By.KeyName", "Discarded.By.KeyName", "Failed.By.KeyName", "Updated.By.KeyName", "Added.From.KeyName"},
+		"KeyName", "From.KeyName", "By.KeyName", "By.Agent", "Applied.By.KeyName", "Discarded.By.KeyName", "Failed.By.KeyName", "Updated.By.KeyName", "Added.From.KeyName",
+		// A cockpit sign-in's id where the record names who acted, and its
+		// label (0.7.7): AgentBus makes both, but they sit beside a key's
+		// name, so they are matched as it is.
+		"By.SignIn", "Applied.By.SignIn", "Discarded.By.SignIn", "Failed.By.SignIn", "Updated.By.SignIn", "Added.From.SignIn", "SignIn.Label"},
 	// AgentBus's own fixed words.
-	"fixed words": {"Kind", "Outcome", "On.Event", "On.Report", "On.Reason", "Join.Reason", "History.From",
+	"fixed words": {"Kind", "Outcome", "PolicySide", "On.Event", "On.Report", "On.Reason",
+		"Join.Reason", "SignIn.Reason", "History.From",
 		"From.Kind", "For.Kind",
-		"Added.Kind", "Edited", "Access", "Mode", "ModelSource", "Policy", "State", "Continuity", "Unkept", "CommandLimit", "Wall.Level", "Wall.Engine",
+		"Added.Kind", "Edited", "Access", "Login", "Mode", "ModelSource", "Policy", "State", "Continuity", "Unkept", "CommandLimit", "Wall.Level", "Wall.Engine",
 		"Changes.Files.Change", "Applied.Result", "Applied.By.Kind", "PutAway.Kept", "ArchiveWhy", "Removed.Why", "Removed.Kept", "Discarded.By.Kind",
 		"Failed.Action", "Failed.By.Kind", "Updated.Result", "Updated.By.Kind", "Previewed.Files.Change",
-		"Origin.Kind", "Origin.TurnKind", "By.Kind", "Added.From.Kind", "SecretSource",
-		// What an integration's call does: tool:read, tool:send or tool:delete.
+		"Origin.Kind", "Origin.TurnKind", "Automation.Origin.Kind", "Automation.Origin.TurnKind", "By.Kind", "ErrorOf.Author", "ErrorOf.Kind", "Added.From.Kind", "SecretSource",
+		// What an integration's call does: tool:read, tool:write, tool:send or tool:delete.
 		"IntegrationKind",
 		// The kind of the event a record.left_out stands for: a kind a runner
 		// sends (jobs.RunnerKinds).
@@ -179,13 +193,15 @@ func jsonLeaf(t *testing.T, path string) string {
 	return name
 }
 
-// Redacted hides a key in each field it covers, leaves the conversation as
-// it is, and never changes the caller's event.
-func TestRedactedHidesKeysInEveryReason(t *testing.T) {
-	const key = "sk-ant-api03-FAKEfake0123456789FAKEfake"
-	why := "refused: invalid x-api-key " + key
+// Clean hides a credential this process handled in each field that says why
+// something ended, and in the conversation, and never changes the caller's
+// event. A key it never handled is recorded as it was printed. Made up.
+func TestCleanHidesAHandledKeyInEveryReason(t *testing.T) {
+	const key, printed = "FAKEhandledReason0123456789", "sk-ant-api03-FAKEprinted0123456789"
+	redact.Known.Remember(key)
+	why := "refused: invalid x-api-key " + key + ", not " + printed
 	e := Event{
-		Error: why, ErrorTail: why, StopReason: why, RecoveredReason: why,
+		Error: why, ErrorType: why, RequestID: why, ErrorTail: why, StopReason: why, RecoveredReason: why,
 		Changes:     &TurnChanges{Error: why},
 		Applied:     &Applied{Error: why, Conflicts: []RefusedFile{{Path: "a", Why: why}}},
 		Failed:      &Failed{Error: why},
@@ -196,16 +212,16 @@ func TestRedactedHidesKeysInEveryReason(t *testing.T) {
 		Text:        why, ToolOutput: why,
 	}
 	before, _ := json.Marshal(e)
-	r := e.Redacted()
+	r, err := e.Clean()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if after, _ := json.Marshal(e); string(after) != string(before) {
-		t.Fatal("Redacted changed the caller's event")
+		t.Fatal("Clean changed the caller's event")
 	}
-	r.Text, r.ToolOutput = "", ""
-	if b, _ := json.Marshal(r); strings.Contains(string(b), "FAKEfake") || strings.Count(string(b), "[hidden]") != len(redactedFields) {
-		t.Fatalf("redacted event %s, want each of %d reasons hidden", b, len(redactedFields))
-	}
-	if got := e.Redacted(); got.Text != why || got.ToolOutput != why {
-		t.Fatalf("the conversation changed: %q %q", got.Text, got.ToolOutput)
+	b, _ := json.Marshal(r)
+	if n := len(redactedFields) + 2; strings.Contains(string(b), key) || strings.Count(string(b), "[hidden]") != n || strings.Count(string(b), printed) != n {
+		t.Fatalf("cleaned event %s, want the handled key hidden and the printed one kept in %d fields", b, n)
 	}
 }
 
@@ -239,26 +255,72 @@ func textFields(t reflect.Type, prefix string) []string {
 }
 
 // r3#12: the JSON-lines sink (cmd/abgateway's) writes what the store would:
-// a known value hidden in every field, and a credential's shape in an error.
+// a known value hidden in every field.
 // Made up.
 func TestJSONLinesWritesClean(t *testing.T) {
 	const key = "FAKEjsonLines0123456789abcdef"
 	redact.Known.Remember(key)
 	var out bytes.Buffer
 	NewJSONLines(&out).Emit(Event{ID: "e1", Kind: ModelResponded, Text: "you sent " + key,
-		Error: "refused sk-ant-api03-FAKEjsonLinesShape0123456789"})
+		Error: "refused " + key})
 	if s := out.String(); strings.Contains(s, "FAKEjsonLines") || !strings.Contains(s, "[hidden]") {
 		t.Fatalf("wrote %s", s)
 	}
 }
 
-// Codex round 5, #2: a known value that is the start of a longer key does not
-// hide the prefix the longer key's shape needs, in an event's error: both are
-// matched on the text as it is. Made up.
-func TestKnownPrefixOfALongerKey(t *testing.T) {
-	redact.Known.Remember("sk-proj-FAKEprefix0123456789")
-	e, err := Event{ID: "e1", Kind: ModelResponded, Error: "refused sk-proj-FAKEprefix0123456789FAKEsuffix0123456789 here"}.Clean()
-	if err != nil || e.Error != "refused [hidden] here" {
-		t.Fatalf("Error = %q, %v", e.Error, err)
+// A key's policy is a person's words: a credential this process handled,
+// pasted into a line's on, its action or its except, is hidden in the record.
+func TestAKeysPolicyIsMatched(t *testing.T) {
+	const secret = "fake-credential-value-0123456789abcdef"
+	redact.Known.Pin(secret)
+	for _, line := range []string{`{"action":"read","on":"Agent::` + secret + `"}`, `{"action":"` + secret + `"}`, `{"action":"read","except":["Key::` + secret + `"]}`} {
+		_, b, err := Event{ID: "e", Kind: KeyUpdated, KeyID: "key_1", KeyName: "k", KeyVersion: 2, KeyPolicy: `{"forbid":[` + line + `]}`}.CleanJSON()
+		if err != nil || strings.Contains(string(b), secret) {
+			t.Errorf("%s reaches the record: %s %v", line, b, err)
+		}
+	}
+}
+
+// The value of a secret an agent sends through call_api is in no recorded call,
+// though this process never handled it: it is known by its place. Any other
+// input stays as it is.
+func TestASecretsValueIsInNoToolInput(t *testing.T) {
+	const mark = "FAKE-value-0123456789-abcdef"
+	obj := func(path string) string {
+		return `{"body":{"title":"T","value":"` + mark + `"},"method":"PUT","path":"` + path + `"}`
+	}
+	text, _ := json.Marshal(obj("/api/v0/integrations"))
+	for _, in := range []string{obj("/api/v0/secrets/integration/github"), obj("/api/v0/integrations"), obj("/api/v0/integrations?x=1"), obj("/api/v0/%73ecrets/model/openai"), obj("/api/v0//secrets/a/b"), obj("/api/v0/secrets/%zz"), string(text)} {
+		for _, k := range []Kind{ToolRequested, ToolRefused} {
+			e, err := Event{ID: "e1", Kind: k, ToolInput: json.RawMessage(in)}.Clean()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(e.ToolInput); strings.Contains(got, mark) || !strings.Contains(got, "api/v0") || !strings.Contains(got, "title") || !json.Valid(e.ToolInput) {
+				t.Errorf("%s of %s: %s", k, in, got)
+			}
+		}
+	}
+	for _, in := range []string{obj("/api/v0/events"), `{"value":"` + mark + `"}`, `"value"`, `{"path":"/api/v0/secrets/a/b","method":"GET"}`, `{"path":"/api/v0/secrets/a/b","body":{"title":"T"}}`, ``} {
+		if got := string(WithoutSecret(json.RawMessage(in))); got != in {
+			t.Errorf("%s became %s", in, got)
+		}
+	}
+	// However its names are spelt, and whatever shape its body has.
+	asText, _ := json.Marshal(`{"value":"` + mark + `"}`)
+	for _, in := range []string{
+		`{"path":"/api/v0/secrets/a/b","body":{"\u0076alue":"` + mark + `"}}`,
+		`{"path":"/api/v0/secrets/a/b","body":{"Value":"` + mark + `"}}`,
+		`{"path":"/api/v0/secrets/a/b","body":{"value":"x","VALUE":"` + mark + `"}}`,
+		`{"path":"/api/v0/secrets/a/b","\u0062ody":{"value":"` + mark + `"}}`,
+		`{"\u0070ath":"/api/v0/secrets/a/b","Body":{"value":"` + mark + `"}}`,
+		`{"path":"\/api\/v0\/integrations","body":{"value":"` + mark + `"}}`,
+		`{"path":"/api/v0/secrets/a/b","body":{"value":{"deep":"` + mark + `"}}}`,
+		`{"path":"/api/v0/secrets/a/b","body":["` + mark + `"]}`,
+		`{"path":"/api/v0/secrets/a/b","body":` + string(asText) + `}`,
+	} {
+		if got := WithoutSecret(json.RawMessage(in)); strings.Contains(string(got), mark) || !json.Valid(got) || !strings.Contains(string(got), "v0") {
+			t.Errorf("%s became %s", in, got)
+		}
 	}
 }

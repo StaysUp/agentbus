@@ -36,11 +36,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/testchild"
 	"github.com/staysup/agentbus/testwait"
-
-	"github.com/staysup/agentbus/isolation"
 )
 
 // agentbusBinary builds the real agentbus binary once per test run and returns
@@ -56,14 +54,12 @@ var (
 	xbinErr  error
 )
 
-// removeRunFolders removes the folders made once per test run and shared by
-// its tests: the built binary's and the wall stand-in's. TestMain calls it
-// after the tests, when nothing can start from them any more.
+// removeRunFolders removes the folder made once per test run and shared by
+// its tests: the built binary's. TestMain calls it after the tests, when
+// nothing can start from it any more.
 func removeRunFolders() {
-	for _, d := range []string{xbinDir, wallStandInDir} {
-		if d != "" {
-			os.RemoveAll(d)
-		}
+	if xbinDir != "" {
+		os.RemoveAll(xbinDir)
 	}
 }
 
@@ -80,7 +76,7 @@ func agentbusBinary(t *testing.T) string {
 		var errb bytes.Buffer
 		// The test build refuses the machine's real root of turns' temp
 		// folders (engine.TurnTempRootVar): a runner a test starts with no
-		// root of the test's own (ownEnv) starts no walled turn.
+		// root of the test's own (ownEnv) gives its turns no temp folder.
 		cmd := exec.Command("go", "build", "-tags", "agentbustest", "-o", out, "github.com/staysup/agentbus/cmd/agentbus")
 		cmd.Stderr = &errb
 		if err := cmd.Run(); err != nil {
@@ -100,29 +96,12 @@ func agentbusBinary(t *testing.T) string {
 // fake agent (ABTEST_FAKE_AGENT). It goes on the runner's PATH, so the runner's
 // own exec.LookPath finds it, as it would find a real install. A harness left
 // out runs whatever install the machine's PATH has (a real opencode, seen
-// 2026-11-28).
+// 2026-11-28). agy is always in it, whatever harnesses names, so a runner's
+// probe never runs a real agy found on PATH further on: agy usage, its status
+// command, asks Google with the person's own sign-in. The fake answers it with
+// no clear exit unless a test sets ABTEST_FAKE_USAGE_EXIT, so agy reads
+// unknown.
 func fakeAgentDir(t *testing.T, harnesses ...string) string {
-	t.Helper()
-	dir := fakeAgentOnlyDir(t, harnesses...)
-	// The wall's stand-in (wall_standin_test.go), so the runner's probe
-	// passes and its Copy turns run.
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeStandIn(dir, self); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
-// fakeAgentOnlyDir is fakeAgentDir without the wall's stand-in: a runner
-// with it on PATH finds no srt. agy is always in it, whatever harnesses
-// names, so a runner's probe never runs a real agy found on PATH further on:
-// agy usage, its status command, asks Google with the person's own sign-in.
-// The fake answers it with no clear exit unless a test sets
-// ABTEST_FAKE_USAGE_EXIT, so agy reads unknown.
-func fakeAgentOnlyDir(t *testing.T, harnesses ...string) string {
 	t.Helper()
 	if len(harnesses) == 0 {
 		harnesses = []string{"claude", "codex", "opencode"}
@@ -152,14 +131,27 @@ type xproc struct {
 	serverHome string
 	base       string // http://127.0.0.1:PORT
 	tok        string // control's first API key
+	// client sends the test's own calls (do); nil is http.DefaultClient. A
+	// test that reaches control through a TLS proxy sets one that trusts it.
+	client *http.Client
 	// agentEnv is added to every runner's environment, for the fake agent:
 	// ABTEST_FAKE_* knobs a test sets before it adds a runner.
 	agentEnv []string
 	// runnerHomes are the data folders of the runners started, by name.
 	runnerHomes map[string]string
+	// runnerArgs are added to the command line of every later runner, such
+	// as -finish-within.
+	runnerArgs []string
+	// runnerDone closes, for each runner by name, once its latest process
+	// and every child holding its stderr ended; runnerCmds is that process.
+	runnerDone map[string]chan struct{}
+	runnerCmds map[string]*exec.Cmd
 	// control is the server process startServerEnv started, for
 	// whileStopped; nil for a server started some other way.
 	control *xControl
+	// copyRoots are runner folders of runners a test started on its own,
+	// where existingCopy looks for a folder's runner too.
+	copyRoots []string
 	// logMu guards logs: every stderr line of every process spawned, its
 	// log, for a test that sweeps it.
 	logMu sync.Mutex
@@ -178,6 +170,9 @@ type xControl struct {
 	env  []string
 	cmd  *exec.Cmd
 	done chan struct{} // closed once it and every child holding its stderr ended
+	// more are arguments it was started with beyond server -listen, which
+	// its restart takes too.
+	more []string
 }
 
 // startServer builds the binary, starts agentbus server in its own process and
@@ -201,12 +196,35 @@ func startServerEnv(t *testing.T, extra []string, harnesses ...string) *xproc {
 			x.agentEnv = append(x.agentEnv, kv)
 		}
 	}
-	env := append(append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), extra...)
+	env := append(append(ownEnv(t).Environ(), usedHome(t, x.serverHome)), extra...)
 	addr, cmd, done := x.spawnProc(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
 	x.control = &xControl{env: env, cmd: cmd, done: done}
 	x.base = "http://" + addr
 	x.tok = readToken(t, x.serverHome)
 	return x
+}
+
+// sharesAll has the first key share all it makes with every key below it: for a test
+// whose agents or keys use what the first key made. With no such line they see none of
+// it (TestXProcAKeySeesOnlyItsOwn).
+func (x *xproc) sharesAll() {
+	x.t.Helper()
+	var me struct {
+		ID      string
+		Version int
+	}
+	if code, raw := x.get("/api/v0/keys/me"); code != 200 || json.Unmarshal(raw, &me) != nil {
+		x.t.Fatalf("the first key: %d %s", code, raw)
+	}
+	lines := policy.Root()
+	for _, l := range policy.Levels() {
+		for _, typ := range []string{policy.Agent, policy.Session, policy.Automation} {
+			lines.Allow = append(lines.Allow, policy.Rule{Action: l.String(), On: typ + "::**"})
+		}
+	}
+	if code, raw := x.do("PATCH", "/api/v0/keys/"+me.ID, map[string]any{"version": me.Version, "policy": lines}); code != 200 {
+		x.t.Fatalf("share: %d %s", code, raw)
+	}
 }
 
 // whileStopped stops control, runs fn, and starts control again on the same
@@ -226,11 +244,11 @@ func (x *xproc) whileStopped(fn func()) {
 	testwait.Recv2(t, fmt.Sprintf("control (pid %d) to stop on SIGTERM", c.cmd.Process.Pid), c.done)
 	fn()
 	want := strings.TrimPrefix(x.base, "http://")
-	addr, cmd, done := x.spawnProc(t, "server", []string{"server", "-listen", want}, c.env, reListening)
+	addr, cmd, done := x.spawnProc(t, "server", append([]string{"server", "-listen", want}, c.more...), c.env, reListening)
 	if addr != want {
 		t.Fatalf("control listens on %s after its restart, want %s", addr, want)
 	}
-	x.control = &xControl{env: c.env, cmd: cmd, done: done}
+	x.control = &xControl{env: c.env, cmd: cmd, done: done, more: c.more}
 }
 
 // startServerUpstream is startServer with control's model upstream pointed at a
@@ -243,8 +261,9 @@ func startServerUpstream(t *testing.T, upstream string, harnesses ...string) *xp
 	// gateway to the vendor: the runner's machine is pointed at the fake too.
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: shortHome(t),
 		agentEnv: append(fakeLoginVars(t), "AGENTBUS_TEST_UPSTREAM="+upstream)}
-	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome, "AGENTBUS_TEST_UPSTREAM="+upstream)
-	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
+	env := append(ownEnv(t).Environ(), usedHome(t, x.serverHome), "AGENTBUS_TEST_UPSTREAM="+upstream)
+	addr, cmd, done := x.spawnProc(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
+	x.control = &xControl{env: env, cmd: cmd, done: done}
 	x.base = "http://" + addr
 	x.tok = readToken(t, x.serverHome)
 	return x
@@ -258,9 +277,10 @@ func startServerTwoUpstreams(t *testing.T, anthropic, chatgpt string, harnesses 
 	t.Helper()
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: shortHome(t),
 		agentEnv: append(fakeLoginVars(t), "AGENTBUS_TEST_UPSTREAM="+anthropic, "AGENTBUS_TEST_CHATGPT_UPSTREAM="+chatgpt)}
-	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome,
+	env := append(ownEnv(t).Environ(), usedHome(t, x.serverHome),
 		"AGENTBUS_TEST_UPSTREAM="+anthropic, "AGENTBUS_TEST_CHATGPT_UPSTREAM="+chatgpt)
-	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
+	addr, cmd, done := x.spawnProc(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
+	x.control = &xControl{env: env, cmd: cmd, done: done}
 	x.base = "http://" + addr
 	x.tok = readToken(t, x.serverHome)
 	return x
@@ -329,7 +349,12 @@ func (x *xproc) runRunnerAt(server, name, home string, folders ...string) *exec.
 	for _, f := range folders {
 		args = append(args, "-folder", f)
 	}
-	_, cmd := x.spawnCmd(t, "runner:"+name, args, env, reRunnerReady)
+	args = append(args, x.runnerArgs...)
+	_, cmd, done := x.spawnProc(t, "runner:"+name, args, env, reRunnerReady)
+	if x.runnerDone == nil {
+		x.runnerDone, x.runnerCmds = map[string]chan struct{}{}, map[string]*exec.Cmd{}
+	}
+	x.runnerDone[name], x.runnerCmds[name] = done, cmd
 	if len(folders) > 0 {
 		x.waitFolders(len(folders))
 	}
@@ -415,6 +440,19 @@ func (x *xproc) spawnProc(t *testing.T, tag string, args, env []string, ready *r
 	}()
 	select {
 	case addr := <-got:
+		// The first control a test spawns by hand is its control, which
+		// whileStopped stops and starts with the same arguments.
+		if x.control == nil && len(args) >= 3 && args[0] == "server" && args[1] == "-listen" {
+			x.control = &xControl{env: env, cmd: cmd, done: done, more: append([]string(nil), args[3:]...)}
+		}
+		// A runner's folder, where folderOn finds the folders it holds.
+		if len(args) > 0 && args[0] == "runner" {
+			for _, kv := range env {
+				if v, ok := strings.CutPrefix(kv, runnerHomeEnv+"="); ok && !slices.Contains(x.copyRoots, v) {
+					x.copyRoots = append(x.copyRoots, v)
+				}
+			}
+		}
 		return addr, cmd, done
 	case <-done:
 		t.Fatalf("%s exited before it was ready", tag)
@@ -426,14 +464,6 @@ func (x *xproc) spawnProc(t *testing.T, tag string, args, env []string, ready *r
 func (x *xproc) get(path string) (int, []byte) {
 	x.t.Helper()
 	return x.do("GET", path, nil)
-}
-
-// act sends a workspace action (apply, discard, update or close) to ws, which
-// answers 202 at once, and waits for its outcome on the record.
-func (x *xproc) act(ws, action string, body any) event.Event {
-	x.t.Helper()
-	code, raw := x.post("/api/v0/workspaces/"+ws+"/"+action, body)
-	return awaitAction(x.t, x.get, ws, code, raw)
 }
 
 // post sends POST path with a JSON body (a map or nil) and the main token.
@@ -485,7 +515,11 @@ func (x *xproc) do(method, path string, body any) (int, []byte) {
 	if method == "PUT" {
 		req.Header.Set("If-Match", "*") // a settings PUT replaces whatever is there
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := http.DefaultClient
+	if x.client != nil {
+		client = x.client
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		x.t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -502,25 +536,6 @@ type xFolder struct {
 	Ref     string `json:"ref"`
 	Machine string `json:"machine"`
 	Name    string `json:"name"`
-	// Method is how a new copy of the folder is made on its machine, as its
-	// runner reports it (isolation.PlanFor), in the same report as the folder.
-	Method string `json:"method"`
-}
-
-// needsCopy skips t at once when a new copy of f, made as its runner reports
-// (Method), does not offer what t needs: asked of the backend that makes it
-// (isolation.OffersOf), never found by a wait that does not end. On Linux, a
-// runner in its own namespace makes overlay copies, which offer no Update
-// and are not made file by file.
-func needsCopy(t *testing.T, f xFolder, what string, offered func(isolation.Offered) bool) {
-	t.Helper()
-	o, ok := isolation.OffersOf(f.Method)
-	if !ok {
-		t.Fatalf("the runner reports copy method %q for its folder, which no backend makes", f.Method)
-	}
-	if !offered(o) {
-		t.Skipf("a new copy here is made by %s, which does not offer %s", f.Method, what)
-	}
 }
 
 func (x *xproc) folders() []xFolder {
@@ -564,21 +579,19 @@ type turnStart struct {
 func (x *xproc) startTurnX(body map[string]any) (int, turnStart) {
 	x.t.Helper()
 	if body["session"] == nil && (body["folder_ref"] != nil || body["folder"] != nil) {
-		wsBody := map[string]any{"mode": "copy"}
-		if v, ok := body["isolate"].(bool); ok {
-			wsBody["mode"] = modeWord(v)
-		}
+		// A first turn works in the folder itself.
+		wsBody := map[string]any{"mode": "direct"}
 		for from, to := range map[string]string{"folder": "folder", "folder_ref": "folder_ref", "machine": "machine", "mode": "mode"} {
 			if v, ok := body[from]; ok {
 				wsBody[to] = v
 			}
 		}
+		var ws struct {
+			Workspace string `json:"workspace"`
+		}
 		code, wb := x.postWorkspace(wsBody)
 		if code/100 != 2 {
 			return code, turnStart{}
-		}
-		var ws struct {
-			Workspace string `json:"workspace"`
 		}
 		json.Unmarshal(wb, &ws)
 		code, sb := x.post("/api/v0/sessions", map[string]any{"workspace": ws.Workspace})
@@ -592,7 +605,7 @@ func (x *xproc) startTurnX(body map[string]any) (int, turnStart) {
 		nb := map[string]any{"session": sc.Session}
 		for k, v := range body {
 			switch k {
-			case "folder", "folder_ref", "machine", "connector", "isolate", "read_only", "mode":
+			case "folder", "folder_ref", "machine", "connector", "read_only", "mode":
 			default:
 				nb[k] = v
 			}
@@ -657,7 +670,7 @@ func TestXProcRunnerForwardsRecord(t *testing.T) {
 	}
 
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "hello", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "hello"})
 	if code/100 != 2 || st.Session == "" {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}
@@ -722,7 +735,7 @@ func TestXProcRunnerAgentAsksAnother(t *testing.T) {
 	fs := x.folders()
 
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "ask someone", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "ask someone"})
 	if code/100 != 2 || st.Session == "" {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}
@@ -740,245 +753,6 @@ func TestXProcRunnerAgentAsksAnother(t *testing.T) {
 	// Control's record holds the asking session and the asked one.
 	waitFor(t, "both sessions in control's record", func() bool {
 		return len(x.sessionIDs()) >= 2
-	})
-}
-
-// An ask rule refused on a separate runner process reaches control's record,
-// lists from GET /api/v0/approvals, and answers from POST — control holding no
-// in-memory state for it. This is the 2026-11-16 bug class, across real
-// processes: the guard on the runner's gateway holds the command, records
-// approval.requested, and the runner forwards it to control, which lists and
-// decides it from the record alone. The fake upstream (AGENTBUS_TEST_UPSTREAM)
-// returns a reply whose tool call the policy holds for a person.
-func TestXProcApprovalFromRunnerReachesControl(t *testing.T) {
-	t.Parallel()
-	folder := t.TempDir()
-	// A reply that asks to run a Bash command the policy holds (ask).
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",`+
-			`"content":[{"type":"text","text":"ok"},{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"git push"}}],`+
-			`"stop_reason":"tool_use","usage":{"input_tokens":5,"output_tokens":1}}`)
-	}))
-	defer upstream.Close()
-
-	x := startServerUpstream(t, upstream.URL, "claude")
-	// The policy holds "git push" for a person: the runner's gateway guard
-	// holds the call and records approval.requested.
-	{
-		body, _ := json.Marshal(map[string]any{"ask": []string{"git push"}})
-		req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+x.tok)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("If-Match", "*") // replace whatever is there
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != 200 {
-			t.Fatalf("set the ask rule: %d", resp.StatusCode)
-		}
-	}
-	x.setAgentEnv("ABTEST_FAKE_CALL=1") // the agent makes one model call
-	x.addRunner("far", folder)
-	fs := x.folders()
-
-	// Rules apply only in Sandbox, so the turn is a Sandbox one.
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "do a thing", "mode": "sandbox"})
-	if code/100 != 2 || st.Session == "" {
-		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
-	}
-
-	// The approval the runner's guard raised reaches control's record and lists
-	// there, with the command — control held no state for it.
-	var id string
-	waitFor(t, "the runner's approval listed on control", func() bool {
-		code, b := x.get("/api/v0/approvals")
-		if code != 200 {
-			return false
-		}
-		var page struct {
-			Approvals []struct {
-				ID       string   `json:"id"`
-				Commands []string `json:"commands"`
-			} `json:"approvals"`
-		}
-		if json.Unmarshal(b, &page) != nil {
-			return false
-		}
-		for _, a := range page.Approvals {
-			for _, c := range a.Commands {
-				if c == "git push" {
-					id = a.ID
-					return true
-				}
-			}
-		}
-		return false
-	})
-
-	// Answered from control's record; allow moves the command to the allow list.
-	if code, b := x.post("/api/v0/approvals/"+id, map[string]any{"decision": "allow"}); code != 204 {
-		t.Fatalf("decide allow: %d %s", code, b)
-	}
-	if code, b := x.get("/api/v0/settings/permissions"); code != 200 || !strings.Contains(string(b), `"git push"`) {
-		t.Fatalf("after allow, permissions: %d %s", code, b)
-	}
-	// The answered approval no longer lists.
-	if _, b := x.get("/api/v0/approvals"); strings.Contains(string(b), id) {
-		t.Fatalf("the answered approval still lists:\n%s", b)
-	}
-}
-
-// A codex exec script whose cmd is known only at run time is held on a
-// separate runner and lists on control, as a shell line's $cmd would: the
-// guard on the runner's gateway decides it from the reply, and control lists
-// it from the record. The script is the shape codex-cli 0.171.0 wrote in a
-// live turn (2026-11-23): commands from an array, passed as {cmd}. Before, the
-// guard read no command from it, and the call ran under no command rule.
-func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
-	t.Parallel()
-	script := "for (const cmd of [\"uname -a\",\"date\"]) {\n  const result = await tools.exec_command({cmd});\n  text(result.output);\n}\n"
-	item, _ := json.Marshal(map[string]any{"type": "custom_tool_call", "id": "ctc_1", "call_id": "call_1",
-		"name": "exec", "input": script, "status": "completed"})
-	reply := `{"model":"gpt-x","status":"completed","output":[` + string(item) + `],"usage":{"input_tokens":5,"output_tokens":1}}`
-	anth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, claudeReply)
-	}))
-	defer anth.Close()
-	cg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, reply)
-	}))
-	defer cg.Close()
-
-	folder := t.TempDir()
-	x := startServerTwoUpstreams(t, anth.URL, cg.URL, "codex")
-	// Lists narrowed to named commands: no "*", so a command on no list is
-	// held. Rules apply only in Sandbox, so the turn is a Sandbox one, and a
-	// codex Sandbox turn needs tool:edit allowed (harness.Refusal).
-	{
-		body, _ := json.Marshal(map[string]any{"allow": []string{"ls", "tool:edit"}, "ask": []string{}, "forbid": []string{}})
-		req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+x.tok)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("If-Match", "*")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != 200 {
-			t.Fatalf("set the lists: %d", resp.StatusCode)
-		}
-	}
-	x.setAgentEnv(`ABTEST_FAKE_CODEX_BODY={"model":"gpt-x","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[{"type":"message","role":"user","content":"hi"}]}`)
-	x.addRunner("far", folder)
-	fs := x.folders()
-	code, st := x.startTurnX(map[string]any{"agent": "codex", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "run them", "mode": "sandbox"})
-	if code/100 != 2 || st.Session == "" {
-		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
-	}
-	waitFor(t, "the run-time command held on the runner and listed on control", func() bool {
-		code, b := x.get("/api/v0/approvals")
-		if code != 200 {
-			return false
-		}
-		var page struct {
-			Approvals []struct {
-				Commands []string `json:"commands"`
-				Rule     string   `json:"rule"`
-			} `json:"approvals"`
-		}
-		if json.Unmarshal(b, &page) != nil {
-			return false
-		}
-		for _, a := range page.Approvals {
-			if len(a.Commands) > 0 && a.Commands[0] == `$cmd` {
-				if a.Rule != "" {
-					t.Fatalf("a command known only at run time suggested the rule %q", a.Rule)
-				}
-				return true
-			}
-		}
-		return false
-	})
-}
-
-// A line whose reading runs past the guard's work is held on a separate runner
-// and lists on control: what the walk did not read could be any command, so
-// the line is never allowed, and no rule is suggested for it. The line is 22
-// chained xargs under lists that allow only "a"; before the work had a bound,
-// the guard read it for seconds and allowed it.
-func TestXProcSpentWorkIsHeld(t *testing.T) {
-	line := "a" + strings.Repeat(" xargs b", 22)
-	input, _ := json.Marshal(map[string]string{"command": line})
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",`+
-			`"content":[{"type":"text","text":"ok"},{"type":"tool_use","id":"toolu_1","name":"Bash","input":`+string(input)+`}],`+
-			`"stop_reason":"tool_use","usage":{"input_tokens":5,"output_tokens":1}}`)
-	}))
-	defer upstream.Close()
-
-	folder := t.TempDir()
-	x := startServerUpstream(t, upstream.URL, "claude")
-	// Lists narrowed to one named command: no "*", so a command on no list is
-	// held. Rules apply only in Sandbox, so the turn is a Sandbox one.
-	{
-		body, _ := json.Marshal(map[string]any{"allow": []string{"a"}, "ask": []string{}, "forbid": []string{}})
-		req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+x.tok)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("If-Match", "*")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != 200 {
-			t.Fatalf("set the lists: %d", resp.StatusCode)
-		}
-	}
-	x.setAgentEnv("ABTEST_FAKE_CALL=1") // the agent makes one model call
-	x.addRunner("far", folder)
-	fs := x.folders()
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "run it", "mode": "sandbox"})
-	if code/100 != 2 || st.Session == "" {
-		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
-	}
-	waitFor(t, "the line held on the runner and listed on control", func() bool {
-		code, b := x.get("/api/v0/approvals")
-		if code != 200 {
-			return false
-		}
-		var page struct {
-			Approvals []struct {
-				Commands []string `json:"commands"`
-				Rule     string   `json:"rule"`
-			} `json:"approvals"`
-		}
-		if json.Unmarshal(b, &page) != nil {
-			return false
-		}
-		for _, a := range page.Approvals {
-			if len(a.Commands) > 0 && a.Commands[0] == line {
-				if a.Rule != "" {
-					t.Fatalf("a line not read to its end suggested the rule %q", a.Rule)
-				}
-				return true
-			}
-		}
-		return false
 	})
 }
 
@@ -1021,7 +795,7 @@ func TestXProcEachVendorPathReachesOnlyItsVendor(t *testing.T) {
 	fs := x.folders()
 	run := func(agent string) {
 		code, st := x.startTurnX(map[string]any{"agent": agent, "folder_ref": fs[0].Ref,
-			"machine": fs[0].Machine, "prompt": "hi", "isolate": false})
+			"machine": fs[0].Machine, "prompt": "hi"})
 		if code/100 != 2 || st.Session == "" {
 			t.Fatalf("%s turn: %d %+v", agent, code, st)
 		}
@@ -1047,4 +821,19 @@ func TestXProcEachVendorPathReachesOnlyItsVendor(t *testing.T) {
 			t.Fatalf("vendor saw %q: want the tool's own login, not a stand-in or turn token", got)
 		}
 	}
+}
+
+// turnState is a turn's state on control.
+func (x *xproc) turnState(turn string) string {
+	x.t.Helper()
+	code, raw := x.get("/api/v0/turns/" + turn)
+	var st struct {
+		Turn struct {
+			State string `json:"state"`
+		} `json:"turn"`
+	}
+	if code != 200 || json.Unmarshal(raw, &st) != nil {
+		return ""
+	}
+	return st.Turn.State
 }

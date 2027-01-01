@@ -41,6 +41,12 @@ const (
 // environment, or this process's when nil. It answers the holder's pid, or
 // 0 when it could not start one.
 func detach(pidFile string, env []string) int {
+	return detachWith(pidFile, env, &syscall.SysProcAttr{Setsid: true})
+}
+
+// detachWith is detach with the step started by attr, such as in a namespace
+// of its own (leftInNamespace).
+func detachWith(pidFile string, env []string, attr *syscall.SysProcAttr) int {
 	exe, err := os.Executable()
 	if err != nil {
 		return 0
@@ -50,7 +56,7 @@ func detach(pidFile string, env []string) int {
 	}
 	step := exec.Command(exe)
 	step.Env = append(append([]string{}, env...), detachStepEnv+"="+pidFile)
-	step.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	step.SysProcAttr = attr
 	if step.Run() != nil {
 		return 0
 	}
@@ -98,13 +104,19 @@ func hold() {
 // and stops it when the test ends.
 func tagged(t *testing.T, tag ...string) int {
 	t.Helper()
+	return taggedWith(t, &syscall.SysProcAttr{Setsid: true}, tag...)
+}
+
+// taggedWith is tagged with the holder's parent started by attr.
+func taggedWith(t *testing.T, attr *syscall.SysProcAttr, tag ...string) int {
+	t.Helper()
 	var env []string
 	for _, kv := range ownEnv(t).Environ() {
 		if !strings.HasPrefix(kv, "AGENTBUS_") {
 			env = append(env, kv)
 		}
 	}
-	pid := detach(filepath.Join(t.TempDir(), "holder.pid"), append(env, tag...))
+	pid := detachWith(filepath.Join(t.TempDir(), "holder.pid"), append(env, tag...), attr)
 	if pid == 0 {
 		t.Fatal("the holder did not start")
 	}
@@ -137,15 +149,14 @@ func (x *xproc) startSweepRunner(t *testing.T, home, folder string) *sweepRunner
 // as a proxy in front of it.
 func (x *xproc) startSweepRunnerVia(t *testing.T, server, home, folder string) *sweepRunner {
 	t.Helper()
+	x.copyRoots = append(x.copyRoots, home)
 	env := append(ownEnv(t).Environ(), runnerFolderEnv(home),
 		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 	env = append(env, x.agentEnv...)
 	cmd := exec.Command(x.bin, "runner", "-server", server, "-name", "far", "-folder", folder, "-replay=false")
 	cmd.Env = env
-	// A group of its own, so kill reaches the runner itself: on Linux, not
-	// root, cmd is the parent outside the runner's namespace, and the
-	// runner its child (userns_linux.go).
+	// A group of its own, so kill reaches the runner and nothing of the test.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
@@ -179,12 +190,8 @@ func (x *xproc) startSweepRunnerVia(t *testing.T, server, home, folder string) *
 }
 
 // kill stops the runner hard, as a crash or SIGKILL does, and waits for it.
-// It signals the runner's whole group: on Linux, not root, the process
-// started is only the parent outside the runner's namespace, and SIGKILL to
-// it alone reaches the runner as SIGTERM (Pdeathsig), which stops it
-// cleanly and ends its turns (found 2026-12-23: the saved tree's test then
-// found no tree to sweep). The turns' agents start in sessions of their
-// own, so the group holds none of them.
+// It signals the runner's whole group: the turns' agents start in sessions of
+// their own, so the group holds none of them.
 func (rn *sweepRunner) kill() {
 	_ = syscall.Kill(-rn.cmd.Process.Pid, syscall.SIGKILL)
 	<-rn.done
@@ -207,8 +214,10 @@ func TestXProcProcessSweep(t *testing.T) {
 	pids := t.TempDir()
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
 	loginFake(t)
-	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
-		append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
+	// Its own control, which the test may stop and start (whileStopped).
+	ctlEnv := append(ownEnv(t).Environ(), usedHome(t, x.serverHome))
+	addr, ctl, ctlDone := x.spawnProc(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, ctlEnv, reListening)
+	x.control = &xControl{env: ctlEnv, cmd: ctl, done: ctlDone, more: []string{"-replay=false"}}
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	x.setAgentEnv("ABTEST_FAKE_DETACH="+pids,
 		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"sweep","result":"done"}`)
@@ -220,16 +229,13 @@ func TestXProcProcessSweep(t *testing.T) {
 
 	// workspace makes a workspace on the folder, a session in it, and runs
 	// one turn there to its end. It answers the workspace and the turn.
-	workspace := func(sandbox bool) (ws, turn string) {
+	workspace := func() (ws, turn string) {
 		t.Helper()
-		code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "mode": modeWord(sandbox)})
 		var w struct {
 			Workspace string `json:"workspace"`
 		}
-		if code != 201 || json.Unmarshal(raw, &w) != nil {
-			t.Fatalf("workspace: %d %s", code, raw)
-		}
-		code, raw = x.post("/api/v0/sessions", map[string]any{"workspace": w.Workspace})
+		w.Workspace = x.directWorkspace(f)
+		code, raw := x.post("/api/v0/sessions", map[string]any{"workspace": w.Workspace})
 		var s struct {
 			Session string `json:"session"`
 		}
@@ -247,8 +253,8 @@ func TestXProcProcessSweep(t *testing.T) {
 	// A turn's end stops what it left running, though it left the turn's
 	// tree: the agent's environment carried the turn's tag (the pid file is
 	// named by it), and so did the holder.
-	ws0, turn := workspace(false)
-	// The agent carried its workspace's tag too, which a close sweeps by.
+	ws0, turn := workspace()
+	// The agent carried its workspace's tag too.
 	if b, err := os.ReadFile(filepath.Join(pids, turn+".ws")); err != nil || string(b) != ws0 {
 		t.Fatalf("the agent's %s: %q (%v), want %q", proctag.Workspace, b, err, ws0)
 	}
@@ -272,31 +278,29 @@ func TestXProcProcessSweep(t *testing.T) {
 
 	// A restarted runner stops what the record says ended on it: a process
 	// still tagged with the ended turn, as one a runner stopped too hard to
-	// sweep would be. A process of a turn its control never ran is left.
+	// sweep would be, and one a runner of 0.7.8 left in the user namespace it
+	// ran in on Linux (leftInNamespace). A process of a turn its control never
+	// ran is left.
 	rn.stop()
 	left := tagged(t, proctag.Env(turn, "")...)
 	stranger := tagged(t, proctag.Env("t_0000000000000000", "")...)
+	inNamespace, swept := leftInNamespace(t, proctag.Env(turn, "")), 1
+	if inNamespace != 0 {
+		swept = 2
+	}
 	rn = x.startSweepRunner(t, home, folder)
-	waitFor(t, "the restarted runner to stop the ended turn's process", func() bool { return !alive(left) })
+	waitFor(t, "the restarted runner to stop the ended turn's processes", func() bool {
+		return !alive(left) && (inNamespace == 0 || !alive(inNamespace))
+	})
 	logged := func(line string) bool {
 		b, _ := os.ReadFile(filepath.Join(stateOf(home), "logs", "service.log"))
 		return strings.Contains(string(b), line)
 	}
 	// The log line follows the stop: Stop returns once the process is gone.
-	waitFor(t, "the restarted runner to log its sweep of the ended turn", func() bool { return logged("runner.sweep stopped=1 turns=1") })
+	waitFor(t, "the restarted runner to log its sweep of the ended turn", func() bool {
+		return logged("runner.sweep stopped=" + strconv.Itoa(swept) + " turns=1")
+	})
 	if !alive(stranger) {
 		t.Fatal("the runner stopped a process of a turn it never ran")
-	}
-
-	// A close stops what still runs in its copy, by the workspace's tag, and
-	// nothing tagged with another workspace.
-	ws, _ := workspace(true)
-	inCopy := tagged(t, proctag.Env("", ws)...)
-	elsewhere := tagged(t, proctag.Env("", "ws_0000000000000000")...)
-	x.closeWorkspace(ws)
-	waitFor(t, "the close to stop the copy's process", func() bool { return !alive(inCopy) })
-	waitFor(t, "the runner to log the close's sweep", func() bool { return logged("runner.sweep workspace=" + ws + " stopped=1") })
-	if !alive(elsewhere) || !alive(stranger) {
-		t.Fatal("a close stopped a process of another workspace or turn")
 	}
 }

@@ -30,6 +30,9 @@ import (
 // runner could not reach a control that was stopped, which is no absence of
 // the runner's.
 //
+// A machine that joined and never ran (seen is 0) did not go anywhere, so it is
+// not marked: its row says so (Runner.Never).
+//
 // Only a runner's row: one from before 0.5 with a role (a connector) can name
 // the same machine as its runner's and never asks again, so its silence says
 // nothing of the machine.
@@ -39,7 +42,7 @@ func (q *Queue) MarkGone() ([]Runner, error) {
 		return nil, nil
 	}
 	var out []Runner
-	where := ` WHERE removed IS NULL AND gone IS NULL AND seen < ? AND ` + roleCol + ` = '' AND ` + machineCol + ` != ''`
+	where := ` WHERE removed IS NULL AND gone IS NULL AND seen > 0 AND seen < ? AND ` + roleCol + ` = '' AND ` + machineCol + ` != ''`
 	err := q.tx(func(tx *sql.Tx) error {
 		out = nil
 		rows, err := tx.Query(`SELECT `+runnerCols+` FROM runners`+where, nanos(now.Add(-RunnerFresh)))

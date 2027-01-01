@@ -189,16 +189,16 @@ func TestClaudeSettingsPinBypassVectors(t *testing.T) {
 	}
 }
 
-// In AgentBus's wall (a Copy turn) Claude Code's own sandbox is off, by a
-// --settings that the person's settings.json and a project's cannot undo, and
-// folds into the gateway's one. Outside the wall Claude Code gets no sandbox
-// setting of AgentBus's at all.
-func TestClaudeWalledSandboxOff(t *testing.T) {
+// With its limits off Claude Code's own sandbox is off, by a --settings that
+// the person's settings.json and a project's cannot undo, and folds into the
+// gateway's one. With them on Claude Code gets no sandbox setting of
+// AgentBus's at all.
+func TestClaudeSandboxOffWithLimitsOff(t *testing.T) {
 	var c claude
-	args := c.Args(Turn{InWall: true, Prompt: "hi"})
+	args := c.Args(Turn{NoLimits: true, Writes: Writes{Edit: []string{"/f"}}, Prompt: "hi"})
 	i := slices.Index(args, "--settings")
 	if i < 0 || args[i+1] != `{"sandbox":{"enabled":false}}` {
-		t.Fatalf("a walled turn's args %q do not turn Claude Code's sandbox off", args)
+		t.Fatalf("a turn with its limits off has args %q, which do not turn Claude Code's sandbox off", args)
 	}
 	_, wire := c.Wire("http://127.0.0.1:1/s/s/t/t")
 	all := c.CombineSettings(append(wire, args...))
@@ -213,7 +213,7 @@ func TestClaudeWalledSandboxOff(t *testing.T) {
 		t.Fatalf("folded settings %v, want the gateway env and the sandbox off", merged)
 	}
 	if slices.Contains(c.Args(Turn{Prompt: "hi"}), "--settings") {
-		t.Fatal("a turn outside the wall got a --settings of its own")
+		t.Fatal("a turn with its limits on got a --settings of its own")
 	}
 }
 
@@ -239,5 +239,22 @@ func TestClaudeWireOwnLoginClearsKeys(t *testing.T) {
 	}
 	if _, ok := envVal(env, "CLAUDE_CODE_OAUTH_TOKEN"); ok {
 		t.Error("env sets CLAUDE_CODE_OAUTH_TOKEN, the tool's own login")
+	}
+}
+
+// The session id claude's result line names, and only one shaped like an id. A
+// turn outside the box records it (run's resumeOf).
+func TestClaudeResumeID(t *testing.T) {
+	h, _ := Get("claude")
+	const id = "0b5b9a7e-1111-4222-8333-444455556666"
+	for _, tc := range []struct{ line, want string }{
+		{`{"type":"result","session_id":"` + id + `"}`, id},
+		{`{"type":"assistant","session_id":"not-the-result"}`, "keep"},
+		{`{"type":"result","session_id":"--dangerously-skip-permissions"}`, "keep"},
+		{"no json here", "keep"},
+	} {
+		if got := h.ResumeID([]byte(tc.line), "keep"); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.line, got, tc.want)
+		}
 	}
 }

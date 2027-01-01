@@ -13,17 +13,16 @@ import (
 	"github.com/staysup/agentbus/redact"
 )
 
-// r3#6: a runner token control gives out, enrolled or signed in, is a known
+// r3#6: a runner token control gives out, enrolled or joined, is a known
 // value from then on.
 func TestRunnerTokenIsKnown(t *testing.T) {
 	e := enroll(t, newServer(t), 1)
 	if !redact.Known.Knows(e.Token) {
 		t.Fatal("an enrolled runner's token is not known")
 	}
-	srv, _, _ := loginEnv(t, filepath.Join(t.TempDir(), "jobs.db"), newClock())
-	l := startLogin(t, srv)
-	if !redact.Known.Knows(l.Token) {
-		t.Fatal("a sign-in's token is not known")
+	srv, s, _ := loginEnv(t, filepath.Join(t.TempDir(), "jobs.db"), newClock())
+	if l := joined(t, srv, s); !redact.Known.Knows(l.Token) {
+		t.Fatal("the token of a machine that joined is not known")
 	}
 }
 
@@ -55,28 +54,25 @@ func filler(i int) string {
 	return string([]byte{byte('a' + i%26), byte('a' + i/26%26), byte('a' + i/676%26), '0'}) + strings.Repeat("Q", redact.MaxKnownLen-4)
 }
 
-// Codex round 4, #5: a sign-in control refuses adds nothing to the known
-// values, so a caller with no token cannot grow them.
-func TestRefusedLoginRemembersNothing(t *testing.T) {
+// Codex round 4, #5: a join control refuses adds nothing to the known values, so
+// a caller with no code cannot grow them.
+func TestRefusedJoinRemembersNothing(t *testing.T) {
 	srv, _, _ := loginEnv(t, filepath.Join(t.TempDir(), "jobs.db"), newClock())
-	for range queue.MaxPendingLogins {
-		startLogin(t, srv)
-	}
 	before := redact.Known.Bytes()
 	for range 50 {
-		if code := send(t, srv, "", "POST", "/api/v0/runner/login", EnrollRequest{Name: "x", Capacity: 1, Protocol: ProtocolVersion}, nil); code != 429 {
-			t.Fatalf("%d, want 429", code)
+		if code := send(t, srv, "", "POST", "/api/v0/runner/join", joinBody("abe_wrong"), nil); code != 401 {
+			t.Fatalf("%d, want 401", code)
 		}
 	}
 	if after := redact.Known.Bytes(); after != before {
-		t.Fatalf("refused sign-ins added %d bytes", after-before)
+		t.Fatalf("refused joins added %d bytes", after-before)
 	}
 }
 
 // runningAttempt is a server, and a runner's attempt it has started.
 func runningAttempt(t *testing.T) (*Server, queue.Runner, queue.Attempt) {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,10 +85,10 @@ func runningAttempt(t *testing.T) (*Server, queue.Runner, queue.Attempt) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
+	if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
-	_, a, ok, _, err := q.Take(rn.ID, 30*time.Second, queue.LaneInteractive)
+	_, a, ok, err := q.Take(rn.ID, 30*time.Second, queue.LaneInteractive)
 	if err != nil || !ok {
 		t.Fatalf("take: %v %v", ok, err)
 	}
@@ -157,24 +153,12 @@ func TestMintedTokensArePinned(t *testing.T) {
 	}
 }
 
-// Codex round 7, P2 #2: a pending sign-in's token control accepts is a known
-// value, though this process did not start the sign-in (a control restart).
-// It is remembered, not pinned: anyone can start a sign-in (SECURITY.md).
-func TestAcceptedSigninTokenIsKnown(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "jobs.db")
-	srv, _, q := loginEnv(t, path, newClock())
-	l := startLogin(t, srv)
-	srv.Close()
-	q.Close()
-	crowd() // a pending sign-in's token is only remembered, so this forgets it, as a restart would
-	if redact.Known.Knows(l.Token) {
-		t.Fatal("known before any use: the test would prove nothing")
-	}
-	again, _, _ := loginEnv(t, path, newClock())
-	if st := loginState(t, again, l.Token); st != queue.LoginPending {
-		t.Fatalf("state %q, want pending", st)
-	}
+// The token a machine is given as it joins is kept from the record from then on.
+func TestAJoinedMachinesTokenIsPinned(t *testing.T) {
+	srv, s, _ := loginEnv(t, filepath.Join(t.TempDir(), "jobs.db"), newClock())
+	l := joined(t, srv, s)
+	crowd()
 	if !redact.Known.Knows(l.Token) {
-		t.Fatal("the accepted sign-in token is not known")
+		t.Fatal("the token is not known, or was forgotten")
 	}
 }

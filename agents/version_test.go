@@ -2,8 +2,11 @@ package agents
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 
+	"github.com/staysup/agentbus/agentrow"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -14,7 +17,7 @@ import (
 func TestAWriteFromAnOldReadIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	s, db := openAt(t, dir)
-	a, err := s.Create(Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "sonnet", Mode: settings.ModeCopy})
+	a, err := s.Create(Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "sonnet", Mode: settings.ModeDirect})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +25,7 @@ func TestAWriteFromAnOldReadIsRefused(t *testing.T) {
 		t.Fatal("a new agent has version 0")
 	}
 	read := a.Tag()
-	ed := s.As(nil)
+	ed := s.As(nil, nil)
 
 	first, err := ed.UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "opus"}, read)
 	if err != nil {
@@ -32,10 +35,10 @@ func TestAWriteFromAnOldReadIsRefused(t *testing.T) {
 		t.Fatalf("the edit's version %d, want more than %d", first.Version, a.Version)
 	}
 	rows, _ := db.Agents()
-	if _, err := ed.UpdateIf(a.ID, Fields{Name: "Reviewer two", Harness: Claude, Access: Subscription, Model: "sonnet"}, read); !errors.Is(err, ErrChanged) {
+	if _, err := ed.UpdateIf(a.ID, Fields{Name: "Reviewer two", Harness: Claude, Access: Subscription, Model: "sonnet"}, read); !errors.Is(err, agentrow.ErrChanged) {
 		t.Fatalf("an edit from the old read: %v, want ErrChanged", err)
 	}
-	if err := ed.RemoveIf(a.ID, read); !errors.Is(err, ErrChanged) {
+	if err := ed.RemoveIf(a.ID, read); !errors.Is(err, agentrow.ErrChanged) {
 		t.Fatalf("a remove from the old read: %v, want ErrChanged", err)
 	}
 	if got, _ := s.Get(a.ID); got.Model != "opus" || got.Name != "Reviewer" || got.Version != first.Version {
@@ -50,15 +53,15 @@ func TestAWriteFromAnOldReadIsRefused(t *testing.T) {
 	if got, _ := s2.Get(a.ID); got.Version != first.Version {
 		t.Fatalf("after a reopen the version is %d, want %d", got.Version, first.Version)
 	}
-	if _, err := s2.As(nil).UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription}, read); !errors.Is(err, ErrChanged) {
+	if _, err := s2.As(nil, nil).UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription}, read); !errors.Is(err, agentrow.ErrChanged) {
 		t.Fatalf("an edit from the old read after a reopen: %v, want ErrChanged", err)
 	}
-	// settings.Any replaces whatever is there.
-	anyEdit, err := s2.As(nil).UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "haiku"}, settings.Any)
+	// agentrow.Any replaces whatever is there.
+	anyEdit, err := s2.As(nil, nil).UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "haiku"}, agentrow.Any)
 	if err != nil || anyEdit.Version <= first.Version {
 		t.Fatalf("an edit with Any: %+v %v", anyEdit, err)
 	}
-	if err := s2.As(nil).RemoveIf(a.ID, anyEdit.Tag()); err != nil {
+	if err := s2.As(nil, nil).RemoveIf(a.ID, anyEdit.Tag()); err != nil {
 		t.Fatalf("a remove at the current version: %v", err)
 	}
 	if _, err := s2.Get(a.ID); !errors.Is(err, ErrNotFound) {
@@ -66,30 +69,39 @@ func TestAWriteFromAnOldReadIsRefused(t *testing.T) {
 	}
 }
 
-// A default agent the person never changed is at version 0; its first edit
-// moves it on, and its remove makes a version too, so a version never comes
-// back for the same id: after a remove the id's row holds a version no
-// earlier read had.
-func TestADefaultAgentsVersionMovesOn(t *testing.T) {
+// An agent saved before agents had versions, as 0.8.2 left it, opens whole at
+// version 0. Its first edit moves it on, so a version never comes back.
+func TestAnAgentFromBeforeVersionsMovesOn(t *testing.T) {
 	dir := t.TempDir()
 	s, db := openAt(t, dir)
-	d, err := s.Get(Claude)
-	if err != nil || d.Version != 0 {
-		t.Fatalf("an unchanged default: %+v %v, want version 0", d, err)
-	}
-	ed := s.As(nil)
-	e, err := ed.UpdateIf(Claude, Fields{Name: "Claude Code", Harness: Claude, Access: Subscription, Model: "opus"}, d.Tag())
-	if err != nil || e.Version == 0 {
-		t.Fatalf("the default's first edit: %+v %v", e, err)
-	}
-	if err := ed.RemoveIf(Claude, d.Tag()); !errors.Is(err, ErrChanged) {
-		t.Fatalf("a remove from before the edit: %v, want ErrChanged", err)
-	}
-	if err := ed.RemoveIf(Claude, e.Tag()); err != nil {
+	made, err := s.Create(Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "sonnet", Mode: settings.ModeDirect})
+	if err != nil {
 		t.Fatal(err)
 	}
-	rows, _ := db.Agents()
-	if len(rows) != 1 || !rows[0].Removed || rows[0].Version <= e.Version {
-		t.Fatalf("the removed default's row: %+v, want a version past %d", rows, e.Version)
+	db.Close()
+	raw, err := queue.OpenFile(filepath.Join(dir, "jobs.db"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`ALTER TABLE agents DROP COLUMN version`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	s, _ = openAt(t, dir)
+	old, err := s.Get(made.ID)
+	if err != nil || old.Version != 0 || old.Name != made.Name || old.Model != made.Model || old.KeyID != made.KeyID {
+		t.Fatalf("an agent from before versions: %+v %v, want %+v at version 0", old, err, made)
+	}
+	ed := s.As(nil, nil)
+	e, err := ed.UpdateIf(made.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "opus"}, old.Tag())
+	if err != nil || e.Version <= made.Version {
+		t.Fatalf("its first edit: %+v %v, want a version past %d", e, err, made.Version)
+	}
+	if err := ed.RemoveIf(made.ID, old.Tag()); !errors.Is(err, agentrow.ErrChanged) {
+		t.Fatalf("a remove from before the edit: %v, want ErrChanged", err)
+	}
+	if err := ed.RemoveIf(made.ID, e.Tag()); err != nil {
+		t.Fatal(err)
 	}
 }

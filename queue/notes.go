@@ -19,7 +19,7 @@ package queue
 // turn not yet ended is a turn job, queued as any message is, and also a
 // note that names that job (addSteer), with who sent it and the message's
 // id. A running turn is given that note only when it runs on the same agent
-// as the message, and no discard, update, close or put-away of the workspace
+// as the message, and no removal in the workspace
 // waits between the two (pendingNotes, givenSQL); the agent then decides what
 // to do with it.
 // One rule makes the message reach an agent once, never twice:
@@ -48,9 +48,9 @@ package queue
 // twice (Codex review t_fce357b6dda49306, P1: a lost runner's lane freed while
 // the vendor had accepted the note).
 //
-// A message whose maker chain reaches a revoked key (queue.Live) is never
+// A message whose agent's key has ended (jobLive) is never
 // offered or claimed (noteLive), even by the turn that claimed it before the
-// revoke, which a revoke cannot withdraw (ErrClaimed). Its note stays in the
+// revoke. Its note stays in the
 // record, undelivered, and its job ends revoked when it would be taken.
 //
 // opencode does the same: a message to a busy session is a "steer" by
@@ -90,13 +90,6 @@ const MaxNote = 2 << 10
 
 // MaxNotes bounds a session's notes not yet delivered.
 const MaxNotes = 20
-
-var (
-	// ErrNoteInvalid: a note's text is empty, over MaxNote or not UTF-8.
-	ErrNoteInvalid = errors.New("queue: a note needs 1 to 2048 bytes of UTF-8 text")
-	// ErrNotesFull: the session has MaxNotes notes not yet delivered.
-	ErrNotesFull = errors.New("queue: the session has too many notes waiting")
-)
 
 // Note is one note, as a runner gets it.
 type Note struct {
@@ -231,13 +224,12 @@ const sameAgentSQL = `COALESCE(json_extract(nj.spec, '$.agent_id'), '') = ? AND 
 // givenSQL is the whole test a message's job nj passes to be given to a
 // running turn: sameAgentSQL, and no barrier of its workspace's lane before
 // it (barriersBefore). A barrier still queued waits behind the running turn,
-// so a message made after it would pass it as a note: the turn before a
-// discard would act on a message sent after the discard, which then drops
-// that work. Such a message waits for the barrier, as its turn does, and
+// so a message made after it would pass it as a note: the turn before an
+// archive's removal would act on a message sent after it. Such a message waits for the barrier, as its turn does, and
 // runs after it.
 //
 // A note of alias n that the turn already holds a claim on stays its to
-// give, whatever has come due since (a put-away made before the message):
+// give, whatever has come due since (a removal made before the message):
 // the claim was made while no barrier stood before the message, and a call
 // the vendor refused may carry the note again. Refusing the turn its own
 // claim would have its runner drop a note control still counts as claimed.
@@ -263,13 +255,27 @@ func waitingNotes(tx *sql.Tx, team, session string) (int, error) {
 }
 
 // addSteer, in the write that makes turn job id of session, writes its note
-// when the session has a turn job not yet ended, and says what became of it
+// when the session has a turn job not yet ended that carries the same runs and
+// belongs to every key the message does (joins), and says what became of it
 // (the Steer* words), or "" for a session with none.
-func addSteer(tx *sql.Tx, team, session, turn, id string, spec Spec, links Links, now int64) (string, error) {
-	var busy bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM jobs WHERE team = ? AND session = ? AND kind = ? AND ended IS NULL AND id != ?)`,
-		team, session, KindTurn, id).Scan(&busy); err != nil {
-		return "", fmt.Errorf("queue: read session: %w", err)
+func addSteer(tx *sql.Tx, team, session, turn, id string, below carried, spec Spec, links Links, now int64) (string, error) {
+	busy := false
+	open, err := column(tx, `SELECT id FROM jobs WHERE team = ? AND session = ? AND kind = ? AND ended IS NULL AND id != ? AND `+carriesBut(carryKey, "jobs.id")+` = ?`,
+		team, session, KindTurn, id, below.but(carryKey))
+	if err != nil {
+		return "", err
+	}
+	asked, err := keysOf(tx, team, links.KeyID)
+	if err != nil {
+		return "", err
+	}
+	for _, to := range open {
+		if busy, err = joins(tx, team, append(below.of(carryKey), asked...), to); err != nil {
+			return "", err
+		}
+		if busy {
+			break
+		}
 	}
 	if !busy {
 		return "", nil
@@ -305,11 +311,11 @@ func addSteer(tx *sql.Tx, team, session, turn, id string, spec Spec, links Links
 }
 
 // senderOf is who sent a message with links, as its note names it: AgentBus
-// for a delivered result, the asking turn and its agent for an agent's
+// for a delivered result and for a timer's turn, the asking turn and its agent for an agent's
 // message, else the person. Read from what control set, never from a body.
 func senderOf(tx *sql.Tx, team string, links Links) (By, error) {
 	switch {
-	case links.ResultOf != nil:
+	case links.ResultOf != nil, links.Fired != nil:
 		return By{Kind: SenderAgentBus}, nil
 	case links.Chain != nil && links.Chain.By != "":
 		b := By{Kind: SenderAgent, Session: links.Chain.BySession, Turn: links.Chain.By}
@@ -328,52 +334,11 @@ func senderOf(tx *sql.Tx, team string, links Links) (By, error) {
 	return By{Kind: SenderPerson}, nil
 }
 
-// AddNote attaches a note to the turn of team with this id, a turn job's.
-// Its session's running turn is given it at its next main-thread model call.
-// A turn that has ended passes it on to its session's next turn.
-func (q *Queue) AddNote(team, turn, text string) (Note, error) {
-	text, ok := noteText(text)
-	if !ok {
-		return Note{}, ErrNoteInvalid
-	}
-	var n Note
-	err := q.tx(func(tx *sql.Tx) error {
-		var session string
-		err := tx.QueryRow(`SELECT COALESCE(session, '') FROM jobs WHERE turn = ? AND team = ? AND kind = ?`,
-			turn, team, KindTurn).Scan(&session)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && session == "") {
-			return ErrNotFound
-		}
-		if err != nil {
-			return fmt.Errorf("queue: read job: %w", err)
-		}
-		waiting, err := waitingNotes(tx, team, session)
-		if err != nil {
-			return err
-		}
-		if waiting >= MaxNotes {
-			return ErrNotesFull
-		}
-		res, err := tx.Exec(`INSERT INTO notes(team, session, turn, text, created) VALUES(?,?,?,?,?)`,
-			team, session, turn, text, nanos(q.now()))
-		if err != nil {
-			return fmt.Errorf("queue: write note: %w", err)
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("queue: write note: %w", err)
-		}
-		n = Note{ID: id, Text: text}
-		return nil
-	})
-	return n, err
-}
-
 // pendingNotes are the waiting notes (pendingNote) of a turn job's session,
 // oldest first, that the job's turn may be given now: AgentBus's own, and
 // the messages for its own agent that no barrier stands before (givenSQL).
 // Any other job has none.
-func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
+func (q *Queue) pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 	if j.Kind != KindTurn || j.Session == "" {
 		return nil, nil
 	}
@@ -383,8 +348,9 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 		return nil, err
 	}
 	var out []Note
+	seen := places{} // the session's workspace, read once for all its notes
 	for _, n := range all {
-		ok, err := noteLive(tx, j.Team, n.job)
+		ok, err := q.noteLive(tx, seen, j, n.job)
 		if err != nil {
 			return nil, err
 		}
@@ -396,20 +362,74 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 }
 
 // noteLive says whether a note whose message is job (empty for a note of
-// AgentBus's own) may be offered or claimed: the job's maker chain is live
-// (live.go), the one rule every key, code and job is held to at its use.
+// AgentBus's own) may be offered to turn job to, or claimed: the job's agent's
+// key is live (jobLive), the one rule every turn is held to at its use, this version
+// would run the job (turnRefusal, its reads of a workspace kept in seen for the
+// call), as Start asks of one that is taken, and the
+// two carry the same runs (carries.go), and to belongs to the message's keys (joins).
 // Offering a note and claiming it are its uses (private report, 2026-12-14:
 // a message a revoke could not withdraw, as a working turn held its note,
 // was released at that turn's end and given to the session's next turn).
 // A note that fails it is refused and left as it is in the record, neither
 // delivered nor claimed; its job stays queued, behind the running turn in
 // its lane, and ends cancelled, reason revoked, when a runner would take it
-// (revokedJob), which withdraws the note for good (pendingNote).
-func noteLive(tx *sql.Tx, team, job string) (bool, error) {
+// (revokedJob), or failed, as this version does not run it (Start), which withdraws
+// the note for good (pendingNote).
+func (q *Queue) noteLive(tx *sql.Tx, seen places, to Job, job string) (bool, error) {
 	if job == "" {
 		return true, nil
 	}
-	return jobLive(tx, team, job)
+	switch err := jobLive(tx, to.Team, job); {
+	case errors.Is(err, ErrTreeRevoked):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	m, err := scanJob(tx.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id = ? AND team = ?`, job, to.Team))
+	if err != nil {
+		return false, fmt.Errorf("queue: read job: %w", err)
+	}
+	if no, err := q.placedRefusal(tx, seen, m.Team, m.Kind, m.Spec, ids.SessionID(m.Session)); err != nil || no != nil {
+		return false, err
+	}
+	var same bool
+	if err := tx.QueryRow(`SELECT `+carriesBut(carryKey, "?1")+` = `+carriesBut(carryKey, "?2"), job, to.ID).Scan(&same); err != nil {
+		return false, fmt.Errorf("queue: read runs: %w", err)
+	}
+	if !same {
+		return false, nil
+	}
+	keys, _, err := jobKeys(tx, to.Team, "id", job)
+	if err != nil {
+		return false, err
+	}
+	return joins(tx, to.Team, keys, to.ID)
+}
+
+// joins says a message that belongs to keys may be a note for turn job to: the end of
+// each of them reaches that turn, which belongs to it or to a key below it. Told to a
+// turn of others, what it asks for would go on after its own key had ended, so it is a
+// turn of its own instead.
+func joins(db rowReader, team string, keys []string, to string) (bool, error) {
+	of, _, err := jobKeys(db, team, "id", to)
+	if err != nil {
+		return false, err
+	}
+	for _, key := range keys {
+		reached := false
+		for _, k := range of {
+			if reached, err = covers(db, team, key, k); err != nil {
+				return false, err
+			}
+			if reached {
+				break
+			}
+		}
+		if !reached {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // readNotesSQL is readNotes's query, through boundNow: a where that reads
@@ -492,10 +512,8 @@ func deliverNotes(tx *sql.Tx, team, session, turn string, ids []int64, now int64
 }
 
 // AttemptNotes are the notes the current attempt's turn may be given and has
-// not been (pendingNotes), for its start and heartbeat answers. messages
-// false leaves out messages' notes: a runner of a protocol before 13 neither
-// claims them nor names their sender (Codex review t_fce357b6dda49306, P2).
-func (q *Queue) AttemptNotes(runnerID, attemptID string, number int, messages bool) ([]Note, error) {
+// not been (pendingNotes), for its start and heartbeat answers.
+func (q *Queue) AttemptNotes(runnerID, attemptID string, number int) ([]Note, error) {
 	var out []Note
 	err := q.tx(func(tx *sql.Tx) error {
 		now := q.txNow()
@@ -503,12 +521,7 @@ func (q *Queue) AttemptNotes(runnerID, attemptID string, number int, messages bo
 		if err != nil {
 			return err
 		}
-		all, err := pendingNotes(tx, j, nanos(now))
-		for _, n := range all {
-			if messages || n.Message == "" {
-				out = append(out, n)
-			}
-		}
+		out, err = q.pendingNotes(tx, j, nanos(now))
 		return err
 	})
 	return out, err
@@ -524,10 +537,9 @@ var ErrClaimed = errors.New("queue: the message's note is being given to the wor
 // note its turn may be given (pendingNotes), or one it claimed before. A
 // note of AgentBus's own needs no claim. The runner gives only the notes
 // claimed, and drops the rest: their message was cancelled, runs as a turn
-// of its own, waits behind a barrier of its workspace (a put-away that
-// came due ends kept at the next take, and the note is offered again), or
-// traces back to a revoked key (noteLive). That last one is refused even to
-// the turn that claimed it before the revoke: its claim stays, to be settled
+// of its own, waits behind a barrier of its workspace,
+// traces back to a revoked key, or is one this version does not run (noteLive).
+// Those last two are refused even to the turn that claimed the note before: its claim stays, to be settled
 // at the turn's end as any claim is, but no call carries the note again.
 func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) ([]int64, error) {
 	var out []int64
@@ -540,6 +552,7 @@ func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) 
 		if j.Kind != KindTurn || j.Session == "" || j.Turn == "" {
 			return nil
 		}
+		seen := places{} // the session's workspace, read once for all the notes
 		for _, id := range ids {
 			var job sql.NullString
 			err := tx.QueryRow(`SELECT job FROM notes WHERE id = ? AND team = ? AND session = ?`, id, j.Team, j.Session).Scan(&job)
@@ -552,7 +565,7 @@ func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) 
 			if !job.Valid {
 				continue
 			}
-			ok, err := noteLive(tx, j.Team, job.String)
+			ok, err := q.noteLive(tx, seen, j, job.String)
 			if err != nil {
 				return err
 			}
@@ -585,9 +598,20 @@ func settleClaims(tx *sql.Tx, j Job, finished bool, now int64) error {
 		return nil
 	}
 	if finished {
+		// A message whose run was stopped while j read it ends here (StopRun).
+		stopped, err := column(tx, `SELECT m.id FROM notes n CROSS JOIN jobs m ON m.id = n.job WHERE n.team = ? AND n.session = ? AND n.claimed = ?
+			AND n.delivered IS NULL AND m.state = 'queued' AND m.cancel = 1`, j.Team, j.Session, j.Turn)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`UPDATE notes SET claimed = NULL WHERE team = ? AND session = ? AND claimed = ? AND delivered IS NULL`,
 			j.Team, j.Session, j.Turn); err != nil {
 			return fmt.Errorf("queue: release notes: %w", err)
+		}
+		for _, id := range stopped {
+			if err := cancelTx(tx, j.Team, id, now); err != nil {
+				return err
+			}
 		}
 		return nil
 	}

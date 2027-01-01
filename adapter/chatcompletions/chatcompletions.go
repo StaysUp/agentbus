@@ -412,6 +412,9 @@ func checkName(u *adapter.Unknowns, known adapter.Set, where, name string) {
 
 // parsed is what a reply comes to, whole or rebuilt from a stream.
 type parsed struct {
+	// fault is the stream event that carried the vendor's error, or nil
+	// (adapter.Fault).
+	fault       []byte
 	model       string
 	text        string
 	refusal     string
@@ -466,7 +469,9 @@ func errorText(body []byte) string {
 
 func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]event.Event, error) {
 	if status != 200 {
-		return []event.Event{{Kind: event.ModelResponded, Status: status, Error: errorText(body)}}, nil
+		ev := event.Event{Kind: event.ModelResponded, Status: status, Error: errorText(body)}
+		adapter.Fault(&ev, body)
+		return []event.Event{ev}, nil
 	}
 	if isStream(contentType, body) {
 		return readStream(body)
@@ -523,6 +528,9 @@ func fromReply(r parsed, problem string, u *adapter.Unknowns) []event.Event {
 		StopReason: r.finish,
 		Status:     200,
 		Error:      problem,
+	}
+	if r.fault != nil {
+		adapter.Fault(&resp, r.fault)
 	}
 	if r.refusal != "" && resp.Text == "" {
 		resp.Text = r.refusal
@@ -656,6 +664,7 @@ func readStream(body []byte) ([]event.Event, error) {
 		}
 		if len(ch.Error) > 0 && string(ch.Error) != "null" {
 			streamErr = errorText([]byte(`{"error":` + string(ch.Error) + `}`))
+			r.fault = []byte(data)
 			if streamErr == "" {
 				streamErr = "the stream reported an error"
 			}

@@ -14,6 +14,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -67,7 +68,7 @@ func dueNames(evs []event.Event) []string {
 func dueTurn(t *testing.T, q *queue.Queue, key, session string) queue.Job {
 	t.Helper()
 	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, key,
-		queue.Spec{Harness: "claude", Folder: "/x", Prompt: dueSecret, Session: ids.SessionID(session)}, queue.Links{})
+		queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: dueSecret, Session: ids.SessionID(session)}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +77,7 @@ func dueTurn(t *testing.T, q *queue.Queue, key, session string) queue.Job {
 
 func dueOn(t *testing.T, q *queue.Queue, key, over, to string) queue.On {
 	t.Helper()
-	o, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: over}, to, "", key, queue.Maker{}, nil, 0)
+	o, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: over}, to, "", key, queue.Maker{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func TestDueFactsAreRecordedOnceInOrder(t *testing.T) {
 func TestDueFactsSurviveAStop(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
 	open := func() *queue.Queue {
-		q, err := queue.Open(path, nil, "own_0123456789abcdef")
+		q, err := openQueue(path, nil, "own_0123456789abcdef")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,7 +225,7 @@ func TestDueFactsKeepTheirOrderPastAFailure(t *testing.T) {
 // insert (queue/retry.go), and has its turn.asked too, with its origin.
 func TestContinueIsAsked(t *testing.T) {
 	e := newRetryEnv(t)
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: dueSecret}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: dueSecret}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
 	first := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
@@ -284,16 +285,16 @@ func TestRunDueWritesAtOnce(t *testing.T) {
 // and saved agent, or the person, with the key.
 func TestOnRegisteredSaysWho(t *testing.T) {
 	q, st := openQS(t)
-	k, _, err := q.CreateKey(queue.DefaultTeam, "deploy", false, "direct", "", "h-deploy", time.Now())
+	k, err := q.CreateKey(queue.DefaultTeam, "deploy", policy.Root(), nil, "h-deploy", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "a_builder", Folder: "/x", Prompt: "x"}, queue.Links{})
+	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "a_builder", AgentBox: "none", Folder: "/x", Prompt: "x"}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for to, m := range map[string]queue.Maker{"s_agent": {Session: j.Session, Turn: j.Turn}, "s_person": {Key: k.ID}} {
-		if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: "s_w"}, to, "", "", m, nil, 0); err != nil {
+		if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: "s_w"}, to, "", "", m, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -329,7 +330,7 @@ func TestHiddenMessageIsAskedOnlyOnceItShows(t *testing.T) {
 			r := newRunner(t, q)
 			take := func(want string) queue.Attempt {
 				t.Helper()
-				j, a, ok, _, err := q.Take(r.ID, testLease, queue.LaneInteractive)
+				j, a, ok, err := q.Take(r.ID, testLease, queue.LaneInteractive)
 				if err != nil || !ok || j.ID != want {
 					t.Fatalf("take: %s %v %v, want %s", j.ID, ok, err, want)
 				}
@@ -349,10 +350,10 @@ func TestHiddenMessageIsAskedOnlyOnceItShows(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkDue(t, st, want)
-			fin := queue.Finish{Status: queue.Finished, Session: a.Session, Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: a.ID}}
+			fin := queue.Finish{Status: queue.Finished, Session: a.Session, Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: "fld_0123456789abcdef"}}
 			switch how {
 			case "taken in":
-				notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+				notes, err := q.AttemptNotes(r.ID, at.ID, at.Number)
 				if err != nil || len(notes) != 1 {
 					t.Fatalf("notes %+v %v", notes, err)
 				}
@@ -620,7 +621,7 @@ func TestAskOfAMessageIsWhenItWasFirstTaken(t *testing.T) {
 			t.Fatal(err)
 		}
 		at := clock.now()
-		j, a, ok, _, err := e.q.Take(r.ID, testLease, queue.LaneInteractive)
+		j, a, ok, err := e.q.Take(r.ID, testLease, queue.LaneInteractive)
 		if err != nil || !ok || j.ID != want {
 			t.Fatalf("take: %s %v %v, want %s", j.ID, ok, err, want)
 		}
@@ -631,7 +632,7 @@ func TestAskOfAMessageIsWhenItWasFirstTaken(t *testing.T) {
 		}
 		if j.Links.Steer != queue.SteerOffered {
 			if _, err := e.q.End(r.ID, a.ID, a.Number, queue.Finish{Status: queue.Finished, Session: j.Session,
-				Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: j.ID}}); err != nil {
+				Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: "fld_0123456789abcdef"}}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -698,7 +699,7 @@ func TestAGivenBackNoteIsAskedOnce(t *testing.T) {
 	}
 	// The session's copy is on this runner, so its next turn comes here.
 	if code := send(t, e.srv, e.tok, "POST", base+"/finish", FinishCall{Number: 1, Status: queue.Finished, Result: []byte(`{}`),
-		Session: string(a.Session), Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: a.ID}}, nil); code != 200 {
+		Session: string(a.Session), Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: "fld_0123456789abcdef"}}, nil); code != 200 {
 		t.Fatalf("finish: %d", code)
 	}
 	e.ended(t, a.ID)

@@ -195,7 +195,8 @@ func TestRunErrorFromItsErrorEnd(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	const why = "Failed to authenticate: OAuth token has expired. Run `claude auth login`"
+	// Not a login that ran out: that one is said in our own words (run.loginEnded).
+	const why = "Prompt is too long"
 	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","is_error":true,"result":"`+why+`","session_id":"61f68158-eab5-46b8-ae9c-3417fb19b695"}`)
 	ownEnv(t).Setenv("ABTEST_FAKE_STDERR", "Reading additional input from stdin...\n")
 	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")

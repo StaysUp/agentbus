@@ -23,8 +23,8 @@
 // (Tidy): one no longer there is marked missing, and leaves the file once it
 // has been missing for MissingFor, so a disk unplugged for a weekend keeps
 // its folders. List leaves out a folder not used for IdleAfter, but it stays
-// in the file, since the file is also the wall's list of the person's
-// folders (Paths). Only a missing folder ever leaves the file; registered
+// in the file, which holds every folder of the person's (Paths). Only a
+// missing folder ever leaves the file; registered
 // again, it gets the same reference, which is its path's hash.
 //
 // It imports nothing of the module. Control packages never import it
@@ -145,8 +145,7 @@ type Registry struct {
 	mu      sync.Mutex
 	machine string
 	folders map[string]entry
-	copies  []string // the folders that hold session copies (CopiesIn)
-	seen    stamp    // the file as last read or written (refresh)
+	seen    stamp // the file as last read or written (refresh)
 }
 
 // stamp tells whether the file changed since it was last read.
@@ -289,8 +288,8 @@ func (r *Registry) Use(refs ...string) error {
 
 // Tidy checks that each folder is still there. One that is not is marked
 // missing from now; one there again is no longer missing; one missing for
-// MissingFor leaves the file, and so the wall's list (Paths), as it is no
-// longer there to protect. A folder that cannot be read is not missing: only
+// MissingFor leaves the file, and so Paths, as it is no longer there. A
+// folder that cannot be read is not missing: only
 // a path that is not there is. The runner calls it at each report.
 func (r *Registry) Tidy() error {
 	r.mu.Lock()
@@ -384,61 +383,6 @@ func within(folder, dir string) bool {
 	return f == d || strings.HasPrefix(f, d+string(os.PathSeparator))
 }
 
-// CopiesIn names the folders that hold this machine's session copies: the
-// data folder's sessions/ and worktrees/. List leaves out each folder inside
-// them. A turn may still name one, such as the asked work of a session on a
-// worktree, which runs in that session's copy, so it stays registered and a
-// job that names it by reference still finds it. It is never one of the
-// person's folders to pick.
-func (r *Registry) CopiesIn(dirs ...string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.copies = r.copies[:0]
-	for _, d := range dirs {
-		r.copies = append(r.copies, filepath.Clean(d))
-	}
-}
-
-// isCopy says path is inside one of dirs, or is a copy made by 0.2 in any
-// data folder: worktrees/job_ and 16 hex digits, or a folder inside it.
-// 0.3.0's migration registered those (a 0.2 asked turn named the asking
-// job's copy), some in a data folder since moved, so its path is not known.
-func isCopy(path string, dirs []string) bool {
-	if inside(path, dirs) {
-		return true
-	}
-	parts := strings.Split(path, string(os.PathSeparator))
-	for i := 0; i+1 < len(parts); i++ {
-		if parts[i] == "worktrees" && oldJobID(parts[i+1]) {
-			return true
-		}
-	}
-	return false
-}
-
-// inside says path is inside one of dirs.
-func inside(path string, dirs []string) bool {
-	for _, d := range dirs {
-		if strings.HasPrefix(path, d+string(os.PathSeparator)) {
-			return true
-		}
-	}
-	return false
-}
-
-// oldJobID says s is shaped as a job id: job_ and 16 lowercase hex digits.
-func oldJobID(s string) bool {
-	if len(s) != 20 || s[:4] != "job_" {
-		return false
-	}
-	for _, c := range s[4:] {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 // Folder is one folder as the control plane may know it.
 type Folder struct {
 	Ref     string
@@ -447,9 +391,8 @@ type Folder struct {
 	Missing bool      // Tidy found it not there
 }
 
-// List is the folders, last used first, at most max. Session copies are
-// left out (CopiesIn), and so is a folder not used for IdleAfter, which
-// stays in the file (Paths) all the same.
+// List is the folders, last used first, at most max. A folder not used for
+// IdleAfter is left out, and stays in the file (Paths) all the same.
 func (r *Registry) List(max int) []Folder {
 	r.mu.Lock()
 	_ = r.refresh()
@@ -460,7 +403,7 @@ func (r *Registry) List(max int) []Folder {
 	}
 	all := make([]kv, 0, len(r.folders))
 	for k, v := range r.folders {
-		if !isCopy(v.Path, r.copies) && now.Sub(v.Used) < IdleAfter {
+		if now.Sub(v.Used) < IdleAfter {
 			all = append(all, kv{k, v})
 		}
 	}
@@ -495,55 +438,22 @@ func (r *Registry) List(max int) []Folder {
 // folder another process registered may be missing. Fixed wording.
 var ErrUnread = errors.New("folders: the list of folders could not be read")
 
-// Paths are the paths of every folder but those inside this machine's own
-// copy folders (CopiesIn) by its real path: the person's own folders. They
-// are for showing and tidying only: no wall reads them, since a walled turn
-// writes only its own folders, wherever the person's are. A path is never
-// left out by its name: a project
-// under a folder named like a 0.2 copy (worktrees/job_...) is a project, and
-// an old 0.2 copy still registered elsewhere counts as one too (found in
-// review 2026-11-29, t_e8a630f24993fbbf). It
-// reads the file again when another process changed it, and fails when that
-// read fails, so a list missing a folder is never answered (found in review
-// 2026-11-28).
+// Paths are the paths of every folder registered, listed or not. They are for
+// showing and tidying only. It reads the file again when another
+// process changed it, and fails when that read fails, so a list missing a folder is
+// never answered (found in review 2026-11-28).
 func (r *Registry) Paths() ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.refresh(); err != nil {
 		return nil, err
 	}
-	// By real paths, never by spelling: a registered path spelled inside a
-	// copy folder that is a link to a project elsewhere is that project
-	// (found in review 2026-11-29, t_8e7ced2f1ed6cddd).
-	copies := make([]string, len(r.copies))
-	for i, d := range r.copies {
-		copies[i] = realPath(d)
-	}
 	var out []string
 	for _, v := range r.folders {
-		if !inside(realPath(v.Path), copies) {
-			out = append(out, v.Path)
-		}
+		out = append(out, v.Path)
 	}
 	sort.Strings(out)
 	return out, nil
-}
-
-// realPath is p with its links resolved. Where p is not there, its deepest
-// folder that is there is resolved, and the missing parts joined to it.
-func realPath(p string) string {
-	p = filepath.Clean(p)
-	rest := ""
-	for d := p; ; {
-		if r, err := filepath.EvalSymlinks(d); err == nil {
-			return filepath.Join(r, rest)
-		}
-		up := filepath.Dir(d)
-		if up == d {
-			return p
-		}
-		d, rest = up, filepath.Join(filepath.Base(d), rest)
-	}
 }
 
 // update applies change to the folders as the file holds them now, under

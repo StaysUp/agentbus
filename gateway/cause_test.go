@@ -17,6 +17,7 @@ import (
 
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // The fixed reason for each kind of upstream error, and the types it wraps.
@@ -46,9 +47,6 @@ func TestCauseOf(t *testing.T) {
 // log says which error it was, with ids, types and fixed words only: never a
 // header value or Go's error text (API test bug 7, 2026-11-11).
 func TestUpstreamFailureIsLogged(t *testing.T) {
-	down := httptest.NewServer(http.NotFoundHandler())
-	downURL := down.URL
-	down.Close()
 	// A header the transport cannot parse, its value a marker.
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, b, _ := w.(http.Hijacker).Hijack()
@@ -68,7 +66,7 @@ func TestUpstreamFailureIsLogged(t *testing.T) {
 	for _, c := range []struct {
 		name, upstream, reply, reason string
 	}{
-		{"down", downURL, "gateway: the vendor could not be reached (dial)", "reason=connection_refused"},
+		{"down", testwait.NoServer, "gateway: the vendor could not be reached (dial)", "reason=connection_refused"},
 		{"bad header", bad.URL, "gateway: the vendor's reply could not be read", "reason=protocol"},
 		{"hang-up", hangup.URL, "gateway: the vendor's reply could not be read", "reason=eof"},
 	} {

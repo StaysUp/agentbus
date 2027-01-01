@@ -70,7 +70,7 @@ func TestStoreGrowthSample(t *testing.T) {
 	if err := s.r.QueryRow(`SELECT COALESCE(SUM(size),0) FROM pieces`).Scan(&pieces); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.r.QueryRow(`SELECT COALESCE(SUM(LENGTH(top)+LENGTH(pieces)),0) FROM calls`).Scan(&rows); err != nil {
+	if err := s.r.QueryRow(`SELECT COALESCE(SUM(LENGTH(top)+LENGTH(top_list)+LENGTH(list)),0) + (SELECT COALESCE(SUM(LENGTH(bytes)),0) FROM call_runs) FROM calls`).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
 	after := fileSize(t, s, db)

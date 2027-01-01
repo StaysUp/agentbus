@@ -19,9 +19,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 )
 
 // MachineActionRequest is the body of POST /api/v0/machine-actions.
@@ -37,7 +37,7 @@ type MachineActionRequest struct {
 type MachineAction struct {
 	ID      string          `json:"id" doc:"The action's id (job_ and 16 hex digits). Read it at GET /api/v0/machine-actions/{id}."`
 	Kind    string          `json:"kind" doc:"Its kind, as it was asked."`
-	Machine string          `json:"machine" doc:"The machine whose runner acts (con_ and 16 hex digits)."`
+	Machine string          `json:"machine" names:"machine,leave" doc:"The machine whose runner acts (con_ and 16 hex digits)."`
 	State   string          `json:"state" doc:"queued: the machine's runner has not answered yet. done: it did what was asked, and result says what came of it. refused: it did not, and refused says why. The same three for every kind."`
 	Result  json.RawMessage `json:"result,omitempty" doc:"With state done: what the kind answers, of the kind's result type. A folder.check made by POST /api/v0/workspaces carries result.workspace from the start. Absent otherwise."`
 	Refused string          `json:"refused,omitempty" doc:"With state refused: why, in one sentence that names no path."`
@@ -57,14 +57,14 @@ type machineKind struct {
 	// input and result are zero values of the kind's input and result
 	// types, for the description (spec.go).
 	input, result any
-	// grant is the class a token's grant must hold to ask for it.
-	grant run.Action
+	// action is the kind's own action, decided by policy.Decide here, in the
+	// handler: the route is a transport at read.
+	action string
 	// level is the kind's own level (policy.Level), shown in the route's
-	// description: the route is a transport at read, and each kind is
-	// decided by its own action, here. Every kind of a folder is write,
-	// folder.list too: it needs the workspace.create class today, and the
-	// narrower of that and the design's read is kept (DESIGN_policy_on_keys.md
-	// section 2 names it read).
+	// description: the level the vocabulary files action under. Every kind
+	// of a folder is write, folder.list too: the narrower of what it needed
+	// before 0.7.3 and the design's read is kept (DESIGN_policy.md
+	// section 4 names it read).
 	level policy.Level
 	// keyed says the kind takes an idempotency_key.
 	keyed bool
@@ -82,7 +82,7 @@ type machineKind struct {
 
 // machineKinds is every kind of machine action. A new action is a new row.
 var machineKinds = []machineKind{
-	{name: "folder.check", input: FolderCheckInput{}, result: FolderCheckResult{}, grant: run.ActWorkspaceCreate, level: policy.Write, keyed: true, stored: true,
+	{name: "folder.check", input: FolderCheckInput{}, result: FolderCheckResult{}, action: "checkFolder", level: policy.Write, keyed: true, stored: true,
 		doc: "Check a typed folder on its machine and register it: that machine's runner expands ~, checks the folder exists and can be read, registers it and reports it. " +
 			"Its result is the folder's reference, and the folder is then listed in GET /api/v0/folders. Control never reads the folder and never stores its path. " +
 			"POST /api/v0/workspaces and POST /api/v0/sessions answer a typed folder's check as this kind too.",
@@ -98,7 +98,7 @@ var machineKinds = []machineKind{
 		},
 		is:   func(j queue.Job) bool { return j.Kind == queue.KindFolder && j.Spec.FolderOp == "" },
 		read: func(_ *API, j queue.Job) (any, string) { return folderCheckOutcome(j) }},
-	{name: "folder.list", input: FolderListInput{}, result: FolderListResult{}, grant: run.ActWorkspaceCreate, level: policy.Write,
+	{name: "folder.list", input: FolderListInput{}, result: FolderListResult{}, action: "listFolder", level: policy.Write,
 		doc: "List the folders inside one folder of a machine, to pick a session's folder: that machine's runner lists the folder at path, or its own user's home when path is empty. " +
 			"To go down, list path joined with one of folders; to go up, list parent. Folders only, hidden ones included, names only: no file is listed or read, and the listing stays on that machine. " +
 			"Refused with the plain reason when the folder is not there, is a file, or cannot be read.",
@@ -118,7 +118,7 @@ var machineKinds = []machineKind{
 		},
 		is:   func(j queue.Job) bool { return j.Kind == queue.KindFolder && j.Spec.FolderOp == queue.FolderList },
 		read: (*API).folderListOutcome},
-	{name: "folder.make", input: FolderMakeInput{}, result: FolderMakeResult{}, grant: run.ActWorkspaceCreate, level: policy.Write, keyed: true,
+	{name: "folder.make", input: FolderMakeInput{}, result: FolderMakeResult{}, action: "makeFolder", level: policy.Write, keyed: true,
 		doc: "Make a new folder, name, inside the folder at path on a machine: that machine's runner makes it with mode 0755 (under its umask). " +
 			"The folder at path must be there; it is never made. A name that is empty, . or .., holds /, or is longer than 255 bytes is refused with 400 before anything is queued. A file or folder already of that name is refused, never reused. " +
 			"It makes a folder and nothing more: it registers nothing and starts no session. To start a session in it, type path as folder in POST /api/v0/sessions or POST /api/v0/workspaces. " +
@@ -230,8 +230,7 @@ func (a *API) startMachineAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	if !c.Actions.Has(k.grant) {
-		writeError(w, http.StatusForbidden, c.limits.refusal())
+	if !c.decide(a, w, k.action, object{}) {
 		return
 	}
 	if body.IdempotencyKey != "" && !k.keyed {
@@ -251,14 +250,17 @@ func (a *API) startMachineAction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, noTurns)
 		return
 	}
-	machine, status, msg := a.typedMachine(body.Machine)
+	machine, status, msg := a.typedMachine(callerOf(r), body.Machine)
 	if msg != "" {
 		a.typedRefused(w, status, msg)
 		return
 	}
-	// A turn token asks a machine to act only where its reach is the whole
-	// machine: a Direct session's own (O2.3). A walled agent never probes the
-	// disk.
+	// A line on a tree says it of the machines of that tree.
+	if !c.decide(a, w, k.action, c.readMachine(ids.MachineID(machine))) {
+		return
+	}
+	// A turn asks a runner to act on its machine only when it works in the folder as
+	// it is: one in a scratch names no folder of the machine.
 	if reach, err := c.limits.machines(a); err != nil {
 		a.internal(w)
 		return
@@ -298,7 +300,14 @@ func (a *API) machineAction(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAction)
 		return
 	}
-	if reach, err := callerOf(r).limits.machines(a); err != nil {
+	// An action on a machine that is not there for the caller is not either.
+	c := callerOf(r)
+	view, err := a.machinesFor(c, "listRunners")
+	if err == nil && !view.has(j.Spec.Machine) && c.failed() == nil {
+		writeError(w, http.StatusNotFound, noAction)
+		return
+	}
+	if reach, rerr := c.limits.machines(a); errors.Join(err, rerr, c.failed()) != nil {
 		a.internal(w)
 		return
 	} else if !reach.home(j.Spec.Machine) {

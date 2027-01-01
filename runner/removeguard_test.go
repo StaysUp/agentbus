@@ -29,28 +29,17 @@ import (
 // each with its reason; the list only shrinks. A function that reaches one,
 // itself or through another function of the package not on the list, fails.
 var removeAllowed = map[string]string{
-	"reclaimPart":      "the one function's copy parts",
+	"clearCache":       "the one function's agents' caches: reclaimCache and reclaimAgentCache alone use it, each holding the cache",
 	"reclaimLog":       "the one function's logs",
-	"reclaimBlobs":     "the one function's blob cache",
-	"reclaimRetired":   "the one function's leftovers of closed copies",
 	"reclaimTurnTemps": "the one function's turns' temp folders",
 	"reclaimRecorded":  "the one function's removed agent's home, on a decision control recorded",
-	"reclaimCopy":      "the one function's archived workspace's copy, on a decision control recorded",
 	"reclaimHome":      "the one function's archived session's home, on a decision control recorded",
+	"reclaimScratch":   "the one function's archived session's scratch, on a decision control recorded",
+	"dropEmptyScratch": "a refused turn's scratch when nothing is in it: os.Remove takes no folder that holds anything",
 	// Not a removal of the runner's own choosing:
-	//
-	// A close or put-away job removes its own copy through its backend,
-	// with everything of it: isolation.Close (its temps outside the
-	// runner's folder too), RemoveLeft for a copy with no record,
-	// RemoveWorktree for an older worktree, ClearKeyTemps for the temps of
-	// a copy with no record. The job holds the copy's lock.
-	"remove":            "a close or put-away job removes its own copy, as its work",
-	"forgetUsed":        "the runner's own record of a copy's use, as its copy is closed",
-	"markRunning":       "the runner's own record that a job runs in a copy, as the job ends",
-	"settleInterrupted": "the runner's own record of a job cut off by a stop, once read",
-	"dropOutbox":        "the runner's own outbox file once control holds it",
-	"unkeep":            "the runner's own record of a kept attempt",
-	"SaveIdentity":      "the runner's own temp file of its identity",
+	"dropOutbox":   "the runner's own outbox file once control holds it",
+	"unkeep":       "the runner's own record of a kept attempt",
+	"saveIdentity": "the runner's own temp file of its identity",
 	// The runner's own files, written whole to a temp name and renamed
 	// into place, so a reader never sees half of one:
 	"keep":       "the runner's own record of a kept attempt, renamed into place",
@@ -65,8 +54,9 @@ var removeAllowed = map[string]string{
 // removals are in homeRemovals.
 var homePath = map[string][]string{
 	"reclaimHome":     {"reclaimRecorded"},
-	"reclaimCopy":     {"reclaimRecorded"},
+	"reclaimScratch":  {"reclaimRecorded"},
 	"reclaimRecorded": {"reclaimDisk"},
+	"clearCache":      {"reclaimAgentCache", "reclaimCache"},
 	"kindRecorded":    {"reclaimDisk", "removeWork"},
 	"recorded":        {"removeWork"},
 	"removeWork":      {"work"},
@@ -83,13 +73,13 @@ var engineAllowed = map[string]string{
 	"Start":           "a turn job starts its turn",
 	"Stop":            "a turn job stops its turn when control cancels it",
 	"Interrupt":       "a turn job interrupts its turn when control asks",
-	"WallNote":        "the words a turn's refused call is told",
 	"Models":          "the models the runner reports",
 	"ReadOwnModels":   "the models the runner reports",
 	"UserHome":        "a home job reads the machine user's home",
 	"HomeFolders":     "where the homes are, to measure and probe them",
 	"HomeMade":        "whether the runner made a home, to measure and probe it",
 	"MarkSignedIn":    "the probe notes an agent home's sign-in",
+	"MakeAgentHome":   "makeHomes makes the home of an agent that needs a login there before its first turn: it makes a folder and its record, and removes nothing",
 	"HoldsOwnLogin":   "the probe reads whether an agent home holds its own login",
 	"UnlinkPerson":    "the probe removes links to the person's login from an agent home: symbolic links only, by name through an os.Root at the home, never a file, a folder, a home or a link's target (run.AgentHomes.UnlinkPerson)",
 	"SavedTrees":      "the sweep reads the saved process trees",
@@ -474,15 +464,11 @@ func engineMethod(o types.Object) (string, bool) {
 // removal names what o is when it removes or renames a file: os's
 // functions and *os.Root's methods that do, syscall's and x/sys/unix's
 // unlink, rmdir and rename calls, a method of an interface named so,
-// isolation's clears, sweeps, removes and close of a copy, run.Engine's
-// RemoveHome, RemoveAgentHome and ClearIdleTemps, and the storage's blob sweep (called or
-// passed on; a check against nil is neither).
+// owndirs' clears and removes, and run.Engine's RemoveHome, RemoveAgentHome and
+// ClearIdleTemps (called or passed on; a check against nil is neither).
 func removal(o types.Object) (string, bool) {
 	name := o.Name()
-	if v, ok := o.(*types.Var); ok {
-		if v.IsField() && name == "SweepBlobCache" {
-			return "Storage.SweepBlobCache", true
-		}
+	if _, ok := o.(*types.Var); ok {
 		return "", false
 	}
 	fn, ok := o.(*types.Func)
@@ -508,9 +494,9 @@ func removal(o types.Object) (string, bool) {
 				return filepath.Base(p) + "." + name, true
 			}
 		}
-	case p == "github.com/staysup/agentbus/isolation" && recv == nil:
-		if name == "Close" || strings.HasPrefix(name, "Clear") || strings.HasPrefix(name, "Sweep") || strings.HasPrefix(name, "Remove") {
-			return "isolation." + name, true
+	case p == "github.com/staysup/agentbus/runner/owndirs" && recv == nil:
+		if strings.HasPrefix(name, "Clear") || strings.HasPrefix(name, "Remove") {
+			return "owndirs." + name, true
 		}
 	case name == "RemoveHome" || name == "RemoveAgentHome" || name == "ClearIdleTemps":
 		return name, true

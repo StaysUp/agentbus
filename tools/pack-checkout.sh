@@ -7,14 +7,9 @@
 #   AGENTBUS_RELEASE_URL=file://OUT AGENTBUS_VERSION=VERSION sh install.sh
 #
 # make launch-check runs it, and CI with it. goreleaser packs the releases; it
-# is not run here, since it would have to be downloaded, and it packs only
-# with the tools bundles of every platform, which need more downloads and
-# docker. The tarball's name, its files and the build's ldflags are read from
-# .goreleaser.yaml, so this script holds no copy of them.
-#
-# The tools bundle goes in when tools/pack-tools.sh has built this platform's
-# in build/tools. Without it the installed agentbus finds the wall's tools
-# (srt, Node.js, and on Linux bwrap, socat and ripgrep) on PATH.
+# is not run here, since it would have to be downloaded. The tarball's name,
+# its files and the build's ldflags are read from .goreleaser.yaml, so this
+# script holds no copy of them.
 set -eu
 
 fail() { printf 'pack-checkout: %s\n' "$*" >&2; exit 1; }
@@ -44,10 +39,28 @@ expand() {
 # section NAME prints the lines of .goreleaser.yaml's top-level key NAME.
 section() { awk -v k="$1:" '/^[a-z]/ { on = ($1 == k) } on' "$conf"; }
 
-ldflags=$(expand "$(section builds | sed -n 's/^ *- \(-s .*\)$/\1/p')")
+# program ID prints build ID's package, name and ldflags.
+program() {
+	section builds | awk -v want="$1" '
+		$1 == "-" && $2 == "id:" { on = ($3 == want) }
+		on && $1 == "main:" { main = $2 }
+		on && $1 == "binary:" { binary = $2 }
+		on && $1 == "-" && $2 == "-s" { sub(/^ *- /, ""); flags = $0 }
+		END { if (main != "" && binary != "" && flags != "") print main, binary, flags }'
+}
+# The programs of the builds the archive lists, a line each.
+ids=$(section archives | awk '$1 == "ids:" { on = 1; next } on && $1 != "-" { exit } on { print $2 }')
+[ -n "$ids" ] || fail "found no ids of the archive in .goreleaser.yaml"
+programs=
+for id in $ids; do
+	p=$(program "$id")
+	[ -n "$p" ] || fail "found no main, binary and ldflags of build $id in .goreleaser.yaml"
+	programs="$programs$p
+"
+done
 name=$(expand "$(section archives | sed -n 's/^ *name_template: "\(.*\)"$/\1/p')")
-# The archive's files: "- PATH" lines, and the one "- src:" entry, the tools
-# bundle. Another src: entry is one this script cannot pack.
+# The archive's files: "- PATH" lines. A "- src:" entry is one this script
+# cannot pack.
 entries=$(section archives | awk '$1 == "files:" { on = 1; next } on && $1 == "-" { print ($2 == "src:") ? "src:" $3 : $2 }')
 [ -n "$entries" ] || fail "found no archive files in .goreleaser.yaml"
 
@@ -56,15 +69,6 @@ trap 'rm -rf "$stage"' EXIT
 
 for f in $entries; do
 	case "$f" in
-	src:*build/tools/*)
-		tools="$root/build/tools/${os}_$arch/agentbus-tools"
-		if [ -d "$tools" ]; then
-			mkdir -p "$stage/libexec"
-			cp -R "$tools" "$stage/libexec/agentbus-tools"
-		else
-			echo "pack-checkout: no tools bundle in build/tools; the wall's tools come from PATH"
-		fi
-		;;
 	src:*) fail "cannot pack ${f#src:} of .goreleaser.yaml's archive" ;;
 	*)
 		mkdir -p "$stage/$(dirname "$f")"
@@ -73,7 +77,12 @@ for f in $entries; do
 	esac
 done
 
-(cd "$root" && CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$stage/agentbus" ./cmd/agentbus)
+printf '%s' "$programs" >"$stage/.programs"
+while read -r main binary flags; do
+	flags=$(expand "$flags")
+	(cd "$root" && CGO_ENABLED=0 go build -trimpath -ldflags "$flags" -o "$stage/$binary" "$main")
+done <"$stage/.programs"
+rm "$stage/.programs"
 
 (cd "$stage" && tar -czf "$out/$name.tar.gz" -- *)
 cd "$out"

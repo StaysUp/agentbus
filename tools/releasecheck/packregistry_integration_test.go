@@ -39,12 +39,29 @@ exec '%s' "$@"
 
 	github := string(repoFile(t, "packages/testdata/registry/integrations/github.yaml"))
 	agent := string(repoFile(t, "packages/testdata/registry/agents/test_plain.yaml"))
+	tool := string(repoFile(t, "packages/dist/tools/ask_agent.yaml"))
+	automation := `package: morning_read
+kind: automation
+version: 1
+title: Morning read
+description: Asks the Scout what happened.
+on:
+  call: {}
+needs:
+  agents: [Scout]
+steps:
+  - id: read
+    uses: ask_agent
+    with: {agent: Scout, prompt: "What happened?"}
+`
 	named := func(name string) string {
 		return strings.Replace(agent, `"package": "test_plain"`, `"package": "`+name+`"`, 1)
 	}
 	const (
 		gh       = "integrations/github.yaml"
 		reviewer = "agents/reviewer.yaml"
+		ask      = "tools/ask_agent.yaml"
+		morning  = "automations/morning_read.yaml"
 	)
 
 	for _, c := range []struct {
@@ -52,6 +69,7 @@ exec '%s' "$@"
 		change map[string]string // the registry's files: new text, or "" to take one out
 		list   string            // the list's text, for one other than the repository's
 		from   bool              // pack with --from, a registry of your own
+		check  string            // pack, change this file of dist ("" text removes it, "same" changes none), then --check
 		want   string            // what it says when it stops; "" when it packs
 	}{
 		{name: "good"},
@@ -63,12 +81,30 @@ exec '%s' "$@"
 			want: "agents/reviewer.yaml: not_a_field"},
 		{name: "unreadable and on no list", change: map[string]string{"agents/extra.yaml": "package: ["},
 			want: "agents/extra.yaml: "},
+		{name: "a line this release never applies", change: map[string]string{reviewer: strings.Replace(named("reviewer"), "{", `{"needs": {"policy": {"forbid": [{"action": "aplyWorkspace"}]}}, `, 1)},
+			want: `agents/reviewer.yaml: warning: needs.policy.forbid[0].action: "aplyWorkspace" is no action`},
 		{name: "the tests' copy is older", change: map[string]string{gh: github + "\n# newer\n"},
 			want: "packages/testdata/registry/integrations/github.yaml is not the file in the registry at v9.9.9"},
 		{name: "a list that names nothing", list: "# none\n", want: "tools/release-packages.txt names no package"},
 		{name: "a list line of no kind", list: "integrations github\n", want: "'integrations github' is not a kind and a name"},
 		{name: "a list with no last newline", list: "agent absent", want: "must hold: agent absent ("},
+		{name: "an automation is packed", change: map[string]string{morning: automation}},
+		{name: "an automation of your own registry", change: map[string]string{morning: automation}, from: true},
+		{name: "an automation that uses no tool", change: map[string]string{morning: strings.Replace(automation, "uses: ask_agent", "uses: ask_nobody", 1)},
+			want: "automations/morning_read.yaml: steps[0].uses"},
+		{name: "an automation the release names", list: "automation morning_read", want: "must hold: automation morning_read ("},
+		{name: "dist has a changed automation", change: map[string]string{morning: automation}, check: morning, want: "packages/dist is not the registry at v9.9.9"},
 		{name: "a registry of your own", change: map[string]string{gh: ""}, from: true},
+		{name: "no tool every install serves", change: map[string]string{ask: ""},
+			want: "the registry has no tools/ask_agent.yaml, which every install serves"},
+		{name: "a registry of your own without it", change: map[string]string{ask: ""}, from: true,
+			want: "the registry has no tools/ask_agent.yaml, which every install serves"},
+		{name: "a tool whose route is none", change: map[string]string{ask: strings.Replace(tool, "path: /api/v0/turns", "path: /api/v0/tuns", 1)},
+			want: "tools/ask_agent.yaml: call.path: the API has no route POST /api/v0/tuns"},
+		{name: "dist is the registry", check: "same"},
+		{name: "dist has a changed package", check: ask, want: "packages/dist is not the registry at v9.9.9"},
+		{name: "dist is of another commit", check: "COMMIT", want: "packages/dist is not the registry at v9.9.9"},
+		{name: "dist has one more", check: "tools/more_tools.yaml", want: "packages/dist is not the registry at v9.9.9"},
 		{name: "a registry of your own, unreadable", change: map[string]string{reviewer: "package: ["}, from: true,
 			want: "agents/reviewer.yaml: "},
 	} {
@@ -80,13 +116,22 @@ exec '%s' "$@"
 			}
 			write(t, filepath.Join(root, "tools", "pack-registry.sh"), string(repoFile(t, "tools/pack-registry.sh")))
 			write(t, filepath.Join(root, "tools", "release-packages.txt"), list)
-			write(t, filepath.Join(root, "packages", "dist", ".keep"), "")
+			write(t, filepath.Join(root, "packages", "default-tools.txt"), string(repoFile(t, "packages/default-tools.txt")))
 			write(t, filepath.Join(root, "packages", "testdata", "registry", gh), github)
 			// A made-up package has no original to match.
 			write(t, filepath.Join(root, "packages", "testdata", "registry", "agents", "test_plain.yaml"), agent)
 
-			files := map[string]string{gh: github, reviewer: named("reviewer"),
+			files := map[string]string{gh: github, ask: tool, reviewer: named("reviewer"),
 				"agents/builder.yaml": named("builder"), "agents/designer.yaml": named("designer")}
+			for _, general := range []string{"agy", "claude", "codex", "opencode"} {
+				files["agents/"+general+".yaml"] = named(general)
+			}
+			for _, name := range []string{"run_automation", "run_command"} {
+				files["tools/"+name+".yaml"] = string(repoFile(t, "packages/dist/tools/"+name+".yaml"))
+			}
+			for _, f := range []string{"agents/gap_scout.yaml", "agents/steward.yaml", "automations/daily_prs_issues.yaml", "automations/gap_scan.yaml"} {
+				files[f] = string(repoFile(t, "packages/dist/"+f))
+			}
 			for f, text := range c.change {
 				files[f] = text
 			}
@@ -106,9 +151,26 @@ exec '%s' "$@"
 				git(t, reg, "add", ".")
 				git(t, reg, "commit", "-q", "-m", "packages")
 				git(t, reg, "tag", "v9.9.9")
+				// A branch of the tag's name, with nothing a pack takes.
+				git(t, reg, "checkout", "-q", "-b", "v9.9.9")
+				git(t, reg, "rm", "-q", "-r", ".")
+				git(t, reg, "commit", "-q", "--allow-empty", "-m", "not the release")
 				t.Setenv("REGISTRY_REPO", reg)
 			}
 
+			if c.check != "" {
+				if out, err := run(t, root, args...); err != nil {
+					t.Fatalf("the pack: %v\n%s", err, out)
+				}
+				if c.check != "same" {
+					write(t, filepath.Join(root, "packages", "dist", c.check), "changed\n")
+				}
+				out, err := run(t, root, args[0], "--check", args[1])
+				if (err == nil) != (c.want == "") || !strings.Contains(out, c.want) {
+					t.Errorf("--check: %v, want %q:\n%s", err, c.want, out)
+				}
+				return
+			}
 			out, err := run(t, root, args...)
 			got, globErr := filepath.Glob(filepath.Join(root, "packages", "dist", "*", "*"))
 			if globErr != nil {

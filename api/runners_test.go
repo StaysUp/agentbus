@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 )
@@ -28,13 +29,13 @@ func TestListRunners(t *testing.T) {
 		return resp.StatusCode, raw
 	}
 	const machine, gone = "con_0123456789abcdef", "con_fedcba9876543210"
-	code, raw := register(`{"name":"mac","capacity":4,"labels":["gpu"],"protocol":13,"capabilities":{"os":"darwin","arch":"arm64","machine":"` + machine + `"}}`)
+	code, raw := register(`{"name":"mac","capacity":4,"labels":["gpu"],"protocol":26,"capabilities":{"os":"darwin","arch":"arm64","machine":"` + machine + `"}}`)
 	var run jobs.Enrolled
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &run) != nil || run.Token == "" {
 		t.Fatalf("register: %d %s", code, raw)
 	}
 	// Its report comes on a heartbeat, once it has probed its CLIs.
-	r0 := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"capacity":4,"protocol":13,"generation":1,"probed":true,"capabilities":{"os":"darwin","arch":"arm64","machine":"`+machine+`",`+
+	r0 := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"capacity":4,"protocol":26,"generation":1,"probed":true,"capabilities":{"os":"darwin","arch":"arm64","machine":"`+machine+`",`+
 		`"inventory":{"turns":{"total":4},"folder_jobs":{"total":4},"cpus":8},`+
 		`"wall":{"engine":"srt","levels":["copy","sandbox"]},`+
 		`"clis":[{"name":"claude","installed":true,"version":"2.1.319","login":"yes"},{"name":"codex","installed":false}]}}`))
@@ -45,7 +46,7 @@ func TestListRunners(t *testing.T) {
 	// The token added one runner; a new one is not spent, and the role is
 	// refused on its body.
 	e.api.cfg.Jobs.NewEnrollToken(enrollTok)
-	if code, raw := register(`{"name":"mac","capacity":1,"protocol":13,"capabilities":{"role":"connector","machine":"` + machine + `"}}`); code != http.StatusBadRequest ||
+	if code, raw := register(`{"name":"mac","capacity":1,"protocol":26,"capabilities":{"role":"connector","machine":"` + machine + `"}}`); code != http.StatusBadRequest ||
 		!strings.Contains(raw, "agentbus connector was retired") {
 		t.Fatalf("a connector registered: %d %s", code, raw)
 	}
@@ -129,42 +130,14 @@ func TestListRunners(t *testing.T) {
 	}
 }
 
-// A machine that ran agentbus login is listed as pending, with no code and no
-// token, until the person types its code to approve it, or refuses it. Only
-// the main token decides; a turns token or the machine's own is refused. The
-// machine asks as a runner of a build before 0.6.5 does, with its report of
-// the retired wall: control accepts it and lists nothing of it.
-func TestPendingMachines(t *testing.T) {
+// No machine waits: one that asks with no code is told to bring one and is listed
+// nowhere, pending is there and empty, as a cockpit of 0.8.0 reads it, and the
+// routes that approved and refused are gone. A machine that joined is listed at
+// once. One of a build before 0.6.5 reports the retired wall: control takes it and
+// lists nothing of it. Only the main token removes one.
+func TestNoMachineWaits(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
-	ask := func() jobs.LoginStarted {
-		t.Helper()
-		r := e.req(t, "POST", "/api/v0/runner/login", strings.NewReader(`{"name":"vm","capacity":2,"protocol":13,"capabilities":{"os":"linux","arch":"arm64",`+
-			`"sandbox":{"can":false,"why":"AppArmor refuses user namespaces"}}}`))
-		r.Header.Del("Authorization")
-		r.Header.Set("Content-Type", "application/json") // as agentbus join sends it
-		resp, raw := do(t, r)
-		var l jobs.LoginStarted
-		if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &l) != nil {
-			t.Fatalf("login: %d %s", resp.StatusCode, raw)
-		}
-		return l
-	}
-	a, b := ask(), ask()
-	resp, raw := do(t, e.req(t, "GET", "/api/v0/runners", nil))
-	var list RunnerList
-	if resp.StatusCode != 200 || json.Unmarshal([]byte(raw), &list) != nil || len(list.Runners) != 0 || len(list.Pending) != 2 {
-		t.Fatalf("list: %d %s", resp.StatusCode, raw)
-	}
-	for _, secret := range []string{a.Code, b.Code, strings.ReplaceAll(a.Code, "-", ""), a.Token, b.Token} {
-		if strings.Contains(raw, secret) {
-			t.Fatalf("a code or token is in the list: %s", raw)
-		}
-	}
-	p := list.Pending[0]
-	if p.ID != a.Login || p.Name != "vm" || p.OS != "linux" || strings.Contains(raw, "sandbox") || p.Expires.IsZero() {
-		t.Fatalf("pending %+v", p)
-	}
 	post := func(path, body, tok string) (int, string) {
 		t.Helper()
 		var r *http.Request
@@ -179,50 +152,46 @@ func TestPendingMachines(t *testing.T) {
 		resp, raw := do(t, r)
 		return resp.StatusCode, raw
 	}
-	approve := "/api/v0/runners/pending/" + a.Login + "/approve"
-	if code, raw := post(approve, `{"code":"`+a.Code+`"}`, turnsTok); code != http.StatusUnauthorized {
-		t.Fatalf("turns token approves: %d %s", code, raw)
+	list := func() (l RunnerList, raw string) {
+		t.Helper()
+		resp, raw := do(t, e.req(t, "GET", "/api/v0/runners", nil))
+		if resp.StatusCode != 200 || json.Unmarshal([]byte(raw), &l) != nil || !strings.Contains(raw, `"pending":[]`) {
+			t.Fatalf("list: %d %s", resp.StatusCode, raw)
+		}
+		return l, raw
 	}
-	if code, raw := post(approve, `{"code":"`+a.Code+`"}`, a.Token); code != http.StatusUnauthorized {
-		t.Fatalf("the machine approves itself: %d %s", code, raw)
+	if code, _, raw := joinWith(t, e, "", "con_00000000000000aa"); code != http.StatusBadRequest || !strings.Contains(raw, "Add machine") {
+		t.Fatalf("a join with no code: %d %s", code, raw)
 	}
-	if code, _ := post(approve, `{"code":"BBBB-CCCC"}`, ""); code != http.StatusBadRequest && a.Code != "BBBB-CCCC" {
-		t.Fatalf("a wrong code: %d", code)
+	if l, _ := list(); len(l.Runners) != 0 {
+		t.Fatalf("a machine that did not join is listed: %+v", l.Runners)
 	}
-	if code, _ := post(approve, `{}`, ""); code != http.StatusBadRequest {
-		t.Fatalf("no code: %d", code)
+	for _, path := range []string{"/api/v0/runners/pending/lgn_0000000000000000/approve", "/api/v0/runners/pending/lgn_0000000000000000/refuse"} {
+		if code, _ := post(path, `{"code":"BBBB-CCCC"}`, ""); code != http.StatusNotFound {
+			t.Errorf("%s: %d, want 404", path, code)
+		}
 	}
-	if code, _ := post("/api/v0/runners/pending/lgn_0000000000000000/approve", `{"code":"`+a.Code+`"}`, ""); code != http.StatusNotFound {
-		t.Fatalf("no such machine: %d", code)
+	// What join of 0.8.0 sends, and the answer it takes for another release.
+	old := e.req(t, "POST", "/api/v0/runner/login", strings.NewReader(`{"name":"vm","protocol":28,"capabilities":{"machine":"con_00000000000000aa"}}`))
+	old.Header.Del("Authorization")
+	old.Header.Set("Content-Type", "application/json")
+	if resp, raw := do(t, old); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("join of 0.8.0: %d %s, want 404", resp.StatusCode, raw)
 	}
-	if code, raw := post(approve, `{"code":"`+strings.ToLower(a.Code)+`"}`, ""); code != http.StatusNoContent || raw != "" {
-		t.Fatalf("approve: %d %s, want 204 with no body", code, raw)
-	}
-	// Approved, it is no machine yet: its runner's first report names it.
-	_, raw = do(t, e.req(t, "GET", "/api/v0/runners", nil))
-	if json.Unmarshal([]byte(raw), &list) != nil || len(list.Runners) != 0 {
-		t.Fatalf("approved, before its first report: %s", raw)
-	}
+
 	const machine = "con_00000000000000aa"
-	hb := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"protocol":13,"generation":1,"probed":true,"capabilities":{"os":"linux","arch":"arm64","machine":"`+machine+`"}}`))
-	hb.Header.Set("Authorization", "Bearer "+a.Token)
+	code, in, raw := joinWith(t, e, joinCodeAs(t, e, token, ""), machine)
+	if code != http.StatusCreated {
+		t.Fatalf("join: %d %s", code, raw)
+	}
+	hb := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"protocol":26,"generation":1,"probed":true,"capabilities":{"os":"linux","arch":"arm64","machine":"`+machine+`",`+
+		`"sandbox":{"can":false,"why":"AppArmor refuses user namespaces"}}}`))
+	hb.Header.Set("Authorization", "Bearer "+in.Token)
 	if resp, raw := do(t, hb); resp.StatusCode != http.StatusOK {
 		t.Fatalf("report: %d %s", resp.StatusCode, raw)
 	}
 	rn := RunnerInfo{ID: machine}
-	if code, _ := post(approve, `{"code":"`+a.Code+`"}`, ""); code != http.StatusConflict {
-		t.Fatalf("approved twice: %d", code)
-	}
-	refuse := "/api/v0/runners/pending/" + b.Login + "/refuse"
-	if code, _ := post(refuse, "", turnsTok); code != http.StatusUnauthorized {
-		t.Fatalf("turns token refuses: %d", code)
-	}
-	if code, _ := post(refuse, "", ""); code != http.StatusNoContent {
-		t.Fatalf("refuse: %d", code)
-	}
-	_, raw = do(t, e.req(t, "GET", "/api/v0/runners", nil))
-	if json.Unmarshal([]byte(raw), &list) != nil || len(list.Runners) != 1 || len(list.Pending) != 0 || list.Runners[0].ID != rn.ID ||
-		list.Runners[0].Name != "vm" || list.Runners[0].OS != "linux" || strings.Contains(raw, "sandbox") {
+	if l, raw := list(); len(l.Runners) != 1 || l.Runners[0].ID != rn.ID || l.Runners[0].Name != "box" || l.Runners[0].OS != "linux" || strings.Contains(raw, "sandbox") || strings.Contains(raw, in.Token) {
 		t.Fatalf("after: %s", raw)
 	}
 
@@ -304,5 +273,88 @@ func TestSetTurnsAtOnce(t *testing.T) {
 	r := e.req(t, "PUT", "/api/v0/runners/run_0000000000000000/turns-at-once", strings.NewReader(`{"turns_at_once":4}`))
 	if resp, raw := do(t, r); resp.StatusCode != 404 {
 		t.Errorf("no such runner: %d %s", resp.StatusCode, raw)
+	}
+}
+
+// A label set through the API is on the machine's row, beside its runner's
+// -labels, stays across a beat, and each set and removal is recorded with who
+// did it. Only a key that may set permissions sets one.
+func TestMachineLabels(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	const machine = "con_00000000000000cc"
+	rn, err := e.q.RegisterRunner(queue.DefaultTeam, "box", []string{"agentbus"}, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Machine: machine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	installer := makeKeyAs(t, e, token, "installer")
+	giveMachine(t, e, machine, installer.ID)
+	reader := func() string {
+		code, raw := with(t, e, token, "POST", "/api/v0/keys", `{"name":"reader","policy":{"allow":[{"action":"read"}]}}`)
+		var m MadeKey
+		if code != http.StatusCreated || json.Unmarshal([]byte(raw), &m) != nil {
+			t.Fatalf("make the reader: %d %s", code, raw)
+		}
+		return m.Key
+	}()
+	path := "/api/v0/runners/" + machine + "/labels/"
+	row := func(raw string) RunnerInfo {
+		t.Helper()
+		var v RunnerInfo
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		return v
+	}
+	code, raw := with(t, e, installer.Key, "PUT", path+"claude@2.1.358", "")
+	if v := row(raw); code != 200 || !slices.Equal(v.Labels, []string{"agentbus", "claude@2.1.358"}) || !slices.Equal(v.LabelsSet, []string{"claude@2.1.358"}) {
+		t.Fatalf("set: %d %s", code, raw)
+	}
+	if code, raw := with(t, e, installer.Key, "PUT", path+"claude@2.1.358", ""); code != 200 {
+		t.Fatalf("set again: %d %s", code, raw)
+	}
+	if _, err := e.q.RunnerBeat(rn.ID, queue.Beat{Labels: []string{"gpu"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, raw = with(t, e, reader, "GET", "/api/v0/runners/"+machine, "")
+	if v := row(raw); !slices.Equal(v.Labels, []string{"claude@2.1.358", "gpu"}) || !slices.Equal(v.LabelsSet, []string{"claude@2.1.358"}) {
+		t.Fatalf("after a beat: %s", raw)
+	}
+	for _, c := range []struct {
+		method, label, key string
+		want               int
+		says               string
+	}{
+		{"PUT", "claude@", token, 400, "a label is a name"},
+		{"PUT", strings.Repeat("a", 130), token, 400, "a label is a name"},
+		{"PUT", "claude@.1", token, 400, "a version, 1 to 64 of A-Z, a-z, 0-9 and . + -, starting with a letter or digit"},
+		{"DELETE", "claude@", token, 400, "a label is a name"},
+		{"PUT", "gpu", reader, 403, ""},
+		{"DELETE", "claude@2.1.358", reader, 403, ""},
+		{"DELETE", "gpu", token, 404, "-labels"},
+		{"DELETE", "nothing", token, 404, "no label of that name"},
+	} {
+		if code, raw := with(t, e, c.key, c.method, path+c.label, ""); code != c.want || !strings.Contains(raw, c.says) {
+			t.Errorf("%s %s: %d %s, want %d saying %q", c.method, c.label, code, raw, c.want, c.says)
+		}
+	}
+	if code, raw := with(t, e, token, "PUT", "/api/v0/runners/con_00000000000000dd/labels/gpu", ""); code != 404 {
+		t.Errorf("no such machine: %d %s", code, raw)
+	}
+	code, raw = with(t, e, installer.Key, "DELETE", path+"claude@2.1.358", "")
+	if v := row(raw); code != 200 || !slices.Equal(v.Labels, []string{"gpu"}) || len(v.LabelsSet) != 0 {
+		t.Fatalf("remove: %d %s", code, raw)
+	}
+	if _, err := jobs.RecordDue(e.q, e.store, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []event.Kind{event.RunnerLabelSet, event.RunnerLabelRemoved} {
+		evs := recorded(t, e, kind)
+		if len(evs) != 1 {
+			t.Fatalf("%d %s, want 1", len(evs), kind)
+		}
+		if ev := evs[0]; ev.Runner != machine || ev.Label != "claude@2.1.358" || ev.By == nil || ev.By.Kind != event.ByPerson || ev.By.KeyID != installer.ID || ev.By.KeyName != "installer" {
+			t.Errorf("%s: %+v by %+v", kind, ev, ev.By)
+		}
 	}
 }

@@ -11,9 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/staysup/agentbus/blobs"
-	"github.com/staysup/agentbus/connector"
-
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/ids"
@@ -24,7 +21,6 @@ import (
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
-	"github.com/staysup/agentbus/wall"
 )
 
 // stack is what a turn needs behind the API, as agentbus up has it: the job
@@ -53,9 +49,6 @@ type stack struct {
 	// stackEnv returns without it.
 	holdsReport bool
 }
-
-// passWall is a stand-in for the wall that runs the harness as it is.
-func passWall(_ run.Wall, argv []string) ([]string, string, error) { return argv, "stand-in", nil }
 
 // stackEnv is an API on loopback with a whole stack behind it.
 // holdUntil is a shell loop a fake agent holds in until file exists, or
@@ -94,11 +87,10 @@ func stackEnv(t *testing.T, s stack) *env {
 	if s.settings != nil {
 		cfgStore = s.settings
 	}
-	// A Copy turn runs in a wall. These tests are not about the wall, so the
-	// stand-in runs the harness as it is (run/wall_integration_test.go and
-	// package wall test the wall itself).
-	runCfg := run.Config{Store: st, BaseURL: base, ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", Wire: s.wire, Settings: cfgStore,
-		RunGrace: s.grace, OutputGrace: s.outputGrace, Wall: passWall,
+	// As every real runner, it keeps agents' homes: a new agent has one.
+	homes := t.TempDir()
+	runCfg := run.Config{AgentHomes: filepath.Join(homes, "agents"), HomesMade: filepath.Join(homes, "made"), Store: st, BaseURL: base, ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", Wire: s.wire, Settings: cfgStore,
+		RunGrace: s.grace, OutputGrace: s.outputGrace,
 		// Its turns' scripts print a result line first and then hold, which
 		// no harness does: the done grace would end every held turn.
 		DoneGrace: time.Hour, UserHome: s.userHome}
@@ -132,14 +124,10 @@ func stackEnv(t *testing.T, s stack) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bs, err := blobs.Open(filepath.Join(dir, "blobs"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	// New work wakes a waiting take and cleanup cancels it. Keep the normal
 	// long poll so idle lanes don't reopen their requests every half second.
 	js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(token), EnrollToken: enrollTok, Heartbeat: 50 * time.Millisecond,
-		Blobs: bs, Record: st, Settings: cfgStore})
+		Record: st, Settings: cfgStore})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,8 +137,9 @@ func stackEnv(t *testing.T, s stack) *env {
 	if turnWait == 0 {
 		turnWait = time.Hour
 	}
-	cfg := Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
-		Settings: cfgStore, RunnerTokens: js.TurnGrant}
+	keys := keysIn(q, token)
+	cfg := Config{Store: st, Keys: keys, Agents: savedIn(t, q, st.Owner()), Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
+		Settings: cfgStore, RunnerTokens: js.TurnGrant, Packages: builtIns(t)}
 	a, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -161,13 +150,9 @@ func stackEnv(t *testing.T, s stack) *env {
 	}
 	srv.Start()
 	ctx, cancel := context.WithCancel(context.Background())
-	// As in agentbus up: one runner holds the folders, sharing the blob
-	// store on disk.
-	conn := &connector.Connector{Folders: fr, Store: bs, State: filepath.Join(dir, "connector")}
+	// As in agentbus up: one runner holds the folders.
 	rn, err := runner.Enroll(ctx, runner.Config{Queue: base, EnrollToken: enrollTok, Name: "test",
-		Engine: eng, Store: st, Workdir: filepath.Join(dir, "sessions"), Settings: cfgStore, Logf: t.Logf, Folders: fr,
-		FolderSide: connector.Jobs{Connector: conn}, Lender: conn, Blobs: bs, BlobSink: bs,
-		Wall: func(context.Context) wall.Result { return wall.Result{Version: wall.Version, Levels: wall.Levels} }})
+		Engine: eng, Store: st, Workdir: filepath.Join(dir, "sessions"), Scratch: filepath.Join(dir, "scratch"), Settings: cfgStore, Logf: t.Logf, Folders: fr})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +179,7 @@ func stackEnv(t *testing.T, s stack) *env {
 		q.Close()
 		st.Close()
 	})
-	e := &env{srv: srv, api: a, store: st, port: port, q: q, eng: eng, fr: fr, workdir: filepath.Join(dir, "sessions"), runs: true, away: away}
+	e := &env{srv: srv, api: a, store: st, port: port, q: q, eng: eng, fr: fr, jobsDB: filepath.Join(dir, "jobs.db"), workdir: filepath.Join(dir, "sessions"), runs: true, away: away}
 	// The runner's first report is the last event the stack writes of its
 	// own. A test that began before it saw one event more than it made
 	// (TestGetTurn, 2026-12-23).

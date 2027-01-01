@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -109,89 +108,15 @@ func TestAsTextLostAlwaysSaid(t *testing.T) {
 	turnWith(t, st, 1, "", "claude", "m", "q1", strings.Repeat("r", 4000))
 	head := lostHead("t1", "its call was refused")
 	near := MaxPrompt - 1000
-	cont, ctx, err := e.asText("s", near, head, true, "")
+	cont, ctx, err := e.asText("s", near, head, true)
 	if err != nil || cont != ByTranscript || ctx != head+transcriptNoneFit+transcriptFoot {
 		t.Errorf("lost, no turn fits: continuity %q err %v context %q", cont, err, ctx)
 	}
-	if cont, ctx, err := e.asText("s", near, transcriptHead, false, ""); err != nil || cont != "" || ctx != "" {
+	if cont, ctx, err := e.asText("s", near, transcriptHead, false); err != nil || cont != "" || ctx != "" {
 		t.Errorf("whole history, no turn fits: continuity %q err %v context %q", cont, err, ctx)
 	}
-	_, _, err = e.asText("s", MaxPrompt-10, head, true, "")
+	_, _, err = e.asText("s", MaxPrompt-10, head, true)
 	if r, ok := errors.AsType[*Refusal](err); !ok || r.Status != http.StatusRequestEntityTooLarge {
 		t.Errorf("lost, no room for the notice: err %v, want a 413 refusal", err)
-	}
-}
-
-// Each head tells a turn what became of its copy, in place of its words that
-// the earlier turns' files are in the folder, and is unchanged in the same
-// copy.
-func TestHeadsInANewCopy(t *testing.T) {
-	heads := []string{transcriptHead, transcriptRanHead, transcriptLostHead, lostHead("t_1", "its reply was not stored")}
-	for _, head := range heads {
-		if got := headNow(head, "", []store.TranscriptTurn{{Prompt: "one"}}); got != head {
-			t.Errorf("the same copy changes the head: %q", got)
-		}
-		for _, line := range []string{newCopyLine(false, false), newCopyLine(true, true), copyResetLine} {
-			got := headNow(head, line, []store.TranscriptTurn{{Prompt: "one", CopyGone: true}})
-			if strings.Count(got, line) != 1 || strings.Contains(got, "in your current folder") || strings.Contains(got, "changed files in part") ||
-				strings.Contains(got, "our earlier turns") || strings.Contains(got, "removed or reset after") || !strings.HasSuffix(got, "]\n\n") {
-				t.Errorf("the head of a turn told of its copy: %q", got)
-			}
-		}
-	}
-}
-
-// On a turn after the one that was told, no head says that the files of a turn
-// whose copy was removed or reset since are in the folder, by asText from the
-// record alone; and it does not tell the news again. Files changed since are
-// still said to be there.
-func TestAsTextFilesOfARemovedCopy(t *testing.T) {
-	const ws = "ws_00000000000000aa"
-	for _, kind := range []event.Kind{event.WorkspaceClosed, event.WorkspaceDiscarded} {
-		for _, head := range []string{transcriptHead, transcriptRanHead, transcriptLostHead} {
-			e, st := transcriptEngine(t, nil)
-			start := func(turn, text string) {
-				t.Helper()
-				if _, _, err := st.Append(event.Event{ID: turn, Kind: event.TurnStarted, Session: "s", Turn: turn, Workspace: ws, Harness: "claude", Text: text}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			text := func(promptLen int) string {
-				t.Helper()
-				_, got, err := e.asText("s", promptLen, head, true, "")
-				if err != nil {
-					t.Fatal(err)
-				}
-				return got
-			}
-			here := []string{filesHere, filesHereSwitched, filesHereLost}
-			claims := func(got string) bool {
-				return slices.ContainsFunc(here, func(s string) bool { return strings.Contains(got, s) })
-			}
-			start("t1", "one")
-			start("t2", strings.Repeat("two ", 500))
-			if got := text(10); !claims(got) {
-				t.Errorf("%s: the same copy: %q", kind, got)
-			}
-			if _, _, err := st.Append(event.Event{ID: "end", Kind: kind, Workspace: ws}); err != nil {
-				t.Fatal(err)
-			}
-			const after = "The working folder was removed or reset after turn 2, so files changed up to then may not be in your current folder"
-			// With no room for any turn, the head alone is as true.
-			for _, promptLen := range []int{10, MaxPrompt - 1500} {
-				got := text(promptLen)
-				if strings.Contains(got, transcriptNoneFit) != (promptLen > 10) {
-					t.Errorf("%s: a prompt of %d: %q", kind, promptLen, got)
-				}
-				if claims(got) || !strings.Contains(got, after) || strings.Contains(got, "after that turn are") || strings.Contains(got, "files in part") {
-					t.Errorf("%s: every turn before it, prompt of %d: %q", kind, promptLen, got)
-				}
-			}
-			start("t3", "three")
-			if got := text(10); claims(got) || !strings.Contains(got, after) || !strings.Contains(got, "Files changed after that turn are.") ||
-				strings.Contains(got, "new copy") || strings.Contains(got, "was reset since") {
-				t.Errorf("%s: a turn since: %q", kind, got)
-			}
-		}
 	}
 }

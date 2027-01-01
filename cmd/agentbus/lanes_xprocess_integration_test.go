@@ -23,7 +23,7 @@ func TestXProcPersonsTurnsStartAtOnce(t *testing.T) {
 	t.Parallel()
 	folder := t.TempDir()
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir(), agentEnv: fakeLoginVars(t)}
-	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome)
+	env := append(ownEnv(t).Environ(), usedHome(t, x.serverHome))
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, env, reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	release := filepath.Join(t.TempDir(), "release")
@@ -39,9 +39,6 @@ func TestXProcPersonsTurnsStartAtOnce(t *testing.T) {
 	x.spawn(t, "runner:far", []string{"runner", "-server", x.base, "-name", "far", "-capacity", "1", "-folder", folder, "-replay=false"}, runnerEnv, reRunnerReady)
 	x.waitFolders(1)
 	f := x.folders()[0]
-	// Copy turns go to a runner once it has reported its wall: what is
-	// timed below is the turns starting at once, not the runner's start.
-	waitWallReport(t, x, "far")
 	type lane struct {
 		AtOnce  int `json:"at_once"`
 		Busy    int `json:"busy"`

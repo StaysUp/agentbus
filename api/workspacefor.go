@@ -3,46 +3,36 @@ package api
 // Two fields of POST /api/v0/workspaces that make a workspace for an agent,
 // which start_agent's first step sends (apps.go, startAgentApp):
 //
-//   - folders_of: the same folders as another workspace (the caller's own
-//     by default). The person's folders, by their references, never that
-//     workspace's copy: a Copy turn's "folder" is the folder its copy came
-//     from. It only fills in folder_ref (or folders) and machine, so what
-//     the caller may make is decided as for any workspace
-//     (workspaceAuthority): a Copy turn names only folders its own
-//     workspace holds, which these are.
-//   - agent: the saved agent the workspace is for. Its mode is the default,
-//     narrowed to the caller's policy (policy.Within); a mode sent with it
-//     may only narrow the agent's.
+//   - folders_of: the same folder as another workspace (the caller's own
+//     by default), by its reference. It only fills in folder_ref and machine, so
+//     what the caller may make is decided as for any workspace
+//     (workspaceAuthority).
+//   - agent: the saved agent the workspace is for. Its mode is the workspace's.
 
 import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 
-	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/ids"
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 )
 
 // Refusals of folders_of and agent. Fixed wording.
 const (
-	agentWithFrom       = "send agent with mode, or none for the agent's own; not with from"
-	foldersOfWithOthers = "send folders_of, or folder, folder_ref, folders or from, not both"
+	foldersOfWithOthers = "send folders_of, or folder or folder_ref, not both"
 	foldersOfNoOwn      = "folders_of needs workspace: only an agent's turn token may leave it out, for its own workspace"
 	foldersOfBad        = "folders_of.workspace must be a workspace id (ws_ and 16 hex digits)"
-	foldersOfOutside    = "a turn token makes a workspace only of the folders of a workspace in its authority"
 	foldersOfMissing    = "folders_of names no workspace"
 	foldersOfEmpty      = "folders_of names a workspace with no folder"
+	foldersOfSeveral    = "folders_of names a workspace of several folders, and a workspace has one: name it by folder_ref"
 	foldersOfMachine    = "machine must be the machine of the workspace named in folders_of, or left out"
 )
 
 // foldersOf fills body's folders and machine from the workspace its
 // folders_of names, and has answered why not when it returns false.
 func (a *API) foldersOf(w http.ResponseWriter, r *http.Request, body *WorkspaceRequest) bool {
-	if body.Folder != "" || body.FolderRef != "" || len(body.Folders) > 0 || body.From != nil {
+	if body.Folder != "" || body.FolderRef != "" {
 		writeError(w, http.StatusBadRequest, foldersOfWithOthers)
 		return false
 	}
@@ -67,13 +57,8 @@ func (a *API) foldersOf(w http.ResponseWriter, r *http.Request, body *WorkspaceR
 		writeError(w, http.StatusBadRequest, foldersOfBad)
 		return false
 	}
-	may, err := c.May(run.ActRead, run.InWorkspace(src))
-	if err != nil {
-		a.internal(w)
-		return false
-	}
-	if !may {
-		writeError(w, http.StatusForbidden, foldersOfOutside)
+	// Its folders are read off it.
+	if !a.decideWorkspace(w, c, "getWorkspace", src, foldersOfMissing) {
 		return false
 	}
 	ws, found, err := a.cfg.Store.Workspace(src)
@@ -92,13 +77,8 @@ func (a *API) foldersOf(w http.ResponseWriter, r *http.Request, body *WorkspaceR
 	body.Machine = a.machineOf(ws)
 	switch {
 	case len(ws.Folders) > 1:
-		for _, f := range ws.Folders {
-			if f.FolderRef != "" {
-				body.Folders = append(body.Folders, WorkspaceFolderRequest{FolderRef: f.FolderRef})
-			} else {
-				body.Folders = append(body.Folders, WorkspaceFolderRequest{Folder: f.Folder})
-			}
-		}
+		writeError(w, http.StatusBadRequest, foldersOfSeveral)
+		return false
 	case ws.FolderRef != "":
 		body.FolderRef = ws.FolderRef
 	case ws.Folder != "":
@@ -111,64 +91,34 @@ func (a *API) foldersOf(w http.ResponseWriter, r *http.Request, body *WorkspaceR
 	return true
 }
 
-// agentMode sets body's mode from its agent's, narrowed to the caller's
-// policy, when body names no mode; with one, it checks the mode gives the
-// agent no more room than its own. It has answered why not when it
-// returns false.
-func (a *API) agentMode(w http.ResponseWriter, r *http.Request, body *WorkspaceRequest) bool {
-	ag, err := a.resolveAgent(body.Agent)
+// agentMode sets body's mode from its agent's. It has answered why not when it
+// returns false: a command has no mode, and an agent of any mode but direct
+// works on no folder (folderRefused).
+func (a *API) agentMode(w http.ResponseWriter, c *caller, body *WorkspaceRequest) bool {
+	ag, err := a.resolveAgent(c, body.Agent)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return false
 	}
-	mode := ag.Mode
-	if mode == "" {
-		mode = agents.DefaultMode
-	}
-	if !policy.Of(mode).Known() {
-		writeError(w, http.StatusConflict, "agent "+strconv.Quote(string(body.Agent))+" has a mode AgentBus does not know; set its mode to direct, copy or sandbox")
+	if a.folderRefused(w, ag) {
 		return false
 	}
-	if body.Mode != "" {
-		// A mode sent may only narrow the agent's.
-		if !policy.Of(body.mode()).Within(policy.Of(mode)) {
-			writeError(w, http.StatusConflict, "mode "+body.mode()+" gives agent "+strconv.Quote(string(body.Agent))+
-				" more room than its own mode, "+mode+"; send a narrower mode, or leave mode out for the agent's own")
-			return false
-		}
-		return true
-	}
-	// The agent's own mode, narrowed to the caller's: a turn never makes a
-	// workspace wider than its own policy (workspaceAuthority checks it
-	// again, as for any workspace).
-	if c := callerOf(r); c.Turn != "" && !policy.Of(mode).Within(c.Policy) {
-		mode = c.Policy.Mode
-	}
-	body.Mode = mode
-	if msg := body.checkMode(); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
-		return false
-	}
+	body.Mode = ag.Mode
 	return true
 }
 
 // agentKeyFirst hashes a request that names an agent as sent (sentHash)
 // and answers a keyed one from what its key made, before the agent is read:
 // its mode can change between a request and its retry, and fills in the
-// mode, the folders' checks and the workspace to make. Every path that makes
+// mode, the folder's check and the workspace to make. Every path that makes
 // the workspace records sentHash, the folder check that makes one too, so
 // the key has one identity wherever it is held: the record, or a folder
-// check still running (queue.FolderRequest.Hash). The agent field is new
-// with start_agent, so no key made before holds another hash. It has
+// check still running (queue.FolderRequest.Hash). It has
 // answered when it returns true.
 func (a *API) agentKeyFirst(w http.ResponseWriter, r *http.Request, body *WorkspaceRequest) bool {
-	// One folder, sent in folders or alone, hashes the same. The mode is
-	// kept as sent: with none, it is the agent's, read only after the key.
-	asked := *body
-	if len(asked.Folders) == 1 && asked.Folder == "" && asked.FolderRef == "" {
-		asked.Folder, asked.FolderRef, asked.Folders = asked.Folders[0].Folder, asked.Folders[0].FolderRef, nil
-	}
-	sent, err := json.Marshal(asked)
+	// The mode is kept as sent: with none, it is the agent's, read only after
+	// the key.
+	sent, err := json.Marshal(*body)
 	if err != nil {
 		a.internal(w)
 		return true
@@ -178,7 +128,7 @@ func (a *API) agentKeyFirst(w http.ResponseWriter, r *http.Request, body *Worksp
 	if key == "" {
 		return false
 	}
-	if a.workspaceByKey(w, key, body.sentHash) {
+	if a.workspaceByKey(w, r, key, body.sentHash) {
 		return true
 	}
 	if a.cfg.Queue == nil {
@@ -198,12 +148,12 @@ func (a *API) agentKeyFirst(w http.ResponseWriter, r *http.Request, body *Worksp
 		writeError(w, http.StatusConflict, workspaceConflict)
 		return true
 	}
-	a.answerCheck(w, job, key)
+	a.answerCheck(w, r, job, key)
 	return true
 }
 
 // hashOr is the request's hash: sentHash for a request that names an agent
-// (agentKeyFirst), else computed, over its fields as resolved, as before.
+// (agentKeyFirst), else computed, over its fields as resolved.
 func (b WorkspaceRequest) hashOr(computed string) string {
 	if b.sentHash != "" {
 		return b.sentHash

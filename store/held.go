@@ -1,79 +1,83 @@
 package store
 
-import (
-	"encoding/json"
-	"fmt"
+// How the record holds bytes: as they are, or compressed with zstd when that
+// is smaller. This file is the one place that writes and reads either form.
+// A row that holds bytes says which form it is and how long the bytes are
+// (held and size), so no reader guesses, and what is read back is always the
+// raw bytes: hashes, sizes, the API and the runner protocol are of those.
+//
+// Prior art: Temporal keeps a data_encoding column beside each blob, and NATS
+// JetStream a small header on each compressed block.
 
-	"github.com/staysup/agentbus/event"
+import (
+	"errors"
+	"math"
+
+	"github.com/klauspost/compress/zstd"
 )
 
-// heldSQL reads the turn and approval id of each approval.requested and
-// approval.decided of the turns named (a JSON list of [session, turn]
-// pairs). It names all three columns of events_turn_kind, so SQLite seeks
-// only the approval rows of each turn, never the turn's other events. Only
-// the two small fields are read out of each event's data, never the whole
-// body. (Through events_by_turn it read every event of each turn: 372 ms for
-// a page of turns of 2,000 events. store/identity.go has the same shape.)
-const heldSQL = `SELECT e.kind, e.turn, COALESCE(json_extract(e.data, '$.approval'), '')
-	FROM json_each(?) p CROSS JOIN events e INDEXED BY events_turn_kind
-	ON e.session = json_extract(p.value, '$[0]') AND e.turn = json_extract(p.value, '$[1]')
-		AND e.kind IN ('approval.requested', 'approval.decided')`
+// form is how a row holds its bytes.
+type form int
 
-// HeldTurns is which of turns have a call held for a person now, keyed by
-// turn id: an approval.requested of the turn with no approval.decided of its
-// approval. A turn's view shows waiting-for-approval from it (A2A's
-// auth-required), read when the turn is read; nothing keeps a copy.
-//
-// It reads only the approvals of the turns asked about, so its work follows
-// the page, never the record. A decision is recorded on its request's
-// session and turn: the gateway emits both on the request's own exchange
-// (gateway.emit sets Session and Turn from it), the approvals API copies them
-// from the request event (heldReplyOf), and the tool gate writes both from the
-// hold's grant. (0.7.1, a scaling fix: the read of every approval in the
-// record grew with each one ever stored, 7 ms of a 10 ms session list at 750
-// of them. It was not what made lists slow under heavy load.)
-func (s *Store) HeldTurns(turns []TurnRef) (map[string]bool, error) {
-	held := map[string]bool{}
-	if len(turns) == 0 {
-		return held, nil
-	}
-	pairs := make([][2]string, len(turns))
-	for i, t := range turns {
-		pairs[i] = [2]string{t.Session, t.Turn}
-	}
-	names, err := json.Marshal(pairs)
-	if err != nil {
-		return nil, fmt.Errorf("store: read approvals: %w", err)
-	}
-	rows, err := s.r.Query(heldSQL, string(names))
-	if err != nil {
-		return nil, fmt.Errorf("store: read approvals: %w", err)
-	}
-	defer rows.Close()
-	type req struct{ turn, approval string }
-	var asked []req
-	decided := map[string]bool{}
-	for rows.Next() {
-		var kind, turn, approval string
-		if err := rows.Scan(&kind, &turn, &approval); err != nil {
-			return nil, fmt.Errorf("store: read approvals: %w", err)
+const (
+	heldPlain form = 0
+	heldZstd  form = 1
+)
+
+// errHeld means a row's bytes are not what pack writes.
+var errHeld = errors.New("store: kept bytes cannot be read")
+
+// The coders hold no state between calls (EncodeAll, DecodeAll) and are safe
+// for concurrent use. A window of 1 MiB bounds the encoder's memory.
+var (
+	zstdEncoder = func() *zstd.Encoder {
+		e, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithWindowSize(1<<20))
+		if err != nil {
+			panic(err) // fixed options
 		}
-		if approval == "" {
-			continue
+		return e
+	}()
+	// A decode never writes past the room it is given (unpack).
+	zstdDecoder = func() *zstd.Decoder {
+		d, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(4), zstd.WithDecodeAllCapLimit(true))
+		if err != nil {
+			panic(err) // fixed options
 		}
-		if kind == string(event.ApprovalDecided) {
-			decided[approval] = true
-		} else if turn != "" {
-			asked = append(asked, req{turn, approval})
+		return d
+	}()
+)
+
+// holdMin is the length under which bytes stay plain without a try: a zstd
+// frame of so few is no smaller.
+const holdMin = 64
+
+// pack is the form b is kept in, and the bytes to keep.
+func pack(b []byte) (form, []byte) {
+	if len(b) >= holdMin {
+		if z := zstdEncoder.EncodeAll(b, make([]byte, 0, len(b))); len(z) < len(b) {
+			return heldZstd, z
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: read approvals: %w", err)
+	if b == nil {
+		b = []byte{} // a NOT NULL column
 	}
-	for _, r := range asked {
-		if !decided[r.approval] {
-			held[r.turn] = true
+	return heldPlain, b
+}
+
+// unpack is the raw bytes of a row that says it holds size of them as f. It
+// never makes more than size bytes, whatever b says.
+func unpack(f form, size int64, b []byte) ([]byte, error) {
+	switch {
+	case size < 0 || size > math.MaxInt32:
+		return nil, errHeld
+	case f == heldPlain && int64(len(b)) == size:
+		return b, nil
+	case f == heldZstd:
+		out, err := zstdDecoder.DecodeAll(b, make([]byte, 0, size))
+		if err != nil || int64(len(out)) != size {
+			return nil, errHeld
 		}
+		return out, nil
 	}
-	return held, nil
+	return nil, errHeld
 }

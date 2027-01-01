@@ -2,39 +2,51 @@
 
 The basic direction. Not a dated plan. Each issue sits in a milestone, so you can see what comes first.
 
-## Done: one developer, many agents (0.6.x, up to 0.6.15)
+## Done: one developer, many agents (up to 0.7.8)
 
 - **Any agent, any model.** Claude Code, Codex, Antigravity and OpenCode, and any model through OpenRouter.
 - **Agents work together.** One agent asks another, from any vendor, to answer, build or check its work.
-- **Each agent has a mode.** Direct works in your folder; Copy works in its own copy, and your code changes only when
-  you Apply; Sandbox is Copy with your permission rules on.
+- **Work in your folder, or away from it.** On a folder of yours, an agent's edits land there at once. With no folder it
+  works in a scratch of the session's own.
+- **Start with an agent and a prompt.** Archiving a session takes all it started with it.
 - **Talk to a busy agent.** A message reaches it while it works.
-- **See everything.** Every model call and what it cost, and a live map of who asked whom.
-- **API keys.** Scripts and tools reach AgentBus with keys of their own.
+- **See everything.** Every model call, a live map of who asked whom, and what each agent, key, session and turn cost.
+- **One permission system.** Each agent has its own key, and the key's lines say what it may do, with integrations too.
+- **GitHub without handing out your token.** AgentBus adds it to each call; no agent holds it.
+- **Ready-made agents and integrations,** each saying what it needs.
+- **0.7.6, tools and automations:** a tool is one action an agent can take, such as asking another agent, and you can add
+  your own. An automation runs several in order: on a timer, after an event or when asked.
+- **0.7.7, agents work without copies:** an agent that needs a place of its own works in an empty scratch and opens a
+  pull request. This took the place of Copy and Apply, which are gone.
+- **0.7.8, agents from packages:** every new agent starts from a package, has a home of its own, and runs only on a
+  machine that has what it needs.
 
-## Now: a clearer record, a cleaner machine (0.6.16 and after)
+## Now: 0.8, the structure right
 
-- **What each agent spent,** per agent and per request.
-- **A finished turn leaves nothing running** on your machine.
-- **Fewer surprises inside the wall** for the tools an agent runs.
-- **Agents that run AgentBus:** a Direct agent can manage it as you can. Approvals stay yours.
-- **Agents that build a team:** an agent starts another agent in its own workspace, and hears back when the work
-  is done.
-- **Pick or make a folder** for a session, from the cockpit or the API.
-- **AgentBus under other tools:** another tool can drive your agents with its own key, and its own approval before
-  anything is applied.
+One release, when it is solid. There is no 0.7.9: what was planned for it ships in 0.8.
 
-## Next: programs (0.7)
+- **The box goes:** no agent runs in it any more. What limits an agent is the machine it runs on, and
+  what its key may do.
+- **Attach a machine:** one command with a code made ahead adds it and connects it.
+  It is attached while its runner runs: stop the runner and nothing is left running there.
+- **The guide covers machines:** how to join one and label it, so your assistant can do it.
+- **Each key sees only its own work** and that of the keys below it, unless a policy line shares more.
+  So two people can work on one control without mixing.
 
-Standing instructions that react to events: something happens (a new pull request, a message), agents do the work,
-an action goes out (a review, a reply). Checks, landings and choosing a model within a budget become programs, outside
-the core.
+Smaller releases follow when they are needed, with fixes and polish. One is planned:
+
+- **0.8.2, a spend limit on a key,** checked when a turn starts.
 
 ## Then
 
-- **0.8, connections:** other services your agents work with, their credentials kept by AgentBus, never by an agent.
-- **0.9, hosted control:** one shared place to run and watch agents, while the work runs on your own machines.
-- **1.0, teams:** more than one person, each with their own agents, sharing the ones they choose.
+- **0.9, the polishing release:** almost ready for production, from what people report on 0.8.
+- **1.0, stable:** you can build on it, with a promise on upgrades.
+
+Your own assistant can do each of these with a key, the guide and the API.
+
+## Later
+
+Searching a folder of markdown notes, events from other services, and a ready-made runner image.
 
 ## Where help is welcome
 
@@ -44,7 +56,6 @@ code; **design first** means: post a short plan in the issue before writing code
 - **Usage reports:** use AgentBus on your own work and tell us what got in the way (see CONTRIBUTING.md).
 - **More model routes:** local OpenAI-compatible endpoints (Ollama, LM Studio), the OpenAI Chat Completions format.
 - **More harnesses:** the Gemini CLI, Muse Code.
-- **Roles:** start an agent from a role file, such as the ones in agency-agents.
 - **The first-run path:** clearer messages, the install script, the README.
 - **Prices that stay current:** where the built-in price table drifts from a public source.
 - **Testing:** the first ten minutes (UI and UX rough edges), and security holes.

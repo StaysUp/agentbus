@@ -112,10 +112,7 @@ func TestXProcOneIDPerMachine(t *testing.T) {
 		t.Fatalf("remove online: %d %s", code, b)
 	}
 	stop(second)
-	moveClockOn(t, clock, 2*time.Minute)
-	if code, b := x.do("POST", "/api/v0/runners/"+machine+"/remove", nil); code != 204 {
-		t.Fatalf("remove by the machine id: %d %s", code, b)
-	}
+	x.removeStopped(clock, machine, 2*time.Minute)
 	if rows, raw := list(); len(rows) != 0 {
 		t.Fatalf("after remove: %s", raw)
 	}

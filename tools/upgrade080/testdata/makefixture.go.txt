@@ -1,0 +1,213 @@
+// How v078.tar.gz was made: a test of 0.7.8 itself, so the records are what that
+// release wrote. Put this in cmd/agentbus/makefixture_integration_test.go of the
+// tree of the tag v0.7.8, and this tree's
+// cmd/agentbus/recordanswers_integration_test.go beside it. answers.json is what
+// f3be01ba answers from control.db: 0.8.0 as it was the commit before the record's
+// new shape, so the shape is all that differs. Put both files there too:
+//
+//	FIXTURE_OUT=dir go test -tags integration -run TestMakeRecordFixture ./cmd/agentbus   (in v0.7.8)
+//	FIXTURE_OUT=dir go test -tags integration -run TestMakeRecordAnswers ./cmd/agentbus   (in f3be01ba)
+//	tar -C dir -czf v078.tar.gz control.db runner.db answers.json
+//
+// control.db is a control's record: a session of four turns whose own replay
+// carries the ones before, and a session kept by hand with what a fake agent does
+// not make (a large top, one from before tops were in pieces, a turn's changes, a
+// preview, waiting pieces, a consumer). runner.db is its runner's, with a turn that
+// ended while control was away, so control has not got it.
+
+//go:build integration
+
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/staysup/agentbus/body"
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
+)
+
+func TestMakeRecordFixture(t *testing.T) {
+	out := os.Getenv("FIXTURE_OUT")
+	if out == "" {
+		t.Skip("FIXTURE_OUT is not set")
+	}
+	v := newXVendor(t)
+	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + v.srv.URL}, "claude")
+	var loop []string
+	for i := range 20 {
+		text, _ := json.Marshal(strings.Repeat(fmt.Sprintf("output line %d of kiwi & <pear>\n", i), 20))
+		loop = append(loop, fmt.Sprintf(`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_%d","name":"Bash","input":{"command":"cat log%d; %s"}}]}`, i, i, strings.Repeat("echo é; ", 30)),
+			fmt.Sprintf(`{"role":"user","content":[{"tool_use_id":"toolu_%d","type":"tool_result","content":%s,"is_error":false}]}`, i, text))
+	}
+	bodies, _ := json.Marshal(map[string][]string{"*": {xFresh(), xFresh(loop...)}})
+	release := filepath.Join(t.TempDir(), "go")
+	ran := filepath.Join(t.TempDir(), "ran")
+	x.setAgentEnv("ABTEST_FAKE_BODIES="+string(bodies), "ABTEST_FAKE_WAIT_PROMPT=turn five", "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_OUT="+ran)
+	x.addRunner("far", t.TempDir())
+	fs := x.folders()
+	session := x.runTurns(fs[0].Ref, fs[0].Machine, "turn one", "turn two", "turn three", "turn four")
+	os.Remove(ran)
+	code, st := x.startTurnX(map[string]any{"session": session, "agent": "claude", "prompt": "turn five"})
+	if code/100 != 2 {
+		t.Fatalf("turn five: %d %+v", code, st)
+	}
+	testwait.ForFile(ran)
+	runnerDB := filepath.Join(stateOf(x.runnerHomes["far"]), "events.db")
+	copyTo := func(from, name string) string {
+		t.Helper()
+		db, err := sql.Open("sqlite", from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		to := filepath.Join(out, name)
+		if _, err := db.Exec(`VACUUM INTO ?`, to); err != nil {
+			t.Fatal(err)
+		}
+		return to
+	}
+	ended := func() bool {
+		s, err := store.OpenReadOnly(runnerDB)
+		if err != nil {
+			return false
+		}
+		defer s.Close()
+		recs, err := s.After(0, store.Filter{Session: session, Only: true}, 100000)
+		return err == nil && slices.ContainsFunc(recs, func(r store.Record) bool {
+			return r.Kind == event.RunEnded && strings.Contains(string(r.Data), st.Turn)
+		})
+	}
+	var control string
+	x.whileStopped(func() {
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the runner records the end of turn five", ended)
+		_ = x.runnerCmds["far"].Process.Signal(syscall.SIGTERM)
+		testwait.Recv2(t, "the runner stops", x.runnerDone["far"])
+		copyTo(runnerDB, "runner.db")
+		control = copyTo(filepath.Join(x.serverHome, "events.db"), "control.db")
+	})
+	byHand(t, control)
+}
+
+// TestMakeRecordAnswers runs in the tree of the commit before the new record, on
+// the control.db made above: what the reads of 0.8.0 answer from the old shape.
+func TestMakeRecordAnswers(t *testing.T) {
+	out := os.Getenv("FIXTURE_OUT")
+	if out == "" {
+		t.Skip("FIXTURE_OUT is not set")
+	}
+	control := filepath.Join(out, "control.db")
+	home := t.TempDir()
+	b, err := os.ReadFile(control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "events.db"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.OpenReadOnly(control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, err := s.After(0, store.Filter{}, 1_000_000)
+	s.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := recs[len(recs)-1].Seq
+	b, err = json.Marshal(map[string]any{"last": last, "answers": recordAnswers(t, home, last)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "answers.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// byHand adds the session s_byhand to the record at path.
+func byHand(t *testing.T, path string) {
+	t.Helper()
+	s, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Unix(1_797_000_000, 0).UTC()
+	add := func(e event.Event) {
+		t.Helper()
+		e.Session, e.Time = "s_byhand", at
+		at = at.Add(time.Second)
+		_, stored, err := s.Append(e)
+		if err != nil || !stored {
+			t.Fatal(e.ID, stored, err)
+		}
+	}
+	long := strings.Repeat("a changed line of kiwi \u2028 \\ \"q\"\n", 50)
+	var pieces []body.Piece
+	add(event.Event{ID: "h0", Kind: event.TurnStarted, Turn: "t_h1", Harness: "claude", Text: "by hand"})
+	for i := range 12 {
+		x := fmt.Sprintf("x_h%02d", i)
+		for k := range 9 {
+			b, _ := json.Marshal(map[string]any{"role": "user", "content": fmt.Sprintf("message %d of call %d %s", k, i, long)})
+			pieces = append(pieces, body.Piece{Kind: body.Message, Label: "user", JSON: b})
+		}
+		var prior []string
+		for k := range 40 + i {
+			prior = append(prior, fmt.Sprintf(`{"id":"%d","context":"%s"}`, k, strings.Repeat("entry text ", 14)))
+		}
+		top := `{"model":"claude-x","metadata":{"user_id":"` + strings.Repeat("u", 100) + `"},"safeguards":[{"v":1,"prior":[` + strings.Join(prior, ",") + `]}],"stream":true}`
+		add(event.Event{ID: "q" + x, Kind: event.ModelRequested, Turn: "t_h1", Exchange: x})
+		must(s.KeepCall(body.Call{Exchange: x, Session: "s_byhand", Vendor: "anthropic", Time: at, Size: 90_000, Request: body.Request{Top: json.RawMessage(top), Pieces: append([]body.Piece(nil), pieces...)}}))
+		must(s.KeepReply(body.Reply{Exchange: x, Status: 200, Stop: "end_turn", Time: at, Message: json.RawMessage(fmt.Sprintf(`{"role":"assistant","content":[{"type":"text","text":"answer %d"}]}`, i))}))
+		add(event.Event{ID: "r" + x, Kind: event.ModelResponded, Turn: "t_h1", Exchange: x, Text: "answer"})
+	}
+	add(event.Event{ID: "h1", Kind: event.TurnChanged, Turn: "t_h1", Changes: &event.TurnChanges{Count: 1, Files: []event.ChangedFile{{Path: "a.txt", Change: "modified", Size: int64(len(long)), SHA256: strings.Repeat("ab", 32), Diff: &long}}}})
+	add(event.Event{ID: "h2", Kind: event.TurnCompleted, Turn: "t_h1", Text: "done"})
+	kept, err := s.KeepPiece((body.Piece{JSON: json.RawMessage(`{"waits":true}`)}).Hash(), []byte(`{"waits":true}`))
+	if err != nil || !kept {
+		t.Fatal(kept, err)
+	}
+	must(s.Ack("a-consumer", 5))
+	must(s.Close())
+
+	db, err := sql.Open("sqlite", path)
+	must(err)
+	defer db.Close()
+	// Two calls of before 0.7.2, whose top is whole in its row, and an event with
+	// each field 0.8.0 keeps apart, one of them of a kind long retired.
+	var whole string
+	must(db.QueryRow(`SELECT data FROM events WHERE json_extract(data, '$.id') = 'h1'`).Scan(&whole))
+	_, err = db.Exec(`UPDATE calls SET top_pieces = NULL, top = ? WHERE exchange = 'x_h00'`, `{"model":"claude-x","metadata":{"user_id":"`+strings.Repeat("v", 90)+`"},"safeguards":[{"v":1,"prior":[{"id":"0","context":"`+strings.Repeat("whole text ", 14)+`"}]}]}`)
+	must(err)
+	_, err = db.Exec(`UPDATE calls SET top_pieces = NULL, top = '{"model":"claude-x","stream":true}' WHERE exchange = 'x_h01'`)
+	must(err)
+	_, err = db.Exec(`INSERT INTO events(seq, session, turn, kind, time, client, data)
+		SELECT seq + 100, session, turn, 'changes.previewed', time, client,
+			json_set(data, '$.id', 'h3', '$.kind', 'changes.previewed', '$.tool_output', ?, '$.tool_input', json(?), '$.previewed', json(?)) FROM events WHERE json_extract(data, '$.id') = 'h1'`,
+		long, `{"a":[1,2,"`+strings.Repeat("in ", 60)+`"]}`, `{"files":["`+strings.Repeat("f", 200)+`"]}`)
+	must(err)
+	_, err = db.Exec(`INSERT INTO piece_aliases(sent, kept) VALUES('` + strings.Repeat("0a", 32) + `', '` + strings.Repeat("0b", 32) + `');
+		INSERT INTO parked_events SELECT 'a-consumer', 6, 'turn.started', 3, 'why', 9;
+		CREATE TABLE folder_grants (id INTEGER PRIMARY KEY AUTOINCREMENT, folder TEXT); INSERT INTO folder_grants(folder) VALUES('one'), ('two')`)
+	must(err)
+	_, err = db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	must(err)
+}

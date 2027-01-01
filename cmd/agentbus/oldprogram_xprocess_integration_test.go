@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/packages/packagestest"
 )
 
 // A turn's start reads the version a separate runner's probe read of its
@@ -61,10 +63,10 @@ func TestXProcOpenCodeVersionGateUsesRunnerProbe(t *testing.T) {
 				return false
 			})
 
-			code, raw := x.post("/api/v0/agents", map[string]any{
+			code, raw := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person",
 				"mode": "direct", "name": "GLM", "harness": "opencode",
 				"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY",
-			})
+			}))
 			var agent struct {
 				ID string `json:"id"`
 			}
@@ -75,7 +77,7 @@ func TestXProcOpenCodeVersionGateUsesRunnerProbe(t *testing.T) {
 			f := x.folders()[0]
 			code, turn := x.startTurnX(map[string]any{
 				"agent": agent.ID, "folder_ref": f.Ref, "machine": f.Machine,
-				"prompt": "check the runner's version", "isolate": false,
+				"prompt": "check the runner's version",
 			})
 			if code != http.StatusAccepted || turn.Turn == "" {
 				t.Fatalf("start OpenCode turn: %d %+v", code, turn)

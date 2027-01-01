@@ -68,7 +68,7 @@ func planOf(t *testing.T, q *Queue, query string, args ...any) string {
 // in, as every one did before (2026-12-22): no index or range of jobs stops
 // matching. Each searches jobs by an index, never scans it: SQLite names a
 // table by its alias in a plan, so the check names every alias of jobs. The
-// lane's o is jobs in laneTake but runners in harnessTake and wallTake (a
+// lane's o is jobs in laneTake but runners in harnessTake (a
 // scan of the runners, as before), so laneTake's o is checked by its search.
 func TestTimeBoundQueriesPlanAsTheirLiteral(t *testing.T) {
 	q, c := open(t)
@@ -77,7 +77,6 @@ func TestTimeBoundQueriesPlanAsTheirLiteral(t *testing.T) {
 		name, query string
 		args        []any // the time last
 	}{
-		{"put-aways due", boundNow(`SELECT COUNT(*) ` + putAwaysDue()), []any{DefaultTeam, "run_x", now}},
 		{"turns ahead", turnsAheadSQL(), []any{"job_x", DefaultTeam, now}},
 		{"pending notes", readNotesSQL(`n.team = ? AND n.session = ? AND ` + pendingNote("n", givenSQL())), []any{DefaultTeam, "s", "agt_x", "claude", "t_x", now}},
 	}
@@ -227,7 +226,7 @@ func TestTakeRunsTheSameTextsAtAnyTime(t *testing.T) {
 		traceMu.Unlock()
 		defer func() { traceMu.Lock(); traceQuery = nil; traceMu.Unlock() }()
 		for _, lane := range []Lane{LaneInteractive, LaneDelegated, LaneFolders} {
-			if _, _, ok, _, err := q.Take(r.ID, lease, lane); err != nil || ok {
+			if _, _, ok, err := q.Take(r.ID, lease, lane); err != nil || ok {
 				t.Fatalf("take in %s: ok %v, %v", lane, ok, err)
 			}
 		}

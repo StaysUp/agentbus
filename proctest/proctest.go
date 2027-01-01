@@ -2,8 +2,8 @@
 
 // Package proctest reads a process's state for tests: running, a zombie, or
 // gone. It reads the kernel directly (sysctl KERN_PROC on macOS, /proc on
-// Linux) and never runs ps, which a Copy turn's wall does not allow, so the
-// tests that use it pass inside the wall as outside it. It uses nothing of
+// Linux) and never runs ps, which a turn in the box of 0.7.8 may not run, so
+// the tests that use it pass there too. It uses nothing of
 // the module, so every package's tests may use it.
 package proctest
 

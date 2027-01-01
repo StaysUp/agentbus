@@ -9,7 +9,8 @@ package main
 // another machine does: its record, identity, folders and log in state/, its
 // copies and homes in work/. Nothing of it is in up's data folder but
 // logs/runner.out, the child's output, which up opens. up starts it with its
-// data folder on the runner's hide list (-hide), so no walled turn reads it.
+// data folder on the runner's hide list (-hide), so its turns are kept from
+// control's files.
 //
 // up starts it and watches it (superviseRunner): when none runs, up starts one
 // from its own binary. A runner already running, from an earlier up, is kept:
@@ -26,6 +27,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -77,8 +79,8 @@ type builtinRunner struct {
 }
 
 // builtinConfig is the config of up's built-in runner, for control at server:
-// a runner in the runner's own folder root (its real path), hiding up's data
-// folder from its walled turns.
+// a runner in the runner's own folder root (its real path), told of up's data
+// folder (-hide), so a turn in a folder that holds it keeps its tool's limits.
 func (c config) builtinConfig(root, server, enroll, build string) config {
 	rc := c
 	rc.mode, rc.server = modeRunner, server
@@ -181,6 +183,9 @@ func (s *service) startBuiltin(c config, server, enroll string) error {
 	if err != nil {
 		return err
 	}
+	if err := s.checkRunnerFolder(root); err != nil {
+		return err
+	}
 	if err := s.seedRunnerRecord(stateOf(root)); err != nil {
 		return err
 	}
@@ -189,7 +194,6 @@ func (s *service) startBuiltin(c config, server, enroll string) error {
 		build = buildOf(c.self) + runnerOptions(c)
 	}
 	rc := c.builtinConfig(root, server, enroll, build)
-	s.startWallSay(c.logf)
 	if !c.spawn {
 		in, err := start(rc)
 		if err != nil {
@@ -205,6 +209,32 @@ func (s *service) startBuiltin(c config, server, enroll string) error {
 	s.stopSupervise = func() { close(stop) }
 	go s.superviseRunner(rc, stop)
 	return nil
+}
+
+// checkRunnerFolder refuses the runner folder at root when the runner
+// identity in it is one this control never enrolled: the folder is another
+// control's. A runner folder serves one control. Two installs kept apart by
+// AGENTBUS_HOME alone share the default one: the second up wrote its build
+// there, so the first one's runner retired for a new build, and the second
+// one's runner took the folder, the record and the copies in it, and replaced
+// its identity. The first control then read its machine as offline, its
+// turns waited as submitted, and its up started a runner every second
+// (2026-12-17, macOS, 1045631). Whether a runner runs there does not matter:
+// with the first install stopped, the second took the folder the same way.
+// A folder with no identity is taken, as a new one is. Fixed wording.
+func (s *service) checkRunnerFolder(root string) error {
+	id, err := runner.StateRunner(filepath.Join(stateOf(root), runnerState))
+	if err != nil {
+		return nil
+	}
+	_, err = s.queue.GetRunner(queue.DefaultTeam, id)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, queue.ErrNotFound) {
+		return errors.New("the runners this control enrolled could not be read")
+	}
+	return fmt.Errorf("the runner folder %s belongs to another agentbus: this one never enrolled the runner in it. Set AGENTBUS_RUNNER_HOME to an absolute path to give this one a runner folder of its own", root)
 }
 
 // superviseRunner starts the built-in runner whenever none runs, until stop
@@ -315,12 +345,16 @@ func held(path string) bool {
 	return false
 }
 
-// spawnRunner starts the built-in runner from this program, in a session of
-// its own, so the person's Ctrl-C to up and the terminal closing reach up
-// only. Its own lines go to logs/runner.out.
-func (s *service) spawnRunner(rc config) error {
+// builtinArgs is the command line of up's built-in runner, rc.
+func builtinArgs(rc config) []string {
 	// Its turns at once is its machine's row's on control, as for any runner.
 	args := []string{modeRunner, "-server", rc.server}
+	// up's -name, which the runner uses only when it registers. One
+	// argument, so a name that reads like a flag is never taken for one by
+	// the runner's scan of its arguments (parse: -enroll-token-file).
+	if rc.runnerName != "" {
+		args = append(args, "-name="+rc.runnerName)
+	}
 	if rc.noReplay {
 		args = append(args, "-replay=false")
 	}
@@ -330,7 +364,14 @@ func (s *service) spawnRunner(rc config) error {
 	for _, h := range rc.hide {
 		args = append(args, "-hide", h)
 	}
-	cmd := exec.Command(rc.self, args...)
+	return args
+}
+
+// spawnRunner starts the built-in runner from this program, in a session of
+// its own, so the person's Ctrl-C to up and the terminal closing reach up
+// only. Its own lines go to logs/runner.out.
+func (s *service) spawnRunner(rc config) error {
+	cmd := exec.Command(rc.self, builtinArgs(rc)...)
 	// The runner works its folder out by the rule (runnerFolder), from the
 	// environment up has, and never reads AGENTBUS_HOME: it is not passed on.
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "AGENTBUS_HOME=") })
@@ -376,12 +417,19 @@ func (s *service) spawnRunner(rc config) error {
 // retireEvery is how often the built-in runner checks whether to leave.
 const retireEvery = 500 * time.Millisecond
 
-// watchRetire closes retire, once, when up's built-in runner should leave:
-// control is away and no agent of its runs, or up now runs another build, or
-// the same build with other options (runnerOptions). The
-// runner then takes no more jobs and leaves once its agents ended. A turn's end
-// it could not send while control is away is kept on disk for the next runner
-// (runner/pending.go), so it never waits on control to leave.
+// watchRetire retires up's built-in runner, and makes it give up on control,
+// when it should leave. It retires (runner.Config.Retire) once up runs another
+// build, or the same build with other options (runnerOptions): it takes no
+// more jobs, and those it took go on as on any runner, so the next runner is
+// the new build. It gives up (runner.Config.GiveUp) once control is away and
+// no agent of its runs, as when up stopped for good, so it leaves no process
+// behind: it retires too, drops a start control has not answered, and keeps
+// on disk a turn's end it could not send while control is away, for the next
+// runner (runner/pending.go), so it never waits on control to leave. A runner
+// that retired for a new build is on its way out already, and its jobs' calls
+// alone tell it of control (runner.Away): it gives up once control was away
+// for a whole lease (jobs.Lease), when control has ended its attempts anyway,
+// so one call that failed as up restarts drops nothing.
 //
 // A new build is read first. It is a fact on disk. Away is a guess: it stays
 // set from the takes that failed while up was gone until a call is answered
@@ -389,21 +437,34 @@ const retireEvery = 500 * time.Millisecond
 // agent ended, both hold, and the reason logged must be the new build. (CI,
 // 2026-12-12: the runner logged control_away there, and
 // TestRestartUpNewBuild waited for new_build until the binary's timeout.)
-func (s *service) watchRetire(c config, agents, busy func() int, away func() time.Duration, retire chan struct{}) {
+func (s *service) watchRetire(c config, agents func() int, away func() time.Duration) {
 	file := filepath.Join(c.home, buildFile)
+	var patience time.Duration
 	for {
 		time.Sleep(retireEvery)
 		if b, err := os.ReadFile(file); err == nil && len(b) > 0 && string(b) != c.builtin.build {
-			s.log.Printf("runner.retiring why=new_build running=%d", busy())
-			close(retire)
-			return
+			s.leave("new_build")
+			patience = jobs.Lease
 		}
-		if away() > 0 && agents() == 0 {
-			s.log.Printf("runner.retiring why=control_away running=%d", busy())
-			close(retire)
+		if d := away(); d > 0 && d >= patience && agents() == 0 {
+			s.leave("control_away")
+			s.giveUpOnce.Do(func() {
+				s.log.Printf("runner.giving_up why=control_away running=%d", s.busy())
+				close(s.giveUp)
+			})
 			return
 		}
 	}
+}
+
+// leave makes the runner retire (runner.Config.Retire), once, and logs why
+// with the jobs it still runs: up's built-in runner from watchRetire, a
+// runner with -finish-within on SIGTERM (finishOnTerm).
+func (s *service) leave(why string) {
+	s.retireOnce.Do(func() {
+		s.log.Printf("runner.retiring why=%s running=%d", why, s.busy())
+		close(s.retire)
+	})
 }
 
 // finishesDir holds, in a runner's data folder, the turns' ends waiting for

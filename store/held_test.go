@@ -1,91 +1,178 @@
 package store
 
 import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
+	mrand "math/rand/v2"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/body"
 )
 
-func approval(session, turn, id string) event.Event {
-	e := ev(event.ApprovalRequested, session)
-	e.ID, e.Turn, e.Approval = "ar_"+id, turn, id
-	return e
+// noise is n letters of no pattern, the same for the same seed: compressing
+// them saves a quarter at most, so a test's record has the size it means.
+func noise(seed, n int) string {
+	r := mrand.New(mrand.NewPCG(uint64(seed), 1))
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[r.IntN(64)]
+	}
+	return string(b)
 }
 
-// A turn is held while an approval.requested of it has no approval.decided;
-// an answer read before its request leaves nothing held.
-func TestHeldTurns(t *testing.T) {
-	s := newStore(t)
-	mustAppend(t, s, approval("s1", "t1", "ap1"))
-	mustAppend(t, s, approval("s1", "t2", "ap2"))
-	d := ev(event.ApprovalDecided, "s1")
-	d.ID, d.Turn, d.Approval = "ad_ap2", "t2", "ap2"
-	mustAppend(t, s, d)
-	held, err := s.HeldTurns([]TurnRef{{"s1", "t1"}, {"s1", "t2"}, {"s1", "t_none"}})
+// Bytes of any kind come back as they were, each in the smaller form.
+func TestPackAndUnpack(t *testing.T) {
+	random := make([]byte, 100_000)
+	_, _ = rand.Read(random)
+	for _, tc := range []struct {
+		name string
+		b    []byte
+		want form
+	}{
+		{"none", nil, heldPlain}, {"empty", []byte{}, heldPlain}, {"short", []byte(`{"a":1}`), heldPlain},
+		{"random", random, heldPlain},
+		{"text", []byte(strings.Repeat("the agent read a file. ", 50)), heldZstd},
+		{"over the window", bytes.Repeat([]byte("line of a very long tool output\n"), 200_000), heldZstd},
+	} {
+		f, kept := pack(tc.b)
+		if f != tc.want || len(kept) > len(tc.b) || kept == nil {
+			t.Errorf("%s: %d bytes kept as form %d in %d", tc.name, len(tc.b), f, len(kept))
+		}
+		if got, err := unpack(f, int64(len(tc.b)), kept); err != nil || !bytes.Equal(got, tc.b) {
+			t.Errorf("%s: read back %d bytes, %v", tc.name, len(got), err)
+		}
+	}
+}
+
+// What a row states bounds what reading it makes: a frame that holds more, or
+// less, than the row says is refused, and so are bytes of no known form.
+func TestUnpackIsBoundByTheStatedSize(t *testing.T) {
+	big := bytes.Repeat([]byte{'a'}, 64<<20)
+	_, kept := pack(big)
+	for _, size := range []int64{0, 1, 100, int64(len(big)) - 1, int64(len(big)) + 1, -1, math.MaxInt64} {
+		if got, err := unpack(heldZstd, size, kept); !errors.Is(err, errHeld) || got != nil {
+			t.Errorf("said %d of %d: %d bytes, %v", size, len(big), len(got), err)
+		}
+	}
+	res := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			_, _ = unpack(heldZstd, 100, kept)
+		}
+	})
+	if res.AllocedBytesPerOp() > 1<<20 {
+		t.Errorf("a row that says 100 bytes made %d", res.AllocedBytesPerOp())
+	}
+	for _, tc := range []struct {
+		f form
+		b string
+	}{{heldPlain, "abcd"}, {heldZstd, "abc"}, {2, "abc"}, {-1, "abc"}} {
+		if _, err := unpack(tc.f, 3, []byte(tc.b)); !errors.Is(err, errHeld) {
+			t.Errorf("form %d of %q: %v", tc.f, tc.b, err)
+		}
+	}
+}
+
+// Pieces are kept compressed when that is smaller, and every way to read one
+// gives the raw bytes, under the hash and size of the raw bytes.
+func TestPiecesAreKeptCompressed(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	long := `{"role":"user","content":"` + strings.Repeat("the agent read a file. ", 100) + `"}`
+	short := `{"role":"user","content":"hi"}`
+	reply := `{"role":"assistant","content":"` + strings.Repeat("I read the needle file. ", 100) + `"}`
+	if err := s.KeepCall(call("x-1", long, short)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.KeepReply(body.Reply{Exchange: "x-1", Status: 200, Stop: "end_turn", Time: time.Unix(1, 0), Message: json.RawMessage(reply)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{long, short, reply} {
+		h := body.Piece{JSON: json.RawMessage(raw)}.Hash()
+		var f form
+		var size, kept int
+		if err := s.r.QueryRow(`SELECT held, size, length(bytes) FROM pieces WHERE hash = ?`, h).Scan(&f, &size, &kept); err != nil {
+			t.Fatal(err)
+		}
+		if size != len(raw) || (f == heldZstd) != (raw != short) || (f == heldZstd) != (kept < size) {
+			t.Errorf("%.40s: form %d, size %d, %d bytes kept", raw, f, size, kept)
+		}
+		if b, ok, err := s.PieceBytes(h); err != nil || !ok || string(b) != raw {
+			t.Errorf("%.40s: read back %q %v %v", raw, b, ok, err)
+		}
+	}
+	c, _, err := s.CallContext("x-1", true)
+	if err != nil || string(c.Pieces[0].JSON) != long || c.Pieces[0].Size != len(long) || string(c.Reply.JSON) != reply || c.Reply.Size != len(reply) {
+		t.Errorf("the call reads back %+v, %v", c, err)
+	}
+	if c, _, err := s.CallContext("x-1", false); err != nil || c.Pieces[0].Size != len(long) || c.Pieces[0].JSON != nil {
+		t.Errorf("the call without bytes reads back %+v, %v", c, err)
+	}
+	if p, _, err := s.CallPiece("x-1", 0, false); err != nil || string(p.JSON) != long || p.Size != len(long) {
+		t.Errorf("the piece reads back %+v, %v", p, err)
+	}
+	if p, _, err := s.CallPiece("x-1", 0, true); err != nil || string(p.JSON) != reply {
+		t.Errorf("the reply reads back %+v, %v", p, err)
+	}
+}
+
+// A piece whose kept bytes cannot be read fails the read, and never reads as
+// other bytes.
+func TestAnUnreadablePieceFails(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	if err := s.KeepCall(call("x-1", `"`+strings.Repeat("word ", 100)+`"`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, set := range []string{`size = size + 1`, `held = 0`, `held = 7`, `bytes = zeroblob(20)`} {
+		t.Run(set, func(t *testing.T) {
+			if _, err := s.w.Exec(`BEGIN; UPDATE pieces SET ` + set + `; COMMIT`); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.CallContext("x-1", true); err == nil {
+				t.Error("the call read with no error")
+			}
+			if _, _, err := s.CallPiece("x-1", 0, false); err == nil {
+				t.Error("the piece read with no error")
+			}
+			if _, _, err := s.PieceBytes(call("", fmt.Sprintf("%q", strings.Repeat("word ", 100))).Pieces[0].Hash()); err == nil {
+				t.Error("the bytes read with no error")
+			}
+		})
+	}
+}
+
+// A piece a sweep takes between the work done ahead and the write is still
+// kept: the write decides by what the record holds then.
+func TestAPieceSweptBeforeTheWriteIsKept(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	p := []newPiece{{hash: "h", bytes: []byte(strings.Repeat("again ", 50))}}
+	if err := putPiece(s.w, p[0], 1); err != nil {
+		t.Fatal(err)
+	}
+	s.packNew(p) // held: nothing to do ahead
+	if p[0].packed != nil {
+		t.Fatal("a held piece was packed")
+	}
+	if _, err := s.w.Exec(`DELETE FROM pieces`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.w.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !held["t1"] || held["t2"] || len(held) != 1 {
-		t.Fatalf("held %v, want only t1", held)
+	if err := s.keepPieces(tx, p, 1); err != nil {
+		t.Fatal(err)
 	}
-	// Only the turns asked about are read.
-	if held, err = s.HeldTurns([]TurnRef{{"s1", "t2"}}); err != nil || len(held) != 0 {
-		t.Fatalf("held of t2 alone %v %v, want none", held, err)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
-	if held, err = s.HeldTurns(nil); err != nil || len(held) != 0 {
-		t.Fatalf("held of no turn %v %v, want none", held, err)
-	}
-	// A turn is named by its session: t1 of another session holds nothing.
-	if held, err = s.HeldTurns([]TurnRef{{"s2", "t1"}}); err != nil || len(held) != 0 {
-		t.Fatalf("held of s2/t1 %v %v, want none", held, err)
-	}
-}
-
-// With thousands of decided approvals of other turns stored, the turns asked
-// about read as they are (TestHeldTurnsSeekOnlyApprovalRows pins that only
-// their rows are read).
-func TestHeldTurnsReadsOnlyTheTurnsAsked(t *testing.T) {
-	s := newStore(t)
-	for i := range 2000 {
-		turn := fmt.Sprintf("t_old%d", i)
-		mustAppend(t, s, approval("s_big", turn, "ap_"+turn))
-		d := ev(event.ApprovalDecided, "s_big")
-		d.ID, d.Turn, d.Approval = "ad_"+turn, turn, "ap_"+turn
-		mustAppend(t, s, d)
-	}
-	mustAppend(t, s, approval("s_big", "t_now", "ap_now"))
-	held, err := s.HeldTurns([]TurnRef{{"s_big", "t_now"}})
-	if err != nil || !held["t_now"] || len(held) != 1 {
-		t.Fatalf("held %v %v, want t_now", held, err)
-	}
-	if held, err = s.HeldTurns([]TurnRef{{"s_big", "t_old7"}, {"s_big", "t_now"}}); err != nil || len(held) != 1 || !held["t_now"] {
-		t.Fatalf("held %v %v, want t_now alone", held, err)
-	}
-}
-
-// The read seeks each asked turn's approval rows alone, by all three columns
-// of events_turn_kind, never every event of the turn: a turn that made 2,000
-// calls has 4,000 other events, and through events_by_turn (turn, seq) the
-// read went past each of them to check its kind (372 ms for a page of such
-// turns, against 4 ms). store/identity.go records the same shape.
-func TestHeldTurnsSeekOnlyApprovalRows(t *testing.T) {
-	s := newStore(t)
-	mustAppend(t, s, approval("s_big", "t_now", "ap_now"))
-	for range 2000 {
-		mustAppend(t, s, inTurn(event.ModelRequested, "s_big", "t_now"))
-		mustAppend(t, s, inTurn(event.ModelResponded, "s_big", "t_now"))
-	}
-	if held, err := s.HeldTurns([]TurnRef{{"s_big", "t_now"}}); err != nil || !held["t_now"] {
-		t.Fatalf("held %v %v, want t_now", held, err)
-	}
-	all := strings.Join(planOf(t, s, heldSQL, `[["s_big","t_now"]]`), " | ")
-	if !strings.Contains(all, "INDEX events_turn_kind (session=? AND turn=? AND kind=?)") {
-		t.Fatalf("plan %q: want each turn's approval rows sought by session, turn and kind", all)
-	}
-	if strings.Contains(all, "SCAN events") || strings.Contains(all, "SCAN e ") || strings.Contains(all, "events_by_turn") ||
-		strings.Contains(all, "events_kind") {
-		t.Fatalf("plan %q: want no scan, and no read of every event of a turn or every approval", all)
+	if b, err := pieceBytes(s.r, "h"); err != nil || !bytes.Equal(b, p[0].bytes) {
+		t.Fatalf("the piece reads back %q, %v", b, err)
 	}
 }

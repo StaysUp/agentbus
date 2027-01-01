@@ -36,20 +36,11 @@ func TestAgyArgs(t *testing.T) {
 		t           Turn
 		allow, deny []string
 	}{
-		{"edits", Turn{Writes: edit, Allow: []string{"go test", "agentbus-api"}},
-			[]string{"mcp(*)", "write_file(/w/f)", "edit_file(/w/f)", "command(go test)", "command(agentbus-api)"},
-			[]string{"write_file(/w/f/policy.toml)", "edit_file(/w/f/policy.toml)"}},
-		{"no edit rule", Turn{Allow: []string{"make"}},
-			[]string{"mcp(*)", "command(make)"}, []string{"write_file(*)", "edit_file(*)"}},
-		// "*" means every command: agy's own command(*) wildcard.
-		{"every command", Turn{Writes: edit, Allow: []string{"*"}},
+		{"edits", Turn{Writes: edit},
 			[]string{"mcp(*)", "write_file(/w/f)", "edit_file(/w/f)", "command(*)"},
 			[]string{"write_file(/w/f/policy.toml)", "edit_file(/w/f/policy.toml)"}},
-		// A rule cannot hold a parenthesis or a glob character: such an
-		// entry is left out, so it allows nothing.
-		{"unsafe names", Turn{Writes: edit, Allow: []string{"x) command(rm"}},
-			[]string{"mcp(*)", "write_file(/w/f)", "edit_file(/w/f)"},
-			[]string{"write_file(/w/f/policy.toml)", "edit_file(/w/f/policy.toml)"}},
+		{"no edit folder", Turn{},
+			[]string{"mcp(*)", "command(*)"}, []string{"write_file(*)", "edit_file(*)"}},
 	} {
 		c.t.Prompt = "--model x"
 		a := h.Args(c.t)
@@ -86,14 +77,8 @@ func TestAgyResumeID(t *testing.T) {
 	}
 }
 
-func TestAgyRefuse(t *testing.T) {
+func TestAgyUnkept(t *testing.T) {
 	h := agy{}
-	if Refusal(h, Turn{}) != "" {
-		t.Error("a plain turn refused")
-	}
-	if Refusal(h, Turn{Forbid: []string{"git push"}}) == "" {
-		t.Error("forbid, which agy cannot keep, was not refused")
-	}
 	// Subagents are off on every turn: agy cannot keep it, so it runs, and
 	// each turn records that it was not kept.
 	if got := Unkept(h); len(got) != 1 || got[0] != AgySubagentsUnkept {
@@ -102,12 +87,6 @@ func TestAgyRefuse(t *testing.T) {
 	for _, o := range All() {
 		if o.Info().Name != "agy" && len(Unkept(o)) != 0 {
 			t.Errorf("%s records %q as unkept", o.Info().Name, Unkept(o))
-		}
-	}
-	// opencode refuses forbid too, for the same reason (TestOpencodeRefuse).
-	for _, o := range All() {
-		if n := o.Info().Name; n != "agy" && n != "opencode" && Refusal(o, Turn{Forbid: []string{"git push"}}) != "" {
-			t.Errorf("%s refused", o.Info().Name)
 		}
 	}
 }
@@ -156,16 +135,15 @@ func TestAgyAPIKey(t *testing.T) {
 }
 
 // On its own login agy is pointed at the service by CLOUD_CODE_URL alone,
-// and reads its own login where agy keeps it: the entry names its macOS
-// Keychain item, as data, and nothing of agy's login is ever written by
-// AgentBus (0.6.11).
+// and reads its own login where agy keeps it: nothing of agy's login is
+// ever written by AgentBus (0.6.11).
 func TestAgyOwnLogin(t *testing.T) {
 	h := agy{}
 	env, args := h.Wire("http://127.0.0.1:9/s/x/t/t_1")
 	if !slices.Equal(env, []string{"CLOUD_CODE_URL=http://127.0.0.1:9/s/x/t/t_1"}) || len(args) != 0 {
 		t.Fatalf("%q %q", env, args)
 	}
-	if i := h.Info(); !slices.Equal(i.Keychain, []string{"gemini"}) || i.Leftover != "agy-home" || !Offers(i, Subscription) {
+	if i := h.Info(); i.Leftover != "agy-home" || !Offers(i, Subscription) {
 		t.Fatalf("%+v", i)
 	}
 }

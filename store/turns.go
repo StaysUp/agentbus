@@ -12,8 +12,7 @@ import (
 )
 
 // A turn's state, as the record alone says it: A2A's TaskState names, as
-// queue.Turn* (control adds submitted and waiting-for-approval, which the
-// queue and the held calls know).
+// queue.Turn* (control adds submitted, which the queue knows).
 const (
 	TurnWorking   = "working"
 	TurnCompleted = "completed"
@@ -59,19 +58,20 @@ type Turn struct {
 	StartedSeq int64      `json:"started_seq" doc:"The seq of the turn's turn.started. Send it as before for older turns."`
 	Started    time.Time  `json:"started,omitzero" doc:"When the turn started: the time of its turn.started. Absent until it starts; asked is when it was asked for."`
 	Ended      *time.Time `json:"ended,omitempty" doc:"A run's turn: when its child exited. Another turn: its latest turn.completed. Absent while it works."`
-	State      string     `json:"state" doc:"submitted, working, waiting-for-approval, completed, failed or canceled (A2A's task states; 0.6.14 renamed queued, running, finished and stopped). AgentBus sets it; no agent does. submitted: asked for, and no runner has started it yet. A run's turn: working until its child exits, waiting-for-approval while a call of it is held for a person, then completed on exit code 0, canceled when someone stopped it, else failed. Every turn since 0.6.10 is a run's: a model call never starts one. A turn a record from before holds with no run (one a model call started): completed once it has a turn.completed, else working. A turn is never retried once it runs: a runner lost before the start puts it back in the queue with the same id, and one lost while it runs fails it. A turn the person sends starts once no job is ahead of it in its workspace's lane (POST /api/v0/turns says which jobs count) and a runner can take it. With no runner free it stays submitted. A delegated turn (one an agent started, or a reply delivered into a session an agent started) waits for a place: one machine runs at most its turns at once of them at once (capacity in GET /api/v0/runners; by default what its runner reports)."`
+	State      string     `json:"state" doc:"submitted, working, completed, failed or canceled (A2A's task states; 0.6.14 renamed queued, running, finished and stopped). AgentBus sets it; no agent does. submitted: asked for, and no runner has started it yet. A run's turn: working until its child exits, waiting-for-approval while a call of it is held for a person, then completed on exit code 0, canceled when someone stopped it, else failed. Every turn since 0.6.10 is a run's: a model call never starts one. A turn a record from before holds with no run (one a model call started): completed once it has a turn.completed, else working. A turn is never retried once it runs: a runner lost before the start puts it back in the queue with the same id, and one lost while it runs fails it. A turn the person sends starts once no job is ahead of it in its workspace's lane (POST /api/v0/turns says which jobs count) and a runner can take it. With no runner free it stays submitted. A delegated turn (one an agent started, or a reply delivered into a session an agent started) waits for a place: one machine runs at most its turns at once of them at once (capacity in GET /api/v0/runners; by default what its runner reports)."`
 	Outcome    string     `json:"outcome,omitempty" doc:"The outcome of the turn's latest turn.completed, when it has one."`
 	ExitCode   *int       `json:"exit_code,omitempty" doc:"A run's turn: its child's exit code, once it exited. Absent for a child the service closed on restart."`
 	Stopped    bool       `json:"stopped,omitempty" doc:"A run's turn: someone stopped it with POST /api/v0/turns/{id}/stop. Its state is then canceled."`
 	Unsettled  bool       `json:"unsettled,omitempty" doc:"A run's turn: its run.ended says the gateway could not confirm that every model call was stored, as for a turn the service closed on restart. Own replay does not continue from it."`
 	// Discarded marks a turn whose file changes a discard dropped (POST
-	// /api/v0/workspaces/{id}/discard), as Applied marks a turn an apply put in
-	// the folder: the conversation stays, but the turn's edits are gone from the
+	// /api/v0/workspaces/{id}/discard), in a record from before 0.7.7: the conversation stays, but the turn's edits are gone from the
 	// copy. A turn id is in a workspace.discarded's dropped_turns for its own
 	// workspace.
 	Discarded bool   `json:"discarded,omitempty" doc:"The turn's file changes were dropped by a discard of its workspace. Its conversation stays in the record; its edits are gone from the copy, as after a discard."`
-	Error     string `json:"error,omitempty" doc:"A failed run's turn: why it failed, why its child could not start, from its run.ended; else the error of its last model call's reply, when the vendor or control's relay refused that call with a status other than 200; else its run.ended's error: the agent's own error line from its stderr (the first line that starts with error or fatal, else the first that is not a list item, at most 300 bytes), or its exit code. A failure its harness knows reads in plain words that say what to do, and the agent's line is then in error_tail. Its state is then failed. A turn from before 0.5.7 whose run.ended has no error takes the error line of error_tail."`
-	ErrorTail string `json:"error_tail,omitempty" doc:"A run's turn whose agent exited with an error: the last lines it wrote to stderr, from its run.ended (at most 20 lines and 2 KiB, anything shaped like a secret hidden)."`
+	Error     string `json:"error,omitempty" doc:"A failed run's turn: why it failed, why its child could not start, from its run.ended; else, when the login or key its agent used no longer works, one sentence that names the tool, the machine and how to put it right, then what the tool said; else the error of the last call its agent tried, when that one failed: the vendor or control's relay refused it with a status other than 200, or AgentBus's gateway refused it and did not send it; else its run.ended's error: the agent's own error line from its stderr (the first line that starts with error or fatal, else the first that is not a list item, at most 300 bytes), or its exit code. A failure its harness knows reads in plain words that say what to do, and the agent's line is then in error_tail. Its state is then failed. A turn from before 0.5.7 whose run.ended has no error takes the error line of error_tail."`
+	// ErrorOf is who wrote Error, for a runner's finish.
+	ErrorOf   *event.ErrorOf `json:"-"`
+	ErrorTail string         `json:"error_tail,omitempty" doc:"A run's turn whose agent exited with an error: the last lines it wrote to stderr, from its run.ended (at most 20 lines and 2 KiB, every credential AgentBus handled hidden). An error it wrote on its stdout instead (claude's result with is_error) is the last here, within the same bounds, when error does not hold it whole."`
 	// OutputBytes: how much a turn with no model's command line wrote, from
 	// its run.ended. The output itself is text, which the list never carries:
 	// the single turn reads it (TurnOutput).
@@ -110,6 +110,78 @@ type TurnQuery struct {
 	Turn    string // only turns with this id; empty for all
 	Before  int64  // only turns whose turn.started seq is below it; 0 for none
 	Limit   int
+	// Keep, unless it is nil, says which of sessions the turns may be told of, before
+	// the page is cut: so the page is full of these, and next_before names one.
+	Keep func(sessions []string) (map[string]bool, error)
+}
+
+// startsSQL reads turn starts, newest first, for Keep.
+const startsSQL = `SELECT seq, session FROM events INDEXED BY events_kind
+	WHERE kind = 'turn.started' AND turn <> '' AND seq <= ? ORDER BY seq DESC LIMIT ?`
+
+// turnStartsSQL is startsSQL of the turns with one id.
+const turnStartsSQL = `SELECT seq, session FROM events INDEXED BY events_by_turn
+	WHERE turn = ? AND kind = 'turn.started' AND seq <= ? ORDER BY seq DESC LIMIT ?`
+
+// maxStarts is the most starts kept reads at once.
+const maxStarts = 5000
+
+// kept are the seqs of the newest starts of turns q keeps, up to seq hi: one more than
+// the page holds, when there are. It reads more at once each time too few are kept, so
+// a reader of few turns costs a few reads and not one for each page of others'.
+func (s *Store) kept(q TurnQuery, hi int64) ([]int64, error) {
+	if q.Before > 0 {
+		hi = min(hi, q.Before-1)
+	}
+	type start struct {
+		seq     int64
+		session string
+	}
+	var out []int64
+	for n := 2 * (q.Limit + 1); ; n = min(4*n, maxStarts) {
+		query, args := startsSQL, []any{hi, n}
+		if q.Turn != "" {
+			query, args = turnStartsSQL, []any{q.Turn, hi, n}
+		}
+		rows, err := s.r.Query(query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("store: read turns: %w", err)
+		}
+		var starts []start
+		var sessions []string
+		for rows.Next() {
+			var x start
+			if err := rows.Scan(&x.seq, &x.session); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("store: read turns: %w", err)
+			}
+			if q.Session == "" || x.session == q.Session {
+				sessions = append(sessions, x.session)
+			}
+			starts = append(starts, x)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, fmt.Errorf("store: read turns: %w", err)
+		}
+		keep, err := q.Keep(sessions)
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range starts {
+			if !keep[x.session] || q.Session != "" && x.session != q.Session {
+				continue
+			}
+			if out = append(out, x.seq); len(out) > q.Limit {
+				return out, nil
+			}
+		}
+		if len(starts) < n {
+			return out, nil
+		}
+		hi = starts[len(starts)-1].seq - 1
+	}
 }
 
 // FirstStartSince is the earliest start time of the turns whose turn.started
@@ -171,16 +243,16 @@ func turnsSQL(where string) string {
 					AND c.kind = 'model.requested' AND c.seq <= ?) AS calls,
 				` + lastCall("AND c.seq <= ?") + ` AS last_call,
 				(SELECT MAX(c.seq) FROM events c WHERE c.session = e.session AND c.turn = e.turn
-					AND c.kind = 'model.requested' AND c.seq <= ?) AS last_any
+					AND c.kind IN ('model.requested', 'replay.failed', 'call.refused', 'vendor.called') AND c.seq <= ?) AS last_try
 			FROM events e WHERE ` + where + ` ORDER BY e.seq DESC LIMIT ?
 		), u AS (
 			SELECT t.seq, t.calls, t.last_call,
-				(SELECT p.seq FROM events p INDEXED BY events_replies
+				CASE WHEN a.kind <> 'model.requested' THEN a.seq ELSE (SELECT p.seq FROM events p INDEXED BY events_replies
 					WHERE p.kind = 'model.responded' AND p.session = t.session AND p.turn = t.turn
 					AND COALESCE(json_extract(p.data, '$.exchange'), '') = COALESCE(json_extract(a.data, '$.exchange'), '')
 					AND p.seq <= ? AND (COALESCE(json_extract(a.data, '$.exchange'), '') <> '' OR p.seq > a.seq)
-					ORDER BY p.seq LIMIT 1) AS refusal
-			FROM t LEFT JOIN events a ON a.seq = t.last_any
+					ORDER BY p.seq LIMIT 1) END AS outcome
+			FROM t LEFT JOIN events a ON a.seq = t.last_try
 		), nb AS MATERIALIZED (
 			SELECT x.session,
 				(SELECT COUNT(*) FROM events n INDEXED BY events_turn_started
@@ -192,13 +264,27 @@ func turnsSQL(where string) string {
 			COALESCE(json_extract(s.data, '$.folder'), ''), COALESCE(json_extract(s.data, '$.idempotency_key'), ''), COALESCE(json_extract(s.data, '$.message'), ''),
 			COALESCE(json_extract(s.data, '$.origin'), ''),
 			u.calls, COALESCE(json_extract(q.data, '$.model'), ''),
-			COALESCE(json_extract(r.data, '$.status'), 0), COALESCE(json_extract(r.data, '$.error'), ''),
+			CASE WHEN r.kind = 'replay.failed' OR COALESCE(json_extract(r.data, '$.status'), 0) NOT IN (0, 200) THEN ` + errorSQL("r") + ` END,
 			nb.base + ROW_NUMBER() OVER (PARTITION BY s.session ORDER BY s.seq)
 		FROM u JOIN events s ON s.seq = u.seq
 			JOIN nb ON nb.session = s.session
 			LEFT JOIN events q ON q.seq = u.last_call
-			LEFT JOIN events r ON r.seq = u.refusal
+			LEFT JOIN events r ON r.seq = u.outcome
 		ORDER BY s.seq DESC`
+}
+
+// errorSQL is the error of event row e with who wrote it, as one JSON value, so
+// that one is never read of another event than the other. NULL for no error.
+func errorSQL(e string) string {
+	return `CASE WHEN json_extract(` + e + `.data, '$.error') <> '' THEN json_object('error', json_extract(` + e + `.data, '$.error'), 'error_of', json_extract(` + e + `.data, '$.error_of')) END`
+}
+
+// errorIn gives t the error that errorSQL read; none changes nothing.
+func (t *Turn) errorIn(raw sql.NullString) {
+	var e event.Event
+	if raw.Valid && json.Unmarshal([]byte(raw.String), &e) == nil {
+		t.Error, t.ErrorOf = e.Error, e.ErrorOf
+	}
 }
 
 // turnTotalsSQL adds up the events of n turns. Its arguments are each turn's
@@ -246,7 +332,7 @@ func turnTotalsSQL(n int) string {
 		SELECT pick.session, pick.turn, e.kind, e.time,
 			NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 			CASE WHEN e.kind = 'run.ended' THEN json_extract(e.data, '$.exit_code') END AS exit_code,
-			CASE WHEN e.kind = 'run.ended' THEN COALESCE(json_extract(e.data, '$.error'), '') END AS error,
+			CASE WHEN e.kind = 'run.ended' THEN ` + errorSQL("e") + ` END AS error,
 			CASE WHEN e.kind = 'run.ended' THEN COALESCE(json_extract(e.data, '$.error_tail'), '') END AS error_tail,
 			CASE WHEN e.kind = 'run.ended' THEN json_extract(e.data, '$.output_bytes') END AS output_bytes,
 			CASE WHEN e.kind = 'run.ended' THEN json_extract(e.data, '$.stopped') END AS stopped,
@@ -298,14 +384,24 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		where += ` AND e.seq < ?`
 		args = append(args, q.Before)
 	}
+	if q.Keep != nil {
+		seqs, err := s.kept(q, hi)
+		if err != nil || len(seqs) == 0 {
+			return list, err
+		}
+		in, _ := json.Marshal(seqs) // numbers
+		where += ` AND e.seq IN (SELECT value FROM json_each(?))`
+		args = append(args, string(in))
+	}
 	args = append(args, q.Limit+1, hi)
 	// The list carries no prompt or reply text; the single turn serves them
 	// (api.Turn, store.TurnText).
 	//
 	// The turn's model is its last call's: its model.requested with the
 	// highest seq that is not a side call (lastCall). Its refusal is that of
-	// its newest call of any kind, a side call's too: a harness that stops
-	// when the vendor refuses its check of a command stopped for that reason.
+	// its last try alone, if that failed: a call of any kind, a side call's too
+	// (a harness that stops when the vendor refuses its check of a command
+	// stopped for that reason), or a request the gateway refused.
 	// A call's reply is the model.responded with the same exchange, the first
 	// if there are several; a request with no exchange takes the first reply
 	// after it that has none either. That is how the cockpit pairs a turn's
@@ -317,9 +413,12 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 	}
 	type key struct{ session, turn string }
 	at := map[key]int{}
-	// refused: the error of a turn's newest call, a side call's too, when the
-	// vendor, or the relay on its way, refused it with a status other than 200.
-	refused := map[key]string{}
+	// refused: the error of a turn's last try, when that failed: a call the
+	// vendor, or the relay on its way, refused with a status other than 200, or
+	// what a gateway refused and sent nowhere, such as a request whose history
+	// could not be put in front, or was too large, or a call that gets no
+	// credential. The agent may repeat any of them as a line of its own.
+	refused := map[key]sql.NullString{}
 	size := 0
 	stop := func() {
 		last := list.Turns[len(list.Turns)-1].StartedSeq
@@ -333,10 +432,9 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		var t Turn
 		var tm int64
 		var origin string
-		var replyStatus int64
-		var replyErr string
+		var refusal sql.NullString
 		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.IdempotencyKey, &t.Message, &origin,
-			&t.ModelCalls, &t.Model, &replyStatus, &replyErr, &t.Number); err != nil {
+			&t.ModelCalls, &t.Model, &refusal, &t.Number); err != nil {
 			rows.Close()
 			return list, fmt.Errorf("store: read turns: %w", err)
 		}
@@ -348,9 +446,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		}
 		t.Started = time.Unix(0, tm).UTC()
 		t.State = TurnWorking
-		if replyStatus != 0 && replyStatus != 200 {
-			refused[key{t.Session, t.ID}] = replyErr
-		}
+		refused[key{t.Session, t.ID}] = refusal
 		b, err := json.Marshal(t)
 		if err != nil {
 			rows.Close()
@@ -430,7 +526,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 			}
 			t.Stopped = stopped
 			t.Unsettled = unsettled
-			t.Error = closeErr.String
+			t.errorIn(closeErr)
 			t.ErrorTail = errTail.String
 			t.OutputBytes = outputBytes.Int64
 			if resources.Valid {
@@ -442,7 +538,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 			switch {
 			case stopped:
 				t.State = TurnCanceled
-			case exitCode.Valid && exitCode.Int64 == 0 && closeErr.String == "":
+			case exitCode.Valid && exitCode.Int64 == 0 && t.Error == "":
 				t.State = TurnCompleted
 			default:
 				t.State = TurnFailed
@@ -450,14 +546,18 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 				// relay refused: that refusal is the reason, in the vendor's
 				// own words (a model the vendor does not serve, no codex
 				// sign-in connected), over the agent's own error line. A
-				// child that could not start (no exit code) keeps why.
-				if r := refused[key{session, turn}]; r != "" && (t.Error == "" || exitCode.Valid) {
-					t.Error = r
+				// child that could not start (no exit code) keeps why. So does
+				// one whose login no longer works: its runner's words name the
+				// tool, the machine and the cure, which that refusal does not
+				// (#933).
+				login := t.ErrorOf != nil && t.ErrorOf.Kind == event.WhyLogin
+				if t.Error == "" || exitCode.Valid && !login {
+					t.errorIn(refused[key{session, turn}])
 				}
 				// A record from before 0.5.7 has no error on an exited
 				// child's run.ended: the error line of its tail.
 				if t.Error == "" {
-					t.Error = event.ErrorLine(t.ErrorTail)
+					t.Error, t.ErrorOf = event.ErrorLine(t.ErrorTail), &event.ErrorOf{Author: event.ErrorTurn}
 				}
 			}
 		case opened == 0 && completedAt.Valid:

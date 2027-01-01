@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/packages/packagestest"
 )
 
 // An agent's write names the version it read (DESIGN_PRINCIPLES.md #23,
@@ -56,7 +57,7 @@ func TestAgentWriteNamesTheVersionItRead(t *testing.T) {
 		return a.Model
 	}
 
-	resp, raw := send("POST", "/api/v0/agents", "", `{"name":"Reviewer","harness":"claude","access":"subscription","model":"sonnet","mode":"copy"}`)
+	resp, raw := send("POST", "/api/v0/agents", "", packagestest.Agent(`{"name":"Reviewer","harness":"claude","access":"subscription","model":"sonnet","mode":"direct"}`))
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST: %d %s", resp.StatusCode, raw)
 	}
@@ -149,7 +150,6 @@ func TestAgentWriteNamesTheVersionItRead(t *testing.T) {
 			t.Fatalf("after If-Match %s the model is %q, want opus", c.match, m)
 		}
 	}
-
 	// * replaces whatever is there.
 	resp, raw = send("PUT", path, "*", `{"name":"Reviewer","harness":"claude","access":"subscription","model":"haiku"}`)
 	if resp.StatusCode != http.StatusOK {
@@ -183,8 +183,8 @@ func TestAgentWriteNamesTheVersionItRead(t *testing.T) {
 	}
 
 	// DELETE with * and with no If-Match each remove an agent.
-	for _, match := range []string{"*", ""} {
-		a := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Gone`+match+`","harness":"claude","access":"subscription","mode":"copy"}`)
+	for name, match := range map[string]string{"Any": "*", "None": ""} {
+		a := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"`+name+`","harness":"claude","access":"subscription","mode":"direct"}`))
 		if resp, raw := send("DELETE", "/api/v0/agents/"+string(a.ID), match, ""); resp.StatusCode != http.StatusNoContent {
 			t.Fatalf("DELETE with If-Match %q: %d %s", match, resp.StatusCode, raw)
 		}

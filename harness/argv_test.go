@@ -61,10 +61,10 @@ func TestArgvHoldsNoSecretOrPrompt(t *testing.T) {
 		}
 		seen := map[string]bool{}
 		for _, w := range wires {
-			for _, inWall := range []bool{false, true} {
+			for _, noLimits := range []bool{false, true} {
 				turn := Turn{Prompt: argvPrompt, Hint: argvHint, ResumeID: "r-1", Model: "m",
-					Tools: "http://127.0.0.1:9/api/v0/mcp", ToolsName: ToolServer + "_1a2b3c4d", ToolsDir: "/turn-dir",
-					InWall: inWall, NoChecks: inWall}
+					Tools: "http://127.0.0.1:9/api/v0/mcp", ToolsDir: "/turn-dir",
+					NoLimits: noLimits, Writes: Writes{Edit: []string{"/f"}}}
 				all := CombineSettings(h, append(slices.Clone(w.args), h.Args(turn)...))
 				if af, ok := h.(ArgFiler); ok {
 					var files map[string][]byte
@@ -85,7 +85,7 @@ func TestArgvHoldsNoSecretOrPrompt(t *testing.T) {
 					}
 					seen[m] = true
 					if !slices.Contains(argvStillExposed[name], m) {
-						t.Errorf("%s %s (wall %t): the %s is on the command line: %q", name, w.name, inWall, m, all)
+						t.Errorf("%s %s (limits off %t): the %s is on the command line: %q", name, w.name, noLimits, m, all)
 					}
 				}
 			}

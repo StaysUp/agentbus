@@ -38,7 +38,7 @@ func pendingEnv(t *testing.T) (*env, pendingCheck) {
 // control's finisher (which makes the workspace) with finish f.
 func endCheck(t *testing.T, e *env, c pendingCheck, f queue.Finish) {
 	t.Helper()
-	j, a, ok, _, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
+	j, a, ok, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
 	if err != nil || !ok || j.ID != c.ID {
 		t.Fatalf("take the check: %+v %v %v", j, ok, err)
 	}
@@ -78,7 +78,7 @@ func TestSessionOnAWorkspaceStillCheckedRunsOnceItIsMade(t *testing.T) {
 	t.Parallel()
 	e, c := pendingEnv(t)
 	session, st := sessionAndTurn(t, e, c.Workspace)
-	if j, _, ok, _, err := e.q.Take(e.reporter, time.Minute, queue.LaneInteractive); err != nil || ok {
+	if j, _, ok, err := e.q.Take(e.reporter, time.Minute, queue.LaneInteractive); err != nil || ok {
 		t.Fatalf("a runner took %+v before the workspace was made (%v)", j, err)
 	}
 	const ref = "fld_0123456789abcdef"
@@ -93,11 +93,11 @@ func TestSessionOnAWorkspaceStillCheckedRunsOnceItIsMade(t *testing.T) {
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &again) != nil || again.Turn != st.Turn {
 		t.Fatalf("a retry once the workspace is made: %d %s, want turn %s", resp.StatusCode, raw, st.Turn)
 	}
-	j, _, ok, _, err := e.q.Take(e.reporter, time.Minute, queue.LaneInteractive)
+	j, _, ok, err := e.q.Take(e.reporter, time.Minute, queue.LaneInteractive)
 	if err != nil || !ok || j.Turn != st.Turn {
 		t.Fatalf("take the turn once the workspace is made: %+v %v %v", j, ok, err)
 	}
-	if j.Spec.FolderRef != ref || string(j.Spec.Workspace) != c.Workspace || j.Spec.Awaits != "" || j.Spec.Isolate {
+	if j.Spec.FolderRef != ref || string(j.Spec.Workspace) != c.Workspace || j.Spec.Awaits != "" || j.Spec.NotUsable != "" {
 		t.Fatalf("the turn's job %+v, want it in direct workspace %s on %s", j.Spec, c.Workspace, ref)
 	}
 }
@@ -116,8 +116,8 @@ func TestRefusedCheckEndsTheWaitingTurnWithItsReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, _ := queue.ReadResult(j.Result)
-	if j.State != queue.Failed || res.Refused != why {
-		t.Fatalf("the waiting turn: %s %+v, want failed with %q", j.State, res, why)
+	if j.State != queue.Failed || res.Refused != queue.FolderRefused(c.ID, why) {
+		t.Fatalf("the waiting turn: %s %+v, want failed with %q", j.State, res, queue.FolderRefused(c.ID, why))
 	}
 	resp, raw := do(t, e.req(t, "GET", "/api/v0/turns/"+st.Turn, nil))
 	if resp.StatusCode != http.StatusOK || !strings.Contains(raw, `"failed"`) || !strings.Contains(raw, why) {

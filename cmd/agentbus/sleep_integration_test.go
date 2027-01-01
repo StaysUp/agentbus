@@ -3,9 +3,11 @@
 package main
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 // does with AGENTBUS_TEST_CLOCK_SKEW_FILE while the agent, held by a file,
 // goes on running.
 func TestTurnSurvivesControlBeingAway(t *testing.T) {
+	t.Parallel() // each case has its own up, runner, clock file and data folder
 	for _, tc := range []struct {
 		name string
 		away time.Duration
@@ -31,7 +34,7 @@ func TestTurnSurvivesControlBeingAway(t *testing.T) {
 			ran, clock := filepath.Join(t.TempDir(), "ran"), filepath.Join(t.TempDir(), "clock")
 			f := newUpFixture(t, "ABTEST_FAKE_MARK="+ran, "AGENTBUS_TEST_CLOCK_SKEW_FILE="+clock)
 			_, x := f.up(t, "up")
-			code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": false})
+			code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello"})
 			if code/100 != 2 || st.Turn == "" {
 				t.Fatalf("start: %d %+v", code, st)
 			}
@@ -59,4 +62,23 @@ func moveClockOn(t *testing.T, file string, span time.Duration) {
 	if err := os.Rename(file+".new", file); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// removeStopped removes machine, whose runner has stopped. A take that runner
+// left open may be marked as seen by control after the clock moved on, as a
+// busy machine finishes it late; so while control says the machine is online,
+// its clock, span on at first, goes on by span again. No other answer is
+// waited out.
+func (x *xproc) removeStopped(clock, machine string, span time.Duration) {
+	x.t.Helper()
+	at := time.Duration(0)
+	waitFor(x.t, "control to find "+machine+" gone", func() bool {
+		at += span
+		moveClockOn(x.t, clock, at)
+		code, b := x.do("POST", "/api/v0/runners/"+machine+"/remove", nil)
+		if code != http.StatusNoContent && !(code == http.StatusConflict && strings.Contains(string(b), "is online")) {
+			x.t.Fatalf("remove the machine: %d %s", code, b)
+		}
+		return code == http.StatusNoContent
+	})
 }

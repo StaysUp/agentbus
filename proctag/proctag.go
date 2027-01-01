@@ -24,22 +24,20 @@
 // process in any other user namespace but those below its own: the kernel
 // answers EPERM (commoncap's ptrace access check wants the caller in the
 // target's namespace, or holding CAP_SYS_PTRACE there), though /proc/<pid>/stat
-// and a signal still work (measured 2026-12-23, Linux 5.15). A runner runs in
-// a namespace of its own, made again at each start, so a restarted runner
-// could read no tag its earlier namespace left, nor any of its parent's. Its
-// parent, outside, owns every namespace it made and reads them all; Through
-// makes List read there. What the parent cannot read either (a process of a
-// namespace not below the parent's own) is not found.
+// and a signal still work (measured 2026-12-23, Linux 5.15). A runner makes no
+// namespace since 0.8, so it reads every process of its user, also one a
+// runner of 0.7.8 left in the namespace it made: that namespace's owner is the
+// same user, who holds every capability in it.
 //
 // It imports nothing of the module, so every package may use it.
 package proctag
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -142,12 +140,10 @@ func withinOf(env []string) []string {
 // List is every running process of this user that carries a tag, but the
 // caller itself. A process that cannot be read (it ended since the listing,
 // or it is not this user's) is left out.
-func List() ([]Proc, error) {
-	read := list
-	if f := through.Load(); f != nil {
-		read = *f
-	}
-	ps, err := read()
+func List() ([]Proc, error) { return others(list()) }
+
+// others is ps without this process and pid 1, or err.
+func others(ps []Proc, err error) ([]Proc, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -159,23 +155,6 @@ func List() ([]Proc, error) {
 		}
 	}
 	return out, nil
-}
-
-// through, when set, reads the processes in list's place (Through).
-var through atomic.Pointer[func() ([]Proc, error)]
-
-// Through makes List read the processes with read, in place of this
-// process's own read of the kernel: a runner in a user namespace reads them
-// through its parent outside it. read answers every tagged process it can
-// read, its own caller's process left out, or an error when it cannot read
-// them at all; List leaves out this process itself. Call it before anything
-// lists. Through(nil) makes List read the kernel itself again.
-func Through(read func() ([]Proc, error)) {
-	if read == nil {
-		through.Store(nil)
-		return
-	}
-	through.Store(&read)
 }
 
 // tagOf reads the two variables out of an environment.
@@ -269,7 +248,7 @@ type Stopped struct {
 // what the read before found as Left.
 func Stop(match func(Proc) bool, grace time.Duration) Stopped {
 	seen := Seen{}
-	picked := func() (map[int]int64, bool) {
+	picked := func() ([]Proc, bool) {
 		ps, err := lister()
 		if err != nil {
 			return nil, false
@@ -280,11 +259,9 @@ func Stop(match func(Proc) bool, grace time.Duration) Stopped {
 				matched = append(matched, p)
 			}
 		}
-		m := map[int]int64{}
-		for _, p := range seen.With(matched) {
-			m[p.PID] = p.Start
-		}
-		return m, true
+		matched = seen.With(matched)
+		ParentsFirst(matched)
+		return matched, true
 	}
 	var out Stopped
 	termed := map[int]int64{}
@@ -303,7 +280,8 @@ func Stop(match func(Proc) bool, grace time.Duration) Stopped {
 		if out.Signalled > 0 && !t.Before(giveUp) {
 			return out
 		}
-		for pid, start := range found {
+		for _, p := range found {
+			pid, start := p.PID, p.Start
 			if s, ok := termed[pid]; !ok || s != start {
 				termed[pid] = start
 				out.Signalled++
@@ -318,6 +296,14 @@ func Stop(match func(Proc) bool, grace time.Duration) Stopped {
 		}
 		pause(poll)
 	}
+}
+
+// ParentsFirst sorts ps by when each started, so a parent comes before its
+// children: a script whose command is signalled before it could go on to its
+// next line. Two that started within one unit of the clock (10 ms on Linux) go
+// by pid, which is the wrong order only when the pids began again between them.
+func ParentsFirst(ps []Proc) {
+	slices.SortFunc(ps, func(a, b Proc) int { return cmp.Or(cmp.Compare(a.Start, b.Start), a.PID-b.PID) })
 }
 
 // Signal sends sig to p only while its pid still names the process that was

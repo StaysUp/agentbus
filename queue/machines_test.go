@@ -21,8 +21,8 @@ func TestReportCannotClaimAnotherMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	runJob(t, q, owner, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+	runJob(t, q, owner, Result{})
 	other := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conB})
 	unnamed := capsRunner(t, q, nil, nil)
 	for _, r := range []Runner{other, unnamed} {
@@ -37,7 +37,7 @@ func TestReportCannotClaimAnotherMachine(t *testing.T) {
 	if m, err := q.Machine(DefaultTeam, conA); err != nil || m.ID != owner.ID {
 		t.Fatalf("the machine's row: %+v %v", m, err)
 	}
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	next := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(first.Session)})
 	if got := takes(t, q, other); got != "" {
 		t.Fatalf("the other runner took %s", got)
 	}
@@ -58,16 +58,16 @@ func TestReportCannotClaimAnotherMachine(t *testing.T) {
 func TestRetiredSignInBeatsNothing(t *testing.T) {
 	q, _ := open(t)
 	old := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	runJob(t, q, old, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
-	again := approvedSignIn(t, q, &Capabilities{Wall: testWall(), Machine: conA})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+	runJob(t, q, old, Result{})
+	again := joinAs(t, q, &Capabilities{Wall: testWall(), Machine: conA})
 	if _, err := q.RunnerBeat(old.ID, Beat{Generation: 5, Report: &Capabilities{Wall: testWall(), Machine: conA}, Probed: true}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("the retired sign-in's beat: %v, want ErrNotFound", err)
 	}
 	if m, err := q.Machine(DefaultTeam, conA); err != nil || m.ID != again.ID {
 		t.Fatalf("the machine's row: %+v %v, want %s", m, err, again.ID)
 	}
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	next := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(first.Session)})
 	if got := takes(t, q, again); got != next.ID {
 		t.Fatalf("the new sign-in took %q, want the session's next turn %s", got, next.ID)
 	}
@@ -79,20 +79,20 @@ func TestRetiredSignInBeatsNothing(t *testing.T) {
 func TestAttemptsMoveWithTheMachine(t *testing.T) {
 	q, _ := open(t)
 	old := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	j, a, ok, _, err := q.Take(old.ID, lease, LaneInteractive)
+	makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+	j, a, ok, err := q.Take(old.ID, lease, LaneInteractive)
 	if err != nil || !ok {
 		t.Fatalf("take: %v %v", ok, err)
 	}
 	if _, _, err := q.Start(old.ID, a.ID, a.Number, lease); err != nil {
 		t.Fatal(err)
 	}
-	again := approvedSignIn(t, q, &Capabilities{Wall: testWall(), Machine: conA})
+	again := joinAs(t, q, &Capabilities{Wall: testWall(), Machine: conA})
 	if _, _, err := q.Heartbeat(again.ID, a.ID, a.Number, lease); err != nil {
 		t.Fatalf("the new sign-in's heartbeat of the old one's attempt: %v", err)
 	}
 	if _, err := q.End(again.ID, a.ID, a.Number, Finish{Status: Finished, Session: j.Session,
-		Workspace: &Workspace{Kind: WorkspaceCopy, Space: j.ID}, Result: []byte(`{"changeset":"` + hexOf('1') + `"}`)}); err != nil {
+		Workspace: ranIn(j), Result: []byte(`{"changeset":"` + hexOf('1') + `"}`)}); err != nil {
 		t.Fatalf("the new sign-in's finish of the old one's attempt: %v", err)
 	}
 }
@@ -104,7 +104,7 @@ func TestTurnsAtOnceMovesOnceWithTheMachine(t *testing.T) {
 	q, _ := open(t)
 	old := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA, Inventory: inventoryOf(6)})
 	setAtOnce(t, q, old, 5)
-	again := approvedSignIn(t, q, &Capabilities{Wall: testWall(), Machine: conA, Inventory: inventoryOf(6)})
+	again := joinAs(t, q, &Capabilities{Wall: testWall(), Machine: conA, Inventory: inventoryOf(6)})
 	if again.Capacity != 5 || !again.CapacitySet {
 		t.Fatalf("the new sign-in: capacity %d set %v, want the machine's 5", again.Capacity, again.CapacitySet)
 	}
@@ -119,15 +119,11 @@ func TestTurnsAtOnceMovesOnceWithTheMachine(t *testing.T) {
 	}
 }
 
-// approvedSignIn is a new sign-in of caps' machine that the person approved
-// (agentbus join): the one step that moves a machine whose runner is live.
-func approvedSignIn(t *testing.T, q *Queue, caps *Capabilities) Runner {
+// joinAs lets caps' machine in with a code made for it (agentbus join): the one
+// step that moves a machine whose runner is live.
+func joinAs(t *testing.T, q *Queue, caps *Capabilities) Runner {
 	t.Helper()
-	l, err := q.StartLogin(DefaultTeam, "again", nil, HashToken(NewID("tok_")), "BCDFGHJK", caps)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rn, err := q.ApproveLogin(DefaultTeam, l.ID, "BCDFGHJK")
+	rn, err := q.Join(DefaultTeam, Join{Name: "again", TokenHash: HashToken(NewID("tok_")), Caps: *caps, Only: caps.Machine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,8 +141,8 @@ func TestEnrollDoesNotTakeALiveMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	runJob(t, q, owner, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+	runJob(t, q, owner, Result{})
 	if _, err := q.RegisterRunner(DefaultTeam, "b", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Machine: conA}); !errors.Is(err, ErrMachineHeld) {
 		t.Fatalf("an enroll naming a live machine: %v, want ErrMachineHeld", err)
 	}
@@ -156,7 +152,7 @@ func TestEnrollDoesNotTakeALiveMachine(t *testing.T) {
 	if m, err := q.Machine(DefaultTeam, conA); err != nil || m.ID != owner.ID {
 		t.Fatalf("the machine's row: %+v %v", m, err)
 	}
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	next := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(first.Session)})
 	if got := takes(t, q, owner); got != next.ID {
 		t.Fatalf("the machine took %q, want its session's next turn %s", got, next.ID)
 	}
@@ -187,8 +183,8 @@ func asV070Row(t *testing.T, q *Queue, id string) {
 func TestV070SignInKeptServesItsSessions(t *testing.T) {
 	q, _ := open(t)
 	old := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	runJob(t, q, old, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+	runJob(t, q, old, Result{})
 	asV070Row(t, q, old.ID)
 	if _, err := q.RunnerBeat(old.ID, Beat{Generation: 1, Report: &Capabilities{Wall: testWall(), Machine: conA}, Probed: true}); err != nil {
 		t.Fatalf("the kept sign-in's first report: %v", err)
@@ -196,7 +192,7 @@ func TestV070SignInKeptServesItsSessions(t *testing.T) {
 	if m, err := q.Machine(DefaultTeam, conA); err != nil || m.ID != old.ID {
 		t.Fatalf("the machine's row: %+v %v", m, err)
 	}
-	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	next := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(first.Session)})
 	if got := takes(t, q, old); got != next.ID {
 		t.Fatalf("the kept sign-in took %q, want the session's next turn %s", got, next.ID)
 	}
@@ -212,8 +208,8 @@ func TestSignInCountsCopiesHeldElsewhere(t *testing.T) {
 		t.Run(c.name+" "+c.how, func(t *testing.T) {
 			q, clk := open(t)
 			old := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-			makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-			runJob(t, q, old, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+			makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+			runJob(t, q, old, Result{})
 			if c.name == "v070" {
 				asV070Row(t, q, old.ID)
 			} else if _, err := q.db.Exec(`UPDATE runners SET caps = json_remove(caps, '$.machine') WHERE id = ?`, old.ID); err != nil {
@@ -222,7 +218,7 @@ func TestSignInCountsCopiesHeldElsewhere(t *testing.T) {
 			caps := &Capabilities{Wall: testWall(), Machine: conA}
 			var again Runner
 			if c.how == "approved" {
-				again = approvedSignIn(t, q, caps)
+				again = joinAs(t, q, caps)
 			} else {
 				clk.add(RunnerFresh + time.Second)
 				var err error
@@ -234,7 +230,7 @@ func TestSignInCountsCopiesHeldElsewhere(t *testing.T) {
 				t.Fatalf("copies held elsewhere: %d, want 1", again.Stranded)
 			}
 			// Another machine's sign-in counts none of them.
-			if other := approvedSignIn(t, q, &Capabilities{Wall: testWall(), Machine: conB}); other.Stranded != 0 {
+			if other := joinAs(t, q, &Capabilities{Wall: testWall(), Machine: conB}); other.Stranded != 0 {
 				t.Fatalf("another machine counts %d", other.Stranded)
 			}
 		})
@@ -247,12 +243,12 @@ func TestSignInCountsCopiesHeldElsewhere(t *testing.T) {
 func TestSignInDoesNotCountACopyAnotherMachineServes(t *testing.T) {
 	q, _ := open(t)
 	b := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conB})
-	makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conB, Isolate: true})
-	j := runJob(t, q, b, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conB})
+	j := runJob(t, q, b, Result{})
 	if _, err := q.db.Exec(`UPDATE jobs SET spec = json_set(spec, '$.machine', ?) WHERE id = ?`, conA, j.ID); err != nil {
 		t.Fatal(err)
 	}
-	if a := approvedSignIn(t, q, &Capabilities{Wall: testWall(), Machine: conA}); a.Stranded != 0 {
+	if a := joinAs(t, q, &Capabilities{Wall: testWall(), Machine: conA}); a.Stranded != 0 {
 		t.Fatalf("copies held elsewhere: %d, want 0", a.Stranded)
 	}
 }

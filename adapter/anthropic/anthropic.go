@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"unicode"
@@ -271,6 +272,9 @@ func (u *usage) contextTokens() *int {
 }
 
 type reply struct {
+	// fault is the stream event that carried the vendor's error, or nil
+	// (adapter.Fault).
+	fault      []byte
 	Model      string          `json:"model"`
 	Role       json.RawMessage `json:"role"` // read only to report an unknown role, so kept raw
 	Content    []block         `json:"content"`
@@ -616,6 +620,7 @@ func textOnly(raw json.RawMessage) bool {
 
 // RequestEvents: a request whose last message is a person's words starts a
 // turn. A request whose last message carries tool results continues one.
+// Every result after the model's last message is reported.
 // Claude Code's quota check starts nothing; its model.requested is marked as
 // a probe.
 func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
@@ -627,31 +632,46 @@ func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
 		return []event.Event{{Kind: event.ModelRequested, Model: req.Model, ToolsOffered: []string{}, Probe: true}}, nil
 	}
 	var evs []event.Event
-	if i := lastTurnMessage(req.Messages); i >= 0 && req.Messages[i].Role == "user" {
-		bs, err := blocks(req.Messages[i].Content)
-		if err != nil {
-			return nil, fmt.Errorf("anthropic request content: %w", err)
+	if last := lastTurnMessage(req.Messages); last >= 0 && req.Messages[last].Role == "user" {
+		// The results new in this request are those after the model's last
+		// message, as the other formats read them. They are not always in
+		// the last one: AgentBus's note goes in a user message after them, and
+		// the result that brought the note was then never recorded (#866).
+		first := last
+		for first > 0 && req.Messages[first-1].Role != "assistant" {
+			first--
 		}
-		results := 0
-		for _, b := range bs {
-			if b.Type != "tool_result" {
+		results := 0 // in the last message
+		var words []block
+		for i := first; i <= last; i++ {
+			if req.Messages[i].Role != "user" {
 				continue
 			}
-			results++
-			out, err := blocks(b.Content)
+			bs, err := blocks(req.Messages[i].Content)
 			if err != nil {
-				return nil, fmt.Errorf("anthropic tool_result content: %w", err)
+				return nil, fmt.Errorf("anthropic request content: %w", err)
 			}
-			isErr := b.IsError
-			evs = append(evs, event.Event{
-				Kind:       event.ToolCompleted,
-				ToolID:     b.ToolUseID,
-				ToolError:  &isErr,
-				ToolOutput: joinText(out),
-			})
+			results, words = 0, bs
+			for _, b := range bs {
+				if b.Type != "tool_result" {
+					continue
+				}
+				results++
+				out, err := blocks(b.Content)
+				if err != nil {
+					return nil, fmt.Errorf("anthropic tool_result content: %w", err)
+				}
+				isErr := b.IsError
+				evs = append(evs, event.Event{
+					Kind:       event.ToolCompleted,
+					ToolID:     b.ToolUseID,
+					ToolError:  &isErr,
+					ToolOutput: joinText(out),
+				})
+			}
 		}
 		if results == 0 {
-			evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(bs)})
+			evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(words)})
 		}
 	}
 	tools := make([]string, 0, len(req.Tools))
@@ -696,7 +716,9 @@ func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]ev
 		} else if json.Unmarshal(body, &own) == nil && own.Error != "" {
 			msg = own.Error
 		}
-		return []event.Event{{Kind: event.ModelResponded, Status: status, Error: shortError(msg)}}, nil
+		ev := event.Event{Kind: event.ModelResponded, Status: status, Error: shortError(msg)}
+		adapter.Fault(&ev, body)
+		return []event.Event{ev}, nil
 	}
 	var r reply
 	var problem string
@@ -739,6 +761,9 @@ func fromReply(r reply, status int, problem string) []event.Event {
 		StopReason: r.StopReason,
 		Status:     status,
 		Error:      problem,
+	}
+	if r.fault != nil {
+		adapter.Fault(&resp, r.fault)
 	}
 	// A reply without usage keeps Usage nil: absent is not the same as zero,
 	// and a cost built on zeros would claim the call was free.
@@ -816,9 +841,15 @@ func turnEnd(stop string) (event.Outcome, bool) {
 // the count. LiteLLM re-counts the text with a tokenizer instead (its
 // anthropic_passthrough_logging_handler.py, read 2026-11-05); we have no
 // Claude tokenizer, so we report a lower bound and keep the partial text.
+//
+// A connection can drop inside a line. Once message_start has come, a last
+// data line with no line end whose JSON is incomplete is left out, so the
+// stream reads as one that ended before that line. Any other line that is not
+// JSON is an error.
 func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 	var r reply
 	var streamErr string
+	started := false
 	stopped := false
 	finalCount := false
 	type partial struct {
@@ -866,6 +897,9 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 			} `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(strings.TrimSpace(data)), &ev); err != nil {
+			if started && unended(body) && incomplete(data) && !sc.Scan() {
+				break
+			}
 			return r, "", fmt.Errorf("anthropic stream event: %w", err)
 		}
 		if (ev.Type == "content_block_start" || ev.Type == "content_block_delta") && ev.Index < 0 {
@@ -875,6 +909,7 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 		checkUsage(u, ev.Usage)
 		switch ev.Type {
 		case "message_start":
+			started = true
 			r.Model = ev.Message.Model
 			r.Usage = ev.Message.Usage
 			if role, ok := adapter.String(ev.Message.Role); ok && role != "" {
@@ -954,6 +989,7 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 			stopped = true
 		case "error":
 			streamErr = shortError(ev.Error.Message)
+			r.fault = []byte(data)
 			if streamErr == "" {
 				streamErr = "the stream reported an error"
 			}
@@ -985,4 +1021,18 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 		return r, "the stream ended before message_stop", nil
 	}
 	return r, "", nil
+}
+
+// unended reports whether body's last line has no line end. A CR is one too.
+func unended(body []byte) bool {
+	last := body[bytes.LastIndexByte(body, '\n')+1:]
+	return len(last) > 0 && bytes.IndexByte(last, '\r') < 0
+}
+
+// incomplete reports whether data is the start of a JSON value and stops
+// before its end, as opposed to text no later byte could make JSON.
+func incomplete(data string) bool {
+	var v json.RawMessage
+	err := json.NewDecoder(strings.NewReader(data)).Decode(&v)
+	return err == io.EOF || err == io.ErrUnexpectedEOF
 }

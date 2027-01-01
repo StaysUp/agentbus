@@ -48,7 +48,7 @@ func init() {
 	}
 }
 
-// A walled turn's TMPDIR keeps the promise (TurnTempMax): at most 40
+// A turn's TMPDIR keeps the promise (TurnTempMax): at most 40
 // bytes as the kernel names it, so a socket name of 63 bytes binds in it
 // under macOS's limit. Before 2026-12-21 it was
 // work/copies/.temps/ws_<16>/<16>, about 96 bytes, and every bind there
@@ -60,17 +60,16 @@ func init() {
 // (TurnTempRoot), and the promise holds only as far as the outer TMPDIR
 // leaves room: the test checks the length, and binds only where the room
 // is there, saying why where not.
-func TestWalledTurnBindsASocketInItsTemp(t *testing.T) {
+func TestTurnBindsASocketInItsTemp(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", realDir(t))
 	folder := realDir(t)
-	e, st := wallEngineEnv(t, `"`+self+`" `+bindArg+` > bound 2>&1; echo "$TMPDIR" > tmpdir`,
-		func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }, nil,
+	e, st := scriptEngine(t, `"`+self+`" `+bindArg+` > bound 2>&1; echo "$TMPDIR" > tmpdir`,
 		func(c *Config) { c.TurnTempRoot = shortTestRoot(t) })
-	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: true, Temp: realDir(t), Prompt: "hi"})
+	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -134,18 +133,17 @@ func TestTurnTempRootIsShort(t *testing.T) {
 	}
 }
 
-// Two walled turns at once each get a folder of their own, 0700, and each is
+// Two turns at once each get a folder of their own, 0700, and each is
 // gone once its turn ends.
-func TestEachWalledTurnHasItsOwnTemp(t *testing.T) {
+func TestEachTurnHasItsOwnTemp(t *testing.T) {
 	t.Setenv("HOME", realDir(t))
 	release := filepath.Join(realDir(t), "release")
-	e, st := wallEngine(t, `echo "$TMPDIR" > "tmpdir-$$"; : > "$TMPDIR/mine"; while [ ! -f "`+release+`" ]; do sleep 0.05; done`,
-		func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) })
-	a, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Copy: true, Temp: realDir(t), Prompt: "one"})
+	e, st := scriptEngine(t, `echo "$TMPDIR" > "tmpdir-$$"; : > "$TMPDIR/mine"; while [ ! -f "`+release+`" ]; do sleep 0.05; done`)
+	a, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Prompt: "one"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	b, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Copy: true, Temp: realDir(t), Prompt: "two"})
+	b, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Prompt: "two"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -174,10 +172,10 @@ func TestEachWalledTurnHasItsOwnTemp(t *testing.T) {
 
 // A runner's start removes what a crash left in its own folder, and nothing
 // in another runner's beside it. A runner's folder or root open to others
-// is refused: no walled turn starts, and the runner's other turns do.
+// is refused: a turn starts with no temp folder of its own.
 func TestTurnTempsAtStart(t *testing.T) {
 	t.Setenv("HOME", realDir(t))
-	e, _ := wallEngine(t, `:`, func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) })
+	e, _ := scriptEngine(t, `:`)
 	cfg := e.cfg
 	cfg.TurnTempOwner = t.TempDir()
 	other := cfg
@@ -223,10 +221,13 @@ func TestTurnTempsAtStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New with a folder open to others: %v, want the runner to start", err)
 	}
-	_, err = e2.Start(Request{Harness: "claude", Folder: realDir(t), Copy: true, Temp: realDir(t), Prompt: "hi"})
-	var r *Refusal
-	if !errors.As(err, &r) || r.Msg != noTemp {
-		t.Errorf("a walled turn with its runner's folder open to others: %v, want %q", err, noTemp)
+	turn, err := e2.Start(Request{Harness: "claude", Folder: realDir(t), Prompt: "hi"})
+	if err != nil {
+		t.Fatalf("a turn with its runner's folder open to others: %v, want it started", err)
+	}
+	<-turn.Done()
+	if turn.temp != "" {
+		t.Errorf("a turn with its runner's folder open to others has temp folder %s, want none", turn.temp)
 	}
 }
 
@@ -286,28 +287,5 @@ func TestTurnTempKeptWhileItsTurnRuns(t *testing.T) {
 	}
 	if _, err := os.Lstat(tmp + turnSuffix); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("its turn file is still there: %v", err)
-	}
-}
-
-// A walled turn whose root is removed after its temp was made, before its
-// tools folder, does not start (turnTempMade): nothing is made for it in
-// the folder picked since.
-func TestTurnRefusedWhenItsTempWentBeforeItsTools(t *testing.T) {
-	d := t.TempDir()
-	var walls []Wall
-	e, _ := toolsEngine(t, d, &walls)
-	turnTempMade = func() {
-		_ = os.RemoveAll(e.cfg.TurnTempRoot)
-		_, _ = e.openTurnTemps()
-	}
-	t.Cleanup(func() { turnTempMade = func() {} })
-	req := Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, Copy: true, Temp: realDir(t),
-		Cache: filepath.Join(realDir(t), "cache")}
-	if turn, err := e.Start(req); err == nil {
-		<-turn.Done()
-		t.Fatal("the turn started with its temp folder gone")
-	}
-	if ents, _ := os.ReadDir(e.TurnTemps()); len(ents) != 1 || ents[0].Name() != ownerFile {
-		t.Errorf("the runner's folder picked since holds %v, want its owner file only", ents)
 	}
 }

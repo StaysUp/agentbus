@@ -2,7 +2,6 @@ package jobs
 
 import (
 	"encoding/json"
-	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,15 +14,11 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
-const (
-	machineCode = "BCDFGHJK"
-	machineHash = "hash-of-the-token"
-)
+const machineHash = "hash-of-the-token"
 
-// machineEvents are the record's runner.asked, runner.declined,
-// runner.enrolled, runner.gone and runner.back, each as one line. None names
-// a session, a code, a token's hash or the machine a request claims; a
-// runner's gone and back take turns, a gone first.
+// machineEvents are the record's runner.enrolled, runner.gone and runner.back,
+// each as one line. None names a session or a token's hash; a runner's gone and
+// back take turns, a gone first.
 func machineEvents(t *testing.T, st *store.Store) []string {
 	t.Helper()
 	recs, err := st.After(0, store.Filter{}, 1000)
@@ -37,18 +32,10 @@ func machineEvents(t *testing.T, st *store.Store) []string {
 		if err := json.Unmarshal(r.Data, &e); err != nil {
 			t.Fatal(err)
 		}
-		for _, s := range []string{machineCode, machineHash, "con_00000000000000cc"} {
-			if strings.Contains(string(r.Data), s) {
-				t.Errorf("%s carries %q: %s", e.Kind, s, r.Data)
-			}
+		if strings.Contains(string(r.Data), machineHash) {
+			t.Errorf("%s carries the token's hash: %s", e.Kind, r.Data)
 		}
 		switch e.Kind {
-		case event.RunnerAsked, event.RunnerDeclined:
-			if e.Join == nil || e.Session != "" || (e.Kind == event.RunnerAsked) != (e.Join.Expires != nil) {
-				t.Errorf("%s: %s", e.Kind, r.Data)
-				continue
-			}
-			out = append(out, strings.TrimSpace(string(e.Kind)+" "+e.Join.Name+" "+e.Join.Reason))
 		case event.RunnerGone, event.RunnerBack:
 			if e.Runner == "" || e.Session != "" {
 				t.Errorf("%s: %s", e.Kind, r.Data)
@@ -65,9 +52,7 @@ func machineEvents(t *testing.T, st *store.Store) []string {
 	return out
 }
 
-// A request to join is told once as it is made, and once as it ends: refused,
-// withdrawn or expired, or, approved, its runner.enrolled, after its
-// runner.asked. A runner is gone once per absence and back once per return,
+// A machine that joins is told once. A runner is gone once per absence and back once per return,
 // after it, however often it asks, when a pass runs between them; with none
 // between, the latest absence and return are told, a gone and a back still
 // taking turns. One that never named its machine is neither. A stop of
@@ -80,7 +65,7 @@ func TestMachineFactsAreRecordedOnce(t *testing.T) {
 	move := func(d time.Duration) { mu.Lock(); at = at.Add(d); mu.Unlock() }
 	path := filepath.Join(t.TempDir(), "jobs.db")
 	open := func() *queue.Queue {
-		q, err := queue.Open(path, now, "own_0123456789abcdef")
+		q, err := openQueue(path, now, "own_0123456789abcdef")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,39 +98,17 @@ func TestMachineFactsAreRecordedOnce(t *testing.T) {
 		}
 		want = got
 	}
-	ask := func(name, hash string, caps *queue.Capabilities) queue.Login {
-		t.Helper()
-		l, err := q.StartLogin(queue.DefaultTeam, name, nil, hash, machineCode, caps)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return l
+	box, err := q.Join(queue.DefaultTeam, queue.Join{Name: "box", TokenHash: machineHash, Caps: queue.Capabilities{Machine: "con_00000000000000aa"}})
+	if err == nil {
+		err = q.RunnerSeen(box.ID) // it runs, so it can go away
 	}
-
-	refused := ask("refused", machineHash, &queue.Capabilities{Machine: "con_00000000000000cc"})
-	ask("withdrawn", "hash-w", nil)
-	ask("expires", "hash-e", nil)
-	approved := ask("approved", "hash-a", &queue.Capabilities{Machine: "con_00000000000000aa"})
-	if err := q.RefuseLogin(queue.DefaultTeam, refused.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := q.WithdrawLogin("hash-w"); err != nil {
-		t.Fatal(err)
-	}
-	if err := q.WithdrawLogin("hash-w"); !errors.Is(err, queue.ErrBadState) {
-		t.Fatalf("withdraw again: %v", err)
-	}
-	if _, err := q.ApproveLogin(queue.DefaultTeam, approved.ID, machineCode); err != nil {
+	if err != nil {
 		t.Fatal(err)
 	}
 	// Control stops before it writes any of it, and starts again.
 	q.Close()
 	q = open()
-	record("the requests to join", "runner.asked refused", "runner.asked withdrawn", "runner.asked expires", "runner.asked approved",
-		"runner.declined refused refused", "runner.declined withdrawn withdrawn", "runner.enrolled con_00000000000000aa")
-	if i, j := slices.Index(want, "runner.asked approved"), slices.Index(want, "runner.enrolled con_00000000000000aa"); i > j {
-		t.Fatalf("enrolled before asked: %q", want)
-	}
+	record("the join", "runner.enrolled con_00000000000000aa")
 	record("again")
 
 	one, err := q.RegisterRunner(queue.DefaultTeam, "one", nil, "hash-1", &queue.Capabilities{Machine: "con_0000000000000001"})
@@ -183,16 +146,6 @@ func TestMachineFactsAreRecordedOnce(t *testing.T) {
 		}
 	}
 	record("one asks again", "runner.back con_0000000000000001")
-
-	// The request past its time expires; nobody asks any more of it.
-	move(15 * time.Minute)
-	if n, err := q.ExpireLogins(); err != nil || n != 1 {
-		t.Fatalf("expire: %d %v", n, err)
-	}
-	if n, err := q.ExpireLogins(); err != nil || n != 0 {
-		t.Fatalf("expire again: %d %v", n, err)
-	}
-	record("the request expired", "runner.declined expires expired")
 
 	seen := func(ids ...string) {
 		t.Helper()

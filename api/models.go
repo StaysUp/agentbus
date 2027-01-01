@@ -7,8 +7,6 @@ package api
 
 import (
 	"context"
-	"github.com/staysup/agentbus/policy"
-	"github.com/staysup/agentbus/run"
 	"net/http"
 	"net/url"
 	"time"
@@ -17,6 +15,7 @@ import (
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/models"
+	"github.com/staysup/agentbus/policy"
 )
 
 // ModelList is the answer to GET /api/v0/harnesses/{id}/models.
@@ -48,7 +47,7 @@ type ModelSources struct {
 	KeyListed func(ctx context.Context, harness string) ([]byte, error)
 }
 
-var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op: "listModels", level: policy.Read, action: run.ActRead,
+var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op: "listModels", level: policy.Read, in: inNone, open: openShared, res: policy.Model,
 	idDoc:   "A harness, such as claude. Another shape gets 404.",
 	tag:     "Agents",
 	summary: "List a harness's models",
@@ -65,8 +64,26 @@ var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op
 	query: []param{{name: "access", required: true, doc: "subscription, openrouter, api or a provider (xai). Required."},
 		{name: "refresh", doc: "true fetches the list again now, rather than the one kept within the hour. A plan's list comes from the runners' reports or a fixed list, which refresh does not change."}},
 	replies: []reply{ok(200, ModelList{}, "The models, or none with why."), fail(400, "No access was named."), fail(404, "No such harness, or it offers no such access.")},
-	at:      atNothing,
 	serve:   (*API).listModels}
+
+// outsideLimit bounds what control asks a service outside while a person
+// waits for the reply: a vendor's models, and the tools of an integration
+// being added or given another secret. Never a turn's own call.
+const outsideLimit = 30 * time.Second
+
+// localToolsLimit bounds the read of a local server's tools, which a turn's own
+// list waits for (readLocalTools): short, since a harness gives its tool servers
+// little time to start (codex 10 seconds). It leaves room for the heartbeat that
+// carries the read to the runner (jobs.Heartbeat).
+const localToolsLimit = 5 * time.Second
+
+// outside is ctx, ended past d.
+func (a *API) outside(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if a.limit != nil {
+		return a.limit(ctx, d)
+	}
+	return context.WithTimeout(ctx, d)
+}
 
 func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
 	h, ok := harness.Get(id)
@@ -82,17 +99,27 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	// The vendor call, on refresh=true or a list not fetched within the
 	// hour, is its own action, refreshModels, at level write
-	// (DESIGN_policy_on_keys.md section 2): the route is a read, and a
-	// caller whose grant holds no run class gets what is kept, with no call.
-	f := fetchAs{refresh: q.Get("refresh") == "true", never: !callerOf(r).Actions.Has(refreshModels)}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	// (DESIGN_policy.md section 4), decided here: the route is a
+	// read, and a caller whose policy refuses refreshModels gets what is
+	// kept, with no call. A refresh it asked for and was refused is
+	// recorded as action.refused.
+	c := callerOf(r)
+	f := fetchAs{refresh: q.Get("refresh") == "true"}
+	ask := question{do: refreshModels, of: every(policy.Model)}
+	if d := c.Decide(ask); !d.Allow {
+		f.never = true
+		if f.refresh {
+			a.recordRefusal(c, ask, d, "")
+		}
+	}
+	ctx, cancel := a.outside(r.Context(), outsideLimit)
 	defer cancel()
-	writeJSON(w, http.StatusOK, ModelList{Harness: id, Access: access, List: a.modelList(ctx, h, access, f)})
+	writeJSON(w, http.StatusOK, ModelList{Harness: id, Access: access, List: a.modelList(ctx, c, h, access, f)})
 }
 
-// refreshModels is the class the vendor call of a models list needs: a
-// write, which the eight classes file under run.
-const refreshModels = run.ActRun
+// refreshModels is the action of the vendor call of a models list, at
+// level write (policy.ActionLevel).
+const refreshModels = "refreshModels"
 
 // fetchAs is how a models list may be fetched: again now (refresh), or
 // never, only what is kept (a caller without refreshModels).
@@ -107,7 +134,7 @@ func (f fetchAs) get(c *models.Cache, key, source string, fetch func() ([]models
 }
 
 // modelList is h's list on access.
-func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f fetchAs) models.List {
+func (a *API) modelList(ctx context.Context, c *caller, h harness.Harness, access string, f fetchAs) models.List {
 	info := h.Info()
 	src := a.cfg.Models
 	none := func(source, why string) models.List {
@@ -150,7 +177,7 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f
 	// own models cache (Info.ModelsCache), else the entry's fixed
 	// list. Control runs no CLI for it since 0.6.11.
 	if info.ModelsCache != "" {
-		ids, at := a.reportedModels(ctx, info.Name)
+		ids, at := a.reportedModels(ctx, c, info.Name)
 		return models.Reported(ids, at, "no runner has reported "+info.Label+"'s models yet: leave the model empty to use "+info.Label+"'s own default")
 	}
 	for _, ac := range info.Access {
@@ -162,16 +189,20 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f
 }
 
 // reportedModels are the model names the newest report of harness's models
-// cache holds, from the runners seen within queue.RunnerFresh, and when it
-// was read.
-func (a *API) reportedModels(ctx context.Context, name string) ([]string, time.Time) {
+// cache holds, from the runners there for c seen within queue.RunnerFresh, and
+// when it was read.
+func (a *API) reportedModels(ctx context.Context, c *caller, name string) ([]string, time.Time) {
 	runners, err := a.reportedRunners(ctx)
+	if err != nil {
+		return nil, time.Time{}
+	}
+	view, err := a.machinesFor(c, "listRunners")
 	if err != nil {
 		return nil, time.Time{}
 	}
 	var ids []string
 	var at time.Time
-	for _, rn := range runners {
+	for _, rn := range view.rows(runners) {
 		for _, rep := range rn.Caps.CLIs {
 			if rep.Name == name && rep.ModelsAt != nil && rep.ModelsAt.After(at) && len(rep.Models) > 0 {
 				ids, at = rep.Models, *rep.ModelsAt

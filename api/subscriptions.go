@@ -12,16 +12,15 @@ package api
 // control's data folder as it is. Each machine's login of each tool is
 // in its runner's report (GET /api/v0/runners). Plan
 // usage is read from the replies of turns on the tools' own logins, keyed by
-// account, else by runner. An API key or a Direct turn only: a Copy or
-// Sandbox turn's token never sees or changes these. No reply ever holds a token or a key. The one exception is
+// account, else by runner. They are at permissions, which a copy
+// agent's key forbids by default. No reply ever holds a token or a key. The one exception is
 // plan usage (GET /api/v0/plan-usage), which a turn token reads so an agent
 // can plan around a limit: numbers, times and the vendor's word, nothing else.
 
 import (
-	"github.com/staysup/agentbus/policy"
-	"github.com/staysup/agentbus/run"
 	"net/http"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -29,6 +28,7 @@ import (
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/policy"
 )
 
 // SubscriptionList is GET /api/v0/subscriptions.
@@ -64,7 +64,7 @@ type PlanReading struct {
 	ResetsAt      *time.Time `json:"resets_at,omitempty" doc:"When the window resets, as the vendor says."`
 	Status        string     `json:"status,omitempty" doc:"The vendor's own word for the window, such as allowed or rejected (claude)."`
 	ReadAt        time.Time  `json:"read_at" doc:"When it was read. A reading is stored when it changes, and again every 10 minutes at most while calls keep it the same, so an older one means no call used the plan since. agy's is also read by each runner's probe (agy usage), so it stays recent while that runner runs."`
-	Runner        string     `json:"runner,omitempty" doc:"The machine, by its id (con_ and 16 hex digits), whose turn's reply, or whose runner's probe of the tool's status command (agy usage), it was read from. A reading stored before 0.7.1 names the runner's sign-in id (run_...) as it was stored. Two machines on one account show one reading, the latest, under the runner that read it."`
+	Runner        string     `json:"runner,omitempty" doc:"The machine, by its id (con_ and 16 hex digits), whose turn's reply, or whose runner's probe of the tool's status command (agy usage), it was read from. A key with a line on a tree (Tree::) gets no reading of a machine it may not list, unless its own turn runs there. A reading stored before 0.7.1 names the runner's sign-in id (run_...) as it was stored. Two machines on one account show one reading, the latest, under the runner that read it."`
 }
 
 // PlanUsageList is GET /api/v0/plan-usage: the plan usage of
@@ -101,16 +101,15 @@ const keysGoneDoc = "Removed in 0.7.1. It answers 410, whatever is sent, with on
 // the list, so each route has one action and one reply shape, whoever calls
 // it.
 var subscriptionRoutes = []route{
-	{method: "GET", path: "/api/v0/plan-usage", op: "listPlanUsage", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/plan-usage", op: "listPlanUsage", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Settings",
 		summary: "List plan usage",
 		doc: "How much of each tool's plan is used, per window, with when each window resets and the vendor's word for it, as read from the replies of turns on the tool's own login: the usage of GET /api/v0/subscriptions and nothing else of it. " +
 			"A turn token reads it too, so an agent can see whether a plan is near its 5-hour or weekly limit before it asks that agent for work. " +
 			"No login, token, key or account is in it.",
 		replies: []reply{ok(200, PlanUsageList{}, "The usage."), fail(404, noSubscriptions)},
-		at:      atNothing,
 		serve:   plain((*API).listPlanUsage)},
-	{method: "GET", path: "/api/v0/subscriptions", op: "listSubscriptions", level: policy.Permissions, action: run.ActAdmin,
+	{method: "GET", path: "/api/v0/subscriptions", op: "listSubscriptions", level: policy.Permissions, in: inNone, open: openShared,
 		tag:     "Settings",
 		summary: "List keys and plans",
 		doc: "What the Keys tab shows from control: whether each model key is set (api_keys, read from the secret store: the secret model/<name>, set with PUT /api/v0/secrets/model/<name>), and for each harness whose own login a plan turn uses, how much of its plan is used (usage, with usage_known false when no reading has come yet). " +
@@ -128,13 +127,13 @@ func keyRoutes() []route {
 	gone := []reply{fail(http.StatusGone, "Removed: a model key is the secret model/<name> (PUT /api/v0/secrets/model/<name>). error says what to call instead.")}
 	for _, name := range credentials.KeyNames {
 		op, p := keyOp(name), path.Join("/api/v0/subscriptions", name, "key")
-		out = append(out, route{method: "PUT", path: p, op: "set" + op + "Key", level: policy.Permissions, action: run.ActAdmin,
+		out = append(out, route{method: "PUT", path: p, op: "set" + op + "Key", level: policy.Permissions, in: inNone, open: openShared,
 			tag:     "Settings",
 			summary: "Set a model key (removed)",
 			doc:     keysGoneDoc,
 			replies: gone,
 			serve:   keysRetired(name)},
-			route{method: "DELETE", path: p, op: "remove" + op + "Key", level: policy.Permissions, action: run.ActAdmin,
+			route{method: "DELETE", path: p, op: "remove" + op + "Key", level: policy.Permissions, in: inNone, open: openShared,
 				tag:     "Settings",
 				summary: "Remove a model key (removed)",
 				doc:     keysGoneDoc,
@@ -181,7 +180,7 @@ func (a *API) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := SubscriptionList{Subscriptions: []SubscriptionState{}}
-	plans := a.planUsage()
+	plans := a.planUsage(callerOf(r))
 	for _, h := range a.planHarnesses() {
 		s := SubscriptionState{Harness: h}
 		s.Usage = usageOf(plans, h)
@@ -226,7 +225,7 @@ func (a *API) listPlanUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := PlanUsageList{Subscriptions: []SubscriptionUsage{}}
-	plans := a.planUsage()
+	plans := a.planUsage(callerOf(r))
 	for _, h := range a.planHarnesses() {
 		u := usageOf(plans, h)
 		if u == nil {
@@ -237,9 +236,10 @@ func (a *API) listPlanUsage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// planUsage is the latest plan.usage per vendor, subscription and window.
+// planUsage is the latest plan.usage per vendor, subscription and window, of those read on
+// a machine there for c.
 // A record that cannot be read shows no usage: the listing still answers.
-func (a *API) planUsage() []event.Event {
+func (a *API) planUsage(c *caller) []event.Event {
 	if a.cfg.Store == nil {
 		return nil
 	}
@@ -247,7 +247,11 @@ func (a *API) planUsage() []event.Event {
 	if err != nil {
 		return nil
 	}
-	return evs
+	view, err := a.machinesFor(c, "listRunners")
+	if err != nil {
+		return nil
+	}
+	return slices.DeleteFunc(evs, func(e event.Event) bool { return e.Plan.Runner != "" && !view.tells(e.Plan.Runner) })
 }
 
 // usageOf is harness's readings among plans of turns on the tool's own login,

@@ -97,11 +97,12 @@ func TestXProcTurnWait(t *testing.T) {
 	release := filepath.Join(t.TempDir(), "release")
 	ran := filepath.Join(t.TempDir(), "ran")
 	x := startServerEnv(t, nil, "claude")
+	x.sharesAll()
 	x.setAgentEnv("ABTEST_FAKE_MARK="+ran, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_STDOUT=done")
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
-		"prompt": "hello", "isolate": true})
+		"prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}

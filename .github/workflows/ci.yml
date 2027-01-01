@@ -35,10 +35,6 @@ jobs:
   # only when all of them passed.
   # tools/gatecheck runs the Makefile's targets as these jobs do and checks
   # that every test runs exactly once.
-  #
-  # The real-wall tests (wall's and run's TestRealSrt* and the others that
-  # read AGENTBUS_WALL_REQUIRED) skip where srt is missing. So ubuntu-wall
-  # runs them with srt installed and AGENTBUS_WALL_REQUIRED=1.
   ubuntu-rest:
     name: CI (ubuntu-latest) rest
     runs-on: ubuntu-latest
@@ -80,16 +76,9 @@ jobs:
       - name: make gate-group
         run: make gate-group G=${{ matrix.group }}
 
-  # The real wall on Linux: srt with bwrap, socat and ripgrep, the tests of
-  # wall and run with AGENTBUS_WALL_REQUIRED=1, so a missing srt or a wall
-  # that does not start fails them instead of skipping (gate-rest above has
-  # no srt, and skips them). Ubuntu 24.04 lets a program make the user
-  # namespace bwrap needs only under an AppArmor profile, so, as in the
-  # apparmor job below, each package's test binary runs from a path only
-  # root can change, with the profile install.sh writes for agentbus. The
-  # profile names one path, so the two binaries take turns at it. Its own
-  # job, in parallel with the others. The tests take about 2 minutes, so the
-  # launch check runs here too, where the wall's tools and the profile are.
+  # The launch check, in a job of its own, in parallel with the others. Its
+  # id and name are the ones it had while it also ran the real wall's tests
+  # (up to 0.7.8), so the checks a landing waits for stay the same.
   ubuntu-wall:
     name: CI (ubuntu-24.04) wall
     runs-on: ubuntu-24.04
@@ -105,62 +94,14 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # The Node.js the tools bundle ships, and srt as packaging/srt locks
-      # it, checked against wall.Version (tools/ci-srt.sh).
-      - name: The wall's Node.js version
-        id: wallnode
-        run: echo "version=$(sh tools/ci-srt.sh node)" >> "$GITHUB_OUTPUT"
-
-      # actions/setup-node v7.2.0
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: ${{ steps.wallnode.outputs.version }}
-          package-manager-cache: false
-
-      - name: srt
-        run: sh tools/ci-srt.sh install "$RUNNER_TEMP/srt" >> "$GITHUB_PATH"
-
-      # install.sh's list for the wall on Linux (linux_wall_tools).
-      - name: bwrap, socat and ripgrep
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap socat ripgrep
-          command -v bwrap socat rg && bwrap --version
-
-      - name: The test binaries, from a path only root can change
-        run: |
-          go test -c -race -tags integration -o "$RUNNER_TEMP/wall.test" ./wall
-          go test -c -race -tags integration -o "$RUNNER_TEMP/run.test" ./run
-          sudo install -d -o root -g root -m 755 /agentbus-ci
-          sudo install -o root -g root -m 755 "$RUNNER_TEMP/wall.test" /agentbus-ci/walled.test
-          sudo sh install.sh apparmor /agentbus-ci/walled.test
-
-      - name: wall's tests through the real wall
-        env:
-          AGENTBUS_WALL_REQUIRED: "1"
-        run: cd wall && /agentbus-ci/walled.test -test.v -test.count=1 -test.timeout=20m
-
-      # Also after wall's tests failed: one run shows both.
-      - name: run's tests through the real wall
-        if: ${{ !cancelled() }}
-        env:
-          AGENTBUS_WALL_REQUIRED: "1"
-        run: |
-          sudo install -o root -g root -m 755 "$RUNNER_TEMP/run.test" /agentbus-ci/walled.test
-          cd run && /agentbus-ci/walled.test -test.v -test.count=1 -test.timeout=20m
-
       # tools/launch-check.sh on this checkout's own build: install.sh, up, a
-      # session, a copy, a review and an apply through the public API, with a
-      # fake claude. It installs in a scratch folder, whose path can have no
-      # profile, so a shell only root can change gets the profile, and what
-      # it starts keeps it (packaging/apparmor/agentbus).
+      # first Direct session whose turn writes in the project, a review of it,
+      # and a Copy workspace refused (Copy is retired, 0.7.7), through the
+      # public API, with a fake claude. It needs no AppArmor profile since
+      # 0.8: nothing makes a user namespace.
       - name: The launch check, on this checkout
         if: ${{ !cancelled() }}
-        run: |
-          sudo install -d -o root -g root -m 755 /agentbus-ci
-          sudo install -o root -g root -m 755 /bin/sh /agentbus-ci/sh
-          sudo sh install.sh apparmor /agentbus-ci/sh
-          /agentbus-ci/sh -c 'make launch-check'
+        run: make launch-check
 
   test:
     name: CI (ubuntu-latest)
@@ -178,12 +119,10 @@ jobs:
           echo "gate-rest: $REST, groups: $GROUP_RESULT, wall: $WALL"
           test "$REST" = success && test "$GROUP_RESULT" = success && test "$WALL" = success
 
-  # Ubuntu 24.04 refuses user namespaces with capabilities to a program
-  # without an AppArmor profile, so the gate above skips the network-jail
-  # tests there. This job installs the profile with
-  # install.sh, for test binaries put where only root can change them
-  # (install.sh refuses any other path), and runs those tests with
-  # AGENTBUS_TEST_WALL=required, so a skip fails.
+  # install.sh still writes the AppArmor profile a release before 0.8
+  # needs on Ubuntu 24.04 (install.sh apparmor), and only for a path no user
+  # but root can change. The job's name is the one it had while it tested the
+  # network jail (up to 0.7.8): a landing waits for it.
   apparmor:
     name: Network jail under AppArmor (ubuntu-24.04)
     runs-on: ubuntu-24.04
@@ -193,39 +132,15 @@ jobs:
         with:
           persist-credentials: false
 
-      # actions/setup-go v7.1.0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: The restriction is on
-        run: test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1
-
-      - name: Test binaries only root can change
-        run: |
-          stat -c '%U %a %n' /opt
-          go test -c -o "$RUNNER_TEMP/netjail.test" ./netjail
-          # A folder of its own at the root, so every folder on the way is
-          # root's and closed to others. Under /opt the advice found one that
-          # was not (run 43307108081); the stat of /opt above shows which.
-          sudo install -d -o root -g root -m 755 /agentbus-ci
-          sudo install -o root -g root -m 755 "$RUNNER_TEMP/netjail.test" /agentbus-ci/
-          stat -c '%U %a %n' / /agentbus-ci /agentbus-ci/netjail.test
-
-      - name: Without the profile, the advice names it
-        run: |
-          out=$(cd netjail && /agentbus-ci/netjail.test -test.run 'TestStartRefusesWithWhy' -test.v 2>&1 || true)
-          printf '%s\n' "$out"
-          printf '%s\n' "$out" | grep -F 'sudo sh -s apparmor /agentbus-ci/netjail.test'
-
       - name: install.sh refuses a path others can change
         run: |
-          if sudo sh install.sh apparmor "$RUNNER_TEMP/netjail.test"; then exit 1; fi
+          install -m 755 /bin/true "$RUNNER_TEMP/agentbus"
+          if sudo sh install.sh apparmor "$RUNNER_TEMP/agentbus"; then exit 1; fi
 
-      - name: netjail with the profile
-        env:
-          AGENTBUS_TEST_WALL: required
+      - name: install.sh writes the profile for a path only root can change
         run: |
-          sudo sh install.sh apparmor /agentbus-ci/netjail.test
-          cd netjail && /agentbus-ci/netjail.test -test.v -test.count=1
+          # A folder of its own at the root, so every folder on the way is
+          # root's and closed to others.
+          sudo install -d -o root -g root -m 755 /agentbus-ci
+          sudo install -o root -g root -m 755 /bin/true /agentbus-ci/agentbus
+          sudo sh install.sh apparmor /agentbus-ci/agentbus

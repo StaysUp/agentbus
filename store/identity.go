@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -40,7 +39,9 @@ func (s *Store) identify(x execer, e *event.Event) error {
 		// its start from the job (jobs/record.go): every event of the turn
 		// names them, a call control's relay stored too, and none keeps a
 		// sender's own.
-		e.KeyID, e.KeyName, e.Policy = seed.KeyID, seed.KeyName, seed.Policy
+		// The cockpit sign-in it was asked through is named beside its key.
+		e.KeyID, e.KeyName, e.AgentKeyID, e.Policy = seed.KeyID, seed.KeyName, seed.AgentKeyID, seed.Policy
+		e.SignIn = seed.SignIn
 		e.Message = seed.Message
 		e.From, err = s.messageCaller(x, seed.Origin, map[string]bool{e.Session + "/" + turn: true})
 		// The person, through the API key control bound to the turn's job
@@ -78,19 +79,19 @@ func identitySeed(x execer, session, turn string) (event.Event, bool, error) {
 	if turn == "" {
 		return e, false, nil
 	}
-	var raw string
+	var form eventForm
 	query, args := identitySeedAnySQL, []any{turn}
 	if session != "" {
 		query, args = identitySeedSQL, []any{session, turn, session}
 	}
-	err := x.QueryRow(query, args...).Scan(&raw)
+	err := x.QueryRow(query, args...).Scan(&form.data, &form.beside)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, false, nil
 	}
 	if err != nil {
 		return e, false, err
 	}
-	if err := json.Unmarshal([]byte(raw), &e); err != nil {
+	if err := form.decode(&e); err != nil {
 		return e, false, fmt.Errorf("%w: read turn %s: %w", ErrNeverStored, turn, err)
 	}
 	return e, true, nil
@@ -100,16 +101,18 @@ const identitySeedOrder = ` ORDER BY CASE kind WHEN 'turn.started' THEN 0 WHEN '
 
 // identitySeedSQL is a turn's seed within its session, or control's
 // turn.ended of no session. Arguments: session, turn, session.
-const identitySeedSQL = `SELECT data FROM events WHERE session IN (?, '') AND turn = ?
+const identitySeedSQL = `SELECT data, beside FROM events WHERE session IN (?, '') AND turn = ?
 	AND kind IN ('turn.started', 'run.started', 'turn.ended')
 	AND (session = ? OR kind = 'turn.ended')` + identitySeedOrder
 
 // identitySeedAnySQL is a turn's seed in any session. Argument: turn.
-const identitySeedAnySQL = `SELECT data FROM events WHERE turn = ?
+const identitySeedAnySQL = `SELECT data, beside FROM events WHERE turn = ?
 	AND kind IN ('turn.started', 'run.started', 'turn.ended')` + identitySeedOrder
 
 func (s *Store) messageCaller(x execer, origin *event.Origin, seen map[string]bool) (*event.Caller, error) {
-	if origin == nil {
+	// A timer's turn is asked for with the person's key, as a turn they send is.
+	// So is a step's, of a run a key started.
+	if origin == nil || origin.Kind == event.OriginOn || origin.Kind == event.OriginAutomation && origin.Turn == "" {
 		return &event.Caller{Kind: event.CallerPerson, ID: ids.CallerID(s.owner)}, nil
 	}
 	key := origin.Session + "/" + origin.Turn

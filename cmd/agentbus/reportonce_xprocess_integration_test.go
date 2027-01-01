@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/packages/packagestest"
 )
 
 // Asked work reports back once, when done, across processes (control and a
@@ -25,7 +27,8 @@ func TestXProcAskedWorkReportsOnceWhenDone(t *testing.T) {
 	reviewOut := filepath.Join(t.TempDir(), "review-out")
 	commandOut := filepath.Join(t.TempDir(), "command-out")
 	x := startServer(t, "claude")
-	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "Reviewer", "harness": "claude", "access": "subscription"})
+	x.sharesAll()
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": "Reviewer", "harness": "claude", "access": "subscription"}))
 	var reviewer struct {
 		ID string `json:"id"`
 	}

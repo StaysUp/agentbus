@@ -23,8 +23,9 @@ const (
 // ending is how a turn or a command ends, whatever ends it. It has one
 // deadline, set once, when the end begins: by begin, or by finish when the
 // child exits by itself. Everything that belongs to it gets SIGTERM when the
-// end begins and SIGKILL at that instant, whether the process tree finds it
-// or only its tag does (tagsweep.go). Before, a stop, an interrupt, a
+// end begins, or soon after it joins if that is later, and SIGKILL at that
+// instant, whether the process tree finds it or only its tag does
+// (tagsweep.go). Before, a stop, an interrupt, a
 // shutdown and a lingering turn each signalled the tree themselves, and all
 // but the stop gave what outlived the child a second grace period.
 //
@@ -50,6 +51,7 @@ type ending struct {
 	seen   proctag.Seen  // the processes the tag found that have not ended
 	over   bool          // the end is over: a listing that comes later signals nothing
 
+	listed   func() ([]proctag.Proc, error)       // proctag.List, or a stand-in in tests
 	unlisted chan struct{}                        // closed when the end's listings have had their time (listWait)
 	after    func(time.Duration) <-chan time.Time // time.After, or a stand-in in tests, for listWait
 }
@@ -59,7 +61,7 @@ func newEnding(tree *procTree, turn, who string, grace time.Duration, logf func(
 		logf = func(string, ...any) {}
 	}
 	return &ending{tree: tree, turn: turn, who: who, grace: grace, logf: logf, exited: exited, warned: map[int]int64{}, seen: proctag.Seen{},
-		unlisted: make(chan struct{}), after: time.After}
+		listed: proctag.List, unlisted: make(chan struct{}), after: time.After}
 }
 
 // deadline is the end's one deadline. The first call sets it, and is told so.
@@ -78,8 +80,7 @@ func (d *ending) deadline() (killAt time.Time, first bool) {
 // logged with the same deadline and changes nothing.
 //
 // The wait for the deadline is on its own: a listing of the tagged processes
-// can be slow, or come only when its time limit has passed, as when a runner
-// in a namespace reads them through its parent (proctag.Through).
+// can be slow, or come only when its time limit has passed.
 func (d *ending) begin(why string) {
 	killAt, first := d.deadline()
 	d.logf("run.%s %s kill_at=%s", why, d.who, logInstant(killAt))
@@ -87,7 +88,7 @@ func (d *ending) begin(why string) {
 		return
 	}
 	d.tree.signal(syscall.SIGTERM)
-	go d.warnTagged(killAt)
+	go d.warnWhileRunning(killAt)
 	go func() {
 		select {
 		case <-d.exited:
@@ -116,8 +117,12 @@ func (d *ending) finish() {
 		case <-finished:
 		}
 	}()
+	// The tree first: the tag can find a member's new child that the tree has
+	// not read yet, and its parent is to hear before it (parentsFirst). So what
+	// only the tag finds hears a moment later, once the tree has been read.
+	d.tree.signal(syscall.SIGTERM) // also to the group of a member that has ended
 	go d.warnTagged(killAt)
-	d.tree.endBy(killAt, d.logKill)
+	d.tree.gone(killAt, d.logKill)
 	d.stopTagged(killAt)
 	d.tree.forget()
 }

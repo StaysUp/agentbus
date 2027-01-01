@@ -31,6 +31,7 @@ import (
 const (
 	strayEnv     = "RUN_TEST_STRAY"
 	strayIgnores = "RUN_TEST_STRAY_IGNORES"
+	strayRuns    = "RUN_TEST_STRAY_RUNS" // on SIGTERM it runs a command and waits for it, as a script's trap does
 )
 
 func TestMain(m *testing.M) {
@@ -46,6 +47,9 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		<-c
+		if os.Getenv(strayRuns) != "" {
+			_ = exec.Command("sleep", "100000").Run()
+		}
 		if os.WriteFile(file, nil, 0o600) != nil {
 			os.Exit(1)
 		}
@@ -160,7 +164,13 @@ func TestEndSaysWhenNothingCouldBeListed(t *testing.T) {
 	}{{"no answer", false}, {"an error", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			asked, never := make(chan struct{}, 1), make(chan struct{})
-			proctag.Through(func() ([]proctag.Proc, error) {
+			t.Cleanup(func() { close(never) })
+			var log endLog
+			exited := make(chan struct{})
+			close(exited)
+			turn := testTurn()
+			d := newEnding(noTree(), turn, "turn="+turn, 0, log.logf, exited)
+			d.listed = func() ([]proctag.Proc, error) {
 				select {
 				case asked <- struct{}{}:
 				default:
@@ -169,14 +179,7 @@ func TestEndSaysWhenNothingCouldBeListed(t *testing.T) {
 					<-never
 				}
 				return nil, errors.New("unread")
-			})
-			t.Cleanup(func() { proctag.Through(nil) })
-			t.Cleanup(func() { close(never) })
-			var log endLog
-			exited := make(chan struct{})
-			close(exited)
-			turn := testTurn()
-			d := newEnding(noTree(), turn, "turn="+turn, 0, log.logf, exited)
+			}
 			limit := make(chan time.Time)
 			var limits atomic.Int32
 			d.after = func(time.Duration) <-chan time.Time { limits.Add(1); return limit }
@@ -216,7 +219,11 @@ func TestEndListsAgainAfterAFailure(t *testing.T) {
 		return len(self) == 1
 	})
 	var asks atomic.Int32
-	proctag.Through(func() ([]proctag.Proc, error) {
+	var log endLog
+	exited := make(chan struct{})
+	close(exited)
+	d := newEnding(noTree(), turn, "turn="+turn, 0, log.logf, exited)
+	d.listed = func() ([]proctag.Proc, error) {
 		if asks.Add(1) <= 2 {
 			return nil, errors.New("unread")
 		}
@@ -224,12 +231,8 @@ func TestEndListsAgainAfterAFailure(t *testing.T) {
 			return nil, nil
 		}
 		return slices.Clone(self), nil
-	})
-	t.Cleanup(func() { proctag.Through(nil) })
-	var log endLog
-	exited := make(chan struct{})
-	close(exited)
-	newEnding(noTree(), turn, "turn="+turn, 0, log.logf, exited).finish()
+	}
+	d.finish()
 	s := log.String()
 	if proctest.Alive(pid) {
 		t.Errorf("the stray (pid %d) outlived an end whose later listings answered:\n%s", pid, s)
@@ -251,8 +254,6 @@ func TestDeadlineWaitsOnNoListing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			answer := make(chan struct{})
 			release := sync.OnceFunc(func() { close(answer) })
-			proctag.Through(func() ([]proctag.Proc, error) { <-answer; return nil, errors.New("unread") })
-			t.Cleanup(func() { proctag.Through(nil) })
 			t.Cleanup(release)
 			dir := t.TempDir()
 			cmd := exec.Command("/bin/sh", "-c", tc.script)
@@ -273,6 +274,7 @@ func TestDeadlineWaitsOnNoListing(t *testing.T) {
 			var log endLog
 			turn := testTurn()
 			d := newEnding(tree, turn, "turn="+turn, 50*time.Millisecond, log.logf, exited)
+			d.listed = func() ([]proctag.Proc, error) { <-answer; return nil, errors.New("unread") }
 			if tc.name == "begin" {
 				d.begin(endStop)
 			}
@@ -304,18 +306,74 @@ func TestEndWaitsForWhatNoLongerShowsItsTag(t *testing.T) {
 		t.Fatalf("the stray is listed %d times", len(ps))
 	}
 	var once atomic.Bool
-	proctag.Through(func() ([]proctag.Proc, error) {
+	var log endLog
+	exited := make(chan struct{})
+	close(exited)
+	d := newEnding(noTree(), turn, "turn="+turn, 50*time.Millisecond, log.logf, exited)
+	d.listed = func() ([]proctag.Proc, error) {
 		if once.Swap(true) {
 			return nil, nil
 		}
 		return slices.Clone(ps), nil
-	})
-	t.Cleanup(func() { proctag.Through(nil) })
-	var log endLog
-	exited := make(chan struct{})
-	close(exited)
-	newEnding(noTree(), turn, "turn="+turn, 50*time.Millisecond, log.logf, exited).finish()
+	}
+	d.finish()
 	if proctest.Alive(pid) {
 		t.Errorf("the stray (pid %d) outlived the end:\n%s", pid, log.String())
+	}
+}
+
+// A command that a stopped turn starts, as a script that traps the stop does,
+// gets SIGTERM too: the script goes on once it has ended, and the turn ends
+// long before its grace period, an hour here. Before, the command heard
+// nothing until SIGKILL.
+func TestACommandStartedAfterTheStopHearsIt(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := filepath.Join(t.TempDir(), "told")
+	cmd := exec.Command(exe, "script")
+	cmd.Env = append(os.Environ(), strayEnv+"="+told, strayRuns+"=1")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); <-exited })
+	testwait.Until(t, "the script to be ready", func() bool { return exists(told + ".ready") })
+	var log endLog
+	d := newEnding(newProcTree(cmd.Process.Pid, nil, nil), "", "command", time.Hour, log.logf, exited)
+	d.begin(endStop)
+	testwait.Recv(t, "the script to end", exited)
+	d.finish()
+	if !exists(told) || strings.Contains(log.String(), "run.kill") {
+		t.Fatalf("the script did not go on after its command, or got SIGKILL:\n%s", log.String())
+	}
+}
+
+// A process only the tag finds that starts after the stop gets SIGTERM while
+// the child still runs, not only once it has exited.
+func TestATaggedProcessStartedAfterTheStopHearsIt(t *testing.T) {
+	turn := testTurn()
+	var log endLog
+	exited, listed := make(chan struct{}), make(chan struct{})
+	tree := noTree()
+	tree.polled = make(chan struct{}) // the test is the poll
+	d := newEnding(tree, turn, "turn="+turn, time.Hour, log.logf, exited)
+	list, once := d.listed, sync.Once{}
+	d.listed = func() ([]proctag.Proc, error) {
+		defer once.Do(func() { close(listed) })
+		return list()
+	}
+	d.begin(endStop)
+	testwait.Recv(t, "the stop's first listing", listed)
+	_, told := stray(t, turn, false)
+	tree.polled <- struct{}{}
+	testwait.Until(t, "the later process to get SIGTERM", func() bool { return exists(told) })
+	close(exited)
+	d.finish()
+	if strings.Contains(log.String(), "run.kill") {
+		t.Fatalf("it got SIGKILL:\n%s", log.String())
 	}
 }

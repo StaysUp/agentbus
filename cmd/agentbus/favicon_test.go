@@ -16,7 +16,7 @@ import (
 // address, and no icon's address carries the link's code.
 func TestOpenPageLinksIcons(t *testing.T) {
 	t.Parallel()
-	p := openPage(signInLink("127.0.0.1:8787", "secret-code"))
+	p := openPage(signInLink("http://127.0.0.1:8787", "secret-code"))
 	head, _, ok := strings.Cut(p, "</head>")
 	if !ok || !strings.Contains(head, brand.Head("http://127.0.0.1:8787")) {
 		t.Fatalf("the head does not link the icons: %s", head)

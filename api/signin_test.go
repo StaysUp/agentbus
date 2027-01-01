@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
@@ -157,7 +158,7 @@ func TestSignInCodesBounded(t *testing.T) {
 	t.Parallel()
 	srv, a, clock := signInEnv(t)
 	first := a.NewSignInCode()
-	for range maxCodes {
+	for range jobs.MaxCodes {
 		clock.Add(int64(time.Millisecond))
 		a.NewSignInCode()
 	}
@@ -205,7 +206,7 @@ func TestSignInCodesTakeTheMainTokenOnly(t *testing.T) {
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	const turnTok = "abr_turn_for_the_signin_test"
 	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port,
-		RunnerTokens: fakeTurns(st, map[string]run.Grant{turnTok: {Session: "s1", Turn: "t1", Root: "s1"}})})
+		RunnerTokens: fakeTurns(st, map[string]run.Grant{turnTok: {Session: "s1", Turn: "t_copy", Root: "s1"}})})
 	if err != nil {
 		t.Fatal(err)
 	}

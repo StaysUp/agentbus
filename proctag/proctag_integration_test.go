@@ -46,6 +46,22 @@ func TestMain(m *testing.M) {
 // "ignore" for a holder that ignores SIGTERM. It returns the holder's pid.
 func detached(t *testing.T, env []string, how string) int {
 	t.Helper()
+	pid := detachedWith(t, env, how, &syscall.SysProcAttr{Setsid: true})
+	// The shell writes the pid before that process is the helper. Until its exec it is
+	// a copy of the shell: its command line is the shell's, and macOS shows its
+	// environment to no one.
+	exe, _ := os.Executable()
+	testwait.Until(t, "the detached process to be this test's helper", func() bool {
+		p, ok := listed(t, pid)
+		return ok && len(p.Args) > 0 && filepath.Base(p.Args[0]) == filepath.Base(exe)
+	})
+	return pid
+}
+
+// detachedWith is detached with the shell started by attr, such as in a
+// namespace of its own.
+func detachedWith(t *testing.T, env []string, how string, attr *syscall.SysProcAttr) int {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +79,7 @@ func detached(t *testing.T, env []string, how string) int {
 		}
 	}
 	sh.Env = append(base, env...)
-	sh.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	sh.SysProcAttr = attr
 	if err := sh.Run(); err != nil {
 		t.Fatal(err)
 	}
