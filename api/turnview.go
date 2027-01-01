@@ -291,7 +291,7 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out.Turns = kept
-	if err := errors.Join(a.withMachines(c, out.Turns), a.withTitles(c, originsOf(out.Turns))); err != nil {
+	if err := errors.Join(a.withMachines(c, out.Turns), a.withOrigins(c, originsOf(out.Turns))); err != nil {
 		a.internal(w)
 		return
 	}
@@ -401,35 +401,6 @@ func runnerFinishingWhy(name string, turns int) string {
 	return why + "."
 }
 
-// withTitles fills the title of the automation each origin names, by its run, in one
-// read, as c may read it. Each is copied first: what was read may be kept.
-func (a *API) withTitles(c *caller, origins []**event.Origin) error {
-	var runs []string
-	origins = slices.DeleteFunc(origins, func(o **event.Origin) bool { return *o == nil || (*o).Run == "" })
-	for _, o := range origins {
-		runs = append(runs, (*o).Run)
-	}
-	titles, err := a.cfg.Store.RunTitles(runs)
-	if err != nil {
-		return err
-	}
-	see := a.seenBy(c)
-	for _, o := range origins {
-		told := **o
-		told.Title, see.ranOf[told.Run] = titles[told.Run].Title, titles[told.Run].Automation
-		see.shows(&told, "getTurn")
-		*o = &told
-	}
-	return nil
-}
-
-func originsOf(turns []Turn) (out []**event.Origin) {
-	for i := range turns {
-		out = append(out, &turns[i].Origin)
-	}
-	return out
-}
-
 // neverStarted is the jobs whose turn ended before it started, such as a
 // turn stopped while queued, that belong on this page of started turns. A
 // page holds those asked for before the earliest start of every newer page's
@@ -477,7 +448,7 @@ func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	one := []Turn{t}
-	if err := errors.Join(a.withMachines(callerOf(r), one), a.withTitles(callerOf(r), originsOf(one))); err != nil {
+	if err := errors.Join(a.withMachines(callerOf(r), one), a.withOrigins(callerOf(r), originsOf(one))); err != nil {
 		a.internal(w)
 		return
 	}
@@ -698,7 +669,7 @@ func (a *API) getSession(w http.ResponseWriter, r *http.Request, id string) {
 		a.internal(w)
 		return
 	}
-	if err := a.withTitles(callerOf(r), []**event.Origin{&out.Session.Origin}); err != nil {
+	if err := a.withOrigins(callerOf(r), originsOfSessions([]*Session{&out.Session})); err != nil {
 		a.internal(w)
 		return
 	}

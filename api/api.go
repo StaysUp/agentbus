@@ -839,9 +839,9 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kept := snap.Sessions
-	origins, rows := make([]**event.Origin, len(kept)), make([]*Session, len(kept))
+	rows := make([]*Session, len(kept))
 	for i := range kept {
-		origins[i], rows[i] = &kept[i].Origin, &kept[i]
+		rows[i] = &kept[i]
 	}
 	if err := a.sessionWhys(c, rows); err != nil {
 		a.internal(w)
@@ -855,7 +855,7 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	if err := a.withTitles(c, origins); err != nil {
+	if err := a.withOrigins(c, originsOfSessions(rows)); err != nil {
 		a.internal(w)
 		return
 	}

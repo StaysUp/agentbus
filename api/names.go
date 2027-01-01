@@ -264,6 +264,7 @@ func (r *eventReader) walk(v reflect.Value, action, at string) bool {
 			}
 		}
 		if ok {
+			r.hideOrigin(f, in, at)
 			continue
 		}
 		if !leave {
@@ -330,7 +331,8 @@ func (r *eventReader) readsBy(by *event.By) bool {
 }
 
 // hideBy takes out of v, a struct or a pointer to one, each by at any depth the
-// caller may not be told (readsBy); r.sent says which, by its path from v.
+// caller may not be told (readsBy), and of each origin and from what it may not
+// (origin.go); r.sent says which, by its path from v.
 func (r *eventReader) hideBy(v reflect.Value, at string) {
 	if v.Kind() == reflect.Pointer {
 		if v.IsNil() {
@@ -350,6 +352,7 @@ func (r *eventReader) hideBy(v reflect.Value, at string) {
 				in.SetZero()
 				r.sent[at+jsonName(f)] = nil
 			}
+		case r.hideOrigin(f, in, at):
 		case f.Anonymous && jsonName(f) == "":
 			r.hideBy(in, at)
 		default:
