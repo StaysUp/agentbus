@@ -439,7 +439,7 @@ change none of it:
 
 - `Tree::` takes one key's id or its name, with no `*`. An id is safer: a name
   gives nothing when two live keys have it and the key that gives the line sees
-  both trees.
+  any of both trees.
 - It works with every level and action, in `forbid` and in `except` too.
 - The row of each key in the tree lists the auditor by its id (`seen_by`): each key
   that holds an allow line on a tree the key is in, when that line gives it the

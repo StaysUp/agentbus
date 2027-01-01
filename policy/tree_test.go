@@ -219,6 +219,34 @@ func TestATreeOfTwoKeys(t *testing.T) {
 	}
 }
 
+// An except of the key above never makes one key of two: the line gives nothing of either,
+// it is said to give nothing, and no row lists its key.
+func TestAnExceptPicksNoneOfTwoKeys(t *testing.T) {
+	t.Parallel()
+	o := newOrg()
+	o.names["Twin"] = []string{"alice", "carol"}
+	o.lines["scout"] = &Spec{Allow: []Rule{on("read", "Tree::a"), on("read", "Tree::carol", "Session::**")}}
+	o.lines["low"] = &Spec{Allow: []Rule{on("read", "Tree::Twin")}}
+	for _, of := range []string{"alice", "carol"} {
+		for _, typ := range []string{"Session", "Agent"} {
+			ask := Ask{Action: "getSession", On: typ + "::x", Made: &Made{By: of, Of: o.Up(of)}}
+			if got := o.asks("low", ask); got != "hidden" {
+				t.Errorf("a %s of %s: %s", typ, of, got)
+			}
+		}
+		if Given(o.chain("low"), of, o) {
+			t.Errorf("the row of %s lists it", of)
+		}
+	}
+	if got := GivesNothing(o.chain("low"), o); len(got) != 1 {
+		t.Errorf("gives nothing: %v", got)
+	}
+	o.ended["carol"] = true
+	if got := o.may("low", "getTurn", "alice"); got != "yes" || !Given(o.chain("low"), "alice", o) {
+		t.Errorf("one of them ended: %s", got)
+	}
+}
+
 // Nobody gives more than they see: a line counts while the key above sees that tree, by its
 // place or by a line of its own, asked at each decision. No key below is given it.
 func TestATreeIsGivenByWhoSeesIt(t *testing.T) {

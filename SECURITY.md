@@ -112,8 +112,8 @@ organisation, or its whole team.
 - It holds for that one key. The keys below it do not get it, and an agent's key
   does not get it from its maker.
 - A name can be that of two keys. An allow line goes by the live keys of that name
-  whose tree the giver sees, the key directly above. If that is two, it gives
-  nothing. A key the giver does not see changes nothing, so its name is not
+  whose tree the giver, the key directly above, sees all or part of. If that is
+  two, it gives nothing. A key the giver does not see changes nothing, so its name is not
   given away. A forbid line covers every key that has or had the name. Use the
   key's id.
 - It gives nobody another's keys, agents, automations or timers to change. Those

@@ -87,22 +87,28 @@ func (ask asked) oneIn(object string) bool {
 }
 
 // given is the key whose tree on, of an allow line of the last key of chain, gives for ask:
-// the one live key of that name whose tree the key above sees. "" when it gives none.
+// the one live key of that name whose tree the key above sees any of, when it sees ask's
+// thing in it. "" when it gives none. Which key is meant goes by no thing: an except of the
+// key above never makes one of two, so a line means the same key whatever is asked of it,
+// and Given and GivesNothing, which ask of no thing, miss none that this gives.
 func (ask asked) given(chain []Link, on string) string {
 	holder, above := chain[len(chain)-1], chain[:len(chain)-1]
 	if ask.Keys == nil || !ask.Keys.Live(holder.Key) {
 		return ""
 	}
 	_, word := split(on)
-	one := ""
+	one, bare := "", asked{Ask: Ask{Action: ask.Action, Keys: ask.Keys}}
 	for _, id := range ask.Keys.Called(word) {
-		if !ask.Keys.Live(id) || !ask.seesTree(above, id) {
+		if !ask.Keys.Live(id) || !bare.seesTree(above, id) {
 			continue
 		}
 		if one != "" {
 			return ""
 		}
 		one = id
+	}
+	if thing := ask.On != "" || len(ask.of) > 0; one == "" || thing && !ask.seesTree(above, one) {
+		return ""
 	}
 	return one
 }
