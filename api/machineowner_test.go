@@ -255,3 +255,81 @@ func TestAPlainCodeTakesBackOnlyItsMakersRemovedMachine(t *testing.T) {
 		t.Errorf("the refusal tells of a machine: %s", taken)
 	}
 }
+
+// A machine that changes hands after the door let an act of its old key pass, and before
+// the act is written, is not changed by it: whose it is is asked again in the write. The
+// old key is answered as the door answers it from then on, and a machine removed meanwhile
+// is not there for it. The new key's own act, and the old one's with no change between,
+// go through.
+func TestAMachineThatChangesHandsIsNotChangedByItsOldKey(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	bob := x.bob.key.Key
+	path := "/api/v0/runners/" + box1
+	state := func() string {
+		t.Helper()
+		if _, err := x.q.Machine(queue.DefaultTeam, box1); err != nil {
+			return "removed"
+		}
+		for _, m := range machinesOf(t, x.env).Runners {
+			if m.ID == box1 {
+				b, _ := json.Marshal([]any{m.KeyID, m.LabelsSet, m.Capacity, m.CapacitySet})
+				return string(b)
+			}
+		}
+		return "not listed"
+	}
+	for name, act := range map[string]struct {
+		method, path, body string
+		ok                 int
+	}{
+		"turns at once": {"PUT", path + "/turns-at-once", `{"turns_at_once":7}`, http.StatusOK},
+		"set a label":   {"PUT", path + "/labels/new", "", http.StatusOK},
+		"drop a label":  {"DELETE", path + "/labels/kept", "", http.StatusOK},
+		"remove":        {"POST", path + "/remove", "", http.StatusNoContent},
+	} {
+		// Bob's, with a label, and off, so each act would go through.
+		if status, _, raw := x.letIn(t, token, "", box1); status != http.StatusCreated && status != http.StatusConflict {
+			t.Fatalf("%s: join: %d %s", name, status, raw)
+		}
+		if code, raw := with(t, x.env, token, "PUT", path+"/labels/kept", ""); code != http.StatusOK {
+			t.Fatalf("%s: label: %d %s", name, code, raw)
+		}
+		giveMachine(t, x.env, box1, x.bob.key.ID)
+
+		var taken string
+		rec := serveHooked(t, x.env, bob, act.method, act.path, act.body, nil, func() {
+			if status, _, raw := x.letIn(t, token, box1, box1); status != http.StatusCreated {
+				t.Fatalf("%s: the root takes it: %d %s", name, status, raw)
+			}
+			taken = state()
+		})
+		if now := state(); now != taken || !strings.Contains(now, x.keyID(t)) {
+			t.Errorf("%s: bob's act changed the root's machine: %s, want %s", name, now, taken)
+		}
+		code, door := with(t, x.env, bob, act.method, act.path, act.body)
+		if rec.Code != http.StatusForbidden || rec.Code != code || rec.Body.String() != door {
+			t.Errorf("%s: answered %d %s, want the door's %d %s", name, rec.Code, rec.Body, code, door)
+		}
+
+		// The root takes it and removes it in between: to bob it is not there.
+		giveMachine(t, x.env, box1, x.bob.key.ID)
+		rec = serveHooked(t, x.env, bob, act.method, act.path, act.body, nil, func() {
+			if status, _, raw := x.letIn(t, token, box1, box1); status != http.StatusCreated {
+				t.Fatalf("%s: the root takes it again: %d %s", name, status, raw)
+			}
+			x.remove(t, token, box1)
+		})
+		code, door = with(t, x.env, bob, act.method, act.path, act.body)
+		if rec.Code != http.StatusNotFound || rec.Code != code || rec.Body.String() != door {
+			t.Errorf("%s, removed meanwhile: answered %d %s, want the door's %d %s", name, rec.Code, rec.Body, code, door)
+		}
+
+		// With no change between, it is bob's to do.
+		x.joined(t, token, box1)
+		giveMachine(t, x.env, box1, x.bob.key.ID)
+		if rec := serveHooked(t, x.env, bob, act.method, act.path, act.body, nil, func() {}); rec.Code != act.ok {
+			t.Errorf("%s, bob's own machine: %d %s, want %d", name, rec.Code, rec.Body, act.ok)
+		}
+	}
+}

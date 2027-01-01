@@ -135,20 +135,6 @@ func (q *Queue) mayApproveTx(tx *sql.Tx, team string, by *By) (string, error) {
 	return key, nil
 }
 
-// mayTakeTx says key may let in the machine that calls itself machine: a new one, or
-// one that is key's to change (machineMade), by key's lines as they are now.
-func mayTakeTx(tx *sql.Tx, team, key string, machine ids.MachineID) (bool, error) {
-	made, err := machineMade(tx, team, machine)
-	if err != nil || made == nil {
-		return err == nil, err
-	}
-	chain, err := chainOf(tx, team, key)
-	if err != nil {
-		return false, err
-	}
-	return policy.Decide(chain, policy.Ask{Action: "approveMachine", On: policy.Named(policy.Machine, string(machine)), Made: made}).Allow, nil
-}
-
 // MachineKnown says control has a runner's row of machine, a removed one
 // included: its sessions are the machine's still.
 func (q *Queue) MachineKnown(team, machine string) (bool, error) {
@@ -170,17 +156,10 @@ func (q *Queue) RemoveRunner(team, machine string) error {
 	return q.RemoveRunnerBy(team, machine, nil)
 }
 
-// RemoveRunnerBy is RemoveRunner asked by by:
-// checked in the same transaction as the removal, so a caller of whom a key was
-// revoked first gets ErrTreeRevoked and removes nothing.
+// RemoveRunnerBy is RemoveRunner asked by by, who must still may as it is removed
+// (changeMachine).
 func (q *Queue) RemoveRunnerBy(team, machine string, by *By) error {
-	return q.tx(func(tx *sql.Tx) error {
-		if err := q.askerLive(tx, team, by); err != nil {
-			return err
-		}
-		if _, err := machineRowTx(tx, team, machine); err != nil {
-			return err
-		}
+	return q.changeMachine(team, machine, "removeRunner", by, func(tx *sql.Tx, _ string) error {
 		now := q.now()
 		var online int
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM runners WHERE team = ? AND removed IS NULL AND `+machineCol+` = ? AND seen >= ?`,

@@ -384,6 +384,8 @@ func (a *API) removeRunner(w http.ResponseWriter, r *http.Request, id string) {
 	err := a.cfg.Jobs.RemoveRunnerBy(id, askedBy(r))
 	switch {
 	case a.writeKeyEnded(w, r, err):
+	case errors.Is(err, queue.ErrMachineRefused):
+		a.machineRefused(w, r, "removeRunner", id)
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noMachine)
 	case errors.Is(err, queue.ErrRunnerOnline):
@@ -392,6 +394,17 @@ func (a *API) removeRunner(w http.ResponseWriter, r *http.Request, id string) {
 		a.internal(w)
 	default:
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// machineRefused answers action on machine id that the door let pass and the write then
+// refused, since the machine changed hands or was removed between: as the door does, of
+// the machine as it is now.
+func (a *API) machineRefused(w http.ResponseWriter, r *http.Request, action, id string) {
+	c := callerOf(r)
+	if c.decide(a, w, action, c.machine(ids.MachineID(id))) {
+		// It changed hands again since.
+		writeError(w, http.StatusConflict, "the machine changed hands as this was asked, so nothing changed: ask again")
 	}
 }
 
@@ -428,6 +441,8 @@ func (a *API) setTurnsAtOnce(w http.ResponseWriter, r *http.Request, id string) 
 	rn, err := a.cfg.Queue.SetTurnsAtOnceBy(queue.DefaultTeam, id, n, askedBy(r))
 	switch {
 	case a.writeKeyEnded(w, r, err):
+	case errors.Is(err, queue.ErrMachineRefused):
+		a.machineRefused(w, r, "setTurnsAtOnce", id)
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noMachine)
 	case err != nil:
@@ -470,13 +485,15 @@ func (a *API) changeMachineLabel(w http.ResponseWriter, r *http.Request, id stri
 		writeError(w, http.StatusNotFound, "this service keeps no job queue")
 		return
 	}
-	set := a.cfg.Queue.SetLabelBy
+	set, action := a.cfg.Queue.SetLabelBy, "setMachineLabel"
 	if remove {
-		set = a.cfg.Queue.RemoveLabelBy
+		set, action = a.cfg.Queue.RemoveLabelBy, "removeMachineLabel"
 	}
 	rn, err := set(queue.DefaultTeam, id, label, askedBy(r), actorOf(r))
 	switch {
 	case a.writeKeyEnded(w, r, err):
+	case errors.Is(err, queue.ErrMachineRefused):
+		a.machineRefused(w, r, action, id)
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noMachine)
 	case errors.Is(err, queue.ErrLabelNotSet):
