@@ -51,7 +51,7 @@ func TestXProcOneCommandAddsAMachine(t *testing.T) {
 	if code, b := x.get("/api/v0/runners"); code != 200 || json.Unmarshal(b, &l) != nil {
 		t.Fatalf("the machines: %d %s", code, b)
 	}
-	if want := "lone has joined, but its runner is not running. Run on it: `agentbus runner -server " + x.base + "`."; len(l.Runners) != 1 || l.Runners[0].Online || !l.Runners[0].NeverConnected || l.Runners[0].NotRunning != want {
+	if want := "lone has joined, but its runner is not running. Run on it: `agentbus runner -server " + x.base + "`. If it joined with AGENTBUS_RUNNER_HOME set, set that first."; len(l.Runners) != 1 || l.Runners[0].Online || !l.Runners[0].NeverConnected || l.Runners[0].NotRunning != want {
 		t.Errorf("a machine that joined and never ran: %+v, want %q", l.Runners, want)
 	}
 	_, cmd, done := x.spawnProc(t, "join", []string{"join", x.base, "-name", "second"}, append(env, joinCodeEnv+"="+code), reRunnerReady)

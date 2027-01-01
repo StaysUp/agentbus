@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -116,6 +117,13 @@ func letIn(ctx context.Context, c *http.Client, server, control, state string) (
 	return is.Known && is.Control == control, err
 }
 
+// chosenFolder is what to do when no folder this program knows has joined, and the one
+// that did was chosen by hand: nothing here can find it.
+const chosenFolder = "If it joined with " + runnerHomeEnv + " or XDG_DATA_HOME set, set it to the same folder and run this again: agentbus join printed the whole command"
+
+// errNotJoinedHere is runner.ErrNotSignedIn of a machine whose own folders hold no join.
+var errNotJoinedHere = fmt.Errorf("%w. %s", runner.ErrNotSignedIn, chosenFolder)
+
 // controlFolder is the runner folder for the control at server. first is the
 // machine's first folder. joining takes a folder that is not there yet, and needs
 // control's answer: errControlAway or errNoControl without one. A runner starts
@@ -141,14 +149,14 @@ func controlFolder(ctx context.Context, c *http.Client, first, server string, jo
 			return first, nil
 		}
 		return "", errors.New("control at " + addressKey(server) + " did not say which control it is, and this machine has joined none at that address. " +
-			"Start the runner again once control answers, or join it with agentbus join")
+			"Start the runner again once control answers, or join it with agentbus join. " + chosenFolder)
 	}
 	root := first + "-" + strings.TrimPrefix(is.Control, "ctl_")
 	if its {
 		root = first
 	}
 	if !joining && !signedIn(stateOf(root)) {
-		return "", runner.ErrNotSignedIn
+		return "", errNotJoinedHere
 	}
 	return root, nil
 }

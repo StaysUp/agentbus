@@ -50,6 +50,12 @@ func (r Runner) LastSeen() time.Time {
 	return r.Seen
 }
 
+// ownFolder is what the command of a sentence leaves out. Control does not know the
+// runner folder a person chose for a machine, and is not told it: a path of their machine
+// is theirs. Without it the runner looks in its own folders, and finds no join there. It
+// stands after the command, which a screen offers to copy as it is.
+const ownFolder = " If it joined with AGENTBUS_RUNNER_HOME set, set that first."
+
 // NotRunning says that r's machine is not running and what to run on it, "" when
 // it is connected. It names the machine.
 func (r Runner) NotRunning(now time.Time) string {
@@ -58,10 +64,11 @@ func (r Runner) NotRunning(now time.Time) string {
 	}
 	is, start := r.Name+" was connected and went away: its runner has stopped, or cannot reach control. ", "Start its runner."
 	if r.Never(now) {
-		is, start = r.Name+" has joined, but its runner is not running. ", "Run agentbus runner on it, with -server and the address of this control."
+		is, start = r.Name+" has joined, but its runner is not running. ", "Run agentbus runner on it, with -server and control's address."+ownFolder
 	}
 	if r.Server != "" {
-		return fits(is+"Run on it: `agentbus runner -server "+r.Server+"`.", is+start)
+		run := "Run on it: `agentbus runner -server " + r.Server + "`."
+		return fits(is+run+ownFolder, r.Name+" is not running. "+run+ownFolder, is+start)
 	}
 	return is + start
 }

@@ -103,3 +103,40 @@ func TestXProcAFolderFromBefore081IsFound(t *testing.T) {
 		t.Error("the folder does not say whose it is, once its runner ran")
 	}
 }
+
+// A machine that joined with AGENTBUS_RUNNER_HOME set is told how to start by a command
+// that cannot name that folder. Run as it is in a fresh terminal, it finds no join, and says
+// to set the folder, as the sentence it came from does. With the folder set it runs.
+func TestXProcTheCommandOfAMachineWithItsOwnFolder(t *testing.T) {
+	t.Parallel()
+	x := startServer(t)
+	home, chosen := realTemp(t), realTemp(t)
+	env := append(ownEnv(t).Environ(), "HOME="+home, "XDG_DATA_HOME=", runnerHomeEnv+"=", "PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"))
+	set := append(append([]string{}, env...), runnerFolderEnv(chosen))
+	join := exec.Command(x.bin, "join", x.base, "-name", "mine", addOnly)
+	join.Env = append(append([]string{}, set...), joinCodeEnv+"="+joinCodeOf(t, x, ""))
+	if out, err := join.CombinedOutput(); err != nil {
+		t.Fatalf("join: %v\n%s", err, out)
+	}
+	code, b := x.get("/api/v0/runners")
+	var l struct {
+		Runners []struct {
+			NotRunning string `json:"not_running"`
+		}
+	}
+	if code != 200 || json.Unmarshal(b, &l) != nil || len(l.Runners) != 1 {
+		t.Fatalf("the machines: %d %s", code, b)
+	}
+	says := l.Runners[0].NotRunning
+	parts := strings.Split(says, "`")
+	if len(parts) != 3 || !strings.Contains(parts[2], runnerHomeEnv) || strings.Contains(says, chosen) {
+		t.Fatalf("what to run: %q, want one command, and after it the folder's variable with no path", says)
+	}
+	args := strings.Fields(parts[1])[1:]
+	fresh := exec.Command(x.bin, args...)
+	fresh.Env = env
+	if out, err := fresh.CombinedOutput(); err == nil || !strings.Contains(string(out), "has not joined this control") || !strings.Contains(string(out), "If it joined with "+runnerHomeEnv) {
+		t.Errorf("the command in a fresh terminal: %v\n%s", err, out)
+	}
+	x.spawnProc(t, "runner:mine", args, set, reRunnerReady)
+}

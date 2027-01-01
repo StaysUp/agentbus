@@ -388,7 +388,7 @@ func (p Placement) waitWhy(named bool) string {
 		return fits("Waits: its agent "+lack+get[0], "Waits: its agent "+lack+get[1], "Waits: its agent "+lack+get[2], short+listed)
 	case p.never != nil && len(p.away) == 0:
 		why := p.never.neverWhy(p.now, named)
-		return fits("Waits: its agent needs "+needs.What(p.unsaid)+". "+why, "Waits. "+why)
+		return fits("Waits: its agent needs "+needs.What(p.unsaid)+". "+why, "Waits. "+why, why)
 	case p.noMachine && !p.tied:
 		return fits("Waits: its agent needs "+needs.What(p.unsaid)+". "+NoMachine, "Waits. "+NoMachine)
 	case p.tied && p.unsaid != nil:

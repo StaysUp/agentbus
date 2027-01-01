@@ -33,7 +33,7 @@ func TestAMachineThatNeverRanSaysSoEverywhere(t *testing.T) {
 	if code := resp.StatusCode; code != http.StatusCreated || json.Unmarshal([]byte(raw), &in) != nil {
 		t.Fatalf("join: %d %s", code, raw)
 	}
-	const why = "mac has joined, but its runner is not running. Run on it: `agentbus runner -server https://bus.example.invalid`."
+	const why = "mac has joined, but its runner is not running. Run on it: `agentbus runner -server https://bus.example.invalid`. If it joined with AGENTBUS_RUNNER_HOME set, set that first."
 	const unnamed = "A machine has joined, but its runner is not running. Start agentbus runner on it."
 	plain := keyWith(t, e, token, "plain", `"policy":{"forbid":[{"action":"listRunners"}]}`).Key
 
