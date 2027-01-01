@@ -1885,6 +1885,8 @@ func TestATurnRevokesItsOwnKeyAlone(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	e.api.cfg.Ping = time.Hour
+	// Both turns are made before the stream opens: it reads the grants as it runs.
+	grants := map[string]run.Grant{}
 	mk := func(name, tok string) (MadeKey, queue.Job) {
 		t.Helper()
 		k := makeKeyAs(t, e, token, name)
@@ -1895,12 +1897,12 @@ func TestATurnRevokesItsOwnKeyAlone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
-			tok: {Session: sid, Turn: j.Turn, Root: sid, InFolder: true},
-		})
+		grants[tok] = run.Grant{Session: sid, Turn: j.Turn, Root: sid, InFolder: true}
 		return k, j
 	}
 	one, _ := mk("own-1", "tok_http")
+	_, j := mk("own-2", "tok_mcp")
+	e.api.cfg.RunnerTokens = fakeTurns(e.store, grants)
 	req := e.req(t, "GET", "/api/v0/events", nil)
 	req.Header.Set("Authorization", "Bearer tok_http")
 	resp, err := http.DefaultClient.Do(req)
@@ -1922,7 +1924,6 @@ func TestATurnRevokesItsOwnKeyAlone(t *testing.T) {
 			break
 		}
 	}
-	_, j := mk("own-2", "tok_mcp")
 	turn := j.Turn
 	v := callAPI(t, e, "tok_mcp", "DELETE", "/api/v0/keys/"+j.Spec.AgentKey, "")
 	if dig(v, "result", "isError") == true || resultText(v) != "HTTP 204 No Content" {
