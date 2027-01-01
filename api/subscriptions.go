@@ -251,7 +251,7 @@ func (a *API) planUsage(c *caller) []event.Event {
 	if err != nil {
 		return nil
 	}
-	return slices.DeleteFunc(evs, func(e event.Event) bool { return e.Plan.Runner != "" && !view.has(e.Plan.Runner) })
+	return slices.DeleteFunc(evs, func(e event.Event) bool { return e.Plan.Runner != "" && !view.tells(e.Plan.Runner) })
 }
 
 // usageOf is harness's readings among plans of turns on the tool's own login,

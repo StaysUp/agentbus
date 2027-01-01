@@ -115,10 +115,6 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 	} else if guard := eventGuards[e.Kind]; guard == nil || !guard(r, &e) {
 		return nil, false
 	}
-	if e.Kind == event.FolderRegistered {
-		// its guard has asked of the machine, as the list of folders does
-		e.Machine = ""
-	}
 	r.hideBy(reflect.ValueOf(&e), "")
 	r.hideKeys(&e)
 	if e.Error != "" && (e.On != nil || e.Automation != nil) {
@@ -310,7 +306,7 @@ var eventGuards = map[event.Kind]eventGuard{
 	},
 	event.PlanUsage: func(r *eventReader, e *event.Event) bool {
 		if e.Plan != nil && e.Plan.Runner != "" {
-			if view, err := r.a.machinesFor(r.c, "listRunners"); err != nil || !view.has(e.Plan.Runner) {
+			if view, err := r.a.machinesFor(r.c, "listRunners"); err != nil || !view.tells(e.Plan.Runner) {
 				return false
 			}
 		}

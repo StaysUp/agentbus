@@ -131,8 +131,12 @@ organisation, or its whole team.
   without the machine, and so is the refusal for a machine that was removed. Why a
   turn failed for another reason, such as a tool that is not logged in there, is
   read with the turn as it was written, and can name the machine.
+- A turn is told the id of the machine it runs on, though its key may not list
+  that machine. This is on purpose: the agent runs there.
 - A key that may list no machine at all is told the name of none, and may still
-  use one it can name.
+  use one it can name. If it has a line on a tree, it is told the id of none
+  either, but its own turn's. With no such line it is told the ids on what it
+  reads, as before.
 
 **Whoever may ask an agent reads through it.** An agent with such a line answers
 with what it can see, whoever asks. So do not share it with keys that see less.

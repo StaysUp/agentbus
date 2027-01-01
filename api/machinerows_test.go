@@ -110,6 +110,15 @@ func TestNoRowNamesAMachineThatIsNotListed(t *testing.T) {
 		"alice's tree alone": x.keyOf(t, token, "reader", wide...).Key,
 		"all but bob's tree": keyWith(t, x.env, token, "not his", `"policy":{"allow":[{"action":"read","on":"Tree::`+x.keyID(t)+`"}],"forbid":[{"action":"read","on":"Tree::`+x.bob.key.ID+`"}]}`).Key,
 	}
+	// Two that may list no machine at all: Codex's case, and one of the whole tree, which lists
+	// the folders and the tools of each machine too.
+	none := policy.Rule{Action: "listRunners"}
+	for who, allow := range map[string][]policy.Rule{"none of alices": onTree(x.alice.key.ID, "read"), "none of all": append(onTree(x.keyID(t), "read"), policy.Rule{Action: "listFolders"}, policy.Rule{Action: "listHarnesses"})} {
+		readers[who] = keyWith(t, x.env, token, who, `"policy":`+string(mustJSON(t, policy.Spec{Allow: allow, Forbid: []policy.Rule{none}}))).Key
+	}
+	if _, raw := with(t, x.env, readers["none of all"], "GET", "/api/v0/folders", ""); !tellsAt(raw, "folders.ref", ref) {
+		t.Errorf("the folder itself is not listed: %s", raw)
+	}
 	rows := []string{"getSession: .session.runner", "getTurn: .turn.machine", "getWorkspace: .machine", "listSessions: .sessions.runner", "listTurns of one: .turns.machine",
 		"listTurns: .turns.machine", "listWorkspaces: .workspaces.machine", "sessionEvents: .events.machine", "session.created: .machine", "turn.taken: .runner", "workspace.created: .machine", "files.removed: .machine"}
 	for who, bearer := range map[string]string{"the root": token, "alice": alice} {
@@ -121,7 +130,7 @@ func TestNoRowNamesAMachineThatIsNotListed(t *testing.T) {
 		}
 	}
 	for who, bearer := range readers {
-		if got := at(bearer, "x.end."+strings.Fields(who)[0]); len(got) != 0 {
+		if got := at(bearer, "x.end."+strings.NewReplacer(" ", "_", "'", "").Replace(who)); len(got) != 0 {
 			t.Errorf("%s: the machine is named by %v", who, got)
 		}
 	}
@@ -149,7 +158,7 @@ func TestNoRowNamesAMachineThatIsNotListed(t *testing.T) {
 		}
 	}
 	for who, bearer := range readers {
-		if got := at(bearer, "x.gone."+strings.Fields(who)[0]); len(got) != 0 {
+		if got := at(bearer, "x.gone."+strings.NewReplacer(" ", "_", "'", "").Replace(who)); len(got) != 0 {
 			t.Errorf("removed: %s: the machine is named by %v", who, got)
 		}
 		var s OneSession
@@ -161,9 +170,49 @@ func TestNoRowNamesAMachineThatIsNotListed(t *testing.T) {
 	if code, raw := with(t, x.env, alice, "POST", "/api/v0/turns", send); code != http.StatusConflict || !strings.Contains(raw, name) {
 		t.Errorf("alice sends again: %d %s", code, raw)
 	}
+	// With no line on a tree, one that may list no machine is told each id, as ever.
+	x.lines(t, x.alice.key.ID, policy.Spec{Forbid: []policy.Rule{none}})
+	got := at(alice, "x.plain")
+	for _, row := range rows {
+		if !slices.Contains(got, row) {
+			t.Errorf("alice, who may list none, is not told %s: %v", row, got)
+		}
+	}
 	// Alice's own key, once a line of it names a tree that leaves the machine out.
 	x.lines(t, x.alice.key.ID, policy.Spec{Forbid: []policy.Rule{{Action: "read", On: "Tree::" + x.bob.key.ID}}})
 	if code, raw := with(t, x.env, alice, "POST", "/api/v0/turns", send); code != http.StatusConflict || strings.Contains(raw, name) || !strings.Contains(raw, "a machine, which was removed") {
 		t.Errorf("alice sends again, and may not list it: %d %s", code, raw)
+	}
+}
+
+// A turn is told the machine it runs on itself, though its key may list none, and no other.
+func TestATurnIsToldItsOwnMachineAlone(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	boxOf(t, x.env, "own-box", x.bob.key.ID, queue.Capabilities{Machine: box1, OS: "linux", Scratch: true})
+	boxOf(t, x.env, "other-box", x.bob.key.ID, queue.Capabilities{Machine: box2, OS: "linux", Scratch: true})
+	x.lines(t, agentKeyID(t, x.env, x.alice.agent), policy.Spec{Allow: onTree(x.alice.key.ID, "read"), Forbid: []policy.Rule{{Action: "listRunners"}}})
+	asked := func(machine string) Started {
+		return x.turnBy(t, x.alice.key.Key, `{"agent":"`+x.alice.agentName+`","prompt":"hi","scratch":"own","on":"`+machine+`"}`)
+	}
+	own, other := asked(box1), asked(box2)
+	rn, err := x.q.Machine(queue.DefaultTeam, box1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedOn(t, x.env, rn.ID, own.Turn)
+	tellDue(t, x.env)
+	for i, c := range []struct{ turn, machine string }{{own.Turn, box1}, {other.Turn, box2}} {
+		for who, bearer := range map[string]string{"the turn": "tok_" + own.Turn, "alice": x.alice.key.Key} {
+			code, raw := with(t, x.env, bearer, "GET", "/api/v0/turns/"+c.turn, "")
+			want := ""
+			if who == "alice" || i == 0 {
+				want = c.machine
+			}
+			var one OneTurn
+			if code != http.StatusOK || json.Unmarshal([]byte(raw), &one) != nil || one.Turn.Machine != want {
+				t.Errorf("%s, of the turn on %s: %d %q, want %q", who, c.machine, code, one.Turn.Machine, want)
+			}
+		}
 	}
 }

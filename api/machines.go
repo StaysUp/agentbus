@@ -20,21 +20,22 @@ import (
 
 // machineView is the machines there are for a caller: those its own list holds
 // (readMachine), and the one its turn runs on. Any other is answered as one that is not
-// there. A caller who may list none at all has no list that could leave one out: it may use
-// any it can name, as it always could, and is told the name of none.
+// there. A caller who may list none at all may use any it can name, as it always could
+// (has), and is told the name of none. Of its id it is told that of its own turn's alone, if
+// a line of its names a tree (tells).
 type machineView struct {
 	c      *caller
 	action string // the read that lists them: listRunners, or listFolders for their folders
 	list   bool
 	own    string
 	read   map[string]bool
-	named  map[string]bool // the names of those of all that are there, once asked
+	named  map[string]bool // the names of those of all it is told of, once asked
 }
 
 // machinesFor is c's view by action.
 func (a *API) machinesFor(c *caller, action string) (*machineView, error) {
 	v := &machineView{c: c, action: action, list: c.keeps(action, every(policy.Machine)), read: map[string]bool{}}
-	if v.list && c.Turn != "" && c.namesTree() && a.cfg.Queue != nil {
+	if c.Turn != "" && c.namesTree() && a.cfg.Queue != nil {
 		own, _, err := a.cfg.Queue.TurnMachine(queue.DefaultTeam, c.Turn)
 		if err != nil {
 			return nil, err
@@ -44,9 +45,18 @@ func (a *API) machinesFor(c *caller, action string) (*machineView, error) {
 	return v, c.failed()
 }
 
-// has says machine is there for the caller.
+// has says machine is there for the caller to use.
 func (v *machineView) has(machine string) bool {
 	return !v.list || machine != "" && machine == v.own || v.reads(machine)
+}
+
+// tells says the caller, whose lines name a tree, may be told machine's id: its own list
+// shows it, or its turn runs there. Any other caller is told each that is there for it.
+func (v *machineView) tells(machine string) bool {
+	if v.list || !v.c.namesTree() {
+		return v.has(machine)
+	}
+	return machine != "" && machine == v.own
 }
 
 // names says the caller may be told machine's name and what is on it. An answer that goes
@@ -67,11 +77,11 @@ func (v *machineView) reads(machine string) bool {
 // out of a list, so a caller with none is told each, as ever. An id from before 0.7.1, which
 // names no machine, is told to no other.
 func (v *machineView) told(a *API, word string) bool {
-	if word == "" || a.cfg.Queue == nil || !v.c.namesTree() || !v.list {
+	if word == "" || a.cfg.Queue == nil || !v.c.namesTree() {
 		return true
 	}
 	if queue.ConnectorShape.MatchString(word) {
-		return v.has(word)
+		return v.tells(word)
 	}
 	if v.named == nil {
 		all, err := a.cfg.Queue.MachineRows(queue.DefaultTeam)
@@ -80,8 +90,10 @@ func (v *machineView) told(a *API, word string) bool {
 			return false
 		}
 		v.named = map[string]bool{}
-		for _, r := range v.rows(all) {
-			v.named[r.Name] = true
+		for _, r := range all {
+			if v.tells(r.MachineID()) {
+				v.named[r.Name] = true
+			}
 		}
 	}
 	return v.named[word]

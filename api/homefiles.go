@@ -18,7 +18,7 @@ import (
 // HomeFileList is the answer to GET /api/v0/folders/{id}/home-files.
 type HomeFileList struct {
 	Folder  string           `json:"folder" doc:"The folder's reference, as asked."`
-	Machine string           `json:"machine" doc:"The machine whose home was looked in: the folder's."`
+	Machine string           `json:"machine" names:"machine,leave" doc:"The machine whose home was looked in: the folder's."`
 	Files   []queue.HomeFile `json:"files" doc:"Each usual config path that machine's home holds, in a fixed order, as home_files takes it. A path it does not hold is left out. Never a vendor sign-in file."`
 }
 

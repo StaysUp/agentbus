@@ -230,6 +230,9 @@ func (r *eventReader) walk(v reflect.Value, action, at string) bool {
 			continue
 		}
 		kind, by, leave := named(f)
+		if kind == "machine" { // left out as the answer is written (tell), or the event (hideBy)
+			continue
+		}
 		reads := func(x reflect.Value) bool { return r.all || r.reads(f, x, action) }
 		ok := true
 		switch {

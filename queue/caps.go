@@ -351,8 +351,8 @@ func (r Runner) FolderRows(now time.Time) []RunnerFolder {
 type RunnerFolder struct {
 	Ref     string `json:"ref" doc:"The folder's reference: name it as folder_ref."`
 	Name    string `json:"name" doc:"The last part of the folder's path, for a screen. The path stays on the folder's machine."`
-	Machine string `json:"machine" doc:"The machine that holds the folder (con_ and 16 hex digits): a session in it names it as machine, and runs there."`
-	Runner  string `json:"runner" doc:"The machine whose runner reported it, by its id: the same as machine, as GET /api/v0/runners names it."`
+	Machine string `json:"machine" names:"machine,leave" doc:"The machine that holds the folder (con_ and 16 hex digits): a session in it names it as machine, and runs there."`
+	Runner  string `json:"runner" names:"machine,leave" doc:"The machine whose runner reported it, by its id: the same as machine, as GET /api/v0/runners names it."`
 	// Method and Fallback are the machine's own choice (FolderInfo).
 	Method   string     `json:"method,omitempty" doc:"Retired in 0.7.7 with Copy: no runner reports it."`
 	Fallback string     `json:"fallback,omitempty" doc:"Retired in 0.7.7 with Copy: no runner reports it."`

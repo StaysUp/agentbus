@@ -113,11 +113,7 @@ func TestEveryReadOfMachinesIsLookedAt(t *testing.T) {
 var machineRows = map[string]string{
 	"RunnerInfo.ID":          "runnersFor keeps the row",
 	"RunnerInfo.Machine":     "runnersFor keeps the row",
-	"RunnerHarness.Runner":   "runnersFor keeps the row, for listHarnesses",
-	"RunnerFolder.Machine":   "runnersFor keeps the row, for listFolders",
-	"RunnerFolder.Runner":    "runnersFor keeps the row, for listFolders",
-	"HomeFileList.Machine":   "homeFiles finds the folder among those machinesFor keeps",
-	"PlanReading.Runner":     "planUsage keeps the reading",
+	"PlanReading.Runner":     "planUsage keeps the reading, of a machine the caller is told of",
 	"MachineRefusal.Machine": "cannotRunOn keeps the row",
 }
 
