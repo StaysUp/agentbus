@@ -149,7 +149,8 @@ delivery into a session of another key needs a line that shares it for that act,
 command needs `runShell` on it: one shared for turns takes none. A trigger is
 asked again each time it delivers. So is the right to
 watch the session it listens to (`registerOn`): when that ends, nothing more is
-delivered.
+delivered. One thing goes on: what a turn asked to hear of a session that its own
+agent's key, or one below it, opened.
 
 **A name is not an owner.** What an agent or an automation did stays with the key
 that made it, after it is removed and when another takes its name. Who made a
@@ -611,9 +612,10 @@ make one of them worse is.
 ### Files that go and files that stay
 
 - **A machine has one runner folder for each control it joins,** so a runner's
-  token, homes and record are never another control's. The first is
-  `~/.local/share/agentbus-runner`. The next are beside it, with the control's id
-  in the name. The id is no secret: anyone who reaches a control can read it.
+  token, homes and record are never another control's. The one of
+  `agentbus up`, or of a machine that joined before 0.8.1, is
+  `~/.local/share/agentbus-runner`. The others are beside it, with the control's
+  id in the name. The id is no secret: anyone who reaches a control can read it.
   Where control cannot say which it is, a runner starts only in the folder that
   last worked with a control at that address. `AGENTBUS_RUNNER_HOME` names one
   folder in place of this.

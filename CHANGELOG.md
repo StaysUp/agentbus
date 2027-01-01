@@ -39,6 +39,11 @@ ships in 0.7.3.
   always an empty list. The events `runner.asked` and `runner.declined` are no
   longer written (#997).
 
+- **`agentbus join` leaves the machine connected, and does not end by itself.**
+  Once the machine has joined, the same command runs its runner, until Ctrl-C. It
+  makes no background service, and prints the command one would run. A script
+  adds `-add-only`, which joins and starts no runner, as before (#997).
+
 ### Added
 
 - **Control behind an HTTPS proxy**: `agentbus server -url
@@ -68,10 +73,6 @@ ships in 0.7.3.
 - **The install on a server says `agentbus server` too**: on Linux with no
   display, its last lines name `up` to run agents on this machine and `server`
   for control alone, one line each. Elsewhere it still says `up -open`.
-- **`agentbus join` leaves the machine connected.** Once the machine has joined,
-  the same command runs its runner, until Ctrl-C. It makes no background
-  service, and prints the command one would run. `-add-only` adds the machine
-  and starts no runner, as before (#997).
 
 ### Fixed
 
