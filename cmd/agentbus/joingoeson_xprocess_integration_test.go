@@ -23,8 +23,13 @@ func TestXProcOneCommandAddsAMachine(t *testing.T) {
 	t.Parallel()
 	x := startServer(t)
 	home, report := realTemp(t), filepath.Join(t.TempDir(), "report.json")
+	// A codex that says what it was started with, as the runner's probe starts it.
+	tools, probed := t.TempDir(), filepath.Join(t.TempDir(), "probed")
+	if err := os.WriteFile(filepath.Join(tools, "codex"), []byte("#!/bin/sh\nenv > "+probed+".$$ && mv "+probed+".$$ "+probed+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	env := append(ownEnv(t).Environ(), "HOME="+home, "XDG_DATA_HOME=", runnerHomeEnv+"=",
-		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
+		"PATH="+tools+string(os.PathListSeparator)+fakeAgentDir(t)+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", `ABTEST_FAKE_STDOUT={"type":"result","session_id":"s1","result":"done"}`, "ABTEST_FAKE_OUT="+report)
 	code := joinCodeOf(t, x, "")
 
@@ -53,6 +58,11 @@ func TestXProcOneCommandAddsAMachine(t *testing.T) {
 	folderTurn(t, x, realTemp(t))
 	if b, err := os.ReadFile(report); err != nil || bytes.Contains(b, []byte(code)) {
 		t.Errorf("what the agent was started with: %v, or it holds the join code", err)
+	}
+
+	waitFor(t, "the runner's probe of codex", func() bool { _, err := os.Stat(probed); return err == nil })
+	if b, err := os.ReadFile(probed); err != nil || !bytes.Contains(b, []byte("PATH=")) || bytes.Contains(b, []byte(code)) || bytes.Contains(b, []byte(joinCodeEnv)) {
+		t.Errorf("what the probe of a tool was started with: %v, or it holds the join code", err)
 	}
 
 	again := joinCodeOf(t, x, x.folders()[0].Machine)
