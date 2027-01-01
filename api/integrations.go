@@ -317,7 +317,7 @@ func (a *API) lastRefusal(rec integration.Record) (why string, found bool, err e
 
 // addable are the integration packages with no integration kept of their name.
 func (a *API) addable(c *caller) []IntegrationPackage {
-	out, found := []IntegrationPackage{}, a.onRunners()
+	out, found := []IntegrationPackage{}, a.onRunners(c)
 	for _, p := range a.cfg.Packages.List(packages.KindIntegration) {
 		if _, kept := a.cfg.Integrations.Get(p.Package); kept {
 			continue

@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -36,53 +37,70 @@ const (
 // named, when it is online; else the only one online. status and msg say why
 // not, when msg is not empty. The same rule in agentbus up and server:
 // control has no machine of its own.
-// c is told which machine is not running, and what to run there, when it may
-// list them (queue.Runner.NotRunning).
+// Only the machines there for c count (machinesFor), and it is told which one is not running,
+// and what to run there, when it may list that one (queue.Runner.NotRunning).
 func (a *API) typedMachine(c *caller, machine string) (string, int, string) {
+	internal := func() (string, int, string) { return "", http.StatusInternalServerError, "internal" }
+	if machine != "" && !queue.ConnectorShape.MatchString(machine) {
+		return "", http.StatusBadRequest, "machine must be con_ and 16 hex digits: a machine's id, from GET /api/v0/runners"
+	}
+	view, err := a.machinesFor(c, "listRunners")
+	if err != nil {
+		return internal()
+	}
 	if machine != "" {
-		if !queue.ConnectorShape.MatchString(machine) {
-			return "", http.StatusBadRequest, "machine must be con_ and 16 hex digits: a machine's id, from GET /api/v0/runners"
-		}
+		there := view.has(machine)
 		seen, err := a.cfg.Queue.MachineSeen(queue.DefaultTeam, machine)
-		if err != nil {
-			return "", http.StatusInternalServerError, "internal"
+		if err != nil || c.failed() != nil {
+			return internal()
 		}
-		if !seen {
-			if seesMachines(c) {
-				rn, err := a.cfg.Queue.Machine(queue.DefaultTeam, machine)
-				if err != nil && !errors.Is(err, queue.ErrNotFound) {
-					return "", http.StatusInternalServerError, "internal"
-				}
-				if why := rn.NotRunning(a.cfg.Now()); err == nil && why != "" {
-					return "", http.StatusServiceUnavailable, why
-				}
+		if there && seen {
+			return machine, 0, ""
+		}
+		if view.names(machine) {
+			rn, err := a.cfg.Queue.Machine(queue.DefaultTeam, machine)
+			if err != nil && !errors.Is(err, queue.ErrNotFound) {
+				return internal()
 			}
-			return "", http.StatusServiceUnavailable, "machine " + machine + " is offline; start agentbus runner there, or name another"
+			if why := rn.NotRunning(a.cfg.Now()); err == nil && why != "" {
+				return "", http.StatusServiceUnavailable, why
+			}
 		}
-		return machine, 0, ""
+		// One that is not there for c is answered as one that never was.
+		return "", http.StatusServiceUnavailable, "machine " + machine + " is offline; start agentbus runner there, or name another"
 	}
 	all, err := a.cfg.Queue.Machines(queue.DefaultTeam)
 	if err != nil {
-		return "", http.StatusInternalServerError, "internal"
+		return internal()
+	}
+	all = slices.DeleteFunc(all, func(m queue.OnlineMachine) bool { return !view.has(m.ID) })
+	if c.failed() != nil {
+		return internal()
 	}
 	switch len(all) {
 	case 0:
 		rows, err := a.cfg.Queue.Runners(queue.DefaultTeam)
-		if err != nil {
-			return "", http.StatusInternalServerError, "internal"
+		if err == nil {
+			rows, err = view.rows(rows), c.failed()
 		}
-		return "", http.StatusServiceUnavailable, "no machine is online, so the folder cannot be reached. " + queue.NotRunning(nil, rows, a.cfg.Now(), seesMachines(c))
+		if err != nil {
+			return internal()
+		}
+		return "", http.StatusServiceUnavailable, "no machine is online, so the folder cannot be reached. " + queue.NotRunning(nil, rows, a.cfg.Now(), listsMachines(c))
 	case 1:
 		return all[0].ID, 0, ""
 	}
-	return "", http.StatusBadRequest, severalOnline(all)
+	return "", http.StatusBadRequest, severalOnline(all, view.names)
 }
 
 // severalOnline is the refusal of a typed folder with no machine while more
-// than one is online: it names each, so the person can pick one.
-func severalOnline(all []queue.OnlineMachine) string {
+// than one is online: it names each, so the person can pick one, to who may know them all.
+func severalOnline(all []queue.OnlineMachine, told func(machine string) bool) string {
 	names := make([]string, len(all))
 	for i, m := range all {
+		if !told(m.ID) {
+			return strconv.Itoa(len(all)) + " machines are online; pass machine to say which one holds the folder"
+		}
 		names[i] = m.Name + " (" + m.ID + ")"
 	}
 	return strconv.Itoa(len(all)) + " machines are online: " + strings.Join(names, ", ") +

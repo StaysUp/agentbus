@@ -299,7 +299,14 @@ var eventGuards = map[event.Kind]eventGuard{
 		reach, err := r.c.limits.machines(r.a)
 		return err == nil && r.may("listFolders", object{}) && r.may("listFolders", r.c.readMachine(ids.MachineID(e.Machine))) && reach.folder(e.Machine, e.FolderRef)
 	},
-	event.PlanUsage:             asks("listPlanUsage", object{}),
+	event.PlanUsage: func(r *eventReader, e *event.Event) bool {
+		if e.Plan != nil && e.Plan.Runner != "" {
+			if view, err := r.a.machinesFor(r.c, "listRunners"); err != nil || !view.has(e.Plan.Runner) {
+				return false
+			}
+		}
+		return r.may("listPlanUsage", object{})
+	},
 	event.SubscriptionConnected: asks("listSubscriptions", object{}),
 	event.SubscriptionFailed:    asks("listSubscriptions", object{}),
 

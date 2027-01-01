@@ -184,6 +184,9 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !a.namesMachine(w, callerOf(r), body.Machine) { // as it was sent, before another workspace or the turn's own gives it
+		return
+	}
 	if body.FoldersOf != nil && !a.foldersOf(w, r, &body) {
 		return
 	}
@@ -236,7 +239,7 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 				// own, in agentbus up as in agentbus server. A bare service with
 				// no queue (a test) runs no turns and keeps the empty machine.
 				var msg string
-				if conn, msg = a.machineOfRef(ref); msg != "" {
+				if conn, msg = a.machineOfRef(c, ref); msg != "" {
 					if msg == "internal" {
 						a.internal(w)
 					} else {
@@ -251,11 +254,18 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 		func(wsID string) { a.replyWorkspace(w, r, wsID) })
 }
 
-// machineOfRef is the machine whose report holds the folder ref, when exactly
+// machineOfRef is the machine there for c whose report holds the folder ref, when exactly
 // one does; else msg says why not ("internal" for a read that failed).
-func (a *API) machineOfRef(ref string) (machine, msg string) {
+func (a *API) machineOfRef(c *caller, ref string) (machine, msg string) {
+	view, err := a.machinesFor(c, "listFolders")
+	if err != nil {
+		return "", "internal"
+	}
 	all, err := a.cfg.Queue.Folders(queue.DefaultTeam)
 	if err != nil {
+		return "", "internal"
+	}
+	if all = view.folders(all); c.failed() != nil {
 		return "", "internal"
 	}
 	for _, f := range all {
@@ -476,7 +486,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan := &sessionPlan{}
-	if !a.openSession(w, r, body, plan) {
+	if !a.namesMachine(w, callerOf(r), body.Machine) || !a.openSession(w, r, body, plan) {
 		return
 	}
 	c := callerOf(r)
@@ -1025,7 +1035,7 @@ func (a *API) folderPlace(w http.ResponseWriter, r *http.Request, c *caller, ag 
 		machine := body.Machine
 		if machine == "" {
 			var msg string
-			if machine, msg = a.machineOfRef(body.FolderRef); msg == "internal" {
+			if machine, msg = a.machineOfRef(c, body.FolderRef); msg == "internal" {
 				a.internal(w)
 				return sessionPlace{}, false
 			} else if msg != "" {

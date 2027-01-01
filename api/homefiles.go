@@ -55,7 +55,18 @@ func (a *API) homeFiles(w http.ResponseWriter, r *http.Request, ref string) {
 		a.internal(w)
 		return
 	}
-	// The machines' reports are the only list of folders (Folders).
+	// The machines' reports are the only list of folders (Folders), less those of a machine
+	// that is not there for the caller, to list its folders or for this read.
+	for _, action := range []string{"listFolders", "folderHomeFiles"} {
+		view, err := a.machinesFor(callerOf(r), action)
+		if err == nil {
+			all, err = view.folders(all), callerOf(r).failed()
+		}
+		if err != nil {
+			a.internal(w)
+			return
+		}
+	}
 	machine := ""
 	for _, f := range all {
 		if f.Ref != ref || (want != "" && f.Machine != want) || f.Machine == machine {

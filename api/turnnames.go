@@ -376,7 +376,7 @@ var errPlanTaken = errors.New("api: the planned session is taken")
 // /api/v0/runners lists it: an id first, as namedFolder reads on. No such
 // machine is 400, and a name two machines share 409, naming both.
 func (a *API) namedMachine(r *http.Request, on string) (machine string, status int, msg string, err error) {
-	reports, _, err := a.runnerReports(r)
+	reports, view, err := a.runnersThere(r, "listRunners")
 	if err != nil {
 		return "", 0, "", err
 	}
@@ -395,20 +395,23 @@ func (a *API) namedMachine(r *http.Request, on string) (machine string, status i
 	case 1:
 		return byName[0], 0, "", nil
 	}
+	if slices.ContainsFunc(byName, func(id string) bool { return !view.names(id) }) {
+		return "", http.StatusConflict, "more than one machine is named " + strconv.Quote(on) + ": send on with the machine's id", nil
+	}
 	slices.Sort(byName)
 	return "", http.StatusConflict, "machines " + strings.Join(byName, " and ") + " are both named " + strconv.Quote(on) + ": send on with the machine's id", nil
 }
 
 // namedFolder is the folder a turn names, by its name or its reference, and
-// its machine, read from the machines' reports (runnerReports, the rows GET
-// /api/v0/runners lists, with only the folders the caller may reach). on,
+// its machine, read from the reports of the machines there for the caller (runnersThere,
+// with only the folders it may reach). on,
 // when sent, is a machine's id or, when no machine has that id, its name: an
 // id always wins over another machine's name, as an agent's id does. Only
 // on's machines' folders count. A folder its machine reports missing is
 // never picked. None is 400 and two or more are 409, each naming what was
 // asked and, for 409, every match and how to pick one.
 func (a *API) namedFolder(r *http.Request, name, ref, on string) (folderRef, machine string, status int, msg string, err error) {
-	reports, _, err := a.runnerReports(r)
+	reports, view, err := a.runnersThere(r, "listFolders")
 	if err != nil {
 		return "", "", 0, "", err
 	}
@@ -459,6 +462,9 @@ func (a *API) namedFolder(r *http.Request, name, ref, on string) (folderRef, mac
 		})
 		parts := make([]string, len(ms))
 		for i, f := range ms {
+			if !view.names(f.machine) {
+				return "on machines your key may not list"
+			}
 			parts[i] = f.ref + " on machine " + strconv.Quote(f.machineName) + " (" + f.machine + ")"
 		}
 		return strings.Join(parts, ", ")

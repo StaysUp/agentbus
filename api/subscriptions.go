@@ -20,6 +20,7 @@ package api
 import (
 	"net/http"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -179,7 +180,7 @@ func (a *API) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := SubscriptionList{Subscriptions: []SubscriptionState{}}
-	plans := a.planUsage()
+	plans := a.planUsage(callerOf(r))
 	for _, h := range a.planHarnesses() {
 		s := SubscriptionState{Harness: h}
 		s.Usage = usageOf(plans, h)
@@ -224,7 +225,7 @@ func (a *API) listPlanUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := PlanUsageList{Subscriptions: []SubscriptionUsage{}}
-	plans := a.planUsage()
+	plans := a.planUsage(callerOf(r))
 	for _, h := range a.planHarnesses() {
 		u := usageOf(plans, h)
 		if u == nil {
@@ -235,9 +236,10 @@ func (a *API) listPlanUsage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// planUsage is the latest plan.usage per vendor, subscription and window.
+// planUsage is the latest plan.usage per vendor, subscription and window, of those read on
+// a machine there for c.
 // A record that cannot be read shows no usage: the listing still answers.
-func (a *API) planUsage() []event.Event {
+func (a *API) planUsage(c *caller) []event.Event {
 	if a.cfg.Store == nil {
 		return nil
 	}
@@ -245,7 +247,11 @@ func (a *API) planUsage() []event.Event {
 	if err != nil {
 		return nil
 	}
-	return evs
+	view, err := a.machinesFor(c, "listRunners")
+	if err != nil {
+		return nil
+	}
+	return slices.DeleteFunc(evs, func(e event.Event) bool { return e.Plan.Runner != "" && !view.has(e.Plan.Runner) })
 }
 
 // usageOf is harness's readings among plans of turns on the tool's own login,

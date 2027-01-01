@@ -349,7 +349,7 @@ func TestMachinesFollowALineOnATree(t *testing.T) {
 		t.Errorf("the machines of her tree alone: %s", raw)
 	}
 	do(reader.Key, "GET", box1, "", http.StatusOK)
-	do(reader.Key, "GET", box2, "", http.StatusForbidden)
+	do(reader.Key, "GET", box2, "", http.StatusNotFound) // as one that never was
 	_, his := get(reader.Key, "/api/v0/runners/"+box2)
 	if _, none := get(reader.Key, "/api/v0/runners/con_00000000000000ff"); strings.ReplaceAll(his, box2, "con_00000000000000ff") != none {
 		t.Errorf("another's machine is told from one that is not there: %s, %s", his, none)

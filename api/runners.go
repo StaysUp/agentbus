@@ -134,7 +134,7 @@ type RunnerDelegated struct {
 // Delegated is how delegated work stands across the runners.
 type Delegated struct {
 	Busy    int `json:"busy" doc:"Delegated turns taken or running now, on every runner."`
-	Waiting int `json:"waiting" doc:"Delegated turns waiting for a place: queued, due, and not waiting for an earlier job of their own workspace. Each runner's own waiting counts those bound to it; this counts every one."`
+	Waiting int `json:"waiting" doc:"Delegated turns waiting for a place: queued, due, and not waiting for an earlier job of their own workspace. Each runner's own waiting counts those bound to it; this counts every one. For a key whose list leaves a machine out, busy and waiting are the sums of the rows it is shown."`
 }
 
 // RunnerList is the answer to GET /api/v0/runners.
@@ -146,20 +146,21 @@ type RunnerList struct {
 	Delegated Delegated `json:"delegated" doc:"Delegated turns (turns agents started, and the replies delivered into sessions agents started), counted apart from the person's own turns, which are not limited and start at once."`
 	// Record: control's record, which control reports; each runner's own
 	// machine facts are in its report.
-	Record *store.RecordSize `json:"record" doc:"Control's record: its size on disk, how fast it grows, the free space on its disk, and a warning when that is low. Null when control cannot read it."`
+	Record *store.RecordSize `json:"record" doc:"Control's record: its size on disk, how fast it grows, the free space on its disk, and a warning when that is low. Null when control cannot read it, and for a key whose list leaves a machine out."`
 }
 
 func (a *API) listRunners(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
-	list, del, err := a.runnersFor(r, "listRunners")
+	list, del, whole, err := a.runnersFor(r, "listRunners")
 	if err != nil {
 		a.internal(w)
 		return
 	}
 	out := RunnerList{Runners: list, Pending: []PendingMachine{}, Delegated: del}
-	if all := callerOf(r).keeps("listRunners", object{}); a.cfg.Store != nil && all {
+	// The record is of every machine's work, so it is told beside every machine alone.
+	if a.cfg.Store != nil && whole {
 		// A size control cannot read leaves record null: the list of
 		// runners still answers.
 		if size, err := a.cfg.Store.Size(a.cfg.Now()); err == nil {
@@ -175,7 +176,7 @@ func (a *API) getRunner(w http.ResponseWriter, r *http.Request, id string) {
 	if !noBody(w, r) {
 		return
 	}
-	list, _, err := a.runnersFor(r, "getRunner")
+	list, _, _, err := a.runnersFor(r, "getRunner")
 	if err != nil {
 		a.internal(w)
 		return
@@ -207,22 +208,45 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 }
 
 // runnersFor are the rows of runnerReports that r's caller may do action, a read, with: each
-// as its lines let it read that machine (readMachine). One whose lines give it only the
-// machines of a tree is told how turns stand on those.
-func (a *API) runnersFor(r *http.Request, action string) ([]RunnerInfo, Delegated, error) {
-	list, del, err := a.runnerReports(r)
+// as its lines let it read that machine (readMachine). whole says that is every machine.
+// Where one was left out, how turns stand is counted over the rows that are told.
+func (a *API) runnersFor(r *http.Request, action string) (list []RunnerInfo, del Delegated, whole bool, err error) {
+	all, del, err := a.runnerReports(r)
 	c := callerOf(r)
-	list = slices.DeleteFunc(list, func(v RunnerInfo) bool { return !c.keeps(action, c.readMachine(ids.MachineID(v.ID))) })
+	for _, v := range all {
+		if c.keeps(action, c.readMachine(ids.MachineID(v.ID))) {
+			list = append(list, v)
+		}
+	}
 	if err == nil {
 		err = c.failed()
 	}
-	if !c.keeps(action, object{}) {
+	whole = len(list) == len(all) && c.keeps(action, object{})
+	if !whole {
 		del = Delegated{}
 		for _, v := range list {
 			del.Busy, del.Waiting = del.Busy+v.Delegated.Busy, del.Waiting+v.Delegated.Waiting
 		}
 	}
-	return list, del, err
+	if list == nil {
+		list = []RunnerInfo{}
+	}
+	return list, del, whole, err
+}
+
+// runnersThere are the rows of runnerReports that are there for r's caller, by action
+// (machinesFor): what a request's words for a machine or a folder are looked up in.
+func (a *API) runnersThere(r *http.Request, action string) ([]RunnerInfo, *machineView, error) {
+	all, _, err := a.runnerReports(r)
+	if err != nil {
+		return nil, nil, err
+	}
+	c := callerOf(r)
+	view, err := a.machinesFor(c, action)
+	if err != nil {
+		return nil, nil, err
+	}
+	return slices.DeleteFunc(all, func(v RunnerInfo) bool { return !view.has(v.ID) }), view, c.failed()
 }
 
 // runnerViews are runners as c may read them, and how delegated turns stand across all:

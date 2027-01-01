@@ -68,7 +68,7 @@ func (a *API) listPackages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, badPkgKind)
 		return
 	}
-	out, found := []PackageFacts{}, a.onRunners()
+	out, found := []PackageFacts{}, a.onRunners(callerOf(r))
 	for _, p := range a.cfg.Packages.List(kind) {
 		var kept *integration.Record
 		if p.Kind == packages.KindIntegration {

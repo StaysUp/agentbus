@@ -331,13 +331,17 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 	if err != nil {
 		return err
 	}
+	view, err := a.machinesFor(c, "listRunners")
+	if err != nil {
+		return err
+	}
 	bound := false // some waiting turn waits for one machine
 	for i := range turns {
 		if t := &turns[i]; t.Machine == "" && t.StartedSeq == 0 && t.Ended == nil {
 			t.Machine = fixed[t.ID]
 			bound = bound || t.Machine != ""
 			if p, ok := placed[t.ID]; ok {
-				if why := p.WaitWhy(seesMachines(c), !p.File || a.seesAgent(c, p.Agent)); why != "" {
+				if why := p.For(view.has, view.names).WaitWhy(listsMachines(c), !p.File || a.seesAgent(c, p.Agent)); why != "" {
 					t.WaitReason, t.WaitWhy = waitNeedsUnmet, why
 				}
 			}
@@ -362,10 +366,13 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 	}
 	type wait struct{ reason, why string }
 	why := map[string]wait{}
-	named := seesMachines(c)
 	for _, rn := range rows {
+		named, name := view.names(rn.MachineID()), rn.Name
+		if !named {
+			name = "its machine"
+		}
 		if f := rn.FinishingNow(now); f != nil {
-			why[rn.MachineID()] = wait{waitRunnerFinishing, runnerFinishingWhy(rn.Name, f.Turns)}
+			why[rn.MachineID()] = wait{waitRunnerFinishing, runnerFinishingWhy(name, f.Turns)}
 		} else if off := rn.OfflineWhy(now, named); off != "" {
 			why[rn.MachineID()] = wait{waitMachineOffline, off}
 		}

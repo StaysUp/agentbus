@@ -114,7 +114,7 @@ func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list := a.cfg.Agents.List()
-	out, found, known := make([]SavedAgent, 0, len(list)), a.onRunners(), map[string]error{}
+	out, found, known := make([]SavedAgent, 0, len(list)), a.onRunners(callerOf(r)), map[string]error{}
 	c := callerOf(r)
 	for _, ag := range list {
 		// One the caller's policy may not read is left out.
@@ -138,7 +138,7 @@ func (a *API) getSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAgent)
 		return
 	}
-	out := a.saved(callerOf(r), ag, a.onRunners(), map[string]error{})
+	out := a.saved(callerOf(r), ag, a.onRunners(callerOf(r)), map[string]error{})
 	a.writeShown(w, callerOf(r), http.StatusOK, &out, "getAgent")
 }
 
@@ -283,7 +283,7 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 	if a.agentFailed(w, r, err) {
 		return
 	}
-	out := a.saved(callerOf(r), ag, a.onRunners(), map[string]error{})
+	out := a.saved(callerOf(r), ag, a.onRunners(callerOf(r)), map[string]error{})
 	out.Policy = &lines
 	out.Warnings = a.warningsOf(callerOf(r), ag.KeyID, lines)
 	a.writeShown(w, callerOf(r), http.StatusCreated, &out, "createAgent")
@@ -377,7 +377,7 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 	if a.notAbove(w, r, question{do: "updateAgent", of: of}, err) || a.agentFailed(w, r, err) {
 		return
 	}
-	out := a.saved(callerOf(r), ag, a.onRunners(), map[string]error{})
+	out := a.saved(callerOf(r), ag, a.onRunners(callerOf(r)), map[string]error{})
 	if renamed {
 		out.Warnings = a.linesNaming(callerOf(r), old.Name)
 	}

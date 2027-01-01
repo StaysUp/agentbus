@@ -58,8 +58,8 @@ const (
 	// atRun: {id} is a run of an automation. It is of no session: the door
 	// asks about its automation.
 	atRun
-	// atMachine: {id} is a machine, or with none the route lists them. Every key that may
-	// read one sees it, so its lines alone are asked (readMachine).
+	// atMachine: the route lists machines, or reads the one {id} names. The handler keeps
+	// those the caller's lines let it read (runnersFor).
 	atMachine
 )
 
@@ -645,9 +645,8 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 		}
 		return ask, true
 	case atMachine:
-		if ask.of = every(policy.Machine); id != "" {
-			ask.of = c.readMachine(ids.MachineID(id))
-		}
+		// Of one by its id the handler asks again: one that its lines leave out is not there.
+		ask.of = every(policy.Machine)
 		return ask, true
 	case atSessionQuery:
 		if q := r.URL.Query(); q.Has("session") {

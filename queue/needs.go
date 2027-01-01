@@ -151,16 +151,20 @@ type Placement struct {
 	on     *Runner            // the one machine it is tied to, nil when that has no row
 	has    needs.Machine      // on's
 	lacks  []needs.RunnerNeed // what on does not have, or no machine by itself has
-	away   []string
+	away   []Runner
 	unsaid []needs.RunnerNeed
 	// never is a machine that may have everything, and joined and never ran;
 	// noMachine says no machine has joined. now is when it was placed.
 	never     *Runner
 	noMachine bool
 	now       time.Time
-	// other is a connected machine that has everything, beside the one it is
+	// others are the connected machines that have everything, beside the one it is
 	// tied to.
-	other string
+	others []Runner
+	// all is what it was placed over, and names, set by For, which machines its reader
+	// may be told the name of: nil for each.
+	all   []Runner
+	names func(machine string) bool
 
 	// Agent is whose needs they are, and File says they came in a package file of
 	// the person's own (Placements, needsRefusal). No list of packages shows them,
@@ -172,7 +176,7 @@ type Placement struct {
 // PlaceTurn places a turn that needs list over all, the team's runner rows. tied is
 // the machine that alone may run it, "" for any.
 func PlaceTurn(list []needs.RunnerNeed, tied string, all []Runner, now time.Time) Placement {
-	p := Placement{list: list, tied: tied != "", now: now}
+	p := Placement{list: list, tied: tied != "", now: now, all: all}
 	if len(list) == 0 {
 		p.Run = true
 		return p
@@ -184,8 +188,8 @@ func PlaceTurn(list []needs.RunnerNeed, tied string, all []Runner, now time.Time
 		has := r.Has(now)
 		missing, unknown := needs.Unmet(list, has)
 		if p.tied && r.MachineID() != tied {
-			if len(missing)+len(unknown) == 0 && r.connected(now) && p.other == "" {
-				p.other = r.Name
+			if len(missing)+len(unknown) == 0 && r.connected(now) {
+				p.others = append(p.others, r)
 			}
 			continue
 		}
@@ -205,7 +209,7 @@ func PlaceTurn(list []needs.RunnerNeed, tied string, all []Runner, now time.Time
 		case r.connected(now):
 			p.Run = true
 		default:
-			p.away = append(p.away, r.Name)
+			p.away = append(p.away, r)
 		}
 		for i, n := range list {
 			if m, _ := needs.Unmet([]needs.RunnerNeed{n}, has); len(m) == 0 {
@@ -298,6 +302,24 @@ func getting(thing needs.RunnerNeed, place string, label bool) [3]string {
 	return [3]string{short + " " + place + page + set + ".", short + " " + place + set + ".", plain + " " + place + set + "."}
 }
 
+// For is p as a reader is told it, for whom has says which machines are there, and names
+// which it may be told the name of. Whether the turn runs is p's own: a turn that is placed
+// on a machine the reader is not told of waits for nothing. What is said of a turn that may
+// go to any machine is of those there for the reader; one that is tied says what its own
+// machine lacks, and names it to who may know it.
+func (p Placement) For(has, names func(machine string) bool) Placement {
+	if !p.tied && !p.Run {
+		to := PlaceTurn(p.list, "", slices.DeleteFunc(slices.Clone(p.all), func(r Runner) bool { return !has(r.MachineID()) }), p.now)
+		to.Agent, to.File = p.Agent, p.File
+		p = to
+	}
+	p.names = names
+	return p
+}
+
+// told says p's reader may be told r's name.
+func (p Placement) told(r Runner) bool { return p.names == nil || p.names(r.MachineID()) }
+
 // NoneWhy says that no machine has what p's turn needs, and how to get it.
 // machine is what it says has none: machine, or connected machine. It names no
 // machine.
@@ -334,7 +356,7 @@ func (p Placement) none(head, short string) string {
 // says nothing of the machine but what is missing when it is not named.
 func (p Placement) lack(named bool) (needsWhat string, get [3]string) {
 	name := "that machine"
-	if named {
+	if named = named && p.told(*p.on); named {
 		name = p.on.Name
 	}
 	thing, goos := thingOf(p.lacks)
@@ -342,8 +364,8 @@ func (p Placement) lack(named bool) (needsWhat string, get [3]string) {
 		on := "a " + needs.OSWord(goos) + " machine"
 		get = [3]string{"Start a new session on " + on + ".", "Start a new session on " + on + ".", "Start a new session on " + on + "."}
 		if named {
-			if p.other != "" {
-				get[0] = "Start a new session on " + on + ", such as " + p.other + "."
+			if i := slices.IndexFunc(p.others, p.told); i >= 0 {
+				get[0] = "Start a new session on " + on + ", such as " + p.others[i].Name + "."
 			}
 			return "needs " + needs.OSWord(goos) + ", and " + name + " runs " + needs.OSWord(p.has.OS) + ". ", get
 		}
@@ -387,7 +409,7 @@ func (p Placement) waitWhy(named bool) string {
 		lack, get := p.lack(named)
 		return fits("Waits: its agent "+lack+get[0], "Waits: its agent "+lack+get[1], "Waits: its agent "+lack+get[2], short+listed)
 	case p.never != nil && len(p.away) == 0:
-		why := p.never.neverWhy(p.now, named)
+		why := p.never.neverWhy(p.now, named && p.told(*p.never))
 		return fits("Waits: its agent needs "+needs.What(p.unsaid)+". "+why, "Waits. "+why, why)
 	case p.noMachine && !p.tied:
 		return fits("Waits: its agent needs "+needs.What(p.unsaid)+". "+NoMachine, "Waits. "+NoMachine)
@@ -398,10 +420,11 @@ func (p Placement) waitWhy(named bool) string {
 		return ""
 	case len(p.away) > 0:
 		who, do := "Each machine that has it is", "start the runner of one."
-		if named && len(p.away) == 1 {
-			who, do = p.away[0]+" has it and is", "start its runner."
-		} else if named {
-			who = p.away[0] + " and " + strconv.Itoa(len(p.away)-1) + " more have it and are"
+		if i := slices.IndexFunc(p.away, p.told); !named || i < 0 {
+		} else if first := p.away[i].Name; len(p.away) == 1 {
+			who, do = first+" has it and is", "start its runner."
+		} else {
+			who = first + " and " + strconv.Itoa(len(p.away)-1) + " more have it and are"
 		}
 		return fits("Waits: its agent needs "+what+". "+who+" offline: "+do, "Waits: each machine that has what its agent's package needs is offline: start the runner of one.")
 	case p.unsaid != nil:
@@ -421,6 +444,13 @@ type NeedsError struct {
 
 // Agent is the agent's id, for whether the caller may read it.
 func (e *NeedsError) Agent() ids.AgentID { return e.place.Agent }
+
+// For is e as a reader is told it (Placement.For).
+func (e *NeedsError) For(has, names func(machine string) bool) *NeedsError {
+	to := *e
+	to.place = e.place.For(has, names)
+	return &to
+}
 
 // Machine is the id of the one machine it is about, "" when it is about them all.
 func (e *NeedsError) Machine() string {

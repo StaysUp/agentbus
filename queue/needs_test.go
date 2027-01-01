@@ -288,6 +288,42 @@ func TestWhatAPersonReadsOfNeeds(t *testing.T) {
 	}
 }
 
+// A reader who is not told of some machines reads of the rest: a turn that may go to any is
+// placed over those, and no sentence names, or counts, one of the others. Whether the turn
+// runs is still said of them all.
+func TestAPlacementAsItsReaderIsTold(t *testing.T) {
+	t.Parallel()
+	type list = []needs.RunnerNeed
+	box, mac := machineOf("secret-box", boxID, "linux"), machineOf("my-mac", macID, "darwin")
+	spare := machineOf("spare-linux", thirdID, "linux")
+	mine := func(ids ...string) func(string) bool { return func(m string) bool { return slices.Contains(ids, m) } }
+	for name, c := range map[string]struct {
+		tied   string
+		all    []Runner
+		told   func(string) bool
+		waits  string
+		refuse string // of a tied one
+	}{
+		"a hidden one has it, away":         {"", []Runner{mac, away(box)}, mine(macID), "Waits: no machine has Linux, which its agent needs. Connect a Linux machine.", ""},
+		"a hidden one has it, connected":    {"", []Runner{mac, box}, mine(macID), "", ""},
+		"of two away, one is hidden":        {"", []Runner{away(box), away(spare)}, mine(thirdID), "Waits: its agent needs Linux. spare-linux has it and is offline: start its runner.", ""},
+		"every machine is hidden":           {"", []Runner{away(box)}, mine(), "Waits: its agent needs Linux. " + NoMachine, ""},
+		"another that could is hidden":      {macID, []Runner{mac, box}, mine(macID), "Waits: its agent needs Linux, and my-mac runs macOS. Start a new session on a Linux machine.", "Role cannot run on my-mac: its package role needs Linux, and my-mac runs macOS. Start a new session on a Linux machine."},
+		"of two that could, one is hidden":  {macID, []Runner{mac, box, spare}, mine(macID, thirdID), "Waits: its agent needs Linux, and my-mac runs macOS. Start a new session on a Linux machine, such as spare-linux.", "Role cannot run on my-mac: its package role needs Linux, and my-mac runs macOS. Start a new session on a Linux machine, such as spare-linux."},
+		"the one it is tied to is unlisted": {macID, []Runner{mac}, mine(), "Waits: its agent needs Linux, which that machine does not run. Start a new session on a Linux machine.", ""},
+	} {
+		p := PlaceTurn(list{needLinux}, c.tied, c.all, needClock)
+		if got := p.For(c.told, c.told).WaitWhy(true, true); got != c.waits {
+			t.Errorf("%s:\n got %q\nwant %q", name, got, c.waits)
+		}
+		if c.refuse != "" {
+			if got := (&NeedsError{name: "Role", pkg: "role", place: p}).For(c.told, c.told).Named(); got != c.refuse {
+				t.Errorf("%s, refused:\n got %q\nwant %q", name, got, c.refuse)
+			}
+		}
+	}
+}
+
 // Every sentence is whole and short at the largest names, versions, words and
 // pages there may be.
 func TestWhatAPersonReadsOfNeedsFits(t *testing.T) {

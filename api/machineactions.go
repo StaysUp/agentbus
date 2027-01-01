@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
@@ -254,6 +255,10 @@ func (a *API) startMachineAction(w http.ResponseWriter, r *http.Request) {
 		a.typedRefused(w, status, msg)
 		return
 	}
+	// A line on a tree says it of the machines of that tree.
+	if !c.decide(a, w, k.action, c.readMachine(ids.MachineID(machine))) {
+		return
+	}
 	// A turn asks a runner to act on its machine only when it works in the folder as
 	// it is: one in a scratch names no folder of the machine.
 	if reach, err := c.limits.machines(a); err != nil {
@@ -295,7 +300,14 @@ func (a *API) machineAction(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAction)
 		return
 	}
-	if reach, err := callerOf(r).limits.machines(a); err != nil {
+	// An action on a machine that is not there for the caller is not either.
+	c := callerOf(r)
+	view, err := a.machinesFor(c, "listRunners")
+	if err == nil && !view.has(j.Spec.Machine) && c.failed() == nil {
+		writeError(w, http.StatusNotFound, noAction)
+		return
+	}
+	if reach, rerr := c.limits.machines(a); errors.Join(err, rerr, c.failed()) != nil {
 		a.internal(w)
 		return
 	} else if !reach.home(j.Spec.Machine) {

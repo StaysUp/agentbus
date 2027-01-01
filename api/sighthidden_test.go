@@ -146,7 +146,7 @@ func TestTheWriterSendsNoThingItsReaderDoesNotSee(t *testing.T) {
 	}
 	bob, alice := x.callerWith(t, x.bob.key.Key), x.callerWith(t, a.key.Key)
 	views := map[string]func(c *caller) any{
-		"agent":     func(c *caller) any { v := x.api.saved(c, ag, x.api.onRunners(), map[string]error{}); return &v },
+		"agent":     func(c *caller) any { v := x.api.saved(c, ag, x.api.onRunners(c), map[string]error{}); return &v },
 		"workspace": func(*caller) any { return &Workspace{Workspace: ws, Viewed: viewOf(ids.WorkspaceID(ws.ID))} },
 		"automation": func(c *caller) any {
 			v, err := x.api.automationView(c, m)

@@ -31,7 +31,7 @@ const (
 	scratchAskerFolder   = "scratch asker is your turn's own scratch, and your turn works in a folder, not in a scratch: leave scratch out for an empty scratch of the new session's own, or name the folder (folder) for the agent to work on"
 	scratchNoMachine     = "your turn's machine is not known yet, so a scratch of its own cannot be put on it: send the machine to open it on"
 	scratchOtherMachine  = "a turn that works in no folder opens a scratch of its own only on its own machine: leave the machine out, or name your own"
-	scratchNoSuchMachine = "no machine has that id; GET /api/v0/runners lists them"
+	scratchNoSuchMachine = noSuchMachine
 )
 
 // scratchPlace is where a session with no folder works, as a workspace the
