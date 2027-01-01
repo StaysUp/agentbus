@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/staysup/agentbus/filestore"
@@ -27,53 +29,65 @@ func disk(t *testing.T) (*filestore.Disk, string) {
 }
 
 func TestDiskPassesTheSet(t *testing.T) {
-	filestoretest.Run(t, func(t *testing.T) filestore.Store {
-		s, _ := disk(t)
-		return s
+	filestoretest.Run(t, func(t *testing.T) filestoretest.Adapter {
+		s, dir := disk(t)
+		return filestoretest.Adapter{Store: s, Damage: func(t *testing.T, h string, b []byte) {
+			if err := os.WriteFile(filepath.Join(dir, h[:2], h), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}}
 	})
 }
 
 var content = []byte("a skill's file\n")
 
-// A file whose bytes on disk no longer match its name is never answered:
-// Read says ErrDamaged, whatever the damage, and a Put of the right bytes
-// puts it right.
-func TestDiskNeverAnswersADamagedFile(t *testing.T) {
+// What is at a file's name but is no regular file is damaged: Read says
+// ErrDamaged, never waits, and never follows it; Missing says it is held, as
+// Read does. A Put puts each right by rename, but a folder.
+func TestDiskNeverAnswersWhatIsNoFile(t *testing.T) {
 	ctx := context.Background()
 	h := filestoretest.Hash(content)
 	for _, c := range []struct {
 		what   string
-		damage func(p string) error
+		make   func(t *testing.T, dir, p string)
+		mended bool
 	}{
-		{"a byte changed", func(p string) error { return os.WriteFile(p, []byte("a skill's filE\n"), 0o600) }},
-		{"cut short", func(p string) error { return os.WriteFile(p, content[:4], 0o600) }},
-		{"emptied", func(p string) error { return os.WriteFile(p, nil, 0o600) }},
-		{"grown past 1 MiB", func(p string) error {
-			return os.WriteFile(p, append(bytes.Repeat([]byte{'x'}, filestore.MaxSize), content...), 0o600)
-		}},
-		{"a folder in its place", func(p string) error {
-			if err := os.Remove(p); err != nil {
-				return err
-			}
-			return os.Mkdir(p, 0o700)
-		}},
+		{"a folder", func(t *testing.T, dir, p string) { must(t, os.Mkdir(p, 0o700)) }, false},
+		{"a pipe", func(t *testing.T, dir, p string) { must(t, syscall.Mkfifo(p, 0o600)) }, true},
+		{"a link to nothing", func(t *testing.T, dir, p string) { must(t, os.Symlink("nothing", p)) }, true},
+		{"a link to the right bytes", func(t *testing.T, dir, p string) {
+			must(t, os.MkdirAll(filepath.Join(dir, "elsewhere"), 0o700))
+			must(t, os.WriteFile(filepath.Join(dir, "elsewhere", "f"), content, 0o600))
+			must(t, os.Symlink("../elsewhere/f", p))
+		}, true},
 	} {
 		t.Run(c.what, func(t *testing.T) {
 			s, dir := disk(t)
-			if err := s.Put(ctx, h, bytes.NewReader(content)); err != nil {
-				t.Fatal(err)
+			must(t, os.MkdirAll(filepath.Join(dir, h[:2]), 0o700))
+			c.make(t, dir, filepath.Join(dir, h[:2], h))
+			// A Read that waits is ended by the test binary's -timeout.
+			done := make(chan error, 1)
+			go func() {
+				b, err := s.Read(ctx, h)
+				if b != nil {
+					err = errors.New("bytes answered")
+				}
+				done <- err
+			}()
+			if err := <-done; !errors.Is(err, filestore.ErrDamaged) {
+				t.Fatalf("read = %v, want ErrDamaged and no bytes", err)
 			}
-			p := filepath.Join(dir, h[:2], h)
-			if err := c.damage(p); err != nil {
-				t.Fatal(err)
+			if m, err := s.Missing(ctx, []string{h}); err != nil || len(m) != 0 {
+				t.Fatalf("missing = %v, %v; want it held, as Read says", m, err)
 			}
-			if b, err := s.Read(ctx, h); !errors.Is(err, filestore.ErrDamaged) || b != nil {
-				t.Fatalf("read = %q, %v; want ErrDamaged and no bytes", b, err)
+			err := s.Put(ctx, h, bytes.NewReader(content))
+			if !c.mended {
+				if !errors.Is(err, filestore.ErrStorage) {
+					t.Fatalf("put over a folder = %v, want ErrStorage", err)
+				}
+				return
 			}
-			if c.what == "a folder in its place" {
-				return // a Put cannot rename over a folder: the store's owner must look
-			}
-			if err := s.Put(ctx, h, bytes.NewReader(content)); err != nil {
+			if err != nil {
 				t.Fatalf("put again: %v", err)
 			}
 			if b, err := s.Read(ctx, h); err != nil || !bytes.Equal(b, content) {
@@ -83,9 +97,16 @@ func TestDiskNeverAnswersADamagedFile(t *testing.T) {
 	}
 }
 
-// While a Put is under way nothing is at its name: the file appears whole,
-// by rename, or not at all.
-func TestDiskNothingAtTheNameBeforeThePutEnds(t *testing.T) {
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// While a Put is under way its file is in tmp, and once it ends, whole at
+// its name.
+func TestDiskWritesInTmpThenRenames(t *testing.T) {
 	ctx := context.Background()
 	s, dir := disk(t)
 	h := filestoretest.Hash(content)
@@ -93,17 +114,15 @@ func TestDiskNothingAtTheNameBeforeThePutEnds(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- s.Put(ctx, h, r) }()
 	<-r.read
-	if m, err := s.Missing(ctx, []string{h}); err != nil || len(m) != 1 {
-		t.Errorf("missing during the put = %v, %v; want it", m, err)
-	}
-	if _, err := s.Read(ctx, h); !errors.Is(err, filestore.ErrNotFound) {
-		t.Errorf("read during the put = %v, want ErrNotFound", err)
-	}
 	tmp, _ := os.ReadDir(filepath.Join(dir, "tmp"))
+	_, err := os.Lstat(filepath.Join(dir, h[:2], h))
+	close(r.resume)
 	if len(tmp) != 1 {
 		t.Errorf("tmp during the put holds %d files, want the one being written", len(tmp))
 	}
-	close(r.resume)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("at the name during the put: %v, want nothing", err)
+	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}

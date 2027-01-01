@@ -24,9 +24,20 @@ func Hash(b []byte) string {
 	return hex.EncodeToString(s[:])
 }
 
-// Run runs the set against stores newStore makes, a new, empty one for each
-// test.
-func Run(t *testing.T, newStore func(t *testing.T) filestore.Store) {
+// Adapter is one store under test, and the way to damage what it holds.
+type Adapter struct {
+	Store filestore.Store
+	// Damage puts b at the name of h in the adapter's own storage, past the
+	// store's checks, as a fault on it would: the set then holds the store
+	// to never answering damaged bytes. Without it those cases are skipped,
+	// each saying so, and the adapter is not held to that promise.
+	Damage func(t *testing.T, h string, b []byte)
+}
+
+// Run runs the set against adapters newAdapter makes, a new, empty store
+// for each test.
+func Run(t *testing.T, newAdapter func(t *testing.T) Adapter) {
+	newStore := func(t *testing.T) filestore.Store { return newAdapter(t).Store }
 	ctx := context.Background()
 	content := []byte("# instructions\nbe brief\n")
 	h := Hash(content)
@@ -162,6 +173,9 @@ func Run(t *testing.T, newStore func(t *testing.T) filestore.Store) {
 		if _, err := s.Missing(cctx, []string{h}); !errors.Is(err, context.Canceled) {
 			t.Errorf("missing = %v", err)
 		}
+		if _, err := s.Missing(cctx, nil); !errors.Is(err, context.Canceled) {
+			t.Errorf("missing of none = %v", err)
+		}
 		if err := s.Put(cctx, h, bytes.NewReader(content)); !errors.Is(err, context.Canceled) {
 			t.Errorf("put = %v", err)
 		}
@@ -196,6 +210,119 @@ func Run(t *testing.T, newStore func(t *testing.T) filestore.Store) {
 		}
 		if got, err := s.Read(ctx, bh); err != nil || !bytes.Equal(got, big) {
 			t.Fatalf("read: %d bytes, %v", len(got), err)
+		}
+	})
+
+	t.Run("a read or missing whose context ends during it answers the context's error", func(t *testing.T) {
+		s := newStore(t)
+		if err := s.Put(ctx, h, bytes.NewReader(content)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.Read(&endsAfterOneLook{Context: ctx}, h); !errors.Is(err, context.Canceled) || got != nil {
+			t.Errorf("read = %q, %v; want context.Canceled and no bytes", got, err)
+		}
+		if _, err := s.Missing(&endsAfterOneLook{Context: ctx}, []string{h, Hash(nil)}); !errors.Is(err, context.Canceled) {
+			t.Errorf("missing = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("a put whose context ends with its last bytes keeps nothing", func(t *testing.T) {
+		s := newStore(t)
+		cctx, cancel := context.WithCancel(ctx)
+		r := &lastRead{b: content, cancel: cancel}
+		if err := s.Put(cctx, h, r); !errors.Is(err, context.Canceled) {
+			t.Fatalf("put = %v, want context.Canceled", err)
+		}
+		if _, err := s.Read(ctx, h); !errors.Is(err, filestore.ErrNotFound) {
+			t.Fatalf("read after = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("a refused put leaves the file held as it was", func(t *testing.T) {
+		s := newStore(t)
+		if err := s.Put(ctx, h, bytes.NewReader(content)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(ctx, h, strings.NewReader("other bytes")); !errors.Is(err, filestore.ErrWrongHash) {
+			t.Fatalf("put of other bytes = %v, want ErrWrongHash", err)
+		}
+		if err := s.Put(ctx, h, io.MultiReader(bytes.NewReader(content[:5]), failing{})); !errors.Is(err, filestore.ErrReading) {
+			t.Fatalf("put that cannot be read = %v, want ErrReading", err)
+		}
+		if got, err := s.Read(ctx, h); err != nil || !bytes.Equal(got, content) {
+			t.Fatalf("read = %q, %v; want the file as it was", got, err)
+		}
+	})
+
+	t.Run("a reader during a write sees nothing, or the file held before", func(t *testing.T) {
+		s := newStore(t)
+		other := []byte("held before\n")
+		oh := Hash(other)
+		if err := s.Put(ctx, oh, bytes.NewReader(other)); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			h    string
+			b    []byte
+			held bool
+		}{{h, content, false}, {oh, other, true}} {
+			r := newPaused(c.b)
+			done := make(chan error, 1)
+			go func() { done <- s.Put(ctx, c.h, r) }()
+			<-r.paused
+			got, err := s.Read(ctx, c.h)
+			m, merr := s.Missing(ctx, []string{c.h})
+			close(r.resume)
+			if perr := <-done; perr != nil {
+				t.Fatalf("put: %v", perr)
+			}
+			if merr != nil {
+				t.Fatalf("missing during the write: %v", merr)
+			}
+			if c.held {
+				if err != nil || !bytes.Equal(got, c.b) || len(m) != 0 {
+					t.Errorf("during a write of a held file: read %q, %v; missing %v; want the file, held", got, err, m)
+				}
+			} else if !errors.Is(err, filestore.ErrNotFound) || len(m) != 1 {
+				t.Errorf("during a write of a new file: read %q, %v; missing %v; want ErrNotFound, missing", got, err, m)
+			}
+		}
+	})
+
+	t.Run("damaged bytes are never answered, and a put puts them right", func(t *testing.T) {
+		for _, c := range []struct {
+			what string
+			b    []byte
+		}{
+			{"a byte changed", bytes.ToUpper(content)},
+			{"cut short", content[:4]},
+			{"emptied", nil},
+			{"grown past 1 MiB", append(bytes.Repeat([]byte{'x'}, filestore.MaxSize), content...)},
+			{"one byte added", append(slices.Clone(content), '\n')},
+		} {
+			t.Run(c.what, func(t *testing.T) {
+				a := newAdapter(t)
+				if a.Damage == nil {
+					t.Skip("the adapter gives no Damage: it is not held to never answering damaged bytes")
+				}
+				s := a.Store
+				if err := s.Put(ctx, h, bytes.NewReader(content)); err != nil {
+					t.Fatal(err)
+				}
+				a.Damage(t, h, c.b)
+				if got, err := s.Read(ctx, h); !errors.Is(err, filestore.ErrDamaged) || got != nil {
+					t.Fatalf("read = %q, %v; want ErrDamaged and no bytes", got, err)
+				}
+				if m, err := s.Missing(ctx, []string{h}); err != nil || len(m) != 0 {
+					t.Fatalf("missing = %v, %v; want it held, as Read says", m, err)
+				}
+				if err := s.Put(ctx, h, bytes.NewReader(content)); err != nil {
+					t.Fatalf("put again: %v", err)
+				}
+				if got, err := s.Read(ctx, h); err != nil || !bytes.Equal(got, content) {
+					t.Fatalf("read after put again = %q, %v", got, err)
+				}
+			})
 		}
 	})
 
@@ -245,4 +372,61 @@ func (c *cancelling) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p[:min(len(p), c.after)])
 	c.cancel()
 	return n, err
+}
+
+// lastRead answers all of b with io.EOF in one read, and ends the context
+// in that read: the context ends with the last bytes.
+type lastRead struct {
+	b      []byte
+	cancel func()
+}
+
+func (l *lastRead) Read(p []byte) (int, error) {
+	l.cancel()
+	n := copy(p, l.b)
+	l.b = l.b[n:]
+	if len(l.b) == 0 {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// paused answers the first bytes of b, then says so on paused and waits
+// for resume before it answers the rest.
+type paused struct {
+	b              []byte
+	n              int
+	paused, resume chan struct{}
+}
+
+func newPaused(b []byte) *paused {
+	return &paused{b: b, paused: make(chan struct{}), resume: make(chan struct{})}
+}
+
+func (r *paused) Read(p []byte) (int, error) {
+	r.n++
+	switch r.n {
+	case 1:
+		return copy(p, r.b[:4]), nil
+	case 2:
+		close(r.paused)
+		<-r.resume
+		return copy(p, r.b[4:]), nil
+	}
+	return 0, io.EOF
+}
+
+// endsAfterOneLook is a context that has not ended the first time its Err
+// is read, and has ended every time after: it ends during the call.
+type endsAfterOneLook struct {
+	context.Context
+	looked bool
+}
+
+func (c *endsAfterOneLook) Err() error {
+	if !c.looked {
+		c.looked = true
+		return nil
+	}
+	return context.Canceled
 }
