@@ -58,8 +58,8 @@ func (x *sightEnv) keyOf(t *testing.T, bearer, name string, allow ...policy.Rule
 	return keyWith(t, x.env, bearer, name, `"policy":`+string(b))
 }
 
-// reads says bearer reads the session, answered as one that is not there when it does not.
-func (x *sightEnv) reads(t *testing.T, bearer, session string) bool {
+// readsSession says bearer reads the session, answered as one that is not there when it does not.
+func (x *sightEnv) readsSession(t *testing.T, bearer, session string) bool {
 	t.Helper()
 	code, raw := with(t, x.env, bearer, "GET", "/api/v0/sessions/"+session, "")
 	_, none := with(t, x.env, bearer, "GET", "/api/v0/sessions/0000000000000000", "")
@@ -205,11 +205,11 @@ func TestALineOnATreeLetsWhatItNames(t *testing.T) {
 	act(boss.Key, "DELETE", "/api/v0/agents/"+string(x.alice.agent), "", http.StatusForbidden)
 	// Nor its own lines: it takes a tree away from itself, and gives itself none.
 	act(x.bob.key.Key, "PATCH", "/api/v0/keys/"+x.bob.key.ID, `{"version":1,"policy":{"allow":[{"action":"read","on":"Tree::`+root+`"}],"forbid":[{"action":"getSession","on":"Session::axolotl"}]}}`, http.StatusForbidden)
-	if x.reads(t, x.bob.key.Key, x.alice.session) {
+	if x.readsSession(t, x.bob.key.Key, x.alice.session) {
 		t.Error("bob gave himself the root's tree")
 	}
 	// What he makes with such a line sees no more than he does.
-	if low := x.keyOf(t, x.bob.key.Key, "low", onTree(root, "read")...); x.reads(t, low.Key, x.alice.session) || !strings.Contains(strings.Join(low.Warnings, "\n"), "allow[0].on: gives nothing now") {
+	if low := x.keyOf(t, x.bob.key.Key, "low", onTree(root, "read")...); x.readsSession(t, low.Key, x.alice.session) || !strings.Contains(strings.Join(low.Warnings, "\n"), "allow[0].on: gives nothing now") {
 		t.Errorf("a key bob made: %q", low.Warnings)
 	}
 }
@@ -245,14 +245,14 @@ func TestALineOnATreeEnds(t *testing.T) {
 			low := x.keyOf(t, mid.Key, "low", append(onTree("alice", "read"), policy.Rule{Action: "createKey"})...)
 			byID := x.keyOf(t, mid.Key, "by id", onTree(x.alice.key.ID, "read")...)
 			below := keyWith(t, x.env, low.Key, "below", "")
-			if !x.reads(t, low.Key, x.alice.session) || x.reads(t, low.Key, x.bob.session) || x.reads(t, below.Key, x.alice.session) {
+			if !x.readsSession(t, low.Key, x.alice.session) || x.readsSession(t, low.Key, x.bob.session) || x.readsSession(t, below.Key, x.alice.session) {
 				t.Fatal("before: it reads alice's alone, and the key below it nothing")
 			}
 			c.end(t, x, mid, low)
 			if code, raw := with(t, x.env, low.Key, "GET", "/api/v0/sessions/"+x.alice.session, ""); code != c.code {
 				t.Errorf("after: %d %s, want %d", code, raw, c.code)
 			}
-			if slices.Contains([]string{"its name goes", "another live key has its name"}, name) && !x.reads(t, byID.Key, x.alice.session) {
+			if slices.Contains([]string{"its name goes", "another live key has its name"}, name) && !x.readsSession(t, byID.Key, x.alice.session) {
 				t.Error("a line by her id ends with her name")
 			}
 		})
@@ -278,16 +278,16 @@ func TestARunningTurnAndALineOnATree(t *testing.T) {
 		}
 		before := starts(x.turnBy(t, token, `{"agent":"Rook","prompt":"hi"}`).Turn)
 		x.lines(t, rook, policy.Spec{Allow: append(onTree(x.alice.key.ID, "read"), policy.Rule{Action: "startTurn"})})
-		if x.reads(t, before, x.alice.session) {
+		if x.readsSession(t, before, x.alice.session) {
 			t.Error("a turn that ran before the line was added has it")
 		}
 		tok := starts(x.turnBy(t, token, `{"agent":"Rook","prompt":"hi"}`).Turn)
-		if !x.reads(t, tok, x.easels.session) {
+		if !x.readsSession(t, tok, x.easels.session) {
 			t.Fatal("the next turn has not")
 		}
 		x.lines(t, rook, policy.Spec{})
 		after := starts(x.turnBy(t, token, `{"agent":"Rook","prompt":"hi"}`).Turn)
-		if !x.reads(t, tok, x.easels.session) || x.reads(t, after, x.easels.session) {
+		if !x.readsSession(t, tok, x.easels.session) || x.readsSession(t, after, x.easels.session) {
 			t.Error("the line went: the running turn keeps it, and the next has none")
 		}
 		if end == "its own key" {
