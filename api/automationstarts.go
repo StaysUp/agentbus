@@ -359,7 +359,7 @@ func withOf(p packages.Package, with map[string]any) (vals map[string]any, bad *
 
 // runHooks is what the queue asks of the runs its ons start.
 func (a *API) runHooks() queue.RunHooks {
-	return queue.RunHooks{Start: a.startFired, Fired: a.firedRun, Watches: a.watches, Sends: a.sends}
+	return queue.RunHooks{Start: a.startFired, Fired: a.firedRun, Watches: a.watches, Sends: a.sends, Hears: a.hears}
 }
 
 func (a *API) firedRun(key string) (run string, ended bool, err error) {
@@ -428,6 +428,32 @@ func (a *API) sends(maker queue.Maker, key, session string) (why string, err err
 		return "", err
 	}
 	return a.toldRefusal(c, jobs.TurnGrant(j), session)
+}
+
+// hears is queue.RunHooks.Hears: whether the session an on watches is still one its key
+// may watch (registerOn), as that key is now. An on a turn made always hears a session of
+// its own key: the reply to its own ask is one, and is not asked again.
+func (a *API) hears(maker queue.Maker, key, session string) (why string, err error) {
+	k, err := a.cfg.Keys.Key(queue.DefaultTeam, key)
+	if errors.Is(err, queue.ErrNotFound) || errors.Is(err, queue.ErrTreeRevoked) {
+		return "its key has ended", nil // it is going off with its key
+	}
+	if err != nil {
+		return "", err
+	}
+	c := a.callerFor(run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain))
+	of := c.session(session)
+	allowed := c.Decide(question{do: "registerOn", of: of}).Allow
+	if m := of.made; !allowed && maker.Turn != "" && m != nil {
+		allowed = m.Own || slices.Contains(m.Of, key)
+	}
+	if err := c.failed(); err != nil {
+		return "", err
+	}
+	if !allowed {
+		return "the policy refuses registerOn: its key may no longer watch the session this result is of", nil
+	}
+	return "", nil
 }
 
 // startFired is queue.RunHooks.Start: the start of a run of on's automation,

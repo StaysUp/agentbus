@@ -301,6 +301,20 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 	return "", nil
 }
 
+// onMayHear is why an on of maker may not be told what a turn of session, the one it
+// watches, answered, or "": asked each time, with the key onMayStart asks with. An on
+// of nobody has no lines to ask by.
+func (q *Queue) onMayHear(team string, maker Maker, session string) (string, error) {
+	if maker.Ref() == "" || q.runs.Hears == nil {
+		return "", nil
+	}
+	key, err := actingKey(q.rd, team, maker.Ref())
+	if err != nil || key == "" {
+		return "", err
+	}
+	return q.runs.Hears(maker, key, session)
+}
+
 // agentMade is who made agent id: the key that made its own, which sees it and shares
 // it, as do its own key and those above. The other agents of that maker see it too. nil for one that has no row.
 func (q *Queue) agentMade(team, id string) (*policy.Made, error) {
