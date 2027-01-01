@@ -239,3 +239,20 @@ func TestNoGitVariablePasses(t *testing.T) {
 		t.Errorf("command: %v", got)
 	}
 }
+
+// A turn is told that its memory files are copies and where a changed one
+// goes, by their names and never their text. An agent with none is told nothing.
+func TestMemoryText(t *testing.T) {
+	got := memoryText("/h/.claude", "/h/memory-kept", map[string]string{"b.md": "TEXT", "CLAUDE.md": "TEXT"})
+	for _, want := range []string{"CLAUDE.md, b.md in /h/.claude are copies", "moves a changed file to /h/memory-kept."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q does not say %q", got, want)
+		}
+	}
+	if strings.Contains(got, "TEXT") {
+		t.Errorf("it tells a file's text: %q", got)
+	}
+	if got := memoryText("/h/.claude", "/h/memory-kept", nil); got != "" {
+		t.Errorf("with no memory files: %q", got)
+	}
+}

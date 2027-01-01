@@ -2,22 +2,26 @@ package homefiles
 
 // An agent's memory files: texts the agent's own fields give (agents'
 // memory), written into its home on a runner, under its tool's config
-// folder. The runner gives each file once. From then on it is the agent's:
-// the runner never overwrites it, never writes it again and never removes it.
-// So nothing it does can meet an edit of a turn that runs at the same time. A
-// record outside the home, one path per line, names the files given.
+// folder. Control owns them and the home holds a copy: at each turn's start
+// the runner makes the home's files what control's are. Before it puts a text
+// where something else is, it moves that to KeptDir in the home, outside the
+// folder the tool reads, and never writes over it. A record outside the home
+// holds the hash of each file as the runner wrote it, so a file the home
+// changed is told from one only control changed, which needs no keeping.
 
 import (
-	"bufio"
 	"bytes"
-	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -30,6 +34,15 @@ const (
 	MaxTextBytes = 64 << 10
 )
 
+// KeptDir is the folder in an agent's home that holds what was at a memory
+// file's place and was not the runner's: <n>/<its path in the home>, n higher
+// the later it was moved. MaxKept bounds them: past it the oldest go. The
+// home's own removal takes them all.
+const (
+	KeptDir = "memory-kept"
+	MaxKept = 100
+)
+
 // TextsError is why an agent's memory files could not be written. Its text
 // is fixed wording, safe to show.
 type TextsError struct{ Why string }
@@ -39,7 +52,9 @@ func (e *TextsError) Error() string { return "the agent's memory files could not
 // CheckTexts says what is wrong with texts as an agent's memory files, or
 // "": at most MaxTexts, MaxTextBytes of text in all, each named by a
 // relative path with forward slashes that ends in .md, holds no "..", "."
-// or empty part and starts no part with a dot, at most 200 bytes.
+// or empty part and starts no part with a dot, at most 200 bytes. No two may
+// need one place: a path twice but for its letters' case, which a Mac's disk
+// takes for one, or a file that is another's folder.
 func CheckTexts(texts map[string]string) string {
 	if len(texts) > MaxTexts {
 		return "memory holds at most 20 files"
@@ -56,6 +71,20 @@ func CheckTexts(texts map[string]string) string {
 	}
 	if total > MaxTextBytes {
 		return "memory files hold at most 65536 bytes (64 KiB) of text in all"
+	}
+	files := map[string]bool{}
+	for p := range texts {
+		if files[strings.ToLower(p)] {
+			return "two memory files have one path, but for the case of its letters"
+		}
+		files[strings.ToLower(p)] = true
+	}
+	for p := range files {
+		for d := path.Dir(p); d != "."; d = path.Dir(d) {
+			if files[d] {
+				return "a memory file's path is the folder of another's"
+			}
+		}
 	}
 	return ""
 }
@@ -77,149 +106,369 @@ func textPathWhy(p string) string {
 	return ""
 }
 
-// WriteTexts gives texts, each at its path under dir (the tool's config
-// folder, relative to home), to the home, and adds them to record, the
-// runner's record of what it gave there, outside the home. Run at the start
-// of each turn, with the agent's home lock held.
+// Placed is what WriteTexts did in a home: the texts it wrote, relative to the
+// config folder, and where it put what it kept, relative to the home.
+type Placed struct{ Written, Kept []string }
+
+// WriteTexts makes the memory files under dir (the tool's config folder,
+// relative to home) what texts say, and writes record, the runner's record of
+// them, outside the home. Run at the start of each turn, with the agent's home
+// lock held. A turn of the agent may run meanwhile, and reads the earlier text
+// or the new one, whole.
 //
-// A text whose path the record names is never looked at again, whatever
-// became of the file and whatever the text is now. The record names a file by
-// its path from the home, so a change of the agent's tool, whose config
-// folder is another, gives the files there anew. Where something is at a
-// text's place already, or a link or file is where a folder on its way would
-// be, that is the agent's: it stays, and the text counts as given.
+// A text's file is written when the home does not hold it as the runner wrote
+// it. What was there, a link or a folder too, or a link or file where a folder
+// on its way belongs, is moved to KeptDir, unless it is the runner's own file,
+// unchanged. A file the runner wrote that texts no longer name leaves the
+// config folder by the same rule. A file it has no record of is not looked at.
+// Files under another tool's config folder are left to that tool's turns.
 //
-// Every step goes through an os.Root at the config folder, so a link there
-// never leads out of it. written are the paths written this time, relative to
-// dir and sorted.
-func WriteTexts(home, dir, record string, texts map[string]string) (written []string, err error) {
+// A record's line proves the runner wrote a file, so one that is not a hash
+// and a path proves nothing, and the file it meant is taken for the home's.
+//
+// A file is written read-only, so a tool's plain write fails where the agent
+// sees it. Nothing rests on that: the agent's user can change the mode, or
+// rename another file over it.
+//
+// Every step goes through an os.Root at home, so a link there never leads out
+// of it. remove removes a folder in a root with all it holds. Placed is what
+// was done, with an error too.
+func WriteTexts(home, dir, record string, texts map[string]string, remove func(r *os.Root, name string) error) (Placed, error) {
 	if why := CheckTexts(texts); why != "" {
-		return nil, &TextsError{Why: why}
-	}
-	if dir == "" || filepath.IsAbs(dir) || !underHome(filepath.Clean(dir)) {
-		return nil, &TextsError{Why: "the tool keeps no config folder in the agent's home"}
+		return Placed{}, &TextsError{Why: why}
 	}
 	dir = filepath.Clean(dir)
+	if dir == "." || filepath.IsAbs(dir) || !underHome(dir) {
+		return Placed{}, &TextsError{Why: "the tool keeps no config folder in the agent's home"}
+	}
 	b, err := readRecord(record)
 	if err != nil {
-		return nil, &TextsError{Why: "the record of the files written earlier could not be read"}
+		return Placed{}, &TextsError{Why: "the record of the files written earlier could not be read"}
 	}
-	given, ok := parseTextRecord(b)
-	if !ok {
-		return nil, &TextsError{Why: "the record of the files written earlier is not one this runner wrote"}
+	root, err := os.OpenRoot(home)
+	if err == nil {
+		defer root.Close()
+		err = root.MkdirAll(dir, 0o700)
 	}
-	name := func(p string) string { return filepath.ToSlash(dir) + "/" + p }
-	todo := slices.DeleteFunc(slices.Sorted(maps.Keys(texts)), func(p string) bool { return given[name(p)] })
-	if len(todo) == 0 {
-		return nil, nil
-	}
-	root, err := configRoot(home, dir)
 	if err != nil {
-		return nil, &TextsError{Why: "the tool's config folder in the agent's home could not be opened"}
+		return Placed{}, &TextsError{Why: "the tool's config folder in the agent's home could not be opened"}
 	}
-	defer root.Close()
-	for _, p := range todo {
-		ok, err := writeNew(root, filepath.FromSlash(p), texts[p])
+	w := &textWriter{root: root, dir: dir, ours: parseTextRecord(b), want: map[string]string{}}
+	for p, text := range texts {
+		w.want[filepath.Join(dir, p)] = hashOf([]byte(text))
+	}
+	why := w.all(texts)
+	if now := formatTextRecord(w.ours); !bytes.Equal(now, b) {
+		if err := writeRecord(record, now); err != nil && why == "" {
+			why = "the record of the files written could not be kept"
+		}
+	}
+	w.tidy(remove)
+	if why != "" {
+		return w.did, &TextsError{Why: why}
+	}
+	return w.did, nil
+}
+
+// textWriter is one WriteTexts. Every path in it is relative to the home.
+type textWriter struct {
+	root *os.Root
+	dir  string
+	ours map[string]string // each file the runner wrote, to its text's hash
+	want map[string]string // each file control has now, to its text's hash
+	did  Placed
+}
+
+// all takes away what control no longer has, then writes what it has. It
+// answers why it stopped, or "".
+func (w *textWriter) all(texts map[string]string) string {
+	for _, name := range slices.Sorted(maps.Keys(w.ours)) {
+		if _, ok := w.want[name]; ok || !strings.HasPrefix(name, w.dir+string(filepath.Separator)) {
+			continue
+		}
+		if at, err := w.blocked(name); err != nil {
+			return "a memory file control no longer has could not be looked at"
+		} else if at == "" {
+			if err := w.take(name); err != nil {
+				return "a memory file control no longer has could not be moved to " + KeptDir
+			}
+		}
+		delete(w.ours, name)
+	}
+	for _, p := range slices.Sorted(maps.Keys(texts)) {
+		wrote, err := w.put(filepath.Join(w.dir, p), texts[p])
 		if err != nil {
-			return nil, &TextsError{Why: "a memory file could not be written"}
+			return "a memory file could not be written, or what was at its place could not be moved to " + KeptDir
 		}
-		if ok {
-			written = append(written, p)
+		if wrote {
+			w.did.Written = append(w.did.Written, p)
 		}
-		given[name(p)] = true
 	}
-	if err := writeRecord(record, formatTextRecord(given)); err != nil {
-		return nil, &TextsError{Why: "the record of the files written could not be kept"}
-	}
-	return written, nil
+	return ""
 }
 
-// configRoot opens dir in home, made when it is missing, as a root of its
-// own. A link there may lead elsewhere in the home, never out of it.
-func configRoot(home, dir string) (*os.Root, error) {
-	h, err := os.OpenRoot(home)
-	if err != nil {
-		return nil, err
-	}
-	defer h.Close()
-	if err := h.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	return h.OpenRoot(dir)
-}
-
-// writeNew writes text at rel in root when nothing is there, whole or not at
-// all: to a file of a random name beside it, then linked into place, which
-// fails when a file has come there meanwhile. False, with no error, when the
-// place, or a folder on its way, is taken.
-func writeNew(root *os.Root, rel, text string) (bool, error) {
-	parent := filepath.Dir(rel)
-	for at := ""; parent != "."; {
-		rest := strings.TrimPrefix(strings.TrimPrefix(parent, at), string(filepath.Separator))
-		if rest == "" {
-			break
-		}
-		part, _, _ := strings.Cut(rest, string(filepath.Separator))
-		at = filepath.Join(at, part)
-		fi, err := root.Lstat(at)
-		if errors.Is(err, fs.ErrNotExist) {
-			break
-		}
+// put makes text the file at name, and says whether it had to. The text is
+// written whole in a slot first. Nothing at name: it is linked there, which
+// fails when something has come there meanwhile. Something: the two change
+// places in one step, so a turn that reads name finds one or the other, and
+// the slot holds what was there. A disk that cannot do that has it moved first.
+func (w *textWriter) put(name, text string) (bool, error) {
+	for {
+		at, err := w.blocked(name)
 		if err != nil {
 			return false, err
 		}
-		if !fi.IsDir() {
-			return false, nil
+		if at == "" {
+			break
+		}
+		if err := w.take(at); err != nil {
+			return false, err
 		}
 	}
-	if _, err := root.Lstat(rel); err == nil {
+	if w.ours[name] == w.want[name] && w.hash(name) == w.want[name] {
 		return false, nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	}
+	if err := w.root.MkdirAll(filepath.Dir(name), 0o700); err != nil {
 		return false, err
 	}
-	if err := root.MkdirAll(parent, 0o700); err != nil {
-		return false, err
-	}
-	tmp := filepath.Join(parent, ".agentbus-"+rand.Text())
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	slot, err := w.slot(name)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = root.Remove(tmp) }()
+	f, err := w.root.OpenFile(slot, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o400)
+	if err != nil {
+		w.drop(slot)
+		return false, err
+	}
 	_, err = f.WriteString(text)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err != nil {
-		return false, err
-	}
-	if err := root.Link(tmp, rel); errors.Is(err, fs.ErrExist) {
-		return false, nil
-	} else if err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// parseTextRecord reads a record of given texts: one path per line, from the
-// home, ending in .md. ok is false for anything else.
-func parseTextRecord(b []byte) (map[string]bool, bool) {
-	out := map[string]bool{}
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for sc.Scan() {
-		p := sc.Text()
-		if !strings.HasSuffix(p, ".md") || !underHome(filepath.Clean(filepath.FromSlash(p))) {
-			return nil, false
+	// More than one try is for a disk with no swap, where a turn may fill the
+	// place again once it is emptied. Each of those is kept, so MaxKept ends it.
+	for try := 0; err == nil && try < MaxKept; try++ {
+		err = w.root.Link(slot, name)
+		if err == nil {
+			w.drop(slot)
+			w.ours[name] = w.want[name]
+			return true, nil
 		}
-		out[p] = true
+		if !errors.Is(err, fs.ErrExist) {
+			break
+		}
+		w.openUp(name)
+		if exchange(w.root, slot, name) == nil {
+			w.settle(slot, name)
+			w.ours[name] = w.want[name]
+			return true, nil
+		}
+		err = w.take(name)
 	}
-	return out, sc.Err() == nil
+	w.drop(slot)
+	if err == nil {
+		err = fs.ErrExist
+	}
+	return false, err
 }
 
-func formatTextRecord(given map[string]bool) []byte {
+// take moves what is at name to a slot, and keeps it there unless it is the
+// runner's. Nothing there is no error.
+func (w *textWriter) take(name string) error {
+	if _, err := w.root.Lstat(name); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	slot, err := w.slot(name)
+	if err != nil {
+		return err
+	}
+	w.openUp(name)
+	if err := w.root.Rename(name, slot); err != nil {
+		w.drop(slot)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	w.settle(slot, name)
+	return nil
+}
+
+// settle decides on what slot holds, which was at name: the runner's own text,
+// as it wrote it or as control has it, goes, and anything else is kept.
+func (w *textWriter) settle(slot, name string) {
+	if h := w.hash(slot); h != "" && (h == w.ours[name] || h == w.want[name]) {
+		w.drop(slot)
+		return
+	}
+	w.did.Kept = append(w.did.Kept, filepath.ToSlash(slot))
+}
+
+// slot is a free place in KeptDir for what is at name, its folders made.
+func (w *textWriter) slot(name string) (string, error) {
+	if err := w.root.MkdirAll(KeptDir, 0o700); err != nil {
+		return "", err
+	}
+	w.openUp(KeptDir)
+	nums, err := w.slots()
+	if err != nil {
+		return "", err
+	}
+	n := 1
+	if len(nums) > 0 {
+		n = nums[len(nums)-1] + 1
+	}
+	at := filepath.Join(KeptDir, strconv.Itoa(n))
+	if err := w.root.Mkdir(at, 0o700); err != nil {
+		return "", err
+	}
+	at = filepath.Join(at, name)
+	return at, w.root.MkdirAll(filepath.Dir(at), 0o700)
+}
+
+// slots are the numbers in KeptDir, lowest first. Another name there is none.
+func (w *textWriter) slots() (nums []int, err error) {
+	d, err := w.root.Open(KeptDir)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	names, err := d.Readdirnames(-1)
+	for _, s := range names {
+		if n, err := strconv.Atoi(s); err == nil && n > 0 && n < 1<<30 && strconv.Itoa(n) == s {
+			nums = append(nums, n)
+		}
+	}
+	slices.Sort(nums)
+	return nums, err
+}
+
+// drop removes the file at slot and the folders made for it, each only when it
+// is empty.
+func (w *textWriter) drop(slot string) {
+	for p := slot; p != KeptDir && p != "."; p = filepath.Dir(p) {
+		_ = w.root.Remove(p)
+	}
+}
+
+// tidy removes the oldest of what is kept past MaxKept, when this start kept
+// something, and KeptDir when it is empty. What cannot be removed waits for
+// the next time.
+func (w *textWriter) tidy(remove func(r *os.Root, name string) error) {
+	if fi, err := w.root.Lstat(KeptDir); err != nil || !fi.IsDir() {
+		return
+	}
+	if len(w.did.Kept) == 0 {
+		_ = w.root.Remove(KeptDir)
+		return
+	}
+	nums, err := w.slots()
+	if err != nil || len(nums) <= MaxKept {
+		return
+	}
+	kept, err := w.root.OpenRoot(KeptDir)
+	if err != nil {
+		return
+	}
+	defer kept.Close()
+	for _, n := range nums[:len(nums)-MaxKept] {
+		_ = remove(kept, strconv.Itoa(n))
+	}
+}
+
+// blocked is the first link or file where a folder on the way from the config
+// folder to name belongs, or "".
+func (w *textWriter) blocked(name string) (string, error) {
+	rel, err := filepath.Rel(w.dir, filepath.Dir(name))
+	if err != nil || rel == "." {
+		return "", err
+	}
+	at := w.dir
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		at = filepath.Join(at, part)
+		fi, err := w.root.Lstat(at)
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if !fi.IsDir() {
+			return at, nil
+		}
+		w.openUp(at)
+	}
+	return "", nil
+}
+
+// openUp lets the owner write in the folder at name again, so what it holds,
+// and the folder, can be moved. Anything else is left as it is.
+func (w *textWriter) openUp(name string) {
+	if fi, err := w.root.Lstat(name); err == nil && fi.IsDir() && fi.Mode().Perm()&0o700 != 0o700 {
+		_ = w.root.Chmod(name, 0o700)
+	}
+}
+
+// hash is the hash of the file at name, or "" for anything that is no memory
+// file the runner could have written: a link, a folder, one too big or one it
+// cannot read.
+func (w *textWriter) hash(name string) string {
+	if fi, err := w.root.Lstat(name); err != nil || !fi.Mode().IsRegular() || fi.Size() > MaxTextBytes {
+		return ""
+	}
+	f, err := w.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, MaxTextBytes+1))
+	if err != nil || len(b) > MaxTextBytes {
+		return ""
+	}
+	return hashOf(b)
+}
+
+func hashOf(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// swap is swapNames; a test puts one that cannot in its place.
+var swap = swapNames
+
+// exchange makes the files at a and b in root change places, in one step.
+func exchange(root *os.Root, a, b string) error {
+	da, err := root.Open(filepath.Dir(a))
+	if err != nil {
+		return err
+	}
+	defer da.Close()
+	db, err := root.Open(filepath.Dir(b))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return swap(int(da.Fd()), filepath.Base(a), int(db.Fd()), filepath.Base(b))
+}
+
+// parseTextRecord reads the record: a line for each file the runner wrote, its
+// text's hash, a space and its path from the home. Any other line proves
+// nothing of a file, and is left out.
+func parseTextRecord(b []byte) map[string]string {
+	out := map[string]string{}
+	for line := range strings.Lines(string(b)) {
+		h, name, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if raw, err := hex.DecodeString(h); err != nil || len(raw) != sha256.Size || !underHome(name) || filepath.Clean(name) != name {
+			continue
+		}
+		out[name] = h
+	}
+	return out
+}
+
+func formatTextRecord(ours map[string]string) []byte {
 	var b bytes.Buffer
-	for _, p := range slices.Sorted(maps.Keys(given)) {
-		b.WriteString(p + "\n")
+	for _, name := range slices.Sorted(maps.Keys(ours)) {
+		b.WriteString(ours[name] + " " + name + "\n")
 	}
 	return b.Bytes()
 }

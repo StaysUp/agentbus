@@ -3,8 +3,8 @@ package run
 // What AgentBus itself tells every turn, as an instruction of its agent's own:
 // Claude Code's --append-system-prompt-file and codex's
 // developer_instructions, never inside the prompt. First the saved agent's
-// name and role (agentText), then the turn's own facts (turnText). The words
-// are fixed: no setting holds a text for every turn (0.7.4). What a person
+// name and role (agentText), then what its memory files are (memoryText), then
+// the turn's own facts (turnText). The words are fixed: no setting holds a text for every turn (0.7.4). What a person
 // wants an agent to be told is the agent's role, or the folder's AGENTS.md.
 //
 // Keep the text the same across a session's turns: own replay and the
@@ -12,6 +12,8 @@ package run
 // change.
 
 import (
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -29,6 +31,17 @@ func agentText(name, description string) string {
 		text += " What you are for: " + d
 	}
 	return text
+}
+
+// memoryText is what a turn is told of its agent's memory files: that the ones
+// in config, its tool's config folder, are copies, and where a change made there
+// goes. "" for an agent with none.
+func memoryText(config, kept string, memory map[string]string) string {
+	if len(memory) == 0 {
+		return ""
+	}
+	return "Your memory files " + strings.Join(slices.Sorted(maps.Keys(memory)), ", ") + " in " + config +
+		" are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to " + kept + "."
 }
 
 // turnText is what a turn cannot learn elsewhere: the session it is in, where

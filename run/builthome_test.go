@@ -47,8 +47,8 @@ func TestBuiltHomeOnTheMachinesLogin(t *testing.T) {
 	if _, ok := m["CLAUDE_CODE_OAUTH_TOKEN"]; ok {
 		t.Error("the machine's token variable reached the turn")
 	}
-	if b, _ := os.ReadFile(filepath.Join(set.dir, ".claude", "CLAUDE.md")); string(b) != "rules" || len(set.written) != 1 {
-		t.Errorf("memory file %q, written %v", b, set.written)
+	if b, _ := os.ReadFile(filepath.Join(set.dir, ".claude", "CLAUDE.md")); string(b) != "rules" || len(set.placed.Written) != 1 {
+		t.Errorf("memory file %q, written %v", b, set.placed.Written)
 	}
 	if _, err := os.Lstat(filepath.Join(set.dir, ".claude", ".credentials.json")); err == nil {
 		t.Error("a login file in the home")
