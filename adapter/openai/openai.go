@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -875,7 +876,7 @@ func readStream(body []byte) ([]event.Event, error) {
 		if len(final.Output) == 0 && len(done) > 0 {
 			items, _ := inOrder(done) // the record shows what came, a gap or not
 			if err := json.Unmarshal(list(items), &final.Output); err != nil {
-				return u.Events(), fmt.Errorf("openai stream items: %w", err)
+				return u.Events(), errors.New("openai stream: an output item could not be read")
 			}
 		}
 		checkResponse(&u, *final)

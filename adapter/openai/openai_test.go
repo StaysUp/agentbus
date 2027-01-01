@@ -747,3 +747,14 @@ func TestTerminalOutputWinsOverStreamedItems(t *testing.T) {
 		t.Errorf("text %q", evs[0].Text)
 	}
 }
+
+// A streamed item that cannot be read fails the reply in fixed words, never
+// with Go's own message.
+func TestUnreadableStreamedItemFailsInFixedWords(t *testing.T) {
+	stream := replySSE(`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","name":{}}}`,
+		completedEvent(`null`))
+	_, err := Adapter{}.ResponseEvents(200, "text/event-stream", []byte(stream))
+	if err == nil || err.Error() != "openai stream: an output item could not be read" {
+		t.Errorf("error %v", err)
+	}
+}
