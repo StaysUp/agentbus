@@ -16,9 +16,10 @@ import (
 	"github.com/staysup/agentbus/queue"
 )
 
-// HarnessReportWait bounds how long GET /api/v0/harnesses waits for a runner
-// that has enrolled but not yet reported its first probe, as just after
-// agentbus up starts.
+// HarnessReportWait bounds how long a list of a tool's models waits for a
+// runner that has enrolled but not yet reported its first probe, as just
+// after agentbus up starts. GET /api/v0/harnesses waits for none: it answers
+// at once and names the machines still checking (#1007).
 const HarnessReportWait = 15 * time.Second
 
 // Harness is one harness in GET /api/v0/harnesses.
@@ -41,7 +42,9 @@ type Harness struct {
 	UsesLogin bool `json:"uses_login" doc:"True when an agent on it can use the tool's own login on the machine that runs the turn (an access whose uses_login is true). False: it has no login to sign in to, as OpenCode, which runs on a key, and the shell, which reaches no model: a client shows no sign-in for it, and runners[].login reads unknown with reason no_login."`
 	// ForAgents is false for a harness with no model (Info.NoModel).
 	ForAgents bool `json:"for_agents" doc:"True when an agent can be saved on it. False for the shell, which runs commands and reaches no model: a turn names it (run_command runs one), and no agent is saved on it."`
-	Tools     bool `json:"tools" doc:"True when its turns get AgentBus's tools (ask_agent, run_command, call_api), the only way an agent reaches AgentBus. False: its turns still answer and their replies reach whoever asked, but they cannot ask, review or read the record, so it cannot be a reviewer."`
+	// Checking: found is not known yet (#1007).
+	Checking bool `json:"checking,omitempty" doc:"True while a machine online has not reported its tools yet (not_reported) and no machine that has reported found this one: found false then means not checked yet, not missing. Absent once every machine online has reported, or one found it."`
+	Tools    bool `json:"tools" doc:"True when its turns get AgentBus's tools (ask_agent, run_command, call_api), the only way an agent reaches AgentBus. False: its turns still answer and their replies reach whoever asked, but they cannot ask, review or read the record, so it cannot be a reviewer."`
 }
 
 // AlwaysOff is one thing of a harness's own that every turn has off.
@@ -85,28 +88,39 @@ type RunnerHarness struct {
 // HarnessList is the answer to GET /api/v0/harnesses.
 type HarnessList struct {
 	Harnesses []Harness `json:"harnesses"`
+	// NotReported: the machines the list does not hold yet (#1007).
+	NotReported []NotReported `json:"not_reported" doc:"The machines online that have not reported their tools yet, as for the few seconds of a runner's first probe: the list holds none of theirs. Empty once every machine online has reported. Read the list again on each one's runner.reported event (GET /api/v0/events) to see its tools."`
+}
+
+// NotReported is a machine online whose runner has not reported its tools yet.
+type NotReported struct {
+	Runner string `json:"runner" doc:"The machine's id (con_ and 16 hex digits), as GET /api/v0/runners names it."`
+	Name   string `json:"name" doc:"The runner's name."`
 }
 
 func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
-	// Wait for a runner just started, then read the rows from the runners'
-	// reports (runnerReports): this list is a view of their harnesses
-	// sections, of the runners online that have reported.
-	if _, err := a.reportedRunners(r.Context()); err != nil {
-		a.internal(w)
-		return
-	}
+	// Read the rows from the runners' reports (runnerReports) at once: this
+	// list is a view of their harnesses sections, of the runners online that
+	// have reported. One online that has not says so, and is not waited for
+	// (#1007); one refused for an older protocol never will, so it is not
+	// named.
 	reports, _, err := a.runnerReports(r)
 	if err != nil {
 		a.internal(w)
 		return
 	}
 	var runners []RunnerInfo
+	notReported := []NotReported{}
 	for _, rn := range reports {
-		if rn.Online && rn.ReportedAt != nil {
+		switch {
+		case !rn.Online:
+		case rn.ReportedAt != nil:
 			runners = append(runners, rn)
+		case rn.OlderProtocol == 0:
+			notReported = append(notReported, NotReported{Runner: rn.ID, Name: rn.Name})
 		}
 	}
 	list := make([]Harness, 0, len(harness.All())+len(harness.Planned()))
@@ -126,6 +140,7 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		ag.Checking = !ag.Found && len(notReported) > 0
 		// Whether a key is set is answered only by GET /api/v0/subscriptions
 		// (api_keys for a stored key, env_keys for an agent's key_env); this
 		// view names the key (key_name) and the variable (key_env), not its
@@ -136,11 +151,11 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 		list = append(list, Harness{Name: p.Name, Label: p.Label, Disabled: true, Access: []AccessOption{}, Runners: []RunnerHarness{}, AlwaysOff: alwaysOff(p), Tools: p.ToolServer,
 			UsesLogin: harness.UsesLogin(p), ForAgents: !p.NoModel})
 	}
-	writeJSON(w, http.StatusOK, HarnessList{list})
+	writeJSON(w, http.StatusOK, HarnessList{Harnesses: list, NotReported: notReported})
 }
 
 // reportedRunners are the runners seen within queue.RunnerFresh that have
-// reported their CLIs, newest seen first. While a runner so seen has not
+// reported their CLIs, newest seen first, for a list of a tool's models. While a runner so seen has not
 // reported yet, it waits for that report, up to HarnessReportWait; a runner
 // of an older protocol, which never will, is not waited for.
 func (a *API) reportedRunners(ctx context.Context) ([]queue.Runner, error) {

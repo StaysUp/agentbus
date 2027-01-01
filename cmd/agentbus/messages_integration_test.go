@@ -242,7 +242,29 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 	t.Cleanup(svc.stop)
 	tok := readToken(t, home)
 
-	code, raw := getAPI(t, svc, tok, "/api/v0/harnesses")
+	// The list answers at once, before the runner's first report (#1007):
+	// read it again until the runner has reported, as a client does on
+	// runner.reported: a reported runner is in some harness's runners.
+	var code int
+	var raw string
+	waitFor(t, "the runner's first report in the list", func() bool {
+		code, raw = getAPI(t, svc, tok, "/api/v0/harnesses")
+		var l struct {
+			Harnesses []struct {
+				Runners []json.RawMessage `json:"runners"`
+			} `json:"harnesses"`
+			NotReported []json.RawMessage `json:"not_reported"`
+		}
+		if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil {
+			return true
+		}
+		for _, h := range l.Harnesses {
+			if len(h.Runners) > 0 {
+				return len(l.NotReported) == 0
+			}
+		}
+		return false
+	})
 	if code != http.StatusOK {
 		t.Fatalf("%d %s", code, raw)
 	}
