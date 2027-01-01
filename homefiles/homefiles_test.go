@@ -272,6 +272,41 @@ func TestCopyGrantsKeepsTime(t *testing.T) {
 	}
 }
 
+// A program stays one, such as a skill's script, and every copy is its
+// owner's only. A newer original brings its own mode, both ways.
+func TestCopyGrantsKeepsPrograms(t *testing.T) {
+	user, home := t.TempDir(), t.TempDir()
+	const script, notes = ".claude/skills/hello/hello.sh", ".claude/skills/hello/SKILL.md"
+	write(t, filepath.Join(user, script), "#!/bin/sh\n")
+	write(t, filepath.Join(user, notes), "Run hello.sh.\n")
+	for i, step := range []struct {
+		script, notes         os.FileMode // the originals' modes
+		wantScript, wantNotes os.FileMode // the copies'
+	}{
+		{0o755, 0o644, 0o700, 0o600},
+		{0o644, 0o755, 0o600, 0o700},
+	} {
+		for rel, mode := range map[string]os.FileMode{script: step.script, notes: step.notes} {
+			if err := os.Chmod(filepath.Join(user, rel), mode); err != nil {
+				t.Fatal(err)
+			}
+			age(t, filepath.Join(user, rel), time.Duration(2-i)*time.Hour)
+		}
+		if err := CopyGrants(home, home+".grants", user, []string{"~/.claude/skills/"}, signIns); err != nil {
+			t.Fatal(err)
+		}
+		for rel, want := range map[string]os.FileMode{script: step.wantScript, notes: step.wantNotes} {
+			fi, err := os.Stat(filepath.Join(home, rel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fi.Mode().Perm(); got != want {
+				t.Errorf("copy %d of %s: mode %04o, want %04o", i+1, rel, got, want)
+			}
+		}
+	}
+}
+
 // A folder of more than MaxGrantFiles files is refused in plain words.
 func TestCopyGrantsTooManyFiles(t *testing.T) {
 	user, home := t.TempDir(), t.TempDir()
