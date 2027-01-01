@@ -1,12 +1,14 @@
 package run
 
 import (
+	"errors"
 	"maps"
 	"net/http"
 	"os/exec"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/staysup/agentbus/harness"
@@ -24,6 +26,12 @@ type runs struct {
 	grace time.Duration
 	logf  func(string, ...any)
 }
+
+// messageTooLong is why a turn did not start on a machine that takes no message of
+// its size as a program's argument (E2BIG), for a tool that reads it nowhere else.
+const messageTooLong = "the turn did not start: its message is longer than this machine can hand to the tool. " +
+	"It holds the rules of the keys above the agent, the agent's role, the earlier turns when they are sent as text, and the prompt. " +
+	"Shorten one of them, then send again"
 
 // take marks session busy, or says why not: a session runs one turn at a
 // time. How many sessions run at once is control's to count (queue/lanes.go).
@@ -54,6 +62,9 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		return http.StatusServiceUnavailable, "the service is stopping", nil
 	}
 	if err := startCmd(); err != nil {
+		if errors.Is(err, syscall.E2BIG) {
+			return http.StatusRequestEntityTooLarge, messageTooLong, nil
+		}
 		return http.StatusInternalServerError, "the agent could not be started", nil
 	}
 	if rs.live == nil {

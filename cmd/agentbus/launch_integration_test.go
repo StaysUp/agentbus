@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/racetest"
 	engine "github.com/staysup/agentbus/run"
@@ -263,15 +265,17 @@ func TestLaunchGolden(t *testing.T) {
 			turns: []engine.Request{with(first("opencode"), both(relayed, ocOR, agentHome("none", nil)))}},
 		launchCase{name: "agy agent made from 0.7.8, no box, folder holds the data folder", agentHomes: true, dataInside: true,
 			turns: []engine.Request{with(first("agy"), both(apiKey, agentHome("none", nil)))}},
-		// Under rules, with a role, and a memory file at the path the tool reads.
+		// Under rules, with a role, and a memory file of the tool's own. The next turn
+		// is told them as the first is.
 		launchCase{name: "claude agent made from 0.7.8, under rules", agentHomes: true,
-			turns: []engine.Request{with(first("claude"), both(apiKey, agentHome("none", nil), ruled))}},
+			turns: []engine.Request{with(first("claude"), both(apiKey, agentHome("none", nil), ruled)), with(next("t_2"), both(apiKey, agentHome("none", nil), ruled))}},
 		launchCase{name: "codex agent made from 0.7.8, under rules", agentHomes: true,
 			turns: []engine.Request{with(first("codex"), both(apiKey, agentHome("none", nil), ruled))}},
 		launchCase{name: "opencode agent made from 0.7.8, under rules", agentHomes: true,
 			turns: []engine.Request{with(first("opencode"), both(relayed, ocOR, agentHome("none", map[string]string{"AGENTS.md": "Package rules.\n"}), ruled))}},
 		launchCase{name: "agy agent made from 0.7.8, under rules", agentHomes: true,
-			turns: []engine.Request{with(first("agy"), both(apiKey, agentHome("none", map[string]string{"GEMINI.md": "Package rules.\n"}), ruled))}},
+			turns: []engine.Request{with(first("agy"), both(apiKey, agentHome("none", map[string]string{"GEMINI.md": "Package rules.\n"}), ruled)),
+				with(next("t_2"), both(apiKey, agentHome("none", map[string]string{"GEMINI.md": "Package rules.\n"}), ruled))}},
 	)
 
 	var out strings.Builder
@@ -636,7 +640,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 						fmt.Fprintf(&b, " %s=%d", p.Kind, len(mask(p.Text)))
 					}
 					b.WriteString("\n")
-					checkAdded(t, c.name, ev.Added, rep.Args, rep.Files, instructionFile(req.Harness, agentHomes))
+					checkAdded(t, c.name, ev.Added, append(slices.Clone(rep.Args), rep.Stdin), rep.Files)
 				}
 			}
 		}
@@ -672,27 +676,22 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	return b.String()
 }
 
-// instructionFile is the text of the instruction file in the case's agent's home,
-// for a harness that takes no instructions by a flag, or "".
-func instructionFile(name, agentHomes string) string {
-	h, ok := harness.Get(name)
-	if !ok || h.Info().Instructions.File == "" {
-		return ""
-	}
-	b, _ := os.ReadFile(filepath.Join(agentHomes, "agents", "a_0123456789abcdef", h.Info().ConfigDir, h.Info().Instructions.File))
-	return string(b)
-}
-
 // checkAdded fails unless context.added says what the harness got: the
 // pieces of its instruction flag, joined as the engine joins them, are in
-// its arguments as one text, or at the head of inHome, the instruction file of a
-// harness with no such flag, and each piece's bytes is its text's size.
-func checkAdded(t *testing.T, name string, added []event.Added, args []string, files map[string]string, inHome string) {
+// its arguments as one text, what its message told it is at the head of its prompt,
+// and each piece's bytes is its text's size.
+func checkAdded(t *testing.T, name string, added []event.Added, args []string, files map[string]string) {
 	t.Helper()
 	var hint []string
 	for _, p := range added {
 		if p.Bytes != len(p.Text) || p.Text == "" {
 			t.Errorf("%s: context.added %s: bytes %d for %d bytes of text", name, p.Kind, p.Bytes, len(p.Text))
+		}
+		if strings.HasSuffix(p.Text, notice.Told("")) {
+			if !slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(strings.TrimPrefix(a, "--print="), p.Text) }) {
+				t.Errorf("%s: the message does not start with what context.added says it was told: %q", name, p.Text)
+			}
+			continue
 		}
 		if p.Kind != event.AddedMCPInstructions {
 			hint = append(hint, p.Text)
@@ -702,9 +701,6 @@ func checkAdded(t *testing.T, name string, added []event.Added, args []string, f
 		return
 	}
 	want := strings.Join(hint, "\n\n")
-	if inHome == want || strings.HasPrefix(inHome, want+"\n\n") {
-		return
-	}
 	for _, a := range args {
 		if a == want || files[a] == want {
 			return

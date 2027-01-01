@@ -210,11 +210,14 @@ with `needs` of its own needs is told only to a key that may read the agent.
 
 An agent's description is its role, up to 16 KiB, and a turn is told all of it. Before the role it is
 told the [rules](#rules-for-the-keys-below) of the keys above the agent's. A Claude Code or Codex turn
-gets both by the tool's own flag. OpenCode and Antigravity have no such flag. Their turns get both in
-the file the tool reads in the agent's own home: `AGENTS.md` for OpenCode, `GEMINI.md` for Antigravity.
-If the agent's `memory` has that file too, its text comes after the role. An OpenCode or Antigravity
-agent with `home: person`, or saved before 0.7.8, is told neither: AgentBus writes nothing in a home
-that is yours.
+gets both by the tool's own flag. OpenCode and Antigravity have no such flag, so their turns get both at
+the head of the message, before your words. So does a Codex turn when your `config.toml` sets
+`developer_instructions`, or when the text is too long for the flag. In the record your prompt stays as
+you wrote it.
+
+Antigravity runs a message that starts with `/` as its own command. An agent under no rules keeps that:
+such a turn goes without its role. So does one whose prompt leaves no room for the role. Under rules
+the turn is always told them, and the line is then plain text to the tool.
 
 ## What limits an agent
 
@@ -315,7 +318,7 @@ guide says what each one means.
 | Can ask other agents, run_command | yes | yes | yes | yes | no |
 | Can be the reviewer (asked with ask_agent) | yes | yes | yes | yes | no: it has no model to read a turn |
 | Turned off by AgentBus | its own subagents and agent messaging: it asks with `ask_agent` | its own subagents, ChatGPT apps and plugins | its own subagents | nothing: it cannot turn off its own subagents | none |
-| Known limits | its Chrome browser does not run, since it needs the tool's own sign-in | runs read-only in a folder that holds AgentBus's own data folder, and cannot use run_command there | gets its rules and role only in a home of its own; with its own limits on, it runs without edits below a git repository's root, since OpenCode would edit the whole repository | gets its rules and role only in a home of its own, and at most 24,000 bytes of them; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
+| Known limits | its Chrome browser does not run, since it needs the tool's own sign-in | runs read-only in a folder that holds AgentBus's own data folder, and cannot use run_command there | gets its rules and role in its message, not as instructions; with its own limits on, it runs without edits below a git repository's root, since OpenCode would edit the whole repository | gets its rules and role in its message, not as instructions; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
 
 ## Logins and keys
 
@@ -494,15 +497,18 @@ curl -X PATCH -H "Authorization: Bearer $KEY" "$AGENTBUS/api/v0/keys/{id}" \
 - They never apply to the key that holds them. That key changes them, or one above it. So no agent
   changes the rules it is under. It can read them: `rules_above` in `GET /api/v0/keys/me`.
 - A change names the `version` it read. If the key changed since, it is refused with 409.
-- A change reaches each agent at its next turn. That turn of an open session reads the whole
-  conversation once without the vendor's prompt cache, since its start has changed.
+- A change reaches each agent at its next turn. A Claude Code or Codex turn of an open session then
+  reads the whole conversation once without the vendor's prompt cache, since its start has changed.
 - A key holds at most 16 KiB. One turn is told at most 64 KiB, its role included. Over that the turn
   ends failed and says so. Nothing is cut.
-- Antigravity reads less. It takes 24,000 bytes of one instruction file, and about 60,000 of all it
-  reads, the folder's `AGENTS.md` and `GEMINI.md` among them. A turn over either ends failed and says
-  so. Rule files in the folder's `.agents/rules` count for it too, but AgentBus does not count them:
-  with large ones there, Antigravity can leave the agent's rules out.
-- An agent with `home: person` also reads your own files there, so the same rule in both is told twice.
+- OpenCode and Antigravity turns hold the rules in each message, so a long session with long rules
+  carries them once for every turn it still remembers. Keep rules short there.
+- Antigravity takes its message as one argument, and Linux allows 128 KiB for one. When the rules, the
+  role, the earlier turns and the prompt are longer, the turn ends failed and says it is the size.
+- **Put nothing secret in rules.** Whoever may read a session reads the rules its turns were told, also
+  one who may not read the key they came from.
+- A turn that reads your own home reads your own files there too, so a rule that stands in both is told
+  twice.
 
 The turn's `context.added` in the record holds the text it was told, with the id of the key each rule
 came from.

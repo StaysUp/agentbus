@@ -998,7 +998,7 @@ type turn struct {
 	continuity               string // a next turn: ByReplay or ByResume; empty for a first
 	model                    string
 	prompt                   string
-	context                  string            // put before prompt: the earlier turns as text (ByTranscript)
+	context                  string            // put before prompt: what the turn is told (toldFirst), then the earlier turns as text (ByTranscript)
 	key                      string            // the caller's idempotency key, or ""
 	agentID                  ids.AgentID       // the saved agent
 	agentName                string            // its name (Request.AgentName)
@@ -1192,10 +1192,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.temp_none session=%s turn=%s reason=%q", t.session, t.id, err.Error())
 	}
 	var placed homefiles.Placed
-	told := "" // what its instruction file tells it, for a harness with no flag
 	if t.agentHome && !noModel {
-		set := e.setUpAgentHome(t.agentID, h, cmd.Env, homeTurn{ownLogin: t.ownLogin, login: t.agentLogin, memory: t.memory, told: contextText(toldText(t.rules, t.agentName, t.agentDescription)), folder: t.folder, wire: wireVars(l)}, perm.HomeFiles)
-		placed, told = set.placed, set.told
+		set := e.setUpAgentHome(t.agentID, h, cmd.Env, homeTurn{ownLogin: t.ownLogin, login: t.agentLogin, memory: t.memory, wire: wireVars(l)}, perm.HomeFiles)
+		placed = set.placed
 		for _, p := range placed.Written {
 			e.cfg.Logf("run.memory_written agent=%s path=%q", t.agentID, p)
 		}
@@ -1271,8 +1270,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	if builtHome {
 		memory = memoryText(filepath.Join(agentHome, h.Info().ConfigDir), filepath.Join(agentHome, homefiles.KeptDir), t.memory)
 	}
-	hint := joinText(toldText(t.rules, t.agentName, t.agentDescription), memory, turnText(t.session, placeText(place, runnerName), tools))
-	hint = contextText(hint)
+	told := toldText(t.rules, t.agentName, t.agentDescription)
+	facts := joinText(memory, turnText(t.session, placeText(place, runnerName), tools))
+	hint := contextText(joinText(told, facts))
 	// The folder's AGENTS.md, then the instructions, then who asked: the same for
 	// every harness, each once, and each a notice of its own.
 	doc, why := folderDoc(h, t.folder)
@@ -1292,10 +1292,35 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	if askText != "" && t.note != nil && e.Continuity(t.harness) == ByReplay && replayLayout(t.harness, t.access) {
 		notes, askText = append(notes, askText), ""
 	}
+	// Where the instruction flag cannot carry the rules and the role, the turn's own
+	// message does (toldFirst).
+	noFlag := ""
+	if text := joinText(doc, hint, askText); text != "" {
+		noFlag = h.OwnInstructions(cmd.Env, t.folder)
+		if told != "" && noFlag == "" && !argsFit(h, harness.Turn{Hint: text}) {
+			hint = contextText(facts)
+		} else if noFlag == "" || noModel {
+			told = ""
+		}
+	}
 	// A note is recorded where a call carries it (context.added, kind note),
 	// so the turn's start records it only when its instructions hold it.
 	added := addedContext(doc, hint, askText)
 	hint = joinText(doc, hint, askText)
+	if noFlag != "" {
+		hint, added = "", nil
+		e.cfg.Logf("run.hint session=%s turn=%s left_out=%s", t.session, t.id, noFlag)
+	}
+	// It goes before the prompt with the earlier turns' text, in turn.started's
+	// context, so own replay knows the message by the two together.
+	if told != "" {
+		if first := toldFirst(h, told, t.context+t.prompt, len(t.rules) > 0); first != "" {
+			t.context = first + t.context
+			added = append(added, addedContext("", first, "")...)
+		} else {
+			e.cfg.Logf("run.role session=%s turn=%s left_out=prompt", t.session, t.id)
+		}
+	}
 	// With the tool server, on every turn, the gateway refuses a call of a
 	// tool, or a mode of one, an AgentBus tool replaces, and names the
 	// replacement (Info.Replacements; Args hides the whole tools).
@@ -1303,13 +1328,6 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.replaced.set(t.session, t.id, h.Info().Replacements)
 	}
 	e.replaced.setFiles(t.session, t.id, newTurnFiles(h.Info().FileTools, t.folder, turnTemp.pathOf(), envValue(cmd.Env, "HOME")))
-	if hint != "" {
-		if why := h.OwnInstructions(cmd.Env, t.folder); why != "" {
-			// What its instruction file tells it is what it was given.
-			hint, added = "", addedContext("", told, "")
-			e.cfg.Logf("run.hint session=%s turn=%s left_out=%s", t.session, t.id, why)
-		}
-	}
 	// The tool server gives its own instructions when the agent connects.
 	if tools {
 		text := ToolServerInstructions
@@ -1325,7 +1343,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.limits session=%s turn=%s on=true root=%v", t.session, t.id, os.Geteuid() == 0)
 	}
 	// A harness with no model runs its prompt as a command line: its own
-	// prompt alone, never the earlier conversation (t.context) ahead of it.
+	// prompt alone, never what t.context holds ahead of it.
 	prompt := t.context + t.prompt
 	if noModel {
 		prompt = t.prompt

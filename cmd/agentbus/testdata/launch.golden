@@ -3536,7 +3536,7 @@ arg "--disable"
 arg "multi_agent_v2"
 arg "--"
 arg "-"
-stdin "one"
+stdin "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\none"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
 env "AGENTBUS_TURN=t_1"
@@ -3552,8 +3552,8 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added mcp_instructions=101
+turn.started agent="codex" continuity="" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
+context.added instructions=176 mcp_instructions=101
 run.ended resume_id="tid-0"
 log run.hint session=s1 turn=t_1 left_out=codex_developer_instructions_set
 === agy saved agent
@@ -3565,7 +3565,7 @@ arg "{\"allowNonWorkspaceAccess\":true,\"permissions\":{\"allow\":[\"mcp(*)\",\"
 arg "--dangerously-skip-permissions"
 arg "--add-dir"
 arg "<data>/tools/agentbus-tools-<n>"
-arg "--print=one"
+arg "--print=[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\none"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
 env "AGENTBUS_TURN=t_1"
@@ -3582,9 +3582,9 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-turn.started agent="agy" continuity="" replay_from="" model="" context=""
+turn.started agent="agy" continuity="" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added mcp_instructions=101
+context.added instructions=176 mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
 === opencode saved agent
@@ -3595,7 +3595,7 @@ arg "--format"
 arg "json"
 arg "--agent"
 arg "agentbus"
-stdin "one"
+stdin "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\none"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
 env "AGENTBUS_TURN=t_1"
@@ -3613,8 +3613,8 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added mcp_instructions=101
+turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context="[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
+context.added instructions=176 mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
 === claude agent made from 0.7.8, its home on the machine's login, then resume
@@ -4011,7 +4011,7 @@ arg "{\"allowNonWorkspaceAccess\":true,\"modelProvider\":\"gemini\",\"permission
 arg "--dangerously-skip-permissions"
 arg "--add-dir"
 arg "<data>/tools/agentbus-tools-<n>"
-arg "--print=one"
+arg "--print=[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\n[AgentBus: end of this notice. Your message follows.]\n\none"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
 env "AGENTBUS_TURN=t_1"
@@ -4030,15 +4030,14 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=["GEMINI.md"] home_kept=[]
-turn.started agent="agy" continuity="" replay_from="" model="" context=""
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
+turn.started agent="agy" continuity="" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added instructions=80 mcp_instructions=101
+context.added instructions=137 mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
-home <agenthomes>/agents/a_0123456789abcdef/.gemini/GEMINI.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\"."
 home <agenthomes>/made/agents/a_0123456789abcdef
-home <agenthomes>/made/agents/a_0123456789abcdef.memory "28743c7fc161d11e22d9de80796f16e89d2f87e7c8158cbc090ced5b542af8eb .gemini/GEMINI.md\n"
+home <agenthomes>/made/agents/a_0123456789abcdef.memory ""
 === opencode agent made from 0.7.8, no box, on a key
 --- turn t_1 harness="opencode" access="openrouter" model="z-ai/glm-5.3-flash"
 arg "run"
@@ -4047,7 +4046,7 @@ arg "--format"
 arg "json"
 arg "--agent"
 arg "agentbus"
-stdin "one"
+stdin "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\n[AgentBus: end of this notice. Your message follows.]\n\none"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
 env "AGENTBUS_TURN=t_1"
@@ -4065,14 +4064,13 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=["AGENTS.md"] home_kept=[]
-turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added instructions=80 mcp_instructions=101
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
+turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context="[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
+context.added instructions=137 mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
-home <agenthomes>/agents/a_0123456789abcdef/.config/opencode/AGENTS.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\"."
 home <agenthomes>/made/agents/a_0123456789abcdef
-home <agenthomes>/made/agents/a_0123456789abcdef.memory "28743c7fc161d11e22d9de80796f16e89d2f87e7c8158cbc090ced5b542af8eb .config/opencode/AGENTS.md\n"
+home <agenthomes>/made/agents/a_0123456789abcdef.memory ""
 === claude agent made from 0.7.8, no box, folder holds the data folder
 --- turn t_1 harness="claude" access="api" model=""
 arg "--settings"
@@ -4194,7 +4192,7 @@ arg "--format"
 arg "json"
 arg "--agent"
 arg "agentbus"
-stdin "one"
+stdin "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\n[AgentBus: end of this notice. Your message follows.]\n\none"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
 env "AGENTBUS_TURN=t_1"
@@ -4212,15 +4210,14 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=["AGENTS.md"] home_kept=[]
-turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added instructions=80 mcp_instructions=101
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
+turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context="[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
+context.added instructions=137 mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
 log run.edit session=s1 turn=t_1 left_out=data_folder_inside
-home <agenthomes>/agents/a_0123456789abcdef/.config/opencode/AGENTS.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\"."
 home <agenthomes>/made/agents/a_0123456789abcdef
-home <agenthomes>/made/agents/a_0123456789abcdef.memory "28743c7fc161d11e22d9de80796f16e89d2f87e7c8158cbc090ced5b542af8eb .config/opencode/AGENTS.md\n"
+home <agenthomes>/made/agents/a_0123456789abcdef.memory ""
 === agy agent made from 0.7.8, no box, folder holds the data folder
 --- turn t_1 harness="agy" access="api" model=""
 arg "--output-format"
@@ -4229,7 +4226,7 @@ arg "--settings"
 arg "{\"allowNonWorkspaceAccess\":false,\"modelProvider\":\"gemini\",\"permissions\":{\"allow\":[\"mcp(*)\",\"write_file(<folder>)\",\"edit_file(<folder>)\",\"command(*)\"],\"deny\":[\"write_file(<data>/permissions.toml)\",\"edit_file(<data>/permissions.toml)\",\"write_file(<data>/agents.json)\",\"edit_file(<data>/agents.json)\"]}}"
 arg "--add-dir"
 arg "<data>/tools/agentbus-tools-<n>"
-arg "--print=one"
+arg "--print=[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\n[AgentBus: end of this notice. Your message follows.]\n\none"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
 env "AGENTBUS_TURN=t_1"
@@ -4248,15 +4245,14 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=["GEMINI.md"] home_kept=[]
-turn.started agent="agy" continuity="" replay_from="" model="" context=""
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
+turn.started agent="agy" continuity="" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added instructions=80 mcp_instructions=101
+context.added instructions=137 mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
-home <agenthomes>/agents/a_0123456789abcdef/.gemini/GEMINI.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\"."
 home <agenthomes>/made/agents/a_0123456789abcdef
-home <agenthomes>/made/agents/a_0123456789abcdef.memory "28743c7fc161d11e22d9de80796f16e89d2f87e7c8158cbc090ced5b542af8eb .gemini/GEMINI.md\n"
+home <agenthomes>/made/agents/a_0123456789abcdef.memory ""
 === claude agent made from 0.7.8, under rules
 --- turn t_1 harness="claude" access="api" model=""
 arg "--settings"
@@ -4304,6 +4300,54 @@ run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_wr
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
 context.added instructions=653 mcp_instructions=101
 run.ended resume_id="sid-0"
+--- turn t_2 harness="" access="api" model=""
+arg "--settings"
+arg "<data>/tools/agentbus-tools-<n>/settings.json"
+arg "-p"
+arg "--output-format"
+arg "json"
+arg "--permission-mode"
+arg "bypassPermissions"
+arg "--append-system-prompt-file"
+arg "<data>/tools/agentbus-tools-<n>/instructions.md"
+arg "--resume"
+arg "sid-0"
+arg "--allowedTools"
+arg "Bash,mcp__agentbus"
+arg "--mcp-config"
+arg "<data>/tools/agentbus-tools-<n>/mcp.json"
+arg "--strict-mcp-config"
+arg "--no-chrome"
+arg "--disallowedTools"
+arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
+stdin "next t_2"
+file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"customHeadersHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"abs_test-standin\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2/key/claude\",\"ANTHROPIC_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.config/anthropic\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_FEDERATION_RULE_ID\":\"\",\"ANTHROPIC_ORGANIZATION_ID\":\"\",\"ANTHROPIC_PROFILE\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_OAUTH_REFRESH_TOKEN\":\"\",\"CLAUDE_CODE_OAUTH_SCOPES\":\"\",\"CLAUDE_CODE_OAUTH_TOKEN\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"CLAUDE_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.claude\",\"CLAUDE_SECURESTORAGE_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.claude\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nRules from the key key_0000000000000001, which is above yours:\n\nThe root's rules.\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
+env "ABTEST_LAUNCH_DIR=<launch>"
+env "AGENTBUS_TOKEN=<token>
+env "AGENTBUS_TURN=t_2"
+env "AGENTBUS_URL=http://127.0.0.1:8787"
+env "ANTHROPIC_API_KEY="
+env "ANTHROPIC_AUTH_TOKEN="
+env "ANTHROPIC_CONFIG_DIR=<agenthomes>/agents/a_0123456789abcdef/.config/anthropic"
+env "CLAUDE_CODE_TMPDIR=<turntemps>/<turn>/"
+env "CLAUDE_CONFIG_DIR=<agenthomes>/agents/a_0123456789abcdef/.claude"
+env "CLAUDE_SECURESTORAGE_CONFIG_DIR=<agenthomes>/agents/a_0123456789abcdef/.claude"
+env "GOTMPDIR=<turntemps>/<turn>/"
+env "HOME=<home>"
+env "PATH=/usr/bin:/bin"
+env "PWD=<folder>"
+env "TEMP=<turntemps>/<turn>/"
+env "TEMPDIR=<turntemps>/<turn>/"
+env "TMP=<turntemps>/<turn>/"
+env "TMPDIR=<turntemps>/<turn>/"
+env "TMPPREFIX=<turntemps>/<turn>/zsh"
+cwd <folder>
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
+turn.started agent="claude" continuity="resume" replay_from="" model="" context=""
+context.added instructions=653 mcp_instructions=101
+run.ended resume_id="sid-1"
 home <agenthomes>/made/agents/a_0123456789abcdef
 home <agenthomes>/made/agents/a_0123456789abcdef.memory ""
 === codex agent made from 0.7.8, under rules
@@ -4379,7 +4423,7 @@ arg "--format"
 arg "json"
 arg "--agent"
 arg "agentbus"
-stdin "one"
+stdin "[AgentBus notice: context, from AgentBus]\n\nRules from the key key_0000000000000001, which is above yours:\n\nThe root's rules.\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\none"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
 env "AGENTBUS_TURN=t_1"
@@ -4398,13 +4442,13 @@ env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=["AGENTS.md"] home_kept=[]
-turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
-context.added instructions=288 mcp_instructions=101
+turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context="[AgentBus notice: context, from AgentBus]\n\nRules from the key key_0000000000000001, which is above yours:\n\nThe root's rules.\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
+context.added instructions=345 mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
-home <agenthomes>/agents/a_0123456789abcdef/.config/opencode/AGENTS.md "[AgentBus notice: context, from AgentBus]\n\nRules from the key key_0000000000000001, which is above yours:\n\nThe root's rules.\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\nPackage rules.\n"
+home <agenthomes>/agents/a_0123456789abcdef/.config/opencode/AGENTS.md "Package rules.\n"
 home <agenthomes>/made/agents/a_0123456789abcdef
-home <agenthomes>/made/agents/a_0123456789abcdef.memory "483edc6c009032eb1797784d3718b5149b866619fc3452ae326a74d6647e6783 .config/opencode/AGENTS.md\n"
+home <agenthomes>/made/agents/a_0123456789abcdef.memory "e94566617f48f80b9206f382ee569d42bb5bbf3c7f3dd696daca1b41d6e31f03 .config/opencode/AGENTS.md\n"
 === agy agent made from 0.7.8, under rules
 --- turn t_1 harness="agy" access="api" model=""
 arg "--output-format"
@@ -4414,7 +4458,7 @@ arg "{\"allowNonWorkspaceAccess\":true,\"modelProvider\":\"gemini\",\"permission
 arg "--dangerously-skip-permissions"
 arg "--add-dir"
 arg "<data>/tools/agentbus-tools-<n>"
-arg "--print=one"
+arg "--print=[AgentBus notice: context, from AgentBus]\n\nRules from the key key_0000000000000001, which is above yours:\n\nThe root's rules.\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\none"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
 env "AGENTBUS_TURN=t_1"
@@ -4434,11 +4478,46 @@ env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=["GEMINI.md"] home_kept=[]
-turn.started agent="agy" continuity="" replay_from="" model="" context=""
+turn.started agent="agy" continuity="" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nRules from the key key_0000000000000001, which is above yours:\n\nThe root's rules.\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
-context.added instructions=288 mcp_instructions=101
+context.added instructions=345 mcp_instructions=101
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
-home <agenthomes>/agents/a_0123456789abcdef/.gemini/GEMINI.md "[AgentBus notice: context, from AgentBus]\n\nRules from the key key_0000000000000001, which is above yours:\n\nThe root's rules.\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\nPackage rules.\n"
+--- turn t_2 harness="" access="api" model=""
+arg "--output-format"
+arg "json"
+arg "--settings"
+arg "{\"allowNonWorkspaceAccess\":true,\"modelProvider\":\"gemini\",\"permissions\":{\"allow\":[\"mcp(*)\",\"write_file(*)\",\"edit_file(*)\",\"command(*)\"]}}"
+arg "--dangerously-skip-permissions"
+arg "--conversation"
+arg "cid-0"
+arg "--add-dir"
+arg "<data>/tools/agentbus-tools-<n>"
+arg "--print=[AgentBus notice: context, from AgentBus]\n\nRules from the key key_0000000000000001, which is above yours:\n\nThe root's rules.\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+env "ABTEST_LAUNCH_DIR=<launch>"
+env "AGENTBUS_TOKEN=<token>
+env "AGENTBUS_TURN=t_2"
+env "AGENTBUS_URL=http://127.0.0.1:8787"
+env "CLAUDE_CODE_TMPDIR=<turntemps>/<turn>/"
+env "DBUS_SESSION_BUS_ADDRESS=disabled:"
+env "GEMINI_API_KEY=abs_test-standin"
+env "GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8787/s/s1/t/t_2/key/agy"
+env "GOTMPDIR=<turntemps>/<turn>/"
+env "HOME=<agenthomes>/agents/a_0123456789abcdef"
+env "PATH=/usr/bin:/bin"
+env "PWD=<folder>"
+env "TEMP=<turntemps>/<turn>/"
+env "TEMPDIR=<turntemps>/<turn>/"
+env "TMP=<turntemps>/<turn>/"
+env "TMPDIR=<turntemps>/<turn>/"
+env "TMPPREFIX=<turntemps>/<turn>/zsh"
+cwd <folder>
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
+turn.started agent="agy" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nRules from the key key_0000000000000001, which is above yours:\n\nThe root's rules.\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
+turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
+context.added instructions=345 mcp_instructions=101
+run.ended resume_id="cid-1"
+log run.hint session=s1 turn=t_2 left_out=agy_no_instruction_flag
+home <agenthomes>/agents/a_0123456789abcdef/.gemini/GEMINI.md "Package rules.\n"
 home <agenthomes>/made/agents/a_0123456789abcdef
-home <agenthomes>/made/agents/a_0123456789abcdef.memory "483edc6c009032eb1797784d3718b5149b866619fc3452ae326a74d6647e6783 .gemini/GEMINI.md\n"
+home <agenthomes>/made/agents/a_0123456789abcdef.memory "e94566617f48f80b9206f382ee569d42bb5bbf3c7f3dd696daca1b41d6e31f03 .gemini/GEMINI.md\n"

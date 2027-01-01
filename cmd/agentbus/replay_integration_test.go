@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/packages/packagestest"
 	engine "github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -153,6 +154,12 @@ func freshOpencodeBody(prompt string) string {
 		`"stream":true,"stream_options":{"include_usage":true}}`
 }
 
+// toldGLM is the message opencode gets in a turn of the saved agent GLM, which has no
+// role and no rules above it: who it is, then the prompt (run's toldFirst).
+func toldGLM(prompt string) string {
+	return notice.Told(`You are the AgentBus agent "GLM".`) + prompt
+}
+
 const opencodeStreamedReply = "data: {\"id\":\"gen-1\",\"object\":\"chat.completion.chunk\",\"model\":\"z-ai/glm-5.3-flash\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Noted: kiwi.\"},\"finish_reason\":null}]}\n\n" +
 	"data: {\"id\":\"gen-1\",\"object\":\"chat.completion.chunk\",\"model\":\"z-ai/glm-5.3-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
 	"data: {\"id\":\"gen-1\",\"object\":\"chat.completion.chunk\",\"model\":\"z-ai/glm-5.3-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"total_tokens\":15,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\n" +
@@ -185,7 +192,7 @@ func TestReplayedOpencodeTurn(t *testing.T) {
 		t.Fatalf("create: %d %v", code, ag)
 	}
 
-	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("one"))
+	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("@PROMPT@"))
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("turn 1: %d %s", code, raw)
@@ -201,7 +208,7 @@ func TestReplayedOpencodeTurn(t *testing.T) {
 
 	report := t.TempDir() + "/report"
 	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
-	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("which word?"))
+	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("@PROMPT@"))
 	code, out, raw = postMessage(t, svc, tok, id, map[string]any{"prompt": "which word?"})
 	if code != http.StatusAccepted {
 		t.Fatalf("next: %d %s", code, raw)
@@ -225,9 +232,9 @@ func TestReplayedOpencodeTurn(t *testing.T) {
 	}
 	want := []string{
 		`{"role":"system","content":"You are opencode."}`,
-		`{"role":"user","content":"one"}`,
+		`{"role":"user","content":` + quoteJSON(toldGLM("one")) + `}`,
 		`{"role":"assistant","content":"Noted: kiwi."}`,
-		`{"role":"user","content":"which word?"}`,
+		`{"role":"user","content":` + quoteJSON(toldGLM("which word?")) + `}`,
 	}
 	var got []string
 	for _, m := range sent.Messages {

@@ -131,10 +131,9 @@ type Info struct {
 	// settings, memory, plugins and transcripts there only, whatever the
 	// runner's own environment says.
 	ConfigEnv, ConfigDir string
-	// Instructions is the file a harness with no instruction flag reads in its
-	// config folder, which tells a turn the rules above its agent and its role
-	// (run's toldFile). Empty for one that takes them by its flag (Turn.Hint).
-	Instructions Instructions
+	// SlashCommands says the harness runs a prompt that starts with "/" as a
+	// command of its own, so what is put before such a prompt makes it plain text.
+	SlashCommands bool
 	// HomeLinks are files of the person's home, relative to it, that a
 	// session's own home linked to on a turn on the tool's own login, up to
 	// 0.7.8. No turn links them now; an agent's home that still holds such
@@ -651,21 +650,6 @@ type Harness interface {
 	// Refuse says why turn t cannot run on this harness, in words fit for
 	// the person, or "". Nothing is started or stored for a refused turn.
 	Refuse(t Turn) string
-}
-
-// Instructions is a harness's instruction file, and how much of it the harness
-// reads (Info.Instructions).
-type Instructions struct {
-	// File is its path below ConfigDir. The harness reads it whatever its
-	// working folder holds.
-	File string
-	// Max is the most bytes it takes of one instruction file, and MaxAll of all
-	// of them together. Over either it leaves text out and the turn cannot tell.
-	// 0: no limit was found.
-	Max, MaxAll int64
-	// BesideInHome and BesideInFolder are the other files that count toward
-	// MaxAll on every turn, below ConfigDir and in the working folder.
-	BesideInHome, BesideInFolder []string
 }
 
 // Unkept is what a turn of h runs with on though AgentBus turns it off

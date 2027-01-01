@@ -724,7 +724,7 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 		calls = append(calls, c...)
 	}
 	var b strings.Builder
-	b.WriteString("Turn " + s.turn + ". The person wrote:\n" + clipLong(strings.TrimSpace(s.prompt)))
+	b.WriteString("Turn " + s.turn + ". The person wrote:\n" + clipLong(strings.TrimSpace(notice.AfterTold(s.prompt))))
 	if len(calls) > 0 {
 		shown := calls
 		if len(shown) > summaryCalls {

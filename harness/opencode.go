@@ -68,10 +68,6 @@ func (opencode) Info() Info {
 		// fall back under its HOME. No variable of its own moves the config
 		// folder (OPENCODE_CONFIG_DIR adds one; it does not replace it).
 		ConfigDir: ".config/opencode",
-		// Read on every turn, before the AGENTS.md of its folder, which it reads
-		// too. opencode 2.1.1, 2027-01-01, a scratch HOME and a local stand-in
-		// model: a file of 200,000 bytes reached the model whole.
-		Instructions: Instructions{File: "AGENTS.md"},
 		// The tool server comes in as a remote MCP server of the run's own
 		// config (TurnEnv), its key read from ToolsKeyEnv.
 		ToolServer: true,
@@ -349,9 +345,9 @@ func gitAbove(dir string) bool {
 // OwnInstructions: OpenCode has no flag or setting that adds to its system
 // prompt for one run: an agent's prompt replaces OpenCode's own, and its
 // instructions setting takes files. What it reads by itself is the AGENTS.md
-// of its folder (Native), and the one of its config folder: in an agent's own
-// home that file tells the turn its rules and role (Info.Instructions). The rest
-// of a turn's hint is left out.
+// of its folder (Native), and the one of its config folder, which every session of an
+// agent shares. So a turn is told its rules and role in its message (run's
+// toldFirst), and the rest of its hint is left out.
 func (opencode) OwnInstructions([]string, string) string { return "opencode_no_instruction_flag" }
 
 // Native: OpenCode reads the first of AGENTS.md, CLAUDE.md and CONTEXT.md it

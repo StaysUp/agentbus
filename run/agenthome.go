@@ -328,26 +328,22 @@ func (e *Engine) MakeAgentHome(agent ids.AgentID, info harness.Info) (why string
 // kept (homefiles.Placed), those also when they stopped the turn; or why the turn
 // did not start: why for the home (fixed wording), signInWhy for its login
 // (NotSignedInHome), grantsWhy for its home_files, memoryWhy for its memory
-// files (homefiles.TextsError) or its instruction file (toldFile). told is what
-// that file tells the turn, "" when the harness has none.
+// files (homefiles.TextsError).
 type agentHomeSet struct {
-	dir, why, grantsWhy, signInWhy, memoryWhy, told string
-	env                                             []string
-	moved                                           bool
-	placed                                          homefiles.Placed
+	dir, why, grantsWhy, signInWhy, memoryWhy string
+	env                                       []string
+	moved                                     bool
+	placed                                    homefiles.Placed
 }
 
 // homeTurn is what setUpAgentHome needs of the turn: whether it runs on
 // its tool's own login, the agent's login (Request.AgentLogin, "" for an
-// agent saved before 0.7.8), its memory files, what it is told of its agent
-// (toldText, as a notice), its folder, and the variables its wire sets
-// (wireVars), which a key home's pins leave as the wire has them.
+// agent saved before 0.7.8), its memory files, and the variables its wire
+// sets (wireVars), which a key home's pins leave as the wire has them.
 type homeTurn struct {
 	ownLogin bool
 	login    string
 	memory   map[string]string
-	told     string
-	folder   string
 	wire     []string
 }
 
@@ -408,8 +404,7 @@ func wireVars(l Launch) []string { return slices.Clone(l.SetEnv) }
 //
 // An agent made from 0.7.8 on (ht.login set) gets nothing of the person's:
 // no home_files, whatever HOME is. Its memory files under the tool's config
-// folder are made what control's are (homefiles.WriteTexts), and for a harness
-// with no instruction flag the file it reads instead (toldFile). On the machine's login
+// folder are made what control's are (homefiles.WriteTexts). On the machine's login
 // (harness.AgentLoginMachine) the tool reads the machine's login with its
 // config in the home (harness.MachineLoginEnv), so the home needs no login
 // of its own. On a key, or any turn control did not pin on the tool's own
@@ -464,25 +459,15 @@ func (e *Engine) setUpAgentHome(agent ids.AgentID, h harness.Harness, env []stri
 	}
 	if built {
 		var placed homefiles.Placed
-		told := ""
 		if i.ConfigDir != "" {
-			if i.Instructions.File != "" && ht.told != "" {
-				told = ht.told
-				ht.memory = toldFile(ht.memory, i.Instructions.File, told)
-			}
 			var err error
 			placed, err = homefiles.WriteTexts(dir, i.ConfigDir, e.homes().memoryRecord(agent), ht.memory,
 				func(r *os.Root, name string) error { return removeIn(r, name, nil) })
 			if err != nil {
 				return agentHomeSet{memoryWhy: memoryWhy(err), placed: placed}
 			}
-			if told != "" {
-				if why := readsLess(i, dir, ht.folder); why != "" {
-					return agentHomeSet{memoryWhy: why, placed: placed}
-				}
-			}
 		}
-		return agentHomeSet{dir: dir, env: out, moved: moved, placed: placed, told: told}
+		return agentHomeSet{dir: dir, env: out, moved: moved, placed: placed}
 	}
 	if moved {
 		if err := homefiles.CopyGrantsOutside(dir, e.agentHomeRecord(agent), e.UserHome(), homeFiles, settings.SignInFile, harness.InConfig); err != nil {

@@ -2,14 +2,17 @@ package run
 
 // What AgentBus itself tells every turn, as an instruction of its agent's own:
 // Claude Code's --append-system-prompt-file and codex's
-// developer_instructions, never inside the prompt. First the rules of the keys
+// developer_instructions. First the rules of the keys
 // above its agent's (rulesText), then the saved agent's name and role
 // (agentText), then what its memory files are (memoryText), then the turn's own
 // facts (turnText). The words are
 // fixed: no setting holds a text for every turn (0.7.4). What a person wants an
 // agent to be told is the agent's role, the rules of a key above it, or the
-// folder's AGENTS.md. A harness with no such flag is told the rules and the role
-// in its instruction file (toldFile).
+// folder's AGENTS.md.
+//
+// The rules and the role reach every turn of a model. Where the tool has no such
+// flag, the person's own config holds its place, or the text does not fit in it, they
+// go at the head of the turn's own message (toldFirst), and the rest is left out.
 //
 // Keep the text the same across a session's turns: own replay and the
 // vendor's prompt cache rely on it. A session's working folder and runner never
@@ -20,6 +23,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/notice"
 )
 
 // Rules are the rules one key holds for the keys below it: its id, and its text.
@@ -57,6 +63,33 @@ func ToldTooMuch(rules []Rules, name, description string) string {
 	}
 	return "The rules of the keys above this agent and its role hold " + strconv.Itoa(n) + " bytes together, and a turn is told at most " +
 		strconv.Itoa(MaxTold) + " (64 KiB). Nothing was cut, so the turn did not start. Shorten the rules of a key above the agent, or its role, then send again."
+}
+
+// maxArg is the longest one argument of a program may be, in bytes, with the NUL
+// that ends it: Linux's MAX_ARG_STRLEN. A Mac takes more. The same rule holds on
+// both, so a turn is told in one way wherever it runs.
+const maxArg = 128 << 10
+
+// argsFit says each argument h is given for t is one Linux takes. What a harness
+// keeps in files (harness.ArgFiler) or reads on its stdin is no argument.
+func argsFit(h harness.Harness, t harness.Turn) bool {
+	if _, ok := h.(harness.ArgFiler); ok {
+		return true
+	}
+	return !slices.ContainsFunc(h.Args(t), func(a string) bool { return len(a) >= maxArg })
+}
+
+// toldFirst is told as it goes before the rest of a turn's message, or "" when the
+// turn is under no rules and its role would stop what message does without it: it
+// would be longer than h can be given, or no longer start with a command of h's own
+// (harness.Info.SlashCommands). One under rules is always told.
+func toldFirst(h harness.Harness, told, message string, rules bool) string {
+	first := notice.Told(told)
+	command := h.Info().SlashCommands && strings.HasPrefix(message, "/")
+	if !rules && (command || !argsFit(h, harness.Turn{Prompt: first + message})) {
+		return ""
+	}
+	return first
 }
 
 // agentText is what a turn is told of its saved agent: its name, and its

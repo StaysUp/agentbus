@@ -258,7 +258,8 @@ const keyReadDoc = "Its own policy and rules, their version, the key above it (m
 // rulesDoc is what a change of a key says of its rules.
 const rulesDoc = "rules is a text for the keys below it, at every depth, and never for the key itself. Each turn of an agent is told, as it starts, the rules of every key above its agent's own, from the root key down, and then the agent's role. So rules on the root key reach every key there is, one given to another person too. " +
 	"The key that holds them changes them, or one above it: a key cannot change the rules it is under, and reads them in rules_above. A change reaches each agent at its next turn. The rules of one turn, with its agent's role, may hold 65536 bytes (64 KiB) in all: a turn with more ends failed and says so. Nothing is cut. " +
-	"A Claude Code or Codex turn gets them by its tool's instruction flag. An OpenCode or Antigravity turn gets them in the tool's instruction file in the agent's own home, and is told none when its agent's home is the person's. Antigravity reads less than 64 KiB: a turn with more than it reads ends failed and says so. What a turn was told is in its context.added. "
+	"Every turn of a model is told them: a Claude Code or Codex turn by its tool's instruction flag, an OpenCode or Antigravity turn at the head of its message, and so a Codex turn whose own config sets developer_instructions, or whose rules are too long for the flag. A turn whose message is then too long for its machine ends failed and says so. " +
+	"What a turn was told is in its context.added, whole, with the id of the key each rule came from: whoever may read a session reads the rules its turns were told, also one who may not read those keys. So put nothing secret in rules. "
 
 // noKeyDoc describes the 404 of a key, one the caller does not see too (sight.go).
 const noKeyDoc = "No such key, or it is revoked, or the caller does not see it."

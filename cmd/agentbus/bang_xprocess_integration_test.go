@@ -164,7 +164,7 @@ func TestXProcPersonsLineRunsInTheSessionsFolder(t *testing.T) {
 	// first turn's, before its own prompt.
 	var carried string
 	for _, b := range seen() {
-		if strings.Contains(b, `"go on"`) {
+		if strings.Contains(b, quoteJSON(toldGLM("go on"))) {
 			carried = b
 		}
 	}
@@ -178,7 +178,7 @@ func TestXProcPersonsLineRunsInTheSessionsFolder(t *testing.T) {
 	if !strings.Contains(carried, `{"role":"assistant","content":"Noted: kiwi."}`) {
 		t.Fatalf("the agent's request after the line is not a replay: %s", carried)
 	}
-	if i, j := strings.Index(carried, "agentbus vars: 0"), strings.Index(carried, `"go on"`); i > j {
+	if i, j := strings.Index(carried, "agentbus vars: 0"), strings.Index(carried, quoteJSON(toldGLM("go on"))); i > j {
 		t.Fatalf("the line's output is not before the new prompt: %s", carried)
 	}
 	// The session's row names its agent, not the shell.

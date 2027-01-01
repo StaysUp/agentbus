@@ -30,6 +30,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/racetest"
 	"github.com/staysup/agentbus/testchild"
@@ -497,10 +498,10 @@ func fakeAgent() {
 	// With ABTEST_FAKE_ASK_ONE=1 it asks with one call: POST /api/v0/turns
 	// with ABTEST_FAKE_ASK as its body, naming no session.
 	if b := os.Getenv("ABTEST_FAKE_ASK"); b != "" && os.Getenv("ABTEST_FAKE_ASK_ONE") == "1" {
-		if os.Args[len(os.Args)-1] == "ask someone" {
+		if fakePromptIs("ask someone") {
 			fakePost("/api/v0/turns", b, os.Getenv("ABTEST_FAKE_ASKED"))
 		}
-	} else if b != "" && len(os.Args) > 1 && os.Args[len(os.Args)-1] == "ask someone" {
+	} else if b != "" && len(os.Args) > 1 && fakePromptIs("ask someone") {
 		url, tok := fakeAPI()
 		sreq, _ := http.NewRequest("POST", url+"/api/v0/sessions", strings.NewReader("{}"))
 		sreq.Header.Set("Content-Type", "application/json")
@@ -550,7 +551,7 @@ func fakeAgent() {
 	// A turn whose prompt is "follow up" starts a second turn, prompt "again",
 	// in the session an earlier ask opened (read from ABTEST_FAKE_ASKED),
 	// with its own token, as an agent follows up by hand through call_api.
-	if p := os.Getenv("ABTEST_FAKE_ASKED"); p != "" && len(os.Args) > 1 && os.Args[len(os.Args)-1] == "follow up" {
+	if p := os.Getenv("ABTEST_FAKE_ASKED"); p != "" && len(os.Args) > 1 && fakePromptIs("follow up") {
 		var first struct {
 			Session string `json:"session"`
 		}
@@ -1419,12 +1420,13 @@ func askStep(step string, resp *http.Response, err error) (body []byte, ok bool)
 const earlierTurnsEnd = "[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
 
 // fakePrompt is the message the person sent this turn: the last argument, less
-// the earlier turns above it when the turn was given them as text.
+// what AgentBus told the turn above it (notice.Told), and the earlier turns when it
+// was given them as text.
 func fakePrompt() string {
 	if len(os.Args) < 2 {
 		return ""
 	}
-	last := os.Args[len(os.Args)-1]
+	last := notice.AfterTold(os.Args[len(os.Args)-1])
 	if i := strings.LastIndex(last, earlierTurnsEnd); i >= 0 {
 		return last[i+len(earlierTurnsEnd):]
 	}

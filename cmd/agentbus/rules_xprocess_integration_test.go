@@ -16,12 +16,10 @@ import (
 
 // The rules of the keys above an agent's reach its turns, with control and a
 // runner two processes: from the top down, then the agent's role, by the tool's
-// instruction flag (Claude Code) or in the instruction file in the agent's own home
-// (Antigravity), above the agent's own text for that file. The record holds what
-// each turn was told. A change reaches the next turn. The agent's key is not told
+// instruction flag (Claude Code) or at the head of the turn's message (Antigravity).
+// The record holds what each turn was told, a session's next turn too. A change reaches the next turn. The agent's key is not told
 // its own, and a key cannot change those it is under. Over 64 KiB in all, the turn
-// ends failed and says so, and nothing runs. So does one over the less that
-// Antigravity reads.
+// ends failed and says so, and nothing runs.
 func TestXProcRulesFromTheKeysAbove(t *testing.T) {
 	t.Parallel()
 	x := startServer(t)
@@ -110,6 +108,7 @@ func TestXProcRulesFromTheKeysAbove(t *testing.T) {
 		}
 	}
 	file := filepath.Join(x.runnerHomes["far"], "work", "homes", "agents", agy, ".gemini", "GEMINI.md")
+	session := ""
 	for _, n := range []string{"one", "two"} {
 		if n == "two" {
 			setRules(root, "Root rule two.")
@@ -118,11 +117,29 @@ func TestXProcRulesFromTheKeysAbove(t *testing.T) {
 		want := []string{root, "Root rule " + n, mid, "Mid rule " + n, "Builds what is asked."}
 		inOrder("claude, "+n, told(claude), want...)
 		inOrder("agy, "+n, told(agy), want...)
-		b, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
+		if b, err := os.ReadFile(file); err != nil || string(b) != "Own text.\n" {
+			t.Errorf("agy's own file holds %q, %v: the rules are in the message only", b, err)
 		}
-		inOrder("agy's file, "+n, string(b), append(want, "Own text.")...)
+		// One session over both, so its second turn is a next one.
+		body := map[string]any{"session": session, "prompt": "go on"}
+		if session == "" {
+			body = map[string]any{"folder_ref": f.Ref, "agent": agy, "prompt": "go on"}
+		}
+		code, raw := x.post("/api/v0/turns", body)
+		var st turnStart
+		if code/100 != 2 || json.Unmarshal(raw, &st) != nil {
+			t.Fatalf("a turn of the session: %d %s", code, raw)
+		}
+		x.waitTurnEnd(st.Turn, "completed")
+		session = st.Session
+		for _, ev := range x.sessionEvents(session) {
+			if ev.Turn == st.Turn && ev.Kind == event.TurnStarted {
+				if ev.Text != "go on" {
+					t.Errorf("the record's prompt is %q", ev.Text)
+				}
+				inOrder("agy's message, "+n, ev.Context, want...)
+			}
+		}
 	}
 
 	// A key below changes none it is under, and reads them.
@@ -149,14 +166,11 @@ func TestXProcRulesFromTheKeysAbove(t *testing.T) {
 		t.Errorf("the turn over 64 KiB says %q", why)
 	}
 
-	// Two such keys: less than 64 KiB, and more than Antigravity reads.
+	// Two such keys: less than 64 KiB, and told whole to both tools.
 	setRules(mid, strings.Repeat("x", 16<<10))
-	st = start(agy)
-	x.waitTurnEnd(st.Turn, "failed")
-	if _, why := x.turnOf(st.Turn); !strings.Contains(why, "Antigravity reads at most 24000 bytes") {
-		t.Errorf("the turn over what Antigravity reads says %q", why)
-	}
-	if got := told(claude); len(got) < 32<<10 {
-		t.Errorf("claude was told %d bytes of the same rules", len(got))
+	for _, agent := range []string{claude, agy} {
+		if got := told(agent); len(got) < 32<<10 {
+			t.Errorf("%s was told %d bytes of them", agent, len(got))
+		}
 	}
 }
