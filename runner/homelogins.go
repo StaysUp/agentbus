@@ -155,8 +155,12 @@ func (r *Runner) probeHomes(ctx context.Context) []queue.HomeLogin {
 			// finds no login Keychain there, so its login is a file or none:
 			// with no file the home reads no without starting the tool
 			// (finding 4, 2026-12-22).
+			// Own is read before the tool is asked: control refuses a turn on a
+			// login that was there and reads no (jobs' loginOf), so one made
+			// while the tool answers must not read as one that ended.
+			own := r.cfg.Engine.HoldsOwnLogin(agent, info)
 			login := harness.LoginNo
-			if info.ConfigEnv != "" || r.cfg.Engine.HoldsOwnLogin(agent, info) {
+			if info.ConfigEnv != "" || own {
 				login = harness.ProbeHome(ctx, info, r.cfg.LookPath, environ, home)
 			}
 			// A home read signed in is kept as one with a login of its
@@ -167,7 +171,7 @@ func (r *Runner) probeHomes(ctx context.Context) []queue.HomeLogin {
 					r.cfg.Logf("runner.home_login_record error=unwritable")
 				}
 			}
-			out = append(out, queue.HomeLogin{Agent: agent, Harness: info.Name, Login: login, Own: r.cfg.Engine.HoldsOwnLogin(agent, info),
+			out = append(out, queue.HomeLogin{Agent: agent, Harness: info.Name, Login: login, Own: own || login == harness.LoginYes,
 				Home: home, Line: harness.HomeLoginLine(info, home, r.cfg.LookPath, path)})
 		}
 	}
