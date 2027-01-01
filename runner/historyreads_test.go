@@ -13,6 +13,7 @@ import (
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/replay"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -245,5 +246,74 @@ func TestAReadStopsWithItsCall(t *testing.T) {
 	leave()
 	if err := testwait.Recv(t, "the read", done); err == nil {
 		t.Fatal("a read whose call was left answered")
+	}
+}
+
+// smallReads lowers the runner's read limit to 1 MiB and control's page to
+// 256 KiB, so a read past the limit stays small in a test.
+func smallReads(t *testing.T) {
+	limit, page := readLimit, jobs.HistoryPageBytes
+	readLimit, jobs.HistoryPageBytes = 1<<20, 256<<10
+	t.Cleanup(func() { readLimit, jobs.HistoryPageBytes = limit, page })
+}
+
+// What one read of the old protocol could read, a read of the new one reads
+// too, in pages: a turn of several large calls, none of which repeats
+// another, where each call alone is within the read limit and all of them
+// are not; and the prompts of thousands of turns that share a key, each
+// different (spaces around it), which together are over the limit. The
+// round trips grow with the bytes read, and the history is the one control's
+// own store builds.
+func TestReadsPastTheLimitGoInPages(t *testing.T) {
+	smallReads(t)
+	big := func(i int) string { return strings.Repeat(string(rune('a'+i)), 500<<10) }
+	for _, tc := range []struct {
+		name string
+		seed func(st *store.Store) string
+	}{
+		{"several large calls in one turn", func(st *store.Store) string {
+			from := seedMany(st, 4)
+			var calls []storedCall
+			for i := range 6 {
+				use := fmt.Sprintf(`{"role":"assistant","content":[{"type":"tool_use","id":"tu_%d","name":"Bash","input":{}}]}`, i)
+				res := fmt.Sprintf(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_%d","content":%q}]}`, i, big(i))
+				stop, reply := "tool_use", fmt.Sprintf(`{"role":"assistant","content":[{"type":"text","text":"call %d"}]}`, i)
+				if i == 5 {
+					stop = "end_turn"
+				}
+				calls = append(calls, storedCall{msgs: []string{userText("the last turn"), historyEnv, use, res}, reply: reply, stop: stop})
+			}
+			seedTurn(t, st, "s1", "t_last", from, "the last turn", calls)
+			return "t_last"
+		}},
+		{"thousands of long prompts of one key", func(st *store.Store) string {
+			prompt := strings.Repeat("the same long prompt ", 50)
+			now := time.Now().UTC()
+			from := ""
+			for i := range 3000 {
+				turn := fmt.Sprintf("t_%05d", i)
+				text := strings.Repeat("\n", i/55) + prompt + strings.Repeat(" ", i%55)
+				if _, _, err := st.Append(event.Event{ID: "ts-" + turn, Kind: event.TurnStarted, Session: "s1", Turn: turn, Time: now, Text: text, ReplayFrom: from}); err != nil {
+					t.Fatal(err)
+				}
+				from = turn
+			}
+			seedTurn(t, st, "s1", "t_last", from, prompt, []storedCall{{
+				msgs:  []string{userText(prompt), historyEnv},
+				reply: `{"role":"assistant","content":[{"type":"text","text":"` + strings.Repeat("a long answer. ", 2000) + `"}]}`, stop: "end_turn"}})
+			return "t_last"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := continueSession(t, 0.01, tc.seed)
+			pages := got.bytes/jobs.HistoryPageBytes + 1
+			t.Logf("%d reads, %d bytes", got.reads, got.bytes)
+			if int64(got.bytes) <= readLimit {
+				t.Fatalf("%d bytes were read, within the limit of %d: the test proves nothing", got.bytes, readLimit)
+			}
+			if got.reads > 3+2*pages {
+				t.Errorf("%d reads for %d bytes, want at most %d: they grow with more than the bytes", got.reads, got.bytes, 3+2*pages)
+			}
+		})
 	}
 }

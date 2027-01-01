@@ -307,9 +307,11 @@ const (
 // history is built on, each piece once), and the session's turns for the
 // history budget in two (ReadTurnStarts, each turn's prompt keys in place of
 // its prompt; ReadTurnPrompts, the few it needs), where it made one read for
-// each call and two for each turn of the session (#1035). It reads them only
-// in a turn it took, and a control of 28 gives a runner of 29 no turn (speaks),
-// so it reads them with no check of control's protocol. Control still answers
+// each call and two for each turn of the session (#1035). Each of the three
+// answers in pages of at most HistoryPageBytes, beyond its last entry, so its
+// round trips grow with the bytes read only. It reads them only in a turn it
+// took, and a control of 28 gives a runner of 29 no turn (speaks), so it
+// reads them with no check of control's protocol. Control still answers
 // every earlier read for runners of 26 to 28.
 const ProtocolVersion = 29
 
