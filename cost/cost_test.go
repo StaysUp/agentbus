@@ -147,6 +147,37 @@ func TestPriceBuiltin(t *testing.T) {
 		{"gpt-5.6-luna long flex", Call{Vendor: OpenAI, Model: "gpt-5.6-luna", ServiceTier: "flex", InputTokens: 300_000, OutputTokens: million}, 300_000*0.20/million + 0.90, true},
 		{"gpt-5.6-luna long fast", Call{Vendor: OpenAI, Model: "gpt-5.6-luna", Speed: "fast", InputTokens: 300_000, OutputTokens: million}, 300_000*0.80/million + 3.60, true},
 
+		// The gpt-5.6-terra turn reported in #217 has 19,128 input, 995 output
+		// and 65,280 cached input tokens.
+		{"gpt-5.6-terra reported turn", Call{
+			Vendor: OpenAI, Model: "gpt-5.6-terra",
+			InputTokens: 19_128, OutputTokens: 995, CacheReadTokens: 65_280,
+		}, 0.063252, true},
+		{"gpt-5.6-terra standard short", Call{
+			Vendor: OpenAI, Model: "gpt-5.6-terra",
+			InputTokens: 50_000, OutputTokens: million, CacheReadTokens: 50_000,
+			CacheWrite30mTokens: 50_000, CacheWrite12hTokens: 50_000,
+		}, 12.485, true},
+		{"gpt-5.6-terra batch short", Call{
+			Vendor: OpenAI, Model: "gpt-5.6-terra", ServiceTier: "batch",
+			InputTokens: 50_000, OutputTokens: million, CacheReadTokens: 50_000,
+			CacheWrite30mTokens: 50_000, CacheWrite12hTokens: 50_000,
+		}, 6.2425, true},
+		{"gpt-5.6-terra flex short", Call{
+			Vendor: OpenAI, Model: "gpt-5.6-terra", ServiceTier: "flex",
+			InputTokens: 50_000, OutputTokens: million, CacheReadTokens: 50_000,
+			CacheWrite30mTokens: 50_000, CacheWrite12hTokens: 50_000,
+		}, 6.2425, true},
+		{"gpt-5.6-terra fast short", Call{
+			Vendor: OpenAI, Model: "gpt-5.6-terra", Speed: "fast",
+			InputTokens: 50_000, OutputTokens: million, CacheReadTokens: 50_000,
+			CacheWrite30mTokens: 50_000, CacheWrite12hTokens: 50_000,
+		}, 24.97, true},
+		{"gpt-5.6-terra standard long", Call{Vendor: OpenAI, Model: "gpt-5.6-terra", InputTokens: 300_000, OutputTokens: million}, 19.2, true},
+		{"gpt-5.6-terra batch long", Call{Vendor: OpenAI, Model: "gpt-5.6-terra", ServiceTier: "batch", InputTokens: 300_000, OutputTokens: million}, 9.6, true},
+		{"gpt-5.6-terra flex long", Call{Vendor: OpenAI, Model: "gpt-5.6-terra", ServiceTier: "flex", InputTokens: 300_000, OutputTokens: million}, 9.6, true},
+		{"gpt-5.6-terra fast long", Call{Vendor: OpenAI, Model: "gpt-5.6-terra", Speed: "fast", InputTokens: 300_000, OutputTokens: million}, 38.4, true},
+
 		// speed=fast doubles Opus 5.5, cache multipliers on top.
 		{"fast input and output", opus(Call{InputTokens: million, OutputTokens: million, Speed: "fast"}), 48, true},
 		{"fast cache classes", opus(Call{CacheReadTokens: million, CacheWrite5mTokens: million, CacheWrite1hTokens: million, Speed: "fast"}), 0.40 + 10 + 16, true},
@@ -206,7 +237,7 @@ func TestBuiltinTableIsWellFormed(t *testing.T) {
 		"anthropic/claude-opus-4-5", "anthropic/claude-opus-4-6", "anthropic/claude-opus-4-7", "anthropic/claude-opus-4-8",
 		"anthropic/claude-opus-5", "anthropic/claude-opus-5-5", "anthropic/claude-opus-5-6",
 		"anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-5", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-5-6",
-		"openai/gpt-5.6-luna", "openai/gpt-6-astra", "openai/gpt-6-luna",
+		"openai/gpt-5.6-luna", "openai/gpt-5.6-terra", "openai/gpt-6-astra", "openai/gpt-6-luna",
 		"openai/gpt-6-sol", "openai/gpt-6.1-sol", "openai/gpt-6.1-terra", "openai/gpt-6.2-astra",
 		"openai/gpt-6.2-sol", "openai/gpt-6.3-astra",
 	}
@@ -260,6 +291,7 @@ func TestBuiltinStandardRatesPinned(t *testing.T) {
 		{Anthropic, "claude-fable-5-2", 8, 40},
 		{OpenAI, "gpt-6.2-sol", 2, 10},
 		{OpenAI, "gpt-6.3-astra", 8, 40},
+		{OpenAI, "gpt-5.6-terra", 2, 12},
 	}
 	table := Default()
 	for _, tc := range cases {
