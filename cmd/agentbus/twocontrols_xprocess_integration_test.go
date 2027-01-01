@@ -1,0 +1,77 @@
+//go:build integration
+
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// twoControls is a machine with its own home, on which agentbus up runs with no
+// runner folder named, and a second control on another machine. env is what a
+// person's terminal on the machine has.
+func twoControls(t *testing.T) (up, second *xproc, env []string, first string) {
+	t.Helper()
+	second = startServer(t)
+	loginFake(t)
+	home := ownEnv(t).Getenv("HOME")
+	first = filepath.Join(home, ".local", "share", runnerFolderName)
+	env = append(ownEnv(t).Environ(), usedHome(t, filepath.Join(home, "control")), "XDG_DATA_HOME=", runnerHomeEnv+"=",
+		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
+		"ABTEST_FAKE_AGENT=1", `ABTEST_FAKE_STDOUT={"type":"result","session_id":"s1","result":"done"}`,
+		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=")
+	up = &xproc{t: t, bin: second.bin, serverHome: filepath.Join(home, "control")}
+	t.Cleanup(func() { waitRunnerGoneAt(t, first) })
+	addr, _, _ := up.spawnProc(t, "up", []string{"up", "-listen", "127.0.0.1:0"}, env, reListening)
+	up.base, up.tok = "http://"+addr, readToken(t, up.serverHome)
+	return up, second, env, first
+}
+
+// joinCodeOf makes a join code at x, for machine ("" for a new one).
+func joinCodeOf(t *testing.T, x *xproc, machine string) string {
+	t.Helper()
+	var body any
+	if machine != "" {
+		body = map[string]string{"machine": machine}
+	}
+	var c struct{ Code string }
+	if code, raw := x.post("/api/v0/runners/codes", body); code != 200 || json.Unmarshal(raw, &c) != nil || c.Code == "" {
+		t.Fatalf("make a join code: %d", code)
+	}
+	return c.Code
+}
+
+// A machine that runs agentbus up joins a second control, with no folder named,
+// and works for both at once: each has a runner folder of its own, and up's is
+// the one it had (#998).
+func TestXProcAMachineWithUpWorksForASecondControl(t *testing.T) {
+	t.Parallel()
+	up, second, env, first := twoControls(t)
+	mine, theirs := realTemp(t), realTemp(t)
+	folderTurn(t, up, mine)
+	before, err := os.ReadFile(filepath.Join(stateOf(first), runnerState))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	join := exec.Command(up.bin, "join", second.base, "-name", "laptop")
+	join.Env = append(env, joinCodeEnv+"="+joinCodeOf(t, second, ""))
+	if out, err := join.CombinedOutput(); err != nil {
+		t.Fatalf("join: %v\n%s", err, out)
+	}
+	second.spawnProc(t, "runner:laptop", []string{"runner", "-server", second.base, "-name", "laptop"}, env, reRunnerReady)
+
+	folderTurn(t, second, theirs)
+	folderTurn(t, up, mine)
+	if after, _ := os.ReadFile(filepath.Join(stateOf(first), runnerState)); string(after) != string(before) {
+		t.Error("the join changed the identity of up's runner")
+	}
+	beside, _ := filepath.Glob(first + "-*")
+	if len(beside) != 1 || !signedIn(stateOf(beside[0])) || strings.Contains(beside[0], "ctl_") {
+		t.Errorf("runner folders beside up's: %q, want the second control's", beside)
+	}
+}

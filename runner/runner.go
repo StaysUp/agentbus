@@ -190,6 +190,7 @@ type Runner struct {
 	// after a newer removal leaves that removal's sweep due.
 	removals, swept atomic.Int64
 	id, token       string
+	control         string // control's id (jobs.ControlID)
 	name            string // its name on control
 	heartbeat       time.Duration
 	lease           time.Duration
@@ -390,6 +391,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 		r.down.answered()
 		if status == http.StatusOK {
 			r.id, r.token, r.name = st.Runner, st.Token, rn.Name
+			r.control = rn.Control
 			r.ctlProto.Store(int32(rn.Protocol))
 			r.heartbeat, r.lease = time.Duration(st.HeartbeatMS)*time.Millisecond, time.Duration(st.LeaseMS)*time.Millisecond
 			r.gen = rn.Generation
@@ -464,6 +466,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 		return nil, fmt.Errorf("runner: enroll answered %d", status)
 	}
 	r.id, r.token, r.name, r.started = e.Runner.ID, e.Token, e.Runner.Name, true
+	r.control = e.Control
 	r.ctlProto.Store(int32(e.Protocol))
 	r.heartbeat, r.lease = time.Duration(e.Heartbeat)*time.Millisecond, time.Duration(e.Lease)*time.Millisecond
 	r.setInterval(e.ProbeMS)
@@ -623,6 +626,10 @@ func saveState(d durable, path string, st state) error {
 
 // ID is the runner's id.
 func (r *Runner) ID() string { return r.id }
+
+// Control is the id of the control the runner enrolled with (jobs.ControlID),
+// "" from a control before 0.8.1.
+func (r *Runner) Control() string { return r.control }
 
 // Name is the runner's name on control, as it was enrolled or joined.
 func (r *Runner) Name() string { return r.name }

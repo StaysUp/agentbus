@@ -72,6 +72,15 @@ func TestRunnerLoginRefusesOtherOrigins(t *testing.T) {
 	if n := pendingCount(t, e); n != 0 {
 		t.Fatalf("sign-ins waiting after refused requests: %d", n)
 	}
+	// Which control this is, a page may not read either.
+	which, _ := http.NewRequest("GET", e.srv.URL+RunnerJoinPath, nil)
+	if resp, raw := do(t, which); resp.StatusCode != http.StatusOK || resp.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Errorf("which control this is: %d %s", resp.StatusCode, raw)
+	}
+	which.Header.Set("Origin", "https://example.com")
+	if resp, _ := do(t, which); resp.StatusCode != http.StatusForbidden || resp.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Errorf("which control this is, asked by a page: %d", resp.StatusCode)
+	}
 	pre, _ := http.NewRequest("OPTIONS", e.srv.URL+"/api/v0/runner/login", nil)
 	pre.Header.Set("Origin", "https://example.com")
 	pre.Header.Set("Access-Control-Request-Method", "POST")

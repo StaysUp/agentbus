@@ -68,19 +68,30 @@ type loginDeps struct {
 	// getenv and stdin are where a join code comes from; nil has none.
 	getenv func(string) string
 	stdin  io.Reader
+	// folder is the runner folder for the control at server (controlFolder).
+	// Nil is the one runLogin is given.
+	folder func(ctx context.Context, server string) (string, error)
 	// signals ends the wait on Ctrl-C.
 	signals func(context.Context) (context.Context, context.CancelFunc)
 	// save writes the approved identity; nil is runner.SaveIdentity.
 	save func(path string, rn queue.Runner, token string, heartbeatMS, leaseMS int64) error
 }
 
-func systemLogin(getenv func(string) string) loginDeps {
+func systemLogin(getenv func(string) string, first string) loginDeps {
 	self, _ := os.Executable()
 	if p, err := filepath.EvalSymlinks(self); err == nil {
 		self = p
 	}
+	client := &http.Client{Timeout: askLimit}
+	var folder func(context.Context, string) (string, error)
+	if getenv(runnerHomeEnv) == "" {
+		folder = func(ctx context.Context, server string) (string, error) {
+			return controlFolder(ctx, client, first, server, true)
+		}
+	}
 	return loginDeps{
-		http:   &http.Client{Timeout: 15 * time.Second},
+		http:   client,
+		folder: folder,
 		self:   self,
 		getenv: getenv,
 		stdin:  os.Stdin,
@@ -132,8 +143,8 @@ func (d loginDeps) joinCode(args []string) (code string, rest []string, err erro
 	return code, rest, nil
 }
 
-// runLogin is agentbus join, for the runner's own folder root
-// (runnerFolder): the identity it saves goes in root's state folder.
+// runLogin is agentbus join. The identity it saves goes in the state folder of
+// the runner's folder for that control (loginDeps.folder), else of root.
 func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps) int {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		fmt.Fprintln(stderr, "agentbus join needs control's address, such as agentbus join http://192.168.1.10:8787")
@@ -141,12 +152,6 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 		return 2
 	}
 	target := strings.TrimRight(args[0], "/")
-	// The runner may start in another folder: the command needs the
-	// runner's folder whole.
-	if abs, err := filepath.Abs(root); err == nil {
-		root = abs
-	}
-	home := stateOf(root)
 	code, given, err := d.joinCode(args[1:])
 	if err != nil {
 		fmt.Fprintf(stderr, "agentbus join: %v\n", err)
@@ -166,7 +171,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 	}
 	// The runner's own flags, checked as agentbus runner checks them.
 	runArgs := append([]string{"runner", "-server", target}, flags...)
-	c, ok := parse(runArgs, home, stderr)
+	c, ok := parse(runArgs, "", stderr)
 	if !ok {
 		return 2
 	}
@@ -176,6 +181,28 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 		fmt.Fprintf(stderr, "agentbus join: %s\n", nameRule)
 		return 2
 	}
+	ctx, cancel := d.signals(context.Background())
+	defer cancel()
+	if d.folder != nil {
+		switch root, err = d.folder(ctx, target); {
+		case errors.Is(err, errNoControl):
+			if old := runner.OlderControlAt(ctx, d.http, target, build(debug.ReadBuildInfo()).Version); old != nil {
+				fmt.Fprintf(stderr, "agentbus join: %s. Then run agentbus join again\n", old)
+				return 1
+			}
+			fmt.Fprintln(stderr, "agentbus join: "+notThisRelease)
+			return 1
+		case err != nil:
+			fmt.Fprintf(stderr, "agentbus join: %s could not be reached\n", target)
+			return 1
+		}
+	}
+	// The runner may start in another folder: the command needs the
+	// runner's folder whole.
+	if abs, err := filepath.Abs(root); err == nil {
+		root = abs
+	}
+	home := stateOf(root)
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		fmt.Fprintf(stderr, "agentbus join: the runner's folder %s could not be made\n", home)
 		return 1
@@ -220,8 +247,6 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 	}
 	caps.Machine = fr.Machine()
 
-	ctx, cancel := d.signals(context.Background())
-	defer cancel()
 	var started jobs.LoginStarted
 	status, why, err := loginCall(ctx, d.http, "POST", target+"/api/v0/runner/login", "",
 		jobs.LoginRequest{EnrollRequest: jobs.EnrollRequest{Name: name, Labels: labels, Protocol: jobs.ProtocolVersion, Capabilities: caps}, JoinCode: code}, &started)
@@ -239,7 +264,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 		fmt.Fprintln(stderr, "agentbus join: too many machines wait for approval on that control; approve or refuse them on its Machines page, then try again")
 		return 1
 	case status == http.StatusNotFound:
-		fmt.Fprintln(stderr, "agentbus join: that address is not a control of this release, or it keeps no job queue; run the same agentbus release on both")
+		fmt.Fprintln(stderr, "agentbus join: "+notThisRelease)
 		return 1
 	case code != "" && status == http.StatusUnauthorized:
 		fmt.Fprintln(stderr, "agentbus join: the join code is wrong, used or expired, or its maker may no longer approve a machine. This machine has not joined. Make a new code, then run agentbus join again")
@@ -345,10 +370,18 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 		fmt.Fprintf(stdout, "The identity that was here is kept as %s. The machine keeps its row at control.\n", kept)
 	}
 
-	command := append([]string{d.self}, runArgs...)
-	fmt.Fprintf(stdout, "Start the runner with: %s=%s %s\n", runnerHomeEnv, shellQuote(root), shellLine(command))
+	line := shellLine(append([]string{d.self}, runArgs...))
+	if d.folder == nil || d.getenv("XDG_DATA_HOME") != "" {
+		// Named, since the runner may start with another environment.
+		line = runnerHomeEnv + "=" + shellQuote(root) + " " + line
+	}
+	fmt.Fprintf(stdout, "Start the runner with: %s\n", line)
 	return 0
 }
+
+// notThisRelease is what join says of an address that answers as no control it
+// can join.
+const notThisRelease = "that address is not a control of this release, or it keeps no job queue; run the same agentbus release on both"
 
 // loginCall sends one request of agentbus login, with a token when tok is
 // not empty, and reads a JSON answer into out on a 2xx.

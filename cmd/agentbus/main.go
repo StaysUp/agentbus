@@ -161,7 +161,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// join is the documented name (0.6.11); login, its name before, does
 	// the same.
 	if args[0] == "join" || args[0] == "login" {
-		return runLogin(args[1:], runnerRoot, stdout, stderr, systemLogin(getenv))
+		return runLogin(args[1:], runnerRoot, stdout, stderr, systemLogin(getenv, runnerRoot))
 	}
 	if args[0] == "open" {
 		return runOpen(args[1:], home, getenv, stdout, stderr)
@@ -179,6 +179,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	switch c.mode {
 	case modeRunner:
+		if getenv(runnerHomeEnv) == "" && getenv(builtinEnv) == "" {
+			// A control of its own folder (controlfolder.go); up's built-in
+			// runner keeps the one up gave it.
+			r, err := controlFolder(context.Background(), &http.Client{Timeout: askLimit}, runnerRoot, c.server, false)
+			if err != nil {
+				own.Print(err)
+				return 1
+			}
+			runnerRoot = r
+		}
 		// A runner keeps its own files in state/ and its turns' in work/.
 		real, err := realRunnerFolder(runnerRoot)
 		if err != nil {
@@ -961,7 +971,7 @@ func start(c config) (*service, error) {
 		for _, p := range harness.Providers {
 			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name, Key: modelKey(p.Key, "", p.KeyLabel)}, chatcompletions.Adapter{})
 		}
-		js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
+		js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version, Control: jobs.ControlID(st.Owner()),
 			Heartbeat: c.heartbeat, ProbeEvery: c.probeEvery, Agents: saved, Packages: pkgs, Settings: cfgStore,
 			Record: st, History: st, Relay: relay, Secrets: secrets, TakeHold: holdTake(c.takeHold, c.logf)})
 		if err != nil {
@@ -1713,6 +1723,10 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	}
 	if s.versions != nil {
 		s.versions.set(rn)
+	}
+	// Which control this folder is for, for the next start (controlfolder.go).
+	if err := markControl(c.home, rn.Control(), c.server); err != nil {
+		svcLog.Printf("runner.control_not_marked")
 	}
 	redact.Known.Pin(rn.Token())
 	if s.remote != nil {

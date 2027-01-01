@@ -318,6 +318,9 @@ type Config struct {
 	// it enrolls, so a runner newer than control refuses to start (upgrade
 	// control first). Empty is not told, and the runner skips the check.
 	Version string
+	// Control is control's id (ControlID), told to a machine that asks which
+	// control this is and to a runner with every answer to its beats.
+	Control string
 	// Lease and Heartbeat override the defaults, for tests. Zero keeps them.
 	Lease, Heartbeat, MaxWait, BodyWait time.Duration
 	// ProbeEvery is the probe interval control gives each runner, which its
@@ -453,6 +456,7 @@ func New(cfg Config) (*Server, error) {
 		s.fin = newFinisher(cfg.Queue, cfg.Record)
 	}
 	s.mux.HandleFunc("POST /api/v0/runner/register", s.enroll)
+	s.mux.HandleFunc("GET /api/v0/runner/join", s.whoIsControl)
 	s.mux.HandleFunc("POST /api/v0/runner/login", s.loginStart)
 	s.mux.HandleFunc("GET /api/v0/runner/login", s.loginState)
 	s.mux.HandleFunc("DELETE /api/v0/runner/login", s.loginWithdraw)
@@ -778,6 +782,8 @@ type RunnerBeat struct {
 type RunnerBeatReply struct {
 	queue.Runner
 	ControlVersion string `json:"control_version,omitempty"`
+	// Control is control's id (ControlID).
+	Control string `json:"control,omitempty"`
 	// Protocol is the runner protocol control speaks (ProtocolVersion), so a
 	// runner knows whether control serves its history (history.go).
 	Protocol int `json:"protocol,omitempty"`
@@ -818,7 +824,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 			s.internal(w)
 			return
 		}
-		writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: rn, ControlVersion: s.cfg.Version, Protocol: ProtocolVersion, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
+		writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: rn, ControlVersion: s.cfg.Version, Control: s.cfg.Control, Protocol: ProtocolVersion, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 		return
 	case !speaks(protocol):
 		fail(w, http.StatusBadRequest, protocolWhy)
@@ -905,7 +911,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 	if got.Changed {
 		s.reported(got.Runner)
 	}
-	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Protocol: ProtocolVersion, Generation: got.Runner.Generation,
+	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Control: s.cfg.Control, Protocol: ProtocolVersion, Generation: got.Runner.Generation,
 		Report: got.Ask, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 }
 
@@ -995,6 +1001,8 @@ type Enrolled struct {
 	// ControlVersion is control's release, for the runner to refuse a control
 	// older than itself. Absent when control does not know its release.
 	ControlVersion string `json:"control_version,omitempty"`
+	// Control is control's id (ControlID).
+	Control string `json:"control,omitempty"`
 	// Protocol is the runner protocol control speaks (ProtocolVersion).
 	Protocol int `json:"protocol,omitempty"`
 }
@@ -1040,7 +1048,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	knownToken(rt)
 	s.enrolled(rn, true)
 	writeJSON(w, http.StatusCreated, Enrolled{Runner: rn, Token: rt, Heartbeat: s.cfg.Heartbeat.Milliseconds(),
-		Lease: s.cfg.Lease.Milliseconds(), ProbeMS: s.cfg.ProbeEvery.Milliseconds(), ControlVersion: s.cfg.Version, Protocol: ProtocolVersion})
+		Lease: s.cfg.Lease.Milliseconds(), ProbeMS: s.cfg.ProbeEvery.Milliseconds(), ControlVersion: s.cfg.Version, Control: s.cfg.Control, Protocol: ProtocolVersion})
 }
 
 // enrolRefused is the reply to an enroll without the enrollment token, or

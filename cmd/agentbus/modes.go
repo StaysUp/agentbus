@@ -87,7 +87,7 @@ const usage = `usage: agentbus up     [-listen 127.0.0.1:8787] [-origin http://l
        agentbus packages check FILE...   (checks package files, such as agents/founder.yaml, as the registry's CI does)
        agentbus record compact|swap [-runner]   (with the service stopped: write a smaller copy of the record, check it, then swap it in)
        agentbus version
-Control keeps its data in AGENTBUS_HOME (default ~/.local/share/agentbus); a runner, up's too, keeps everything in AGENTBUS_RUNNER_HOME (default ~/.local/share/agentbus-runner).`
+Control keeps its data in AGENTBUS_HOME (default ~/.local/share/agentbus); a runner, up's too, keeps everything in AGENTBUS_RUNNER_HOME (default ~/.local/share/agentbus-runner, and one beside it for each further control the machine joins).`
 
 // maxRunsRetired is what agentbus up says of -max-runs since 0.6.7.
 const maxRunsRetired = "-max-runs was retired in 0.6.7 and is ignored: turns you send start at once, and turns agents start are limited by each machine's turns at once, set on its row on control (PUT /api/v0/runners/{id}/turns-at-once; by default half its CPUs, 2 to 8; a change holds with no restart)"

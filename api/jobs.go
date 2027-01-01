@@ -55,6 +55,15 @@ var runnerRoutes = []route{
 			fail(http.StatusUnauthorized, "No enrollment token, another one, or one a runner has already enrolled with."),
 			fail(http.StatusConflict, "The machine named has a runner now."), storeFailed},
 		self: true, serve: jobsRoute},
+	{method: "GET", path: "/api/v0/runner/join", op: "whoIsControl",
+		tag:     "Runners",
+		summary: "Ask which control this is",
+		doc: "Control's id, before a machine joins or its runner starts, with no token. A machine keeps one runner folder for each control it joins, and finds the right one by this id, whatever address it reaches control by. " +
+			"machine asks whether control knows that machine: so a runner folder from before 0.8.1, which does not say whose it is, is found too. " +
+			"It is refused (403) from a web page and never carries Access-Control-Allow-Origin.",
+		query:   []param{{name: "machine", doc: "A machine's id (con_ and 16 hex digits). Another shape is refused (400)."}},
+		replies: []reply{ok(200, jobs.ControlAnswer{}, "Which control this is."), badRequest, storeFailed},
+		public:  true, self: true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/login", op: "startLogin",
 		tag:     "Runners",
 		summary: "Ask to join a machine",

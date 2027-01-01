@@ -253,7 +253,11 @@ func signInLabel(ua string, now time.Time) string {
 // before its CORS step, as the sign-in code's route.
 const RunnerLoginPath = "/api/v0/runner/login"
 
-// runnerLogin answers RunnerLoginPath. Only a program asks to join
+// RunnerJoinPath is where a machine asks which control this is, before it
+// joins. It takes no token either.
+const RunnerJoinPath = "/api/v0/runner/join"
+
+// runnerLogin answers RunnerLoginPath and RunnerJoinPath. Only a program asks to join
 // (agentbus join, agentbus login), and a program sends no Origin and no
 // Sec-Fetch-Site: a request from any web page is refused, this service's own
 // pages too, since a page's origin proves nothing about its host where
@@ -265,7 +269,7 @@ func (a *API) runnerLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "a machine asks to join only with agentbus join, not from a web page")
 		return
 	}
-	if r.Method == http.MethodPost {
+	if r.Method == http.MethodPost && r.URL.Path == RunnerLoginPath {
 		ct, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
 		if !strings.EqualFold(strings.TrimSpace(ct), "application/json") {
 			writeError(w, http.StatusUnsupportedMediaType, "the body must be application/json")

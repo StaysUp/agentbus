@@ -576,6 +576,13 @@ make one of them worse is.
 
 ### Files that go and files that stay
 
+- **A machine has one runner folder for each control it joins,** so a runner's
+  token, homes and record are never another control's. The first is
+  `~/.local/share/agentbus-runner`. The next are beside it, with the control's id
+  in the name. The id is no secret: anyone who reaches a control can read it.
+  Where control cannot say which it is, a runner starts only in the folder that
+  last worked with a control at that address. `AGENTBUS_RUNNER_HOME` names one
+  folder in place of this.
 - **Archiving a session archives the sessions it opened by asking, at any depth, and
   removes their homes and scratch folders, with any work that was not pushed or
   taken out.** Nothing checks for such work first. The record stays, and your

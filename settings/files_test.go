@@ -84,7 +84,7 @@ func TestRemote(t *testing.T) {
 	if sn, err := Read(r); err != nil || sn.Revision != 7 || sn.PolicyVersion != "v1" || sn.Policy.HomeFiles[0] != "~/.gitconfig" {
 		t.Fatalf("Snapshot: %+v %v", sn, err)
 	}
-	if got := r.Protected(); !slices.Equal(got, []string{"/data/runner.json", "/data/events.db", "/data/folders.json", "/data/build"}) {
+	if got := r.Protected(); !slices.Equal(got, []string{"/data/runner.json", "/data/events.db", "/data/folders.json", "/data/build", "/data/control.json"}) {
 		t.Fatalf("Protected: %q", got)
 	}
 	status = 503

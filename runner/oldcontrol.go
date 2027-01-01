@@ -80,6 +80,16 @@ func OldControlOf(ctx context.Context, c *http.Client, url string, status int, v
 	return o
 }
 
+// OlderControlAt says the control at url is a release older than mine, by its
+// guide, or nil: for a control that has no such call as the one it was asked.
+func OlderControlAt(ctx context.Context, c *http.Client, url, mine string) *OldControl {
+	v := guideVersion(ctx, c, url)
+	if !releaseShape.MatchString(v) || !controlOlder(v, mine) {
+		return nil
+	}
+	return &OldControl{URL: url, Control: v, Mine: mine}
+}
+
 // releaseShape is a release as a line may name it.
 var releaseShape = regexp.MustCompile(`^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(-[0-9A-Za-z.]{1,32})?$`)
 

@@ -25,6 +25,9 @@ const (
 	enrollTok = "abe_ENROLL-TOKEN-NEVER-ECHOED"
 )
 
+// testControl is the id of the tests' control.
+const testControl = "ctl_00000000000000aa"
+
 func newServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv, _ := newServerQ(t)
@@ -45,7 +48,7 @@ func newServerQWait(t *testing.T, maxWait time.Duration) (*httptest.Server, *que
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: maxWait})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: maxWait, Control: testControl})
 	if err != nil {
 		t.Fatal(err)
 	}

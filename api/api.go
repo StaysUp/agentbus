@@ -462,7 +462,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// A machine's request to join takes no token, so it takes no part in
 	// CORS either: no page on another origin may make one or read its reply.
-	if r.URL.Path == RunnerLoginPath {
+	if r.URL.Path == RunnerLoginPath || r.URL.Path == RunnerJoinPath {
 		a.runnerLogin(w, r)
 		return
 	}
