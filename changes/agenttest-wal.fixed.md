@@ -1,0 +1,1 @@
+- Agenttest task 3 no longer counts "firewall" as a mention of WAL.
