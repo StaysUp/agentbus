@@ -264,3 +264,15 @@ func TestDiskNeverAnswersAPartOfAFile(t *testing.T) {
 		}
 	}
 }
+
+// Read needs no more than the right to read: a copy of the store kept read
+// only, such as a backup, is read too.
+func TestDiskReadsAFileItMayOnlyRead(t *testing.T) {
+	s, dir := disk(t)
+	h := filestoretest.Hash(content)
+	must(t, s.Put(context.Background(), h, bytes.NewReader(content)))
+	must(t, os.Chmod(filepath.Join(dir, h[:2], h), 0o400))
+	if b, err := s.Read(context.Background(), h); err != nil || !bytes.Equal(b, content) {
+		t.Fatalf("read = %q, %v", b, err)
+	}
+}

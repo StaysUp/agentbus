@@ -29,8 +29,8 @@ type Adapter struct {
 	Store filestore.Store
 	// Damage puts b at the name of h in the adapter's own storage, past the
 	// store's checks, as a fault on it would: the set then holds the store
-	// to never answering damaged bytes. Without it those cases are skipped,
-	// each saying so, and the adapter is not held to that promise.
+	// to never answering damaged bytes. Every adapter gives one: without it
+	// the set fails.
 	Damage func(t *testing.T, h string, b []byte)
 }
 
@@ -228,14 +228,47 @@ func Run(t *testing.T, newAdapter func(t *testing.T) Adapter) {
 
 	t.Run("a put whose context ends with its last bytes keeps nothing", func(t *testing.T) {
 		s := newStore(t)
-		cctx, cancel := context.WithCancel(ctx)
-		r := &lastRead{b: content, cancel: cancel}
-		if err := s.Put(cctx, h, r); !errors.Is(err, context.Canceled) {
-			t.Fatalf("put = %v, want context.Canceled", err)
+		for _, b := range [][]byte{content, []byte("other bytes")} {
+			cctx, cancel := context.WithCancel(ctx)
+			r := &lastRead{b: b, cancel: cancel}
+			if err := s.Put(cctx, h, r); !errors.Is(err, context.Canceled) {
+				t.Fatalf("put of %q = %v, want context.Canceled", b, err)
+			}
+			if _, err := s.Read(ctx, h); !errors.Is(err, filestore.ErrNotFound) {
+				t.Fatalf("read after = %v, want ErrNotFound", err)
+			}
 		}
-		if _, err := s.Read(ctx, h); !errors.Is(err, filestore.ErrNotFound) {
-			t.Fatalf("read after = %v, want ErrNotFound", err)
+	})
+
+	t.Run("a file held stays readable while it is put again", func(t *testing.T) {
+		s := newStore(t)
+		if err := s.Put(ctx, h, bytes.NewReader(content)); err != nil {
+			t.Fatal(err)
 		}
+		var writers sync.WaitGroup
+		for range 4 {
+			writers.Go(func() {
+				for range 25 {
+					if err := s.Put(ctx, h, bytes.NewReader(content)); err != nil {
+						t.Errorf("put again: %v", err)
+					}
+				}
+			})
+		}
+		done := make(chan struct{})
+		go func() { writers.Wait(); close(done) }()
+		for reading := true; reading; {
+			select {
+			case <-done:
+				reading = false
+			default:
+			}
+			if got, err := s.Read(ctx, h); err != nil || !bytes.Equal(got, content) {
+				t.Errorf("read beside puts = %q, %v", got, err)
+				break
+			}
+		}
+		<-done
 	})
 
 	t.Run("a refused put leaves the file held as it was", func(t *testing.T) {
@@ -303,7 +336,7 @@ func Run(t *testing.T, newAdapter func(t *testing.T) Adapter) {
 			t.Run(c.what, func(t *testing.T) {
 				a := newAdapter(t)
 				if a.Damage == nil {
-					t.Skip("the adapter gives no Damage: it is not held to never answering damaged bytes")
+					t.Fatal("the adapter gives no Damage, so nothing shows that it never answers damaged bytes")
 				}
 				s := a.Store
 				if err := s.Put(ctx, h, bytes.NewReader(content)); err != nil {

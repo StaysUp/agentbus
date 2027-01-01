@@ -25,13 +25,10 @@ import (
 // the name makes every Put of that hash fail with ErrStorage: the owner of
 // the store must look.
 //
-// Read opens a file to read and write, though it only reads (see Read): a
-// file there that cannot be opened for writing answers ErrStorage.
+// The folder is the store's own: nothing but a Put changes it while it is in
+// use. What an entry is, Read looks at once, before it opens it.
 type Disk struct {
 	root *os.Root
-	// looked, when set, runs between Read's look at the entry and its open:
-	// a test changes the entry there.
-	looked func()
 }
 
 var _ Store = (*Disk)(nil)
@@ -44,9 +41,9 @@ func NewDisk(root *os.Root) *Disk { return &Disk{root: root} }
 // name is where the file h is kept. h is Valid.
 func name(h string) string { return h[:2] + "/" + h }
 
-// Read answers the bytes of the file h, checked against h. It looks at the
-// entry without following it, opens it, and checks the opened file is that
-// same regular file: the entry can change in between.
+// Read answers the bytes of the file h, checked against h. Only a regular
+// file is opened, so a pipe there is not waited on. A Put of h between the
+// look and the open puts the same bytes there.
 func (d *Disk) Read(ctx context.Context, h string) ([]byte, error) {
 	if !Valid(h) {
 		return nil, ErrBadHash
@@ -54,51 +51,6 @@ func (d *Disk) Read(ctx context.Context, h string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	fi, err := d.entry(h)
-	if err != nil {
-		return nil, err
-	}
-	if d.looked != nil {
-		d.looked()
-	}
-	// Read and write: a pipe put at the name since the look above then
-	// opens at once on Linux and macOS, where read only waits for a writer.
-	// Package os has no flag that opens without waiting.
-	f, err := d.root.OpenFile(name(h), os.O_RDWR, 0)
-	if err != nil {
-		if _, err := d.entry(h); err != nil {
-			return nil, err
-		}
-		return nil, ErrStorage
-	}
-	defer f.Close()
-	ofi, err := f.Stat()
-	if err != nil {
-		return nil, ErrStorage
-	}
-	// The same regular file the look saw, or the entry changed. Both: a
-	// pipe made in its place can have the removed file's inode number.
-	if !ofi.Mode().IsRegular() || !os.SameFile(fi, ofi) {
-		return nil, ErrDamaged
-	}
-	b, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
-	if err != nil {
-		return nil, ErrStorage
-	}
-	// A file past MaxSize is read to MaxSize+1 bytes, and h may be the hash
-	// of just those: its size is checked too.
-	if len(b) > MaxSize || sum(b) != h {
-		return nil, ErrDamaged
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return b, nil
-}
-
-// entry is what is at the name of h, not followed: ErrNotFound when
-// nothing is, ErrDamaged when it is not a regular file.
-func (d *Disk) entry(h string) (fs.FileInfo, error) {
 	fi, err := d.root.Lstat(name(h))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNotFound
@@ -109,7 +61,24 @@ func (d *Disk) entry(h string) (fs.FileInfo, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, ErrDamaged
 	}
-	return fi, nil
+	f, err := d.root.Open(name(h))
+	if err != nil {
+		return nil, ErrStorage
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, cerr
+	}
+	if err != nil {
+		return nil, ErrStorage
+	}
+	// A file past MaxSize is read to MaxSize+1 bytes, and h may be the hash
+	// of just those: its size is checked too.
+	if len(b) > MaxSize || sum(b) != h {
+		return nil, ErrDamaged
+	}
+	return b, nil
 }
 
 func sum(b []byte) string {
@@ -140,7 +109,11 @@ func (d *Disk) Put(ctx context.Context, h string, r io.Reader) error {
 			d.root.Remove(tmp)
 		}
 	}()
-	if err := copyChecked(ctx, f, r, h); err != nil {
+	err = copyChecked(ctx, f, r, h)
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	if err != nil {
 		return err
 	}
 	if f.Sync() != nil {

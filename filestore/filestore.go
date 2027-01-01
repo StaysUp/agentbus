@@ -43,7 +43,7 @@ type Store interface {
 	// puts right a damaged one, but where an adapter says it cannot (Disk:
 	// a folder at the name). nil means the file is kept. After any error,
 	// ErrStorage too, the caller does not know whether it is: it must Put
-	// again, and must not take a later Missing that leaves h out as proof
+	// again, with a new reader, and must not take a later Missing that leaves h out as proof
 	// that the file lasts.
 	Put(ctx context.Context, h string, r io.Reader) error
 	// Missing are the hashes of hs with nothing at their name, in hs's
