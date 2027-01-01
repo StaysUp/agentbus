@@ -162,3 +162,49 @@ func TestNoRowNamesTheHiddenWorkItCameFrom(t *testing.T) {
 		t.Errorf("a step of a run that is not seen: %+v", o)
 	}
 }
+
+// A run is of who started it. One that Easel started of an automation Alice made, which her
+// other agent Painter sees, is not Painter's to see: no origin names it, nor its automation,
+// its step or its title. Easel and Alice are told all.
+func TestAnOriginNamesNoHiddenRunOfASeenAutomation(t *testing.T) {
+	t.Parallel()
+	x := newMakerEnv(t)
+	run := x.run(t, "tok_"+x.easel.Turn, x.alice.autoName, `{}`)
+	place := x.painter.Session // Alice's, which each of them reads
+	from := *event.StepOrigin(x.alice.autoName, run, "scan", "", "")
+	if _, _, err := x.store.Append(event.Event{ID: "ts_r", Kind: event.TurnStarted, Session: place, Turn: "t_r", Time: x.at, AgentID: x.alice.agent, Origin: &from}); err != nil {
+		t.Fatal(err)
+	}
+	tellDue(t, x.env)
+	if code, raw := with(t, x.env, "tok_"+x.rook.Turn, "GET", "/api/v0/automations/"+x.alice.autoName, ""); code != http.StatusNotFound {
+		t.Fatalf("another's agent: %d %s", code, raw)
+	}
+	other := x.turnBy(t, x.alice.key.Key, `{"agent":"Painter","prompt":"look"}`) // of Painter, in another session
+	for _, c := range []struct {
+		who, bearer string
+		sees        bool
+	}{{"Painter", "tok_" + other.Turn, false}, {"Easel", "tok_" + x.easel.Turn, true}, {"Alice", x.alice.key.Key, true}} {
+		if code, raw := with(t, x.env, c.bearer, "GET", "/api/v0/automations/"+x.alice.autoName, ""); code != http.StatusOK {
+			t.Errorf("%s sees the automation: %d %s", c.who, code, raw)
+		}
+		want := http.StatusNotFound
+		if c.sees {
+			want = http.StatusOK
+		}
+		if code, raw := with(t, x.env, c.bearer, "GET", "/api/v0/automations/runs/"+run, ""); code != want {
+			t.Errorf("%s, of the run: %d %s", c.who, code, raw)
+		}
+		var one OneTurn
+		_, raw := with(t, x.env, c.bearer, "GET", "/api/v0/turns/t_r?session="+place, "")
+		if json.Unmarshal([]byte(raw), &one) != nil || one.Turn.Origin == nil {
+			t.Fatalf("%s: %s", c.who, raw)
+		}
+		o := *one.Turn.Origin
+		if c.sees && (o.Run != run || o.Automation != x.alice.autoName || o.Step != "scan" || o.Title == "") || !c.sees && o != (event.Origin{Kind: event.OriginAutomation}) {
+			t.Errorf("%s is told %+v", c.who, o)
+		}
+		if _, raw := with(t, x.env, c.bearer, "GET", "/api/v0/sessions/"+place+"/events?limit=1000", ""); strings.Contains(raw, run) != c.sees {
+			t.Errorf("%s, in the events: %v", c.who, !c.sees)
+		}
+	}
+}

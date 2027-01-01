@@ -30,13 +30,14 @@ func (r *eventReader) hidesWork(session, turn, in string) bool {
 	return session == "" || !r.c.sees(r.c.session(session))
 }
 
-// hidesRun says the caller does not see the automation run was of.
+// hidesRun says the caller does not see run. To see its automation is not enough: a run is
+// of who started it (sight.run).
 func (r *eventReader) hidesRun(run string) bool {
 	if r.all || run == "" {
 		return false
 	}
-	id := r.ranBy(run)
-	return id == "" || !r.c.sees(r.c.automation(&event.Automation{ID: id, Name: r.c.addedAs(id)}))
+	of := r.start(run)
+	return of == nil || !r.c.sees(r.c.run(of))
 }
 
 // originTold is o as the caller is told it in session in, o itself when it may be told all.
@@ -55,7 +56,7 @@ func (r *eventReader) originTold(o *event.Origin, in string) *event.Origin {
 		t.MadeIn = ""
 	}
 	if r.hidesRun(o.Run) {
-		t.Automation, t.Run, t.Step = "", "", ""
+		t.Automation, t.Run, t.Step, t.Title = "", "", "", ""
 	}
 	if t == *o {
 		return o
