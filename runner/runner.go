@@ -248,6 +248,11 @@ type Runner struct {
 	// before the first (storage.go). meter is that walk's state.
 	storage *queue.StorageReport
 	meter   meter
+	// load is the machine's load as the last probe measured it, under probeMu
+	// (load.go): nil before the first, and where none can be read.
+	// lastReading is what that was measured from; only the probe loop uses it.
+	load        *queue.LoadReport
+	lastReading machineReading
 	// disk is what the storage loop keeps of the disk across walks: what it
 	// cleared and the state it logged last (disk.go). Only that loop uses it.
 	disk diskBook

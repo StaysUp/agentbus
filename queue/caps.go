@@ -36,6 +36,11 @@ type Capabilities struct {
 	// space on its disk (storage.go). Nil from a runner before protocol 16,
 	// and until its first walk of the folder ends.
 	Storage *StorageReport `json:"storage,omitempty"`
+	// Load is the machine's memory and CPU, as its runner last measured them
+	// (load.go). Nil from a runner before protocol 29, which sends it only to a
+	// control of 29 or more, before its first probe has ended, and from a
+	// system it cannot read.
+	Load *LoadReport `json:"load,omitempty"`
 	// CLIs: one row per registry CLI (and, from 0.7.1, per custom agent,
 	// named CUSTOM_ and its name): installed, its version, and whether it is
 	// logged in. Nil until the runner's first probe has ended. Protocol 9
@@ -211,6 +216,9 @@ func (c Capabilities) Check() string {
 		return "capabilities.copies.overlay_why is at most 1024 bytes"
 	}
 	if msg := c.Storage.check(); msg != "" {
+		return msg
+	}
+	if msg := c.Load.check(); msg != "" {
 		return msg
 	}
 	if f := c.Finishing; f != nil && (f.Turns < 0 || f.Turns > 1<<16) {

@@ -303,6 +303,10 @@ const (
 // of 28 would run the turn and tell it none, so control ends such a turn on it
 // failed, saying to update AgentBus there (OlderRules), and still gives it every
 // other job (MinProtocol stays 26).
+// 29 also: a report may carry load (queue.LoadReport), the machine's memory and CPU as
+// its runner measured them. A runner sends it only to a control whose answers name
+// 29 or more, so a control of 28 is sent no key it would refuse. Control still takes
+// runners of 26 to 28, which send none. No release spoke 29 without both.
 const ProtocolVersion = 29
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is

@@ -61,6 +61,7 @@ type RunnerInfo struct {
 	Copies    *queue.CopiesReport  `json:"copies,omitempty" doc:"Retired in 0.7.7 with Copy: no runner reports it."`
 	Logins    []RunnerHomeLogin    `json:"logins,omitempty" names:"agent:Agent,leave" doc:"Each agent home on the machine that holds a tool's config folder: its path (home), whether the tool is signed in there on a login of the home's own (login, by the tool's status command run on the machine with its config folder at that home), whether it holds one at all (own), and line, the tool's own sign-in line for that home, which you run on the machine to sign the agent in. AgentBus runs no sign-in. A turn of the agent on access subscription runs on the home's login or ends failed, naming line: it never uses your own login. The rows have their own age, reported_at, apart from the harness rows': once it is 3 probe intervals old every row reads unknown. Absent from a runner before protocol 18, and when the machine holds no such home. The home of an agent whose login is machine or none (GET /api/v0/agents) has no row: it needs no login of its own."`
 	Storage   *queue.StorageReport `json:"storage,omitempty" doc:"What its runner's own folder holds, by kind, and the free space on that folder's disk, as its runner measured it: control only reads it, and no path is in it. state, taking and why say how its disk stands against the runner's marks and whether it asks for new turns; freed_bytes what it cleared to make room; outside_bytes what else uses its disk. unrecorded is what the runner found in its work folder that it has no record of, such as a folder made there by hand: it never uses it and never removes it. Absent from a runner before protocol 16, and until its first walk of its folder ends."`
+	Load      *queue.LoadReport    `json:"load,omitempty" doc:"How much memory the machine has left and how busy its CPUs are, as its runner measured them at its last probe, over the time since the probe before (a minute by default). Control keeps only the newest and works nothing out from it. It is as old as reported_at says: a machine that stopped reporting keeps its last one. A change of it sends no runner.reported event. A number its system does not give is absent, never 0. Absent before its first report, and from a runner before protocol 29."`
 	Wall      *RunnerWall          `json:"wall,omitempty" doc:"From a runner of a build before 0.8: its last probe of the wall it could put around a turn. No turn runs in one now, so no turn waits for it. Absent from a newer runner, which probes none."`
 	// The report's own facts (queue/report.go).
 	ReportedAt *time.Time       `json:"reported_at,omitempty" doc:"When control last heard that its report still stands, by control's clock: a report, or a beat naming the report's generation. The runner probes its CLIs every interval (a minute by default) and beats after each probe. Once this is 3 intervals old every row's login reads unknown with reason stale, though online may still be true: online says the machine asks for work, this says its report is fresh. Absent while its runner has not reported its CLIs since it started, as for the few seconds its first probe takes: harnesses is then empty, and a client says the machine is still checking, not that a CLI is signed out. A runner.reported event says when it lands."`
@@ -350,6 +351,10 @@ func runnerInfo(rn queue.Runner, now time.Time) RunnerInfo {
 		cp := *st
 		cp.Kinds = append([]queue.StorageKind{}, st.Kinds...)
 		v.Storage = &cp
+	}
+	if c.Load != nil {
+		cp := *c.Load
+		v.Load = &cp
 	}
 	if w := c.Wall; w != nil {
 		v.Wall = &RunnerWall{Engine: w.Engine, Version: w.Version, Levels: append([]string{}, w.Levels...), Problem: w.Problem, NoSockets: w.NoSockets}
