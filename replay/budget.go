@@ -426,7 +426,7 @@ func (r *Replayer) segments(session, from string, msgs []json.RawMessage) []segm
 }
 
 func (r *Replayer) mayHoldPrompt(m json.RawMessage) bool {
-	if _, rest, ok := r.f.summaryIn(m); ok && rest == nil {
+	if text, rest, ok := r.f.summaryIn(m); ok && rest == nil && strings.HasPrefix(text, summaryHead) {
 		return false
 	}
 	return r.f.couldBePrompt(m)

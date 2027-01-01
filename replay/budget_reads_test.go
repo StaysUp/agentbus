@@ -1,6 +1,7 @@
 package replay
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -69,6 +70,27 @@ func TestReadsOfAStepDoNotGrowWithTheSession(t *testing.T) {
 				t.Errorf("budget reads: %d at 20 turns, %d at 80, want the running turn's alone", short.budgets, long.budgets)
 			}
 		})
+	}
+}
+
+func TestAPromptThatStartsLikeASummaryIsStillFound(t *testing.T) {
+	p := summaryMark + " Please inspect the repository."
+	for _, c := range []struct {
+		name string
+		r    *Replayer
+		msg  string
+	}{
+		{"claude", New(nil), `{"role":"user","content":[{"type":"text","text":` + jsonQuote(p) + `}]}`},
+		{"codex", NewCodex(nil), prompt("p1", p)},
+		{"opencode", NewChatCompletions(nil), chatUser(p)},
+	} {
+		src := newSource()
+		src.addTurn("t1", p, "")
+		c.r.src = src
+		segs := c.r.segments("s", "t1", []json.RawMessage{json.RawMessage(c.msg)})
+		if len(segs) != 1 || segs[0].turn != "t1" || segs[0].start != 0 {
+			t.Errorf("%s: segments %+v, want turn t1 at message 0", c.name, segs)
+		}
 	}
 }
 
