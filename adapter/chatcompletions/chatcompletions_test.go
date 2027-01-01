@@ -90,6 +90,12 @@ func TestWatches(t *testing.T) {
 			t.Errorf("should not watch %s %s", c[0], c[1])
 		}
 	}
+	if calls := a.Calls(); len(calls) != 1 || calls[0].NoCredential {
+		t.Fatalf("the default adapter must require its registered credential: %+v", calls)
+	}
+	if calls := (Adapter{NoCredential: true}).Calls(); len(calls) != 1 || !calls[0].NoCredential {
+		t.Fatalf("a registered keyless provider must mark its model call NoCredential: %+v", calls)
+	}
 }
 
 func TestPlainRequestStartsATurn(t *testing.T) {

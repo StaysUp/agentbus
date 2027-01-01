@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +21,7 @@ import (
 )
 
 // A fake OpenRouter key: no one's credential.
-const fakeORModelsKey = "sk-or-v1-fake-models-key-0000111122223333"
+const fakeORModelsKey = "[OpenAI key hidden by Chat On Steroids]"
 
 // modelsEnv is an API whose lists come from a fake OpenRouter, a fake agy
 // listing and a runner's report, on a control with a subscriptions folder.
@@ -159,10 +160,68 @@ func TestModelLists(t *testing.T) {
 	}
 }
 
+func TestOllamaProviderModelList(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Api-Key") != "" || r.Header.Get("X-Goog-Api-Key") != "" {
+			t.Errorf("Ollama discovery received a credential header: %v", r.Header)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/tags":
+			io.WriteString(w, `{"models":[{"name":"qwen3.8:27b"},{"name":"nomic-embed-text:latest"}]}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/show":
+			var body struct {
+				Model string `json:"model"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode /api/show: %v", err)
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			switch body.Model {
+			case "qwen3.8:27b":
+				io.WriteString(w, `{"capabilities":["completion","tools","thinking"]}`)
+			case "nomic-embed-text:latest":
+				io.WriteString(w, `{"capabilities":["embedding"]}`)
+			default:
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ollama.Close()
+	e, _, _, _ := modelsEnvKeys(t)
+	code, l, raw := listOf(t, e, "/api/v0/harnesses/opencode/models?access=ollama")
+	if code != http.StatusOK || len(l.Models) != 0 || l.Source != models.FromProvider || l.Error != "this service has no configured endpoint for Local Ollama" {
+		t.Fatalf("Ollama with no control endpoint configured: %d %s", code, raw)
+	}
+	e.api.cfg.Models.ProviderBase = map[string]string{"ollama": ollama.URL}
+
+	code, l, raw = listOf(t, e, "/api/v0/harnesses/opencode/models?access=ollama")
+	if code != http.StatusOK || l.Source != models.FromProvider || l.FetchedAt == nil || idsOf(l) != "qwen3.8:27b" {
+		t.Fatalf("Ollama provider models: %d %s", code, raw)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("one tag read and two show reads = %d requests, want 3", calls.Load())
+	}
+	listOf(t, e, "/api/v0/harnesses/opencode/models?access=ollama")
+	if calls.Load() != 3 {
+		t.Fatal("Ollama provider list was fetched again before the cache expired")
+	}
+	listOf(t, e, "/api/v0/harnesses/opencode/models?access=ollama&refresh=true")
+	if calls.Load() != 6 {
+		t.Fatal("refresh=true did not fetch the Ollama list again")
+	}
+}
+
 // Fake API keys: no one's credentials.
 const (
-	fakeAnthModelsKey   = "sk-ant-api03-fake-models-key-0000111122223333"
-	fakeOAIModelsKey    = "sk-proj-fake-models-key-4444555566667777"
+	fakeAnthModelsKey   = "[Anthropic key hidden by Chat On Steroids]"
+	fakeOAIModelsKey    = "[OpenAI key hidden by Chat On Steroids]"
 	fakeGeminiModelsKey = "AIzaFakeModelsKey0000111122223333444"
 )
 
@@ -234,7 +293,7 @@ func TestAPIKeyModelLists(t *testing.T) {
 		t.Fatalf("%d vendor calls and %d agy listings, want 2 and 1: agy's list is never the Gemini API's", n, agyRuns.Load())
 	}
 	// Replaced: the list fetched with the old key goes.
-	setModelKey(t, e, "anthropic", "sk-ant-api03-fake-other-key-99998888777766665555")
+	setModelKey(t, e, "anthropic", "[Anthropic key hidden by Chat On Steroids]")
 	code, l, raw := listOf(t, e, "/api/v0/harnesses/claude/models?access=api")
 	if code != 200 || len(l.Models) != 0 || l.Error != models.ErrRefused.Error() {
 		t.Fatalf("after replace: %d %s", code, raw)

@@ -109,7 +109,7 @@ func accessKnown(access string) bool {
 }
 
 // accessWords refuses an access that is none of accessKnown's.
-const accessWords = "access must be subscription, openrouter, api or a provider (xai)"
+const accessWords = "access must be subscription, openrouter, api or a provider (xai, ollama)"
 
 // Refused makes a refusal a Wire can return: status and the person's words.
 func Refused(status int, msg string) error { return refuse(status, msg) }

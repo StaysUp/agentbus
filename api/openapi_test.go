@@ -141,7 +141,7 @@ func TestRequiredQueryParametersAtRuntime(t *testing.T) {
 		search = "/api/v0/sessions/s1/search"
 	)
 	for _, tc := range []struct{ path, message string }{
-		{models, "access is required: subscription, openrouter, api or a provider (xai)"},
+		{models, "access is required: subscription, openrouter, api or a provider (xai, ollama)"},
 		{search, "q is required once: 1 to 256 bytes of UTF-8, with no NUL byte"},
 	} {
 		resp, raw := do(t, e.req(t, "GET", tc.path, nil))

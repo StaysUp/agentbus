@@ -63,11 +63,15 @@ func TestOpencodeWireOpenRouter(t *testing.T) {
 func TestOpencodeWireProvider(t *testing.T) {
 	h, _ := Get("opencode")
 	for _, p := range Providers {
+		model := "example-model"
+		if len(p.Models) > 0 {
+			model = p.Models[0]
+		}
 		if !Offers(h.Info(), p.Name) {
 			t.Errorf("opencode does not offer %s", p.Name)
 		}
 		env, _ := h.WireOpenRouter(OpenRouterWire{Base: "http://127.0.0.1:7/s/s1/t/t_1" + ProviderPrefix(p.Name),
-			KeyEnv: "AGENTBUS_PROVIDER_KEY", Key: "abs_stand-in", StandIn: true, Model: p.Models[0], Provider: p.Name, Label: p.Label})
+			KeyEnv: "AGENTBUS_PROVIDER_KEY", Key: "abs_stand-in", StandIn: true, Model: model, Provider: p.Name, Label: p.Label})
 		cfg := runConfig(t, env)
 		id := "agentbus_" + p.Name
 		pr, ok := cfg["provider"].(map[string]any)[id].(map[string]any)
@@ -79,7 +83,7 @@ func TestOpencodeWireProvider(t *testing.T) {
 			opts["baseURL"] != "http://127.0.0.1:7/s/s1/t/t_1/p/"+p.Name+"/v1" || opts["apiKey"] != "{env:AGENTBUS_PROVIDER_KEY}" {
 			t.Errorf("%s: provider %v", p.Name, pr)
 		}
-		if cfg["model"] != id+"/"+p.Models[0] {
+		if cfg["model"] != id+"/"+model {
 			t.Errorf("%s: model %v", p.Name, cfg["model"])
 		}
 		if strings.Contains(strings.Join(env, "\n"), "abs_stand-in") {

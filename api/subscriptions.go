@@ -35,7 +35,7 @@ type SubscriptionList struct {
 	Subscriptions []SubscriptionState `json:"subscriptions" doc:"One per harness whose subscription can be connected here."`
 	// APIKeys says, by name (openrouter included), whether each model key
 	// is set: read from the secret store. Never a key.
-	APIKeys map[string]KeyStatus `json:"api_keys" doc:"Whether each model key is set, by its name: anthropic (claude), openai (codex), gemini (agy), openrouter, and xai (the xai provider, for opencode). Each is the secret model/<name> of control's secret store, set with PUT /api/v0/secrets/model/<name> and listed, with its version, by GET /api/v0/secrets. Never a key."`
+	APIKeys map[string]KeyStatus `json:"api_keys" doc:"Whether each model key is set, by its name: anthropic (claude), openai (codex), gemini (agy), openrouter, and xai (the xai provider, for opencode). Keyless providers such as ollama have no key entry. Each listed key is the secret model/<name> of control's secret store, set with PUT /api/v0/secrets/model/<name> and listed, with its version, by GET /api/v0/secrets. Never a key."`
 }
 
 // KeyStatus is what may be shown of a model key: never the key.

@@ -666,6 +666,14 @@ type service struct {
 
 // start opens the store, makes the token if needed, and serves.
 func start(c config) (*service, error) {
+	// Provider endpoint overrides belong to control (up/server). Runners
+	// always call the control relay and must not consult their own environment
+	// for a provider origin.
+	if c.hasQueue() {
+		if err := c.configureProviderEndpoints(); err != nil {
+			return nil, err
+		}
+	}
 	// Each step of the start is timed, and logged once the log opens
 	// (startClock): fixed names, milliseconds only.
 	clk := newStartClock(clock.Now)
@@ -956,10 +964,11 @@ func start(c config) (*service, error) {
 					Key: modelKey(k.Name, k.Header, k.Label)}, formatAdapter(k.Format))
 			}
 		}
-		// Each provider's Chat Completions API (harness.Providers), with its
-		// key.
+		// Each provider's Chat Completions API. Providers with a key get
+		// the secret through the relay; explicitly keyless providers are
+		// marked on the adapter so the gateway strips the agent's stand-in.
 		for _, p := range harness.Providers {
-			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name, Key: modelKey(p.Key, "", p.KeyLabel)}, chatcompletions.Adapter{})
+			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name, Key: providerKey(p)}, providerAdapter(p))
 		}
 		js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
 			Heartbeat: c.heartbeat, ProbeEvery: c.probeEvery, Agents: saved, Packages: pkgs, Settings: cfgStore,
@@ -1309,7 +1318,7 @@ func start(c config) (*service, error) {
 		if relayBase != "" {
 			u = mustParse(relayBase + jobs.RelayPrefix + relayProvider(p.Name))
 		}
-		g := gateway.New(u, chatcompletions.Adapter{}, gwSink)
+		g := gateway.New(u, providerAdapter(p), gwSink)
 		g.SetPrefix(harness.ProviderPrefix(p.Name))
 		gws = append(gws, g)
 		keyed[harness.ProviderPrefix(p.Name)] = g
@@ -1860,12 +1869,18 @@ func modelSources(c config, secrets credentials.Store) *api.ModelSources {
 			apiBase[k.Name] = c.apiKeyURL(h.Info()).String()
 		}
 	}
+	providerBase := map[string]string{}
+	for _, p := range harness.Providers {
+		if p.Catalog != "" {
+			providerBase[p.Name] = c.providerURL(p).String()
+		}
+	}
 	or := c.openrouter
 	if or == nil {
 		or = mustParse(openrouter)
 	}
 	return &api.ModelSources{Cache: &models.Cache{}, Client: &http.Client{Timeout: 20 * time.Second},
-		OpenRouterBase: or.String(), KeyListed: keyModelLister(c), APIBase: apiBase, Secrets: secrets}
+		OpenRouterBase: or.String(), KeyListed: keyModelLister(c), APIBase: apiBase, ProviderBase: providerBase, Secrets: secrets}
 }
 
 // modelKey is the relay's entry for the model key named name: its secret
@@ -1880,6 +1895,45 @@ func modelKey(name, header, label string) *jobs.ModelKey {
 
 // relayProvider is the relay's name for the provider named name.
 func relayProvider(name string) string { return "p-" + name }
+
+// providerKey is nil only for a provider explicitly registered without a
+// credential. Its adapter must mark calls NoCredential so the gateway strips
+// the child's stand-in before forwarding and never asks the secret store.
+func providerKey(p harness.Provider) *jobs.ModelKey {
+	if p.Key == "" {
+		return nil
+	}
+	return modelKey(p.Key, "", p.KeyLabel)
+}
+
+func providerAdapter(p harness.Provider) chatcompletions.Adapter {
+	return chatcompletions.Adapter{NoCredential: p.NoCredential}
+}
+
+// configureProviderEndpoints reads deployment-owned provider origins before
+// serving. An agent or request can select a provider but cannot choose its
+// host. Environment values are origins only, not arbitrary URLs with paths,
+// credentials, queries or fragments.
+func (c *config) configureProviderEndpoints() error {
+	for _, p := range harness.Providers {
+		if p.EndpointEnv == "" || c.providers[p.Name] != nil {
+			continue
+		}
+		raw := c.getenvOr()(p.EndpointEnv)
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.Opaque != "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return fmt.Errorf("%s must be an HTTP or HTTPS origin without credentials, path, query or fragment", p.EndpointEnv)
+		}
+		if c.providers == nil {
+			c.providers = make(map[string]*url.URL)
+		}
+		c.providers[p.Name] = u
+	}
+	return nil
+}
 
 // providerURL is where a provider's calls go: c.providers's entry for it, or
 // the provider's own API.

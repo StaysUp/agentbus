@@ -21,7 +21,7 @@ import (
 // ModelList is the answer to GET /api/v0/harnesses/{id}/models.
 type ModelList struct {
 	Harness string `json:"harness" doc:"The harness."`
-	Access  string `json:"access" doc:"The access: subscription, openrouter, api or a provider (xai)."`
+	Access  string `json:"access" doc:"The access: subscription, openrouter, api or a provider (xai, ollama)."`
 	models.List
 }
 
@@ -35,6 +35,9 @@ type ModelSources struct {
 	// APIBase is each vendor API of access "api", by its key's name
 	// (harness.APIKey.Name), such as https://api.anthropic.com.
 	APIBase map[string]string
+	// ProviderBase is each configured provider's API origin, by registry
+	// name. It is deployment-owned, never selected by an agent or request.
+	ProviderBase map[string]string
 	// Secrets is control's secret store: a list-models call with a key is
 	// sent by the store with the secret model/<name> on it
 	// (credentials.Call), so control never reads the key. Nil: no call
@@ -58,10 +61,11 @@ var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op
 		"access api: the vendor's list-models call, made by control with the key, the secret model/<name> (sent by the secret store, which control never reads it from); for agy, whose --model takes only the models agy knows, not the Gemini API's whole list, " +
 		"agy's own agy models instead, run unmodified on control in a clean home of its own with the Gemini provider and a placeholder key, which makes no call. " +
 		"access xai (a provider): the models AgentBus offers first for it (source fixed), with no call; any other xAI model id is accepted. " +
+		"access ollama: installed models read by control from its configured Ollama endpoint (default http://127.0.0.1:11434, or AGENTBUS_OLLAMA_URL) using /api/tags and /api/show. This is control's endpoint, reached by every runner through the relay. Only models whose metadata confirms completion and tool-calling capabilities are offered; no model IDs are invented. The list is cached for an hour and can be refreshed. " +
 		"No subscription's own endpoint is called by AgentBus. A fetched list is kept with the time it was fetched and fetched again at most once an hour, or now with refresh=true; refresh changes nothing for a runner's report or a fixed list. " +
 		"The route is a read; the vendor call it makes is the action refreshModels, at level write, so a token that may not start turns gets the list kept, or none, and no call. " +
 		"An agent may still name a model the list lacks, and one that names none uses the tool's own default.",
-	query: []param{{name: "access", required: true, doc: "subscription, openrouter, api or a provider (xai). Required."},
+	query: []param{{name: "access", required: true, doc: "subscription, openrouter, api or a provider (xai, ollama). Required."},
 		{name: "refresh", doc: "true fetches the list again now, rather than the one kept within the hour. A plan's list comes from the runners' reports or a fixed list, which refresh does not change."}},
 	replies: []reply{ok(200, ModelList{}, "The models, or none with why."), fail(400, "No access was named."), fail(404, "No such harness, or it offers no such access.")},
 	serve:   (*API).listModels}
@@ -90,7 +94,7 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
 	q := r.URL.Query()
 	access := q.Get("access")
 	if access == "" {
-		writeError(w, http.StatusBadRequest, "access is required: subscription, openrouter, api or a provider (xai)")
+		writeError(w, http.StatusBadRequest, "access is required: subscription, openrouter, api or a provider (xai, ollama)")
 		return
 	}
 	if !ok || !harness.Offers(h.Info(), access) {
@@ -167,6 +171,20 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f
 	// A provider: the models it offers first (harness.Providers); any other
 	// id is accepted.
 	if p, ok := harness.ProviderOf(access); ok {
+		if p.Catalog != "" {
+			base := src.ProviderBase[p.Name]
+			if base == "" {
+				return none(models.FromProvider, "this service has no configured endpoint for "+p.Label)
+			}
+			return f.get(src.Cache, "provider/"+p.Name, models.FromProvider, func() ([]models.Model, error) {
+				switch p.Catalog {
+				case "ollama":
+					return models.Ollama(ctx, client, base)
+				default:
+					return nil, models.ErrUnreadable
+				}
+			})
+		}
 		list := make([]models.Model, len(p.Models))
 		for i, id := range p.Models {
 			list[i] = models.Model{ID: id}

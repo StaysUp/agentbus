@@ -18,6 +18,7 @@
 package models
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,17 +48,18 @@ type Model struct {
 type List struct {
 	Models []Model `json:"models" doc:"The models, in the source's order or sorted by id. Empty when the source has none yet or could not be read."`
 	// Source says where the list came from, for a screen.
-	Source    string     `json:"source" doc:"Where the list comes from: api (the official list-models call of OpenRouter or of the vendor, made by control with the key, the secret model/<name>), command (the unmodified harness on an API key, agy's: in a clean home of its own on control, with a placeholder key and no call; control runs no CLI on a login), runner (a plan's list: what the harness left in its models cache after a turn, reported by a runner), fixed (the list in the harness's registry entry, such as claude's aliases)."`
+	Source    string     `json:"source" doc:"Where the list comes from: api (the official list-models call of OpenRouter or of the vendor, made by control with the key, the secret model/<name>), command (the unmodified harness on an API key, agy's: in a clean home of its own on control, with a placeholder key and no call; control runs no CLI on a login), runner (a plan's list: what the harness left in its models cache after a turn, reported by a runner), fixed (the list in the harness's registry entry, such as claude's aliases), provider (a provider's own local model catalog, such as Ollama)."`
 	FetchedAt *time.Time `json:"fetched_at,omitempty" doc:"When the list was fetched or reported. Absent for a fixed list and for one never fetched."`
 	Error     string     `json:"error,omitempty" doc:"Why the list is empty or old, in fixed words, such as no runner has reported Codex's models yet: leave the model empty to use Codex's own default. The models kept from before, if any, are still listed."`
 }
 
 // Source kinds.
 const (
-	FromAPI     = "api"
-	FromCommand = "command"
-	FromRunner  = "runner"
-	FromFixed   = "fixed"
+	FromAPI      = "api"
+	FromCommand  = "command"
+	FromRunner   = "runner"
+	FromFixed    = "fixed"
+	FromProvider = "provider"
 )
 
 // MaxAge is how long a fetched list is used before it is fetched again.
@@ -270,6 +272,124 @@ func Gemini(ctx context.Context, do Do, base string) ([]Model, error) {
 		token = page.Next
 	}
 	return keep(out), nil
+}
+
+// Ollama lists the models installed at an operator-configured Ollama origin.
+// It reads GET /api/tags, then checks each model with POST /api/show. A model
+// is offered only when Ollama confirms both completion and tool-calling
+// capabilities; embedding-only, completion-only and uninspectable models are
+// not presented as agent models. The endpoint is supplied by configuration,
+// never by the agent or API request. These calls carry no credential. The
+// response shape and capabilities field follow Ollama's API docs:
+// docs.ollama.com/api/tags and docs.ollama.com/api-reference/show-model-details
+// (read 2026-12-27).
+var errOllamaModelGone = errors.New("the Ollama model is no longer installed")
+
+func Ollama(ctx context.Context, client *http.Client, base string) ([]Model, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	base = strings.TrimSuffix(base, "/")
+	var tags struct {
+		Models []struct {
+			Name  string `json:"name"`
+			Model string `json:"model"`
+		} `json:"models"`
+	}
+	if err := get(ctx, client.Do, base+"/api/tags", func(http.Header) {}, &tags); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, min(len(tags.Models), MaxModels))
+	seen := make(map[string]struct{}, min(len(tags.Models), MaxModels))
+	for _, tag := range tags.Models {
+		id := tag.Name
+		if id == "" {
+			id = tag.Model
+		}
+		if !idShape.MatchString(id) {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+		if len(ids) == MaxModels {
+			break
+		}
+	}
+	out := make([]Model, len(ids))
+	sem := make(chan struct{}, 4)
+	errCh := make(chan error, len(ids))
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Add(1)
+		go func(i int, id string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			var detail struct {
+				Capabilities []string `json:"capabilities"`
+			}
+			if err := ollamaShow(ctx, client, base+"/api/show", id, &detail); err != nil {
+				if !errors.Is(err, errOllamaModelGone) {
+					errCh <- err
+				}
+				return
+			}
+			if !slices.Contains(detail.Capabilities, "completion") || !slices.Contains(detail.Capabilities, "tools") {
+				return
+			}
+			out[i] = Model{ID: id}
+		}(i, id)
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, ErrUnreachable
+	}
+	select {
+	case err := <-errCh:
+		return nil, err
+	default:
+	}
+	return keep(out), nil
+}
+
+// ollamaShow reads one model's capabilities. It sends no auth header and
+// returns only a fixed error; Ollama's response body is never exposed.
+func ollamaShow(ctx context.Context, client *http.Client, endpoint, model string, v any) error {
+	body, err := json.Marshal(struct {
+		Model string `json:"model"`
+	}{Model: model})
+	if err != nil {
+		return ErrUnreadable
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return ErrUnreachable
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return ErrUnreachable
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return errOllamaModelGone
+	}
+	if resp.StatusCode != http.StatusOK {
+		return ErrUnreachable
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err != nil || len(b) > maxBody || json.Unmarshal(b, v) != nil {
+		return ErrUnreadable
+	}
+	return nil
 }
 
 // Lines reads a harness's own listing of its models, one per line as

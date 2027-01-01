@@ -53,14 +53,15 @@ const RelayPrefix = "/relay/"
 // Harness names the one harness whose subscription a call there gets.
 type Upstream struct {
 	URL     *url.URL
-	Access  string // subscription, openrouter, api or a provider's name (xai)
+	Access  string // subscription, openrouter, api or a provider's name (xai, ollama)
 	Harness string // for a subscription or api: the harness whose vendor this is
 	// Under, when set, is how every vendor path relayed here starts, such
 	// as "v1internal:" for agy's Code Assist methods. Any other path gets
 	// no credential.
 	Under string
-	// Key is the model key its calls get, or nil: none (a plan's vendor,
-	// whose calls the relay refuses since 0.6.11).
+	// Key is the model key its calls get, or nil: none. A call that needs a
+	// key is refused when none is set; an adapter-marked NoCredential call
+	// never asks the relay for one (a keyless provider such as Ollama).
 	Key *ModelKey
 	// Via sends its calls with their key (credentials.Call). Nil: a sender
 	// with the settings a gateway's own transport has (vendorTransport).

@@ -138,6 +138,7 @@ func TestCheckRefuses(t *testing.T) {
 		{Fields{Name: "x", Harness: Claude, Access: OpenRouter}, "needs a model"},
 		{Fields{Name: "x", Harness: Claude, Access: OpenRouter, Model: "m", KeyEnv: "HOME"}, "ending in _KEY"},
 		{Fields{Name: "x", Harness: Claude, Access: OpenRouter, Model: "m", KeyEnv: "lower_KEY"}, "ending in _KEY"},
+		{Fields{Name: "x", Harness: "opencode", Access: "ollama"}, "needs an installed model id"},
 	} {
 		if got := Check(&tc.f); !strings.Contains(got, tc.want) {
 			t.Errorf("%+v: %q, want %q", tc.f, got, tc.want)

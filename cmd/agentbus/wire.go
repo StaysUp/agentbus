@@ -44,12 +44,12 @@ func wireAgent(getenv func(string) string, environ func() []string, lookPath fun
 		case acc.Kind == harness.None:
 			// No model: nothing points the child anywhere.
 		case isProvider:
-			// A provider's key is only ever control's, set in Settings: the
-			// child gets the placeholder in the variable its config reads,
-			// and control's relay puts the provider's key on the call. With no placeholder there is no
-			// relay to do that, and nothing of this machine's is read.
+			// A provider call always carries a stand-in so control can bind
+			// it to this turn. A credentialed provider gets its control-owned
+			// key at the relay; a keyless provider has the stand-in stripped.
+			// Nothing of this machine's environment is read for either.
 			if acc.Placeholder == "" {
-				return engine.Launch{}, engine.Refused(http.StatusBadRequest, "an agent on "+prov.Name+" runs only where control adds its key; run it on agentbus up or a runner")
+				return engine.Launch{}, engine.Refused(http.StatusBadRequest, "an agent on "+prov.Name+" needs AgentBus control's relay; run it on agentbus up or a connected runner")
 			}
 			env, pre = h.WireOpenRouter(harness.OpenRouterWire{Base: baseURL + harness.ProviderPrefix(prov.Name),
 				KeyEnv: providerKeyEnv, Key: acc.Placeholder, StandIn: true, Model: acc.Model, Provider: prov.Name, Label: prov.Label})
@@ -91,7 +91,7 @@ func wireAgent(getenv func(string) string, environ func() []string, lookPath fun
 			env, pre = h.WireOpenRouter(harness.OpenRouterWire{Base: baseURL + openRouterPrefix,
 				KeyEnv: acc.KeyEnv, Key: getenv(acc.KeyEnv), Model: acc.Model})
 		default:
-			return engine.Launch{}, engine.Refused(http.StatusBadRequest, "access must be subscription, openrouter, api or a provider (xai)")
+			return engine.Launch{}, engine.Refused(http.StatusBadRequest, "access must be subscription, openrouter, api or a provider (xai, ollama)")
 		}
 		bin, err := "", error(nil)
 		if p := h.Info().Program; p != "" {

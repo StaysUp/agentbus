@@ -2,10 +2,14 @@ package models
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -97,6 +101,95 @@ func TestErrorsAreFixedWords(t *testing.T) {
 	}
 	if _, err := OpenRouter(context.Background(), withKey(http.DefaultClient, "Authorization", fakeKey), "http://127.0.0.1:1"); !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("unreachable: %v", err)
+	}
+}
+
+func TestOllamaListsOnlyInstalledCompletionAndToolModels(t *testing.T) {
+	var seen []string
+	var seenMu sync.Mutex
+	record := func(s string) {
+		seenMu.Lock()
+		seen = append(seen, s)
+		seenMu.Unlock()
+	}
+	f := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Api-Key") != "" || r.Header.Get("X-Goog-Api-Key") != "" {
+			t.Errorf("Ollama discovery sent a credential: %v", r.Header)
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/tags":
+			record("GET /api/tags")
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"models":[{"name":"qwen3.8:27b"},{"name":"nomic-embed-text:latest"},{"name":"text-only:latest"},{"name":"no-details:latest"},{"name":"mistral:latest"}]}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/show":
+			var body struct {
+				Model string `json:"model"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode /api/show request: %v", err)
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			record("POST /api/show " + body.Model)
+			w.Header().Set("Content-Type", "application/json")
+			switch body.Model {
+			case "qwen3.8:27b":
+				io.WriteString(w, `{"capabilities":["completion","tools","vision","thinking"]}`)
+			case "nomic-embed-text:latest":
+				io.WriteString(w, `{"capabilities":["embedding"]}`)
+			case "text-only:latest":
+				io.WriteString(w, `{"capabilities":["completion"]}`)
+			case "no-details:latest":
+				http.NotFound(w, r)
+			case "mistral:latest":
+				io.WriteString(w, `{"capabilities":["tools","completion"]}`)
+			default:
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer f.Close()
+
+	got, err := Ollama(context.Background(), f.Client(), f.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "qwen3.8:27b,mistral:latest"; ids(got) != want {
+		t.Fatalf("installed completion+tool models = %s, want %s", ids(got), want)
+	}
+	seenMu.Lock()
+	gotSeen := slices.Clone(seen)
+	seenMu.Unlock()
+	slices.Sort(gotSeen)
+	wantSeen := []string{
+		"GET /api/tags",
+		"POST /api/show mistral:latest",
+		"POST /api/show no-details:latest",
+		"POST /api/show nomic-embed-text:latest",
+		"POST /api/show qwen3.8:27b",
+		"POST /api/show text-only:latest",
+	}
+	if !slices.Equal(gotSeen, wantSeen) {
+		t.Fatalf("catalogue and exact model detail reads = %v, want %v", gotSeen, wantSeen)
+	}
+}
+
+func TestOllamaUnreachableAndMalformedCatalogsAreFixedErrors(t *testing.T) {
+	if _, err := Ollama(context.Background(), http.DefaultClient, "http://127.0.0.1:1"); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("unreachable Ollama: %v", err)
+	}
+	f := newFake(t, map[string]string{"/api/tags": "not json"})
+	if _, err := Ollama(context.Background(), f.Client(), f.URL); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("malformed tags reply: %v", err)
+	}
+	f = newFake(t, map[string]string{
+		"/api/tags": `{"models":[{"name":"qwen3.8:27b"}]}`,
+		"/api/show": "status:500",
+	})
+	if _, err := Ollama(context.Background(), f.Client(), f.URL); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("unreachable model metadata: %v", err)
 	}
 }
 

@@ -262,7 +262,7 @@ guide says what each one means.
 
 | | Claude Code | Codex | OpenCode | Antigravity (agy) | Shell |
 |---|---|---|---|---|---|
-| Access | its own login (Claude subscription), or an Anthropic API key | its own login (ChatGPT), or an OpenAI API key | OpenRouter or xAI key (its own login: not yet) | its own login (Google), or a Gemini API key | none: it runs no model |
+| Access | its own login (Claude subscription), or an Anthropic API key | its own login (ChatGPT), or an OpenAI API key | OpenRouter or xAI key, or the configured Ollama endpoint (its own login: not yet) | its own login (Google), or a Gemini API key | none: it runs no model |
 | Every model call recorded | yes | yes | yes | yes | no model calls |
 | AgentBus builds each turn's history (own replay) | yes | yes | yes | no: the vendor's own resume | not needed |
 | A note reaches a running turn | yes | yes | yes | at the next turn's start | no |

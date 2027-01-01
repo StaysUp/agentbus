@@ -31,16 +31,22 @@ import (
 	"github.com/staysup/agentbus/redact"
 )
 
-type Adapter struct{}
+// Adapter reads Chat Completions calls. NoCredential is used only for an
+// explicitly registered provider that does not accept a credential (such as
+// an operator-configured Ollama endpoint). The gateway then removes the
+// agent's stand-in header and does not ask the control plane for a model key.
+type Adapter struct {
+	NoCredential bool
+}
 
 func (Adapter) Vendor() string { return "chatcompletions" }
 
 // Calls: the model call. OpenAI, llama-server, Ollama and LM Studio all take
 // it at /v1/chat/completions with no query; it streams when the request says
 // "stream": true, and replies with one JSON object otherwise.
-func (Adapter) Calls() []adapter.Call {
+func (a Adapter) Calls() []adapter.Call {
 	return []adapter.Call{
-		{Method: "POST", Path: "/v1/chat/completions", Replies: adapter.JSONOrSSEOrNone},
+		{Method: "POST", Path: "/v1/chat/completions", Replies: adapter.JSONOrSSEOrNone, NoCredential: a.NoCredential},
 	}
 }
 

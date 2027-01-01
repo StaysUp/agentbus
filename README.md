@@ -135,6 +135,8 @@ where it could write. An agent you saved with it runs without it from 0.8.
 
 [Where agents work, in detail](docs/MODES_AND_AGENTS.md) has the full table.
 
+OpenCode can use a configured Ollama server as a keyless provider. By default, AgentBus reads http://127.0.0.1:11434; set AGENTBUS_OLLAMA_URL on the control service to use another HTTP or HTTPS origin. All runners reach that server through the control relay.
+
 ## Have work checked
 
 Ask for it in the session: "ask Reviewer to check your last change". A model from

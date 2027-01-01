@@ -62,14 +62,14 @@ func alwaysOff(info harness.Info) []AlwaysOff {
 
 // AccessOption is one way a harness reaches a model.
 type AccessOption struct {
-	Kind      string   `json:"kind" doc:"subscription: the tool's own login on the machine that runs the turn (runners[].login says where it is logged in). openrouter, api or a provider's name such as xai: a key set on the Keys tab."`
+	Kind      string   `json:"kind" doc:"subscription: the tool's own login on the machine that runs the turn (runners[].login says where it is logged in). openrouter, api or a provider's name such as xai or ollama."`
 	Label     string   `json:"label" doc:"Its name for a screen."`
 	Disabled  bool     `json:"disabled,omitempty" doc:"True when an agent cannot use it yet, as openrouter for agy."`
-	Models    []string `json:"models" doc:"Models to offer. A new subscription agent names none, so the harness picks its own; an OpenRouter one starts with the first. An agent may name another one when any_model is true."`
-	AnyModel  bool     `json:"any_model,omitempty" doc:"True when any model name is accepted: an OpenRouter model id, or for a subscription any name its account may offer. A model the vendor refuses fails the turn with the vendor's own words."`
+	Models    []string `json:"models" doc:"Initial model suggestions. Some provider model lists are discovered separately from their live catalog. A new subscription agent names none, so the harness picks its own; an OpenRouter one starts with the first. An agent may name another one when any_model is true."`
+	AnyModel  bool     `json:"any_model,omitempty" doc:"True when any model name is accepted: an OpenRouter model id, a provider model id (including an installed Ollama model), or for a subscription any name its account may offer. A model the vendor refuses fails the turn with the vendor's own words."`
 	UsesLogin bool     `json:"uses_login" doc:"True when this access is the tool's own login on the machine that runs the turn (kind subscription, not disabled): runners[].login says where it is signed in. False: a key or no model, with no login to sign in to."`
 	KeyEnv    string   `json:"key_env,omitempty" doc:"For openrouter: the variable a new agent's CLI reads its key from unless it names another. It holds only a placeholder: control's relay adds the key, the secret model/openrouter, and api_keys.openrouter in GET /api/v0/subscriptions says whether it is set."`
-	KeyName   string   `json:"key_name,omitempty" doc:"For api and a provider: the key it uses: the secret model/{key_name} (PUT /api/v0/secrets/model/{key_name}): anthropic, openai, gemini or xai. GET /api/v0/secrets, or api_keys in GET /api/v0/subscriptions, says whether it is set."`
+	KeyName   string   `json:"key_name,omitempty" doc:"For api and a credentialed provider: the key it uses: the secret model/{key_name} (PUT /api/v0/secrets/model/{key_name}): anthropic, openai, gemini or xai. Keyless providers such as ollama have no key_name. GET /api/v0/secrets, or api_keys in GET /api/v0/subscriptions, says whether a key is set."`
 }
 
 // RunnerHarness is one runner's report of one harness.

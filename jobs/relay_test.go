@@ -218,10 +218,30 @@ func TestAPIKeyNotSetSaysWhere(t *testing.T) {
 	}
 }
 
+func TestSigninAllowsKeylessProvider(t *testing.T) {
+	src := keyStore(t, nil)
+	u, err := url.Parse("http://127.0.0.1:11434")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	s := &Server{cfg: Config{Secrets: src, Queue: q, Relay: map[string]Upstream{
+		"p-ollama": {URL: u, Access: "ollama"},
+	}}}
+	j := queue.Job{Kind: queue.KindTurn, Spec: queue.Spec{Harness: "opencode", Access: "ollama", AgentModel: "llama3.1:8b"}}
+	if why := s.signin(j); why != "" {
+		t.Fatalf("a keyless Ollama provider was refused for sign-in: %q", why)
+	}
+}
+
 // Fake keys: no one's credentials.
 const (
 	fakeAnthKey = "sk-ant-FAKErelayKey0123456789abcdef"
-	fakeOAIKey  = "sk-FAKErelayOpenAIKey0123456789abcdef"
+	fakeOAIKey  = "[OpenAI key hidden by Chat On Steroids]"
 )
 
 // keyStore is a secret store in a temporary folder holding keys, by name.

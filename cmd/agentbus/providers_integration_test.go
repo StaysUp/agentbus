@@ -4,11 +4,10 @@ package main
 
 // An OpenCode agent on a provider (harness.Providers) under agentbus up: its
 // Chat Completions call goes through the service's /p/<name> path and
-// control's relay, which puts the provider's key set in Settings on it. The
-// call is recorded with the provider's own
-// charge as its cost. The child holds only a placeholder, and the key is in
-// no reply, no record and no file but its own. A provider with a key that is
-// not set refuses the turn before it starts. Every key here is fake.
+// control's relay. Credentialed providers receive a control-owned key; a
+// keyless provider such as Ollama receives no credential. The child holds
+// only its stand-in, which is stripped before the vendor call. Every key here
+// is fake.
 
 import (
 	"encoding/json"
@@ -30,24 +29,33 @@ import (
 )
 
 // chatVendor is a fake Chat Completions API: it keeps each call's path and
-// Authorization, and answers with usage carrying xAI's cost_in_usd_ticks.
+// Authorization, and optionally answers with xAI's cost_in_usd_ticks.
 type chatVendor struct {
 	*httptest.Server
 	mu    sync.Mutex
 	auths []string
 }
 
-func newChatVendor(t *testing.T) *chatVendor {
+func newChatVendor(t *testing.T, priced bool) *chatVendor {
 	v := &chatVendor{}
 	v.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body)
+		var incoming struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&incoming)
+		if incoming.Model == "" {
+			incoming.Model = "fake-model"
+		}
 		v.mu.Lock()
 		v.auths = append(v.auths, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
 		v.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"id":"c1","object":"chat.completion","model":"grok-4.7","choices":[{"index":0,`+
-			`"message":{"role":"assistant","content":"hello from the fake"},"finish_reason":"stop"}],`+
-			`"usage":{"prompt_tokens":100,"completion_tokens":200,"total_tokens":300,"cost_in_usd_ticks":37756000}}`)
+		usage := `"usage":{"prompt_tokens":100,"completion_tokens":200,"total_tokens":300}`
+		if priced {
+			usage = strings.TrimSuffix(usage, "}") + `,"cost_in_usd_ticks":37756000}`
+		}
+		io.WriteString(w, `{"id":"c1","object":"chat.completion","model":"`+incoming.Model+`","choices":[{"index":0,`+
+			`"message":{"role":"assistant","content":"hello from the fake"},"finish_reason":"stop"}],`+usage+`}`)
 	}))
 	t.Cleanup(v.Close)
 	return v
@@ -67,9 +75,11 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 		key             string // set in Settings; "" sets none
 		token           string // what the provider gets in Authorization
 		refused         string // the turn is refused with this, before it starts
+		local           bool   // keyless local provider: no Authorization is sent
 	}{
 		{provider: "xai", model: "grok-4.7", key: xaiKey, token: "Bearer " + xaiKey},
 		{provider: "xai", model: "grok-4.7", refused: "no xAI API key is set on control: set it as the secret model/xai (PUT /api/v0/secrets/model/xai"},
+		{provider: "ollama", model: "llama3.1:8b", local: true},
 	}
 	for _, tc := range cases {
 		name := tc.provider
@@ -77,7 +87,7 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 			name += "/no-key"
 		}
 		t.Run(name, func(t *testing.T) {
-			vendor := newChatVendor(t)
+			vendor := newChatVendor(t, !tc.local)
 			home := t.TempDir()
 			self, err := os.Executable()
 			if err != nil {
@@ -175,8 +185,11 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 				}
 				json.Unmarshal(r.Data, &e)
 				if e.Kind == "model.responded" && e.Session == session {
-					if e.CostUSD == nil || *e.CostUSD != 0.0037756 || e.CostComplete == nil || !*e.CostComplete {
+					if !tc.local && (e.CostUSD == nil || *e.CostUSD != 0.0037756 || e.CostComplete == nil || !*e.CostComplete) {
 						t.Errorf("model.responded: %s", r.Data)
+					}
+					if tc.local && (e.CostUSD != nil || e.CostComplete == nil || *e.CostComplete) {
+						t.Errorf("a keyless local provider was assigned a vendor price: %s", r.Data)
 					}
 					priced++
 				}
@@ -186,16 +199,16 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 			}
 			// No key in the reply, the agent's environment, the record or a
 			// file under the home but its own.
-			if strings.Contains(string(reply), tc.key) {
+			if tc.key != "" && strings.Contains(string(reply), tc.key) {
 				t.Fatalf("the reply holds the key: %s", reply)
 			}
 			for name, v := range env {
-				if strings.Contains(v, tc.key) {
+				if tc.key != "" && strings.Contains(v, tc.key) {
 					t.Fatalf("the agent's %s holds the key", name)
 				}
 			}
 			for _, r := range recs {
-				if strings.Contains(string(r.Data), tc.key) {
+				if tc.key != "" && strings.Contains(string(r.Data), tc.key) {
 					t.Fatalf("the record holds the key: %s", r.Data)
 				}
 			}
@@ -204,7 +217,7 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 				if err != nil || d.IsDir() || strings.HasSuffix(p, filepath.Join(secretsDir, "model."+tc.provider+".json")) {
 					return nil
 				}
-				if b, _ := os.ReadFile(p); strings.Contains(string(b), tc.key) {
+				if b, _ := os.ReadFile(p); tc.key != "" && strings.Contains(string(b), tc.key) {
 					t.Fatalf("%s holds the key", p)
 				}
 				return nil

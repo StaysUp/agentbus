@@ -1486,6 +1486,12 @@ func (s *Server) signin(j queue.Job) string {
 		}
 		return ""
 	}
+	// A provider declared without credentials is ready without a secret in
+	// control. Its gateway still binds every call to the turn and strips the
+	// stand-in before forwarding; signin must not treat a nil key as missing.
+	if p, ok := harness.ProviderOf(access); ok && p.NoCredential {
+		return ""
+	}
 	if s.cfg.Secrets == nil {
 		return "" // no store: the relay says why on the first call
 	}

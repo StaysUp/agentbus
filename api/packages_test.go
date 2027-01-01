@@ -229,7 +229,7 @@ func TestAgentFromPackage(t *testing.T) {
 		{"unknown input", `{"from":{"package":"test_lead"},"with":{"harness":"claude","colour":"red"},"name":"A"}`, "with.colour: is not an input of package test_lead"},
 		{"input not a string", `{"from":{"package":"test_lead"},"with":{"harness":1},"name":"A"}`, "with.harness: must be a string"},
 		{"input fails the agent check", `{"from":{"package":"test_lead"},"with":{"harness":"claude","model":"bad model"},"name":"A"}`, "with.model: model must match"},
-		{"body field fails as today", `{"from":{"package":"test_lead"},"with":{"harness":"claude"},"name":"A","access":"telepathy"}`, `"access must be subscription, openrouter, api or a provider (xai)"`},
+		{"body field fails as today", `{"from":{"package":"test_lead"},"with":{"harness":"claude"},"name":"A","access":"telepathy"}`, `"access must be subscription, openrouter, api or a provider (xai, ollama)"`},
 		{"no such package", `{"from":{"package":"test_nope"}}`, "from.package: no agent package named"},
 		{"with without a package", `{"name":"A","harness":"claude","access":"subscription","mode":"direct","with":{"harness":"claude"}}`, "name the package to make the agent from"},
 		{"name taken", `{"from":{"package":"test_lead"},"with":{"harness":"claude"}}`, "an agent named"},
