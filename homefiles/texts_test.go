@@ -413,6 +413,48 @@ func TestWriteTextsReadOnlyFolders(t *testing.T) {
 	}
 }
 
+// TestWriteTextsRecordedFirst: what a start is about to write is in the record
+// before any file changes. So a file it wrote, whose record could not be saved
+// after, is still known as the runner's: taken out on control it leaves the home,
+// and is not kept as the home's own.
+func TestWriteTextsRecordedFirst(t *testing.T) {
+	h := newTextHome(t)
+	h.write(map[string]string{"old.md": "v1"})
+	texts := map[string]string{"old.md": "v2", "new.md": "v1"}
+
+	// The record cannot be saved at all: no file changes.
+	if err := os.Mkdir(h.record+".new", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.record+".new", "x"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := WriteTexts(h.home, ".claude", h.record, texts, removeAll)
+	if err == nil || len(p.Written) != 0 || h.read("old.md") != "v1" || h.read("new.md") != "<none>" {
+		t.Fatalf("no record: %+v %v, old.md %q, new.md %q", p, err, h.read("old.md"), h.read("new.md"))
+	}
+	if err := os.RemoveAll(h.record + ".new"); err != nil {
+		t.Fatal(err)
+	}
+
+	// It cannot be saved a second time, once the files have changed.
+	saves := 0
+	saveRecord = func(p string, b []byte) error {
+		if saves++; saves > 1 {
+			return errors.New("full")
+		}
+		return writeRecord(p, b)
+	}
+	defer func() { saveRecord = writeRecord }()
+	if _, err := WriteTexts(h.home, ".claude", h.record, texts, removeAll); err == nil || saves != 2 || h.read("old.md") != "v2" {
+		t.Fatalf("%v after %d saves, old.md %q", err, saves, h.read("old.md"))
+	}
+	saveRecord = writeRecord
+	if w := h.write(nil); len(w) != 0 || h.read("old.md") != "<none>" || h.read("new.md") != "<none>" {
+		t.Errorf("taken out on control: written %v, old.md %q, new.md %q", w, h.read("old.md"), h.read("new.md"))
+	}
+}
+
 func TestCheckTexts(t *testing.T) {
 	for _, p := range []string{"", "../x.md", "/abs.md", "a/../b.md", ".credentials.json", ".hidden.md", "a//b.md",
 		"settings.json", "dir/.x/a.md", "a\\b.md", "./a.md"} {
@@ -425,7 +467,8 @@ func TestCheckTexts(t *testing.T) {
 			t.Errorf("%q: %s", p, why)
 		}
 	}
-	for _, two := range [][2]string{{"CLAUDE.md", "claude.md"}, {"a.md", "a.md/b.md"}, {"A.md", "a.md/c/b.md"}} {
+	for _, two := range [][2]string{{"CLAUDE.md", "claude.md"}, {"a.md", "a.md/b.md"}, {"A.md", "a.md/c/b.md"},
+		{"caf\u00e9.md", "cafe\u0301.md"}, {"CAF\u00c9.md", "cafe\u0301.md"}, {"caf\u00e9.md", "cafe\u0301.md/b.md"}} {
 		if CheckTexts(map[string]string{two[0]: "x", two[1]: "x"}) == "" {
 			t.Errorf("%v passed together", two)
 		}
