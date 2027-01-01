@@ -78,6 +78,19 @@ func (r Runner) neverWhy(now time.Time, named bool) string {
 	return "A machine has joined, but its runner is not running. Start agentbus runner on it."
 }
 
+// OfflineWhy is why work that r's machine alone may run waits for that machine, "" while
+// it is connected: NotRunning, or to a reader who may not know a machine (named false)
+// the same with no name.
+func (r Runner) OfflineWhy(now time.Time, named bool) string {
+	switch {
+	case r.connected(now):
+		return ""
+	case named || r.Never(now):
+		return r.neverWhy(now, named)
+	}
+	return "The machine that must run this was connected and went away. Start its runner."
+}
+
 // NotRunning is what to say of the machines of all in place of what no connected
 // one has of list: one that may have it joined and never ran, or none is
 // connected. "" when neither is so. named says the reader may know a machine.

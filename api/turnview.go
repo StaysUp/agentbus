@@ -43,9 +43,9 @@ type Turn struct {
 	Machine string `json:"machine,omitempty" doc:"The machine the turn ran on (con_ and 16 hex digits), as id in GET /api/v0/runners names it: the runner on its turn.taken, the latest one if there are several. For a turn that still waits, the machine that will run it, when only one may: the one its folder or its session's earlier work is on. A machine removed since is still named. Absent means not known: any machine may still take the turn, it ended before a runner started on it, or the record does not say, as for a turn from before 0.7.2, the first to record turn.taken."`
 	// WaitReason and WaitWhy are filled by withMachines alone, for a turn
 	// that waits for its agent's needs, or for a machine whose runner is
-	// finishing.
-	WaitReason string `json:"wait_reason,omitempty" doc:"For a queued turn: why it waits, besides jobs ahead of it, when that is known. runner_finishing: the runner of the machine it will run on (machine) was asked to stop and finishes its running turns first, taking no new ones, as at an upgrade (finishing in GET /api/v0/runners): the runner is being replaced, and the turn starts on the next one once those turns have ended. needs_unmet: no connected machine it may run on has all that its agent's package needs (from.needs on the agent), or none has said yet; it starts on the first that has. Needs never end a turn. Absent when nothing is known of it, as for a turn that waits for a free runner."`
-	WaitWhy    string `json:"wait_why,omitempty" doc:"wait_reason in words for the person, such as: The runner of build-box is being replaced: new turns start when its running turns end (1 still running). For needs_unmet it says what is missing and how to get it, in at most 300 bytes, and names a machine and what is on it only to a key that may list machines (listRunners). What an agent made from a package file needs is told only to a key that may read the agent (getAgent or listAgents). A step of an automation, whose answer the record keeps, is told neither. Absent with wait_reason."`
+	// finishing or does not run.
+	WaitReason string `json:"wait_reason,omitempty" doc:"For a queued turn: why it waits, besides jobs ahead of it, when that is known. runner_finishing: the runner of the machine it will run on (machine) was asked to stop and finishes its running turns first, taking no new ones, as at an upgrade (finishing in GET /api/v0/runners): the runner is being replaced, and the turn starts on the next one once those turns have ended. needs_unmet: no connected machine it may run on has all that its agent's package needs (from.needs on the agent), or none has said yet; it starts on the first that has. Needs never end a turn. machine_offline: only one machine may run it (machine), and that one is not connected, for a turn of an agent and a command alike: it joined and its runner has not run yet, or it ran and went away; the turn starts once its runner runs. A removed machine is none of these. More reasons may come: read one you do not know by wait_why. Absent when nothing is known of it, as for a turn that waits for a free runner."`
+	WaitWhy    string `json:"wait_why,omitempty" doc:"wait_reason in words for the person, such as: The runner of build-box is being replaced: new turns start when its running turns end (1 still running). For needs_unmet it says what is missing and how to get it, in at most 300 bytes, and names a machine and what is on it only to a key that may list machines (listRunners). For machine_offline it says what to run on the machine, as not_running in GET /api/v0/runners does, and with no name or address to a key that may not list machines. What an agent made from a package file needs is told only to a key that may read the agent (getAgent or listAgents). A step of an automation, whose answer the record keeps, is told neither. Absent with wait_reason."`
 }
 
 // TurnList is a page of turns.
@@ -347,8 +347,10 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 		return nil
 	}
 	// A turn that waits for a machine whose runner is finishing says so
-	// (queue.Runner.FinishingNow): the runner reports it, this only reads it. Not
-	// one whose needs the machine lacks: the next runner there cannot start it.
+	// (queue.Runner.FinishingNow): the runner reports it, this only reads it. So does
+	// one whose machine is not connected (queue.Runner.OfflineWhy). Not one whose
+	// needs the machine lacks: the next runner there cannot start it. A removed
+	// machine has no row here.
 	rows, err := a.cfg.Queue.MachineRows(queue.DefaultTeam)
 	if err != nil {
 		return err
@@ -358,16 +360,20 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 	for _, id := range waits {
 		waiting[id] = true
 	}
-	why := map[string]string{}
+	type wait struct{ reason, why string }
+	why := map[string]wait{}
+	named := seesMachines(c)
 	for _, rn := range rows {
 		if f := rn.FinishingNow(now); f != nil {
-			why[rn.MachineID()] = runnerFinishingWhy(rn.Name, f.Turns)
+			why[rn.MachineID()] = wait{waitRunnerFinishing, runnerFinishingWhy(rn.Name, f.Turns)}
+		} else if off := rn.OfflineWhy(now, named); off != "" {
+			why[rn.MachineID()] = wait{waitMachineOffline, off}
 		}
 	}
 	for i := range turns {
 		t := &turns[i]
 		if w, ok := why[t.Machine]; ok && waiting[t.ID] && t.WaitReason == "" {
-			t.WaitReason, t.WaitWhy = waitRunnerFinishing, w
+			t.WaitReason, t.WaitWhy = w.reason, w.why
 		}
 	}
 	return nil
@@ -376,6 +382,10 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 // waitNeedsUnmet is a turn's wait_reason while no connected machine it may run on
 // has what its agent's package needs (queue.Placement.WaitWhy).
 const waitNeedsUnmet = "needs_unmet"
+
+// waitMachineOffline is a turn's wait_reason while the one machine that may run it is
+// not connected.
+const waitMachineOffline = "machine_offline"
 
 // waitRunnerFinishing is a turn's wait_reason while the runner of its
 // machine finishes its running turns before it stops.
