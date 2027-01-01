@@ -89,7 +89,7 @@ func (a *API) sessionWhys(c *caller, rows []*Session) error {
 		if !ok {
 			continue
 		}
-		if why, _ := queue.Refused(stopped[id]); why != "" {
+		if why, _ := a.whyRefused(c, stopped[id]); why != "" {
 			over(s, why)
 			continue
 		}

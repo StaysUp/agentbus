@@ -43,7 +43,6 @@ var notNamed = map[string]string{
 	"OnTurn.Session":   "the timer's own session, which its reader reads",
 	"OnTurn.Folder":    "a folder's last name, as the timer's maker sent it",
 	"OnTurn.FolderRef": "a folder's reference, as the timer's maker sent it",
-	"OnTurn.On":        "a machine, as the timer's maker sent it",
 
 	// A machine is whoever's may list them (openShared): what it reports of itself.
 	"RunnerInfo.ID":         "what the view is about: its route has asked",
@@ -85,7 +84,6 @@ var notNamed = map[string]string{
 	"Workspace.ID":        "what the view is of (viewOf)",
 	"Workspace.Folder":    "the workspace's own folder",
 	"Workspace.FolderRef": "the workspace's own folder",
-	"Workspace.Machine":   "the workspace's own machine",
 	"Workspace.Mode":      "a word of a fixed list",
 	"WorkspaceFolder":     "the workspace's own folder",
 
@@ -222,7 +220,7 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 	}
 	// Of an event itself, and of a turn's origin, the walker reads these alone. A
 	// by has its one rule, by its type (isBy, TestWhoDidItIsToldAsTheyAreRead).
-	for ty, want := range map[reflect.Type]string{reflect.TypeFor[event.Event](): "KeyID Owners JobSession", reflect.TypeFor[event.Origin](): "Title"} {
+	for ty, want := range map[reflect.Type]string{reflect.TypeFor[event.Event](): "Runner KeyID Owners JobSession Machine", reflect.TypeFor[event.Origin](): "Title"} {
 		var got []string
 		for i := range ty.NumField() {
 			if f := ty.Field(i); f.Tag.Get("names") != "" {

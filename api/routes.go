@@ -1063,6 +1063,9 @@ func (a *API) route(w http.ResponseWriter, r *http.Request, g run.Grant) {
 			if a.beforeServe != nil {
 				a.beforeServe(r)
 			}
+			if rt.op != "streamEvents" { // it asks of each event, and needs the connection
+				w = a.tellingTo(w, r)
+			}
 			rt.serve(a, w, r, id)
 			return
 		}

@@ -203,7 +203,7 @@ func (a *API) mayOpenOn(w http.ResponseWriter, c *caller, ag agents.Agent, at st
 	if err == nil {
 		return true
 	}
-	if why, code := queue.Refused(err); why != "" {
+	if why, code := a.whyRefused(c, err); why != "" {
 		writeError(w, code, firstNonEmpty(a.needsWhy(c, err), why))
 	} else {
 		a.internal(w)

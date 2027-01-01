@@ -129,8 +129,12 @@ organisation, or its whole team.
   sight at once, stop the turn or revoke its key.
 - Machines follow it. One that a key's own list leaves out is, for that key, not
   there: no answer names it, counts it, or finds it by its name, its id or a
-  folder. A key that may list no machine at all is told the name of none, and may
-  still use one it can name.
+  folder. A turn, a session, a workspace or an event the key does read is told
+  without the machine, and so is the refusal for a machine that was removed. Why a
+  turn failed for another reason, such as a tool that is not logged in there, is
+  read with the turn as it was written, and can name the machine.
+- A key that may list no machine at all is told the name of none, and may still
+  use one it can name.
 
 **Whoever may ask an agent reads through it.** An agent with such a line answers
 with what it can see, whoever asks. So do not share it with keys that see less.

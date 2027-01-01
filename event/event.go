@@ -729,7 +729,7 @@ type Event struct {
 	// Runner, only on turn.taken and the runner.* events: the machine's id (con_...). An
 	// event written before 0.7.1 holds the runner row's own id (run_...) and
 	// is read as it was written.
-	Runner string `json:"runner,omitempty" doc:"On turn.taken, runner.enrolled, runner.reported, runner.gone, runner.back, runner.removed, runner.label_set and runner.label_removed: the machine's id (con_ and 16 hex digits), as GET /api/v0/runners names it. An event stored before 0.7.1 holds the runner's sign-in id (run_...) as it was written."`
+	Runner string `json:"runner,omitempty" names:"machine,leave" doc:"On turn.taken, runner.enrolled, runner.reported, runner.gone, runner.back, runner.removed, runner.label_set and runner.label_removed: the machine's id (con_ and 16 hex digits), as GET /api/v0/runners names it. An event stored before 0.7.1 holds the runner's sign-in id (run_...) as it was written."`
 	// Label, only on runner.label_set and runner.label_removed: the label.
 	Label string `json:"label,omitempty" doc:"On runner.label_set and runner.label_removed: the label set or removed, a name or a name@version such as claude@2.1.358."`
 	// KeyID and KeyName: on key.created and key.revoked, the key; on a turn's
@@ -869,7 +869,7 @@ type Event struct {
 	// false (the person's real folder) is always present, told apart from a
 	// kind that carries no mode at all.
 	Workspace string `json:"workspace,omitempty" doc:"On workspace.created, workspace.applied, workspace.discarded, workspace.updated, workspace.closed, workspace.failed and turn.started: the workspace the turn ran in (ws_ and 16 hex digits). On session.created and turn.started of a session with no folder, which has no workspace: the id of the session whose scratch it works in."`
-	Machine   string `json:"machine,omitempty" doc:"On files.removed: the machine that removed the files (con_ and 16 hex digits). On workspace.created and folder.registered: the connector that owns the folder (con_ and 16 hex digits). On session.created of a session with a scratch of its own put on a machine as it was made (scratch own): that machine, which alone runs its turns. Absent when no connector owns the folder, as for hook or gateway traffic."`
+	Machine   string `json:"machine,omitempty" names:"machine,leave" doc:"On files.removed: the machine that removed the files (con_ and 16 hex digits). On workspace.created and folder.registered: the connector that owns the folder (con_ and 16 hex digits). On session.created of a session with a scratch of its own put on a machine as it was made (scratch own): that machine, which alone runs its turns. Absent when no connector owns the folder, as for hook or gateway traffic."`
 	// ScratchOwn, on session.created: the session was asked for with scratch
 	// own.
 	ScratchOwn bool  `json:"scratch_own,omitempty" doc:"On session.created: true for a session asked for with scratch own, a new empty scratch of its own. Absent otherwise."`
@@ -1115,7 +1115,7 @@ type Plan struct {
 	Subscription string `json:"subscription" doc:"The plan the call used: the harness whose own login it was, such as claude or codex."`
 	Connection   string `json:"connection,omitempty" doc:"Before 0.6.11 only: the connect of the token control kept that the call carried, its connected_at. Such a reading is no longer shown: that token is no longer used. Absent on a call on the tool's own login."`
 	Account      string `json:"account,omitempty" doc:"On a call on the tool's own login: the account key of the login, a SHA-256 in hex the runner's probe made from the fields the tool's status command names the account by, so one account on two machines is one key. No account value leaves the runner. Absent when the tool names no account; the reading is then the runner's."`
-	Runner       string `json:"runner,omitempty" doc:"On a call on the tool's own login: the machine whose runner's record carried the reading, by its id (con_ and 16 hex digits), set by control. Absent on a reading of control's own relay. A reading stored before 0.7.1 holds the runner's sign-in id (run_...)."`
+	Runner       string `json:"runner,omitempty" names:"machine,leave" doc:"On a call on the tool's own login: the machine whose runner's record carried the reading, by its id (con_ and 16 hex digits), set by control. Absent on a reading of control's own relay. A reading stored before 0.7.1 holds the runner's sign-in id (run_...)."`
 	Window       string `json:"window" doc:"The vendor's name for the window: 5h or 7d for claude, primary or secondary for codex."`
 	// WindowMinutes is the window's length: fixed for claude's named
 	// windows, as codex says for its own.

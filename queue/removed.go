@@ -15,7 +15,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/staysup/agentbus/event"
@@ -24,6 +26,7 @@ import (
 // RunnerRemovedError: a job for a session whose machine was removed.
 type RunnerRemovedError struct {
 	Machine string // the removed machine's name
+	ID      string // and its id
 }
 
 func (e *RunnerRemovedError) Error() string { return RunnerRemovedWhy(e.Machine) }
@@ -33,6 +36,29 @@ func (e *RunnerRemovedError) Error() string { return RunnerRemovedWhy(e.Machine)
 func RunnerRemovedWhy(machine string) string {
 	return event.Named("the machine "+strconv.Quote(machine), "a machine", func(machine string) string {
 		return "this session belongs to " + machine + ", which was removed, so the session takes no more turns; start a new session"
+	})
+}
+
+// askerRemoved is why a result is not delivered to a session whose machine was removed.
+func askerRemoved(machine string) string {
+	return "the asking session's machine " + strconv.Quote(machine) + " was removed"
+}
+
+// removedNamed are the words of RunnerRemovedWhy and askerRemoved that name the machine.
+var removedNamed = regexp.MustCompile(`belongs to the machine "(?:[^"\\]|\\.)*", which was removed|the asking session's machine "(?:[^"\\]|\\.)*" was removed`)
+
+// NamesRemoved says text, a reason as it was kept, names a machine that was removed.
+func NamesRemoved(text string) bool {
+	return strings.Contains(text, "was removed") && removedNamed.MatchString(text)
+}
+
+// UnnameRemoved is text without that name, for a reader who may not know the machine.
+func UnnameRemoved(text string) string {
+	return removedNamed.ReplaceAllStringFunc(text, func(s string) string {
+		if strings.HasPrefix(s, "belongs to ") {
+			return "belongs to a machine, which was removed"
+		}
+		return "the asking session's machine was removed"
 	})
 }
 

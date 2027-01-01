@@ -45,7 +45,7 @@ type OnTurn struct {
 	Session        string        `json:"session,omitempty" doc:"The session every turn runs in, one after the other. Absent: each turn opens a new session."`
 	Folder         string        `json:"folder,omitempty" doc:"In place of session: the folder each new session works on, by its name, as POST /api/v0/turns takes it. Absent too: each works in scratch."`
 	FolderRef      string        `json:"folder_ref,omitempty" doc:"In place of folder: its reference (fld_ and 16 hex digits)."`
-	On             string        `json:"on,omitempty" doc:"With folder or folder_ref: the machine that holds it, by its name or id."`
+	On             string        `json:"on,omitempty" names:"machine,leave" doc:"With folder or folder_ref: the machine that holds it, by its name or id."`
 }
 
 // request is t as POST /api/v0/turns takes it.

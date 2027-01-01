@@ -15,7 +15,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -426,7 +425,7 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 	var removed *RunnerRemovedError
 	switch {
 	case errors.As(err, &removed):
-		return "", "the asking session's machine " + strconv.Quote(removed.Machine) + " was removed", nil
+		return "", askerRemoved(removed.Machine), nil
 	case err == nil:
 		return made.ID, "", nil
 	case errors.Is(err, ErrTreeRevoked):

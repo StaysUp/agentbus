@@ -394,7 +394,7 @@ func (a *API) answerQueued(w http.ResponseWriter, r *http.Request, job queue.Job
 	if c := callerOf(r); err == nil && !created && !c.sees(c.session(turnSession(job))) {
 		err = queue.ErrKeyConflict
 	}
-	if why, code := queue.Refused(err); why != "" {
+	if why, code := a.whyRefused(callerOf(r), err); why != "" {
 		writeError(w, code, firstNonEmpty(a.needsWhy(callerOf(r), err), why))
 		return
 	}

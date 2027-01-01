@@ -612,6 +612,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 		unaskedView(name)
 		status, v = http.StatusInternalServerError, Error{Error: "this answer was not checked for who reads it, so it is not sent"}
 	}
+	if t, ok := w.(telling); ok {
+		v = t.r.tell(v)
+		if t.r.c.failed() != nil {
+			status, v = http.StatusInternalServerError, Error{Error: "internal"}
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
@@ -705,7 +711,7 @@ type Session struct {
 	// here with no help from the queue.
 	// Runner is the machine a session with no folder belongs to, from the
 	// queue (scratchRunners). A workspace names its own.
-	Runner string `json:"runner,omitempty" doc:"For a session with no folder: the machine it runs on, by its id (con_ and 16 hex digits), as GET /api/v0/runners names it. The runner that started its first turn; absent until then. Absent for a session on a folder, whose workspace names its machine."`
+	Runner string `json:"runner,omitempty" names:"machine,leave" doc:"For a session with no folder: the machine it runs on, by its id (con_ and 16 hex digits), as GET /api/v0/runners names it. The runner that started its first turn; absent until then. Absent for a session on a folder, whose workspace names its machine."`
 	// State is the session's latest turn's state, read when the session is
 	// read (sessionStates). A session stores no state of its own (his rule,
 	// 0.6.14): one owner, the turn, so the view cannot drift from it.

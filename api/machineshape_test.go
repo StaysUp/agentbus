@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	gotoken "go/token"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -33,6 +35,7 @@ var machineReads = map[string]string{
 	"typedMachine":       "asks the view of the machine named, and of each that is online",
 	"homeFiles":          "keeps the folders of machinesFor",
 	"machineOfRef":       "keeps the folders of machinesFor",
+	"told":               "the names of those machinesFor keeps",
 	"mayName":            "keeps those of machinesFor",
 	"scratchMachine":     "the machine was asked of mayName or namedMachine before",
 	"machinesFor":        "the machine of the caller's own turn",
@@ -102,5 +105,130 @@ func TestEveryReadOfMachinesIsLookedAt(t *testing.T) {
 		if !used[name] {
 			t.Errorf("%s reads no machines: take it off the list", name)
 		}
+	}
+}
+
+// machineRows are the answers that are rows of machines or of what one reports, each kept
+// or left out whole by its route: the machine is what the row is of.
+var machineRows = map[string]string{
+	"RunnerInfo.ID":          "runnersFor keeps the row",
+	"RunnerInfo.Machine":     "runnersFor keeps the row",
+	"RunnerHarness.Runner":   "runnersFor keeps the row, for listHarnesses",
+	"RunnerFolder.Machine":   "runnersFor keeps the row, for listFolders",
+	"RunnerFolder.Runner":    "runnersFor keeps the row, for listFolders",
+	"HomeFileList.Machine":   "homeFiles finds the folder among those machinesFor keeps",
+	"PlanReading.Runner":     "planUsage keeps the reading",
+	"MachineRefusal.Machine": "cannotRunOn keeps the row",
+}
+
+// saysMachine says f may hold the id of a machine, by its name or by what it says of itself.
+func saysMachine(f reflect.StructField) bool {
+	name, doc := jsonName(f), f.Tag.Get("doc")
+	return slices.Contains([]string{"machine", "runner", "connector"}, name) || strings.HasSuffix(name, "_machine") || strings.HasSuffix(name, "_runner") ||
+		strings.Contains(doc, "con_ and 16") || strings.Contains(doc, "machine's id") || strings.Contains(doc, "the machine, by its")
+}
+
+// Every field of an answer or an event that can hold a machine's id is tagged as one, or is of
+// a row listed above. A tagged one is left out for who may not list that machine, whatever
+// route or event holds it: each is filled here and sent, one at a time.
+func TestEveryFieldThatNamesAMachineIsAsked(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	boxOf(t, x.env, "walrus-box", x.bob.key.ID, queue.Capabilities{Machine: box1, OS: "linux"})
+	boxOf(t, x.env, "alices-box", x.alice.key.ID, queue.Capabilities{Machine: box2, OS: "linux"})
+	but := `"policy":{"allow":[{"action":"read","on":"Tree::` + x.keyID(t) + `"}],"forbid":[{"action":"read","on":"Tree::bob"}]}`
+	c := x.callerWith(t, keyWith(t, x.env, token, "not his", but).Key)
+	see := x.api.seenBy(c)
+	ofEvent := reflect.TypeFor[event.Event]()
+	seen, used, tagged := map[reflect.Type]bool{}, map[string]bool{}, 0
+	// fill makes a value of the type that path starts at, with word in the field it ends at.
+	var fill func(ty reflect.Type, path []int, word string) reflect.Value
+	fill = func(ty reflect.Type, path []int, word string) reflect.Value {
+		v := reflect.New(ty).Elem()
+		switch ty.Kind() {
+		case reflect.Pointer:
+			v.Set(reflect.New(ty.Elem()))
+			v.Elem().Set(fill(ty.Elem(), path, word))
+		case reflect.Slice:
+			v.Set(reflect.Append(v, fill(ty.Elem(), path, word)))
+		case reflect.Map:
+			v.Set(reflect.MakeMap(ty))
+			v.SetMapIndex(reflect.New(ty.Key()).Elem(), fill(ty.Elem(), path, word))
+		case reflect.Struct:
+			v.Field(path[0]).Set(fill(ty.Field(path[0]).Type, path[1:], word))
+		default:
+			v.SetString(word)
+		}
+		return v
+	}
+	sent := func(top reflect.Type, path []int, word string) string {
+		v := fill(top, path, word)
+		if top != ofEvent {
+			out, err := json.Marshal(see.tell(v.Interface()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(out)
+		}
+		e := v.Interface().(event.Event)
+		e.Session, e.Kind = x.alice.session, event.TurnCompleted
+		out, ok := see.serves(mustJSON(t, e))
+		if !ok {
+			t.Fatalf("an event of a session it reads is not served: %v", path)
+		}
+		return string(out)
+	}
+	var look func(top, ty reflect.Type, path []int)
+	look = func(top, ty reflect.Type, path []int) {
+		for ty.Kind() == reflect.Pointer || ty.Kind() == reflect.Slice || ty.Kind() == reflect.Map {
+			ty = ty.Elem()
+		}
+		if ty.Kind() != reflect.Struct || seen[ty] || !strings.Contains(ty.PkgPath(), "agentbus") {
+			return
+		}
+		seen[ty] = true
+		for i := range ty.NumField() {
+			f, at := ty.Field(i), append(slices.Clone(path), i)
+			if !f.IsExported() && !f.Anonymous || jsonName(f) == "-" {
+				continue
+			}
+			name := ty.Name() + "." + f.Name
+			switch {
+			case machineRows[name] != "":
+				if used[name] = true; namesMachine(f) {
+					t.Errorf("%s is tagged and excused", name)
+				}
+			case namesMachine(f):
+				tagged++
+				if got := sent(top, at, box1); strings.Contains(got, box1) {
+					t.Errorf("%s of a %s tells of a machine that is not listed: %s", name, top, got)
+				}
+				if got := sent(top, at, box2); !strings.Contains(got, box2) {
+					t.Errorf("%s of a %s leaves out one that is: %s", name, top, got)
+				}
+			case f.Type.Kind() == reflect.String && saysMachine(f):
+				t.Errorf("%s can hold a machine's id: tag it names:\"machine,leave\", or say in machineRows who keeps its row", name)
+			}
+			look(top, f.Type, at)
+		}
+	}
+	look(ofEvent, ofEvent, nil)
+	for _, rt := range routes {
+		if rt.self {
+			continue // a runner's own: what it is told of its own machine and jobs
+		}
+		for _, re := range rt.replies {
+			if re.body != nil {
+				look(reflect.TypeOf(re.body), reflect.TypeOf(re.body), nil)
+			}
+		}
+	}
+	for name := range machineRows {
+		if !used[name] {
+			t.Errorf("%s is excused and is no field of an answer", name)
+		}
+	}
+	if tagged < 8 {
+		t.Errorf("%d fields are tagged: the walk misses some", tagged)
 	}
 }

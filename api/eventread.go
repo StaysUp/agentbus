@@ -52,6 +52,8 @@ type eventReader struct {
 	// reach the folders the caller may be told of, once asked.
 	inside map[string][]string
 	reach  *machineReach
+	// view is the machines there for the caller, once asked.
+	view *machineView
 	// in is the session of the event being told, "" for none.
 	in string
 	// sent are the fields shows changed, by their JSON names: a text or a list as it
@@ -90,7 +92,7 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 		if !r.session(of.Session) {
 			return nil, false
 		}
-		if !bytes.Contains(data, []byte(`"by":`)) && r.readsAll(of.keysTold) {
+		if !bytes.Contains(data, []byte(`"by":`)) && !r.mayNameMachine(data) && r.readsAll(of.keysTold) {
 			return data, true
 		}
 		if json.Unmarshal(data, &e) != nil {
@@ -99,6 +101,7 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 		clear(r.sent)
 		r.hideBy(reflect.ValueOf(&e), "")
 		r.hideKeys(&e)
+		r.hideRemoved(&e)
 		return r.resend(data)
 	}
 	if json.Unmarshal(data, &e) != nil {
@@ -112,12 +115,18 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 	} else if guard := eventGuards[e.Kind]; guard == nil || !guard(r, &e) {
 		return nil, false
 	}
+	if e.Kind == event.FolderRegistered {
+		// its guard has asked of the machine, as the list of folders does
+		e.Machine = ""
+	}
 	r.hideBy(reflect.ValueOf(&e), "")
 	r.hideKeys(&e)
 	if e.Error != "" && (e.On != nil || e.Automation != nil) {
 		if text := r.reason(e.Error, r.keptOf(&e)); text != e.Error {
 			r.sent["error"] = text
 		}
+	} else {
+		r.hideRemoved(&e)
 	}
 	return r.resend(data)
 }

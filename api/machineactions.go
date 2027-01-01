@@ -37,7 +37,7 @@ type MachineActionRequest struct {
 type MachineAction struct {
 	ID      string          `json:"id" doc:"The action's id (job_ and 16 hex digits). Read it at GET /api/v0/machine-actions/{id}."`
 	Kind    string          `json:"kind" doc:"Its kind, as it was asked."`
-	Machine string          `json:"machine" doc:"The machine whose runner acts (con_ and 16 hex digits)."`
+	Machine string          `json:"machine" names:"machine,leave" doc:"The machine whose runner acts (con_ and 16 hex digits)."`
 	State   string          `json:"state" doc:"queued: the machine's runner has not answered yet. done: it did what was asked, and result says what came of it. refused: it did not, and refused says why. The same three for every kind."`
 	Result  json.RawMessage `json:"result,omitempty" doc:"With state done: what the kind answers, of the kind's result type. A folder.check made by POST /api/v0/workspaces carries result.workspace from the start. Absent otherwise."`
 	Refused string          `json:"refused,omitempty" doc:"With state refused: why, in one sentence that names no path."`

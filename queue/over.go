@@ -20,13 +20,14 @@ type placeState struct {
 	closed  bool
 	removed bool   // its machine (workMachine) was removed
 	machine string // the machine's name
+	id      string // its id
 	ended   bool   // no row, and the session ended with its first turn (sessionEnded)
 }
 
 // placeStateSQL reads placeState of each [session, workspace, machine] in ?2, in one
 // read: machine is the one a turn of the session names.
 var placeStateSQL = `SELECT p.session, c.id IS NOT NULL, COALESCE(c.kind, ''), c.closed IS NOT NULL,
-	COALESCE(` + machineGone("?1", "p.machine") + `, 0), ` + machineName("?1", "p.machine") + `,
+	COALESCE(` + machineGone("?1", "p.machine") + `, 0), ` + machineName("?1", "p.machine") + `, COALESCE(p.machine, ''),
 	CASE WHEN c.id IS NULL THEN ` + sessionEnded("p.session") + ` ELSE 0 END
 	FROM (SELECT json_extract(value, '$[0]') AS session, json_extract(value, '$[1]') AS copy,
 		` + workMachine("?1", "json_extract(value, '$[1]')", "json_extract(value, '$[2]')") + ` AS machine FROM json_each(?2)) p
@@ -54,7 +55,7 @@ func placeStates(db interface {
 	for rows.Next() {
 		var session string
 		var s placeState
-		if err := rows.Scan(&session, &s.known, &s.kind, &s.closed, &s.removed, &s.machine, &s.ended); err != nil {
+		if err := rows.Scan(&session, &s.known, &s.kind, &s.closed, &s.removed, &s.machine, &s.id, &s.ended); err != nil {
 			return nil, fmt.Errorf("queue: read session: %w", err)
 		}
 		out[ids.SessionID(session)] = s
@@ -71,7 +72,7 @@ func (s placeState) refusal(kind string) error {
 	case s.closed:
 		return ErrSessionClosed
 	case s.removed && !folderKind(kind):
-		return &RunnerRemovedError{Machine: s.machine}
+		return &RunnerRemovedError{Machine: s.machine, ID: s.id}
 	case s.ended && kind == KindTurn:
 		return ErrSessionEnded
 	}
