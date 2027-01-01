@@ -296,6 +296,7 @@ var agentRefusals = map[string]string{
 	`API.updateSession: turnArchiveRefused`:                                    limWhere,
 	`API.folderPlace: agentPathRefused`:                                        limWhere, // a typed folder, as a folder.check
 	`agentLimits.home: "a turn token has no workspace to create a session in"`: limWhere,
+	`API.reviewMachine: agentNoWorkspace`:                                      limWhere, // a turn in scratch cannot open a review on a person's folder
 	`API.workspaceAuthority: agentNoWorkspace`:                                 limWhere,
 	`API.homeFiles: homeRefused`:                                               limWhere,
 	`API.startMachineAction: agentPathRefused`:                                 limWhere, // a machine acts only for a reach of the whole machine

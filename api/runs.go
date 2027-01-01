@@ -69,6 +69,9 @@ type TurnRequest struct {
 	On        string `json:"on,omitempty" doc:"With scratch own: the machine its scratch opens on, by its name or its id, as GET /api/v0/runners lists it; no machine of that name or id is 400, and a name two machines share is 409. With folder or folder_ref: the machine that holds the folder, by its name or its id (con_ and 16 hex digits), as GET /api/v0/runners lists it. Only that machine's folders match. No machine of that name or id is 400, naming it; with folder_ref, a name two machines share is 409, naming both."`
 	Scratch   string `json:"scratch,omitempty" doc:"For a first turn that names no folder: where its new session works. own: a new, empty scratch folder of its own. Opened by a turn, it is on the asking turn's machine, recorded as the session is made, so a path the asker names means the same there; with on, on that machine instead (a turn that works in no folder may name only its own). Only that machine runs its turns: while it is offline or busy they wait, and when it cannot run the agent (its tool is not installed or not signed in there) the turn ends failed with what is missing. Opened by an API key with no on, it is on the machine that takes its first turn, as without scratch. asker: the asking turn's own scratch; 409 when the asking turn works in a folder, and 400 for an API key, which has no asker. Absent: own for a turn token that works in a folder or in a scratch, so the asked agent sees none of the asker's files, and none it has not pushed (name the folder, send asker, or push a branch to share them); for an API key, a scratch of its own. Sent with session, folder or folder_ref it is 400; on goes with own only."`
 	Report    string `json:"report,omitempty" doc:"For a first turn a turn token sends: when the asking turn's session hears back, as report on POST /api/v0/sessions: done (the default), once when the new session's work is done; every, each of its turns; none, never. With session it is 400: a session reports as it was opened to. An API key's sessions report to no session whatever it says."`
+
+	Repository string `json:"repository,omitempty" doc:"With commit, the registered Git repository's folder_ref from GET /api/v0/folders. No URL or path. The agent starts in a fresh read-only checkout. Its own writable scratch (AGENTBUS_TEST_DIR) is on the same machine and lasts across turns. Omit folder, folder_ref, command and scratch."`
+	Commit     string `json:"commit,omitempty" doc:"With repository, the exact commit to read, 40 or 64 lowercase hex digits. It must exist on that machine. Requires runner protocol 29 or later on Linux with bubblewrap. Each such ask runs its own turn, never a note. For another look, send session, repository and commit again. With neither, a follow-up works in scratch. The checkout goes away after the turn."`
 	// delivery was a field here until 0.6.8; a body that sends it is 410
 	// (deliveryGone): an on over the session (POST /api/v0/ons) replaces it.
 }
@@ -132,6 +135,12 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, badRun)
 		return
 	}
+	if body.Repository != "" || body.Commit != "" || sentField(data, "repository") || sentField(data, "commit") {
+		if !body.validReview() {
+			writeError(w, http.StatusBadRequest, badReview)
+			return
+		}
+	}
 	if msg := checkIdempotencyKey(body.IdempotencyKey); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
@@ -169,7 +178,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, scratchBeside)
 		return
 	}
-	if body.Folder != "" || body.FolderRef != "" || body.Scratch != "" || (body.On == "" && !sentField(data, "session")) {
+	if body.Folder != "" || body.FolderRef != "" || body.Scratch != "" || ((body.On == "" || body.Repository != "") && !sentField(data, "session")) {
 		a.firstTurn(w, r, &body, k)
 		return
 	}
@@ -259,6 +268,21 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	}
 	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session), Awaits: awaits}
 	placeOn(&spec, wsp, scratch)
+	if body.Repository != "" {
+		if spec.Scratch == "" || spec.Scratch != spec.Session || spec.Machine == "" {
+			writeError(w, http.StatusConflict, reviewPlace)
+			return
+		}
+		machine, ok := a.reviewMachine(w, r, body.Repository, spec.Machine)
+		if !ok {
+			return
+		}
+		if machine != spec.Machine {
+			writeError(w, http.StatusConflict, reviewPlace)
+			return
+		}
+		spec.Repository, spec.Commit = body.Repository, body.Commit
+	}
 	// A command line is no agent's: it runs in any session as named. Every
 	// other turn runs on the session's agent (DESIGN_roles, 2026-12-06), held
 	// to its mode in this session's workspace (spec).

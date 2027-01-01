@@ -855,7 +855,9 @@ type attempt struct {
 	next    int64 // the next event's sequence number
 	pending []queue.AttemptEvent
 
-	cancel, stale chan struct{} // closed when a heartbeat hears it
+	cancel, stale       chan struct{} // closed when a heartbeat hears it
+	reviewRelease       func() error
+	reviewCleanupFailed bool
 	// signin is control's word that the turn's agent can get no
 	// credential from it now (jobs.AttemptStarted.Signin).
 	signin string
@@ -1583,8 +1585,21 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		at.ran = c.Ran
 	}
 	req := r.request(ctx, at)
+	if sp := at.job.Spec; sp.Commit != "" || sp.Repository != "" {
+		review, release, refused := r.review(ctx, at)
+		at.reviewRelease = release
+		if r.setupStopped(ctx, at) {
+			return
+		}
+		if refused != nil {
+			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(refused)})
+			return
+		}
+		req.Review = review
+	}
 	turn, err := r.cfg.Engine.Start(req)
 	if err != nil {
+		res := at.refusedStart(err)
 		// What the engine recorded of the refused start (its run.ended and
 		// the reason) goes to control's record, as a started turn's does.
 		session := req.Session
@@ -1597,11 +1612,6 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		if r.setupStopped(ctx, at) {
 			return
 		}
-		res := queue.Result{Refused: "the turn could not be started", Status: http.StatusInternalServerError}
-		var rf *run.Refusal
-		if errors.As(err, &rf) {
-			res.Refused, res.Status = rf.Msg, rf.Status
-		}
 		at.event("turn.refused", map[string]any{"status": res.Status})
 		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(res)})
 		return
@@ -1612,9 +1622,17 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// The turn's record reaches control while it runs (record.go).
 	go at.live(ctx, done)
 	r.follow(ctx, at, turn)
-	// B15: no review teardown here. A review is a normal turn; its session and
-	// copy follow the same lifecycle as any asked turn's (the ask app closes an
-	// asked session when it is safe, later in milestone C).
+}
+
+func (at *attempt) refusedStart(err error) queue.Result {
+	at.releaseReview()
+	res := queue.Result{Refused: "the turn could not be started", Status: http.StatusInternalServerError}
+	var rf *run.Refusal
+	if errors.As(err, &rf) {
+		res.Refused, res.Status = rf.Msg, rf.Status
+	}
+	res.ReviewCleanupFailed = at.reviewCleanupFailed
+	return res
 }
 
 // setupStopped ends an attempt whose setup a stop ended, as the stop asks
@@ -1627,9 +1645,9 @@ func (r *Runner) setupStopped(ctx context.Context, at *attempt) bool {
 	// first turn whose start was recorded still claims its workspace
 	// (claim; Fable 2026-12-23: cleared first, control never learned the
 	// session had a copy on this runner).
-	res := mustJSON(queue.Result{Error: "the turn was stopped before it started"})
 	select {
 	case <-at.stale:
+		at.releaseReview()
 		at.ws = nil
 		r.cfg.Logf("job %s attempt %d is no longer current; its setup was stopped", at.job.ID, at.a.Number)
 		return true
@@ -1638,24 +1656,29 @@ func (r *Runner) setupStopped(ctx context.Context, at *attempt) bool {
 	select {
 	case <-at.cancel:
 		at.ws = nil
-		at.finish(ctx, queue.Finish{Status: queue.Cancelled, Result: res})
+		at.finish(ctx, queue.Finish{Status: queue.Cancelled, Result: mustJSON(at.stoppedSetupResult())})
 		return true
 	default:
 	}
 	if ctx.Err() != nil {
 		at.ws = nil
-		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: ReasonRunnerStopped, Result: res})
+		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: ReasonRunnerStopped, Result: mustJSON(at.stoppedSetupResult())})
 		return true
 	}
 	return false
+}
+
+func (at *attempt) stoppedSetupResult() queue.Result {
+	at.releaseReview()
+	return queue.Result{Error: "the turn was stopped before it started", ReviewCleanupFailed: at.reviewCleanupFailed}
 }
 
 // errStartNotSent: a turn's start could not be sent to control's record.
 var errStartNotSent = errors.New("runner: the turn's start could not be sent")
 
 // request is the turn the attempt runs. Its id is the job's turn. A turn
-// job's first turn opens the session the queue named for it; a review opens
-// one of its own, in the reviewed job's folder, as a normal turn (B12).
+// job's first turn opens the session the queue named for it. A review
+// receives its checkout separately; the session keeps its own scratch.
 func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	sp := at.job.Spec
 	req := run.Request{Turn: at.job.Turn, Prompt: sp.Prompt, Model: sp.Model, Workspace: string(sp.Workspace),
@@ -1664,8 +1687,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		// the history (run.Request.Note).
 		Note: at.localNote}
 	req.Scratch = string(sp.Scratch)
-	// No turn runs in the box (#915), whatever its job says of one. So the engine
-	// builds no wall, and the turn uses the account's own caches.
+	// Retired box fields never select how a turn runs (#915).
 	// The agent's token for the API is control's, always: the engine makes
 	// none of its own (0.6.15). Its model calls carry the stand-in, not the
 	// token.
@@ -1894,6 +1916,7 @@ wait:
 			case <-turn.Done():
 			case <-time.After(r.cfg.StopWait):
 			}
+			at.releaseReviewAfter(turn.Done())
 			r.cfg.Logf("job %s attempt %d is no longer current; its turn was stopped", at.job.ID, at.a.Number)
 			return
 		case <-stopWait:
@@ -1902,7 +1925,7 @@ wait:
 			// says so; the turn ends on its own.
 			agentEnded()
 			at.event("turn.unended", map[string]any{"turn": turn.ID})
-			res := queue.Result{Session: turn.Session, Error: "the turn was stopped and had not ended in time"}
+			res := at.unendedResult(turn.Session, turn.Done())
 			f := queue.Finish{Status: queue.Failed, Reason: ReasonRunnerStopped, Result: mustJSON(res)}
 			if cancelled && !shutdown {
 				f = queue.Finish{Status: queue.Cancelled, Result: mustJSON(res)}
@@ -1911,6 +1934,7 @@ wait:
 			return
 		}
 	}
+	at.releaseReview()
 	agentEnded()
 	// A harness that keeps its own list of models in the session's home
 	// may have just written it: control hears of it now, not at the next
@@ -1942,12 +1966,26 @@ wait:
 		// Its error line is its own stderr, already at the end of its output.
 		res.Error, res.ErrorOf = "", nil
 	}
+	at.event("turn.ended", map[string]any{"state": res.State, "exit_code": end.ExitCode})
+	at.finish(ctx, at.turnFinish(res, cancelled, shutdown, timedOut, noModel))
+}
+
+// unendedResult reports only what the runner knows when its stop wait expires.
+func (at *attempt) unendedResult(session string, done <-chan struct{}) queue.Result {
+	deferred := at.releaseReviewAfter(done)
+	return queue.Result{Session: session, Error: "the turn was stopped and had not ended in time",
+		ReviewCleanupFailed: at.reviewCleanupFailed, ReviewCleanupDeferred: deferred}
+}
+
+func (at *attempt) turnFinish(res queue.Result, cancelled, shutdown, timedOut, noModel bool) queue.Finish {
 	res.TimedOut = timedOut
+	// The record holds the agent's exit. Cleanup is the runner's own
+	// outcome, separate from the author's error and its provenance.
+	res.ReviewCleanupFailed = at.reviewCleanupFailed
 	// The turn's reply is not copied into the result: it lives once in the
 	// record (its model.responded event). Control reads a review's verdict,
 	// and an asked result's reply, from there by the turn (store.TurnText).
-	at.event("turn.ended", map[string]any{"state": res.State, "exit_code": end.ExitCode})
-	f := queue.Finish{Result: mustJSON(res)}
+	var f queue.Finish
 	switch {
 	case shutdown:
 		f.Status, f.Reason = queue.Failed, ReasonRunnerStopped
@@ -1955,6 +1993,14 @@ wait:
 		f.Status, f.Reason = queue.Failed, queue.ReasonTimeout
 	case cancelled:
 		f.Status = queue.Cancelled
+	case res.ReviewCleanupFailed:
+		// A setup failure would unpin the scratch and an agent failure
+		// could trigger a retry. The review ran and its cleanup failed.
+		f.Status, f.Reason = queue.Failed, queue.ReasonReviewCleanup
+		res.State = store.TurnFailed
+		if res.Error == "" {
+			res.Error = "review cleanup failed"
+		}
 	case res.State == store.TurnCompleted:
 		// The record's word for a turn that ended well (A2A's): the store
 		// read above sets it. Checked against "finished" until 2026-12-08,
@@ -1966,7 +2012,8 @@ wait:
 	default:
 		f.Status, f.Reason = queue.Failed, queue.ReasonAgent
 	}
-	at.finish(ctx, f)
+	f.Result = mustJSON(res)
+	return f
 }
 
 func mustJSON(v any) json.RawMessage {

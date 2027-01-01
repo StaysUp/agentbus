@@ -13,6 +13,128 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
+func TestReviewStoppedView(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	for _, c := range []struct {
+		state, reason, record string
+		cleanup               bool
+		want                  string
+	}{
+		{queue.Cancelled, "", "", true, "review cleanup failed"},
+		{queue.Cancelled, "", "stopped", true, "stopped. Review cleanup failed"},
+		{queue.Failed, "runner_stopped", "stopped", true, "stopped. Review cleanup failed"},
+		{queue.Failed, queue.ReasonTimeout, "stopped", true, queue.TimedOutWhy(30) + ". Review cleanup failed"},
+		{queue.Failed, queue.ReasonTimeout, "stopped", false, queue.TimedOutWhy(30)},
+	} {
+		by := &event.ErrorOf{Author: event.ErrorTurn}
+		raw, err := json.Marshal(queue.Result{Error: c.record, ReviewCleanupFailed: c.cleanup})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := queue.Job{Kind: queue.KindTurn, State: c.state, Reason: c.reason, Ended: &now, Result: raw,
+			Spec: queue.Spec{Commit: strings.Repeat("a", 40), TimeLimit: 30}}
+		for _, state := range []string{queue.TurnWorking, queue.TurnCanceled, queue.TurnFailed} {
+			record := store.Turn{State: state, Error: c.record, ErrorOf: by}
+			got := (&API{}).view(record, &j)
+			if got.State != queue.TurnState(c.state) || got.Error != c.want || got.ErrorOf != by || got.ReviewCleanupDeferred || got.ReviewCleanupFailed != c.cleanup {
+				t.Errorf("%s to %s: state %q error %q, want %q", state, c.state, got.State, got.Error, c.want)
+			}
+		}
+	}
+}
+
+func TestReviewDeferredCleanupView(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const stopped = "the turn was stopped and had not ended in time"
+	raw, err := json.Marshal(queue.Result{Error: stopped, ReviewCleanupDeferred: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{queue.Cancelled, queue.Failed} {
+		j := queue.Job{Kind: queue.KindTurn, State: state, Ended: &now, Result: raw, Spec: queue.Spec{Commit: strings.Repeat("a", 40)}}
+		for _, msg := range []string{"", strings.Repeat("x", event.ErrorLineMax)} {
+			record := store.Turn{State: queue.TurnWorking, Error: msg}
+			want := stopped
+			if msg != "" {
+				record.ErrorOf = &event.ErrorOf{Author: event.ErrorTurn}
+				want = msg
+			}
+			got := (&API{}).view(record, &j)
+			if got.State != queue.TurnState(state) || got.Error != want || got.ErrorOf != record.ErrorOf || !got.ReviewCleanupDeferred || got.ReviewCleanupFailed {
+				t.Errorf("deferred removal on %s: state %q error %q, deferred %v failed %v", state, got.State, got.Error, got.ReviewCleanupDeferred, got.ReviewCleanupFailed)
+			}
+		}
+	}
+}
+
+// The record ends when the child exits. Its job ends after the runner
+// removes the checkout, and can fail even after a successful exit.
+func TestReviewCleanupView(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	by := &event.ErrorOf{Author: event.ErrorTurn}
+	for _, c := range []struct {
+		exit                        int
+		state, original, diagnostic string
+		author                      *event.ErrorOf
+	}{
+		{0, queue.TurnCompleted, "", "review cleanup failed", nil},
+		{1, queue.TurnFailed, "agent failed", "agent failed. Review cleanup failed", by},
+		{1, queue.TurnFailed, strings.Repeat("x", event.ErrorLineMax), strings.Repeat("x", event.ErrorLineMax), by},
+	} {
+		raw, err := json.Marshal(queue.Result{ExitCode: &c.exit, State: queue.TurnFailed, Error: firstNonEmpty(c.original, "review cleanup failed"), ReviewCleanupFailed: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := queue.Job{Kind: queue.KindTurn, State: queue.Failed, Reason: queue.ReasonReviewCleanup, Ended: &now, Result: raw, Spec: queue.Spec{Commit: strings.Repeat("a", 40)}}
+		record := store.Turn{State: c.state, Error: c.original, ErrorOf: c.author, Commit: j.Spec.Commit}
+		got := (&API{}).view(record, &j)
+		if got.State != queue.TurnFailed || got.Error != c.diagnostic || got.ErrorOf != c.author || got.Commit != record.Commit || !got.ReviewCleanupFailed {
+			t.Errorf("exit %d: state %q, error %q, author %+v, commit %q", c.exit, got.State, got.Error, got.ErrorOf, got.Commit)
+		}
+	}
+}
+
+func TestReviewRefusedView(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const suffix = ". Review cleanup failed"
+	for _, failed := range []bool{false, true} {
+		want := "start refused"
+		if failed {
+			want += suffix
+		}
+		raw, err := json.Marshal(queue.Result{Refused: "start refused", ReviewCleanupFailed: failed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := queue.Job{Kind: queue.KindTurn, State: queue.Failed, Reason: queue.ReasonSetup, Ended: &now,
+			Result: raw, Spec: queue.Spec{Commit: strings.Repeat("a", 40)}}
+		a := &API{}
+		if got := a.waiting(j); got.State != queue.TurnFailed || got.Error != want || got.ReviewCleanupFailed != failed {
+			t.Errorf("before turn.started: state %q error %q", got.State, got.Error)
+		}
+		by := &event.ErrorOf{Author: event.ErrorAgentBus}
+		for _, state := range []string{queue.TurnWorking, queue.TurnFailed} {
+			for _, msg := range []string{"", "child failed", "child failed" + suffix, "review cleanup failed"} {
+				record := store.Turn{State: state, Error: msg, ErrorOf: by}
+				got := a.view(record, &j)
+				expected := msg
+				if msg == "" {
+					expected = want
+				} else if failed && msg == "child failed" {
+					expected += suffix
+				}
+				if got.Error != expected || got.ErrorOf != by || got.State != queue.TurnFailed || got.ReviewCleanupFailed != failed {
+					t.Errorf("after turn.started: %s, error %q, want %q", state, got.Error, expected)
+				}
+			}
+		}
+	}
+}
+
 // getJSON GETs path with the main token into v, and answers the status.
 func getJSON(t *testing.T, e *env, path string, v any) int {
 	t.Helper()

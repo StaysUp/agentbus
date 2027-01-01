@@ -4,7 +4,8 @@ package run
 // mark on it (event.ToolOutside). Nothing is refused.
 //
 // Inside are the folder the turn works in, a scratch as any other, and the
-// turn's own temp folder, which goes with the turn. The agent's own home is
+// turn's own temp folder, which goes with the turn. A review keeps its
+// session scratch alongside its checkout. The agent's own home is
 // outside: what is written there (its notes, its config) stays, and changes the
 // agent's later turns, so it is worth seeing.
 //
@@ -44,13 +45,13 @@ type turnFiles struct {
 
 // newTurnFiles reads the turn's folders, once, as it starts. Nil, which marks
 // nothing, for a harness with no file tools and for a folder that cannot be read.
-func newTurnFiles(tools harness.FileTools, folder, temp, home string) *turnFiles {
+func newTurnFiles(tools harness.FileTools, folder, temp, home, reviewScratch string) *turnFiles {
 	root, err := os.Stat("/")
 	if len(tools.Tools) == 0 || !filepath.IsAbs(folder) || err != nil {
 		return nil
 	}
 	f := &turnFiles{tools: tools, folder: filepath.Clean(folder), home: home, mounts: farMounts, uid: uint32(os.Geteuid()), system: uidOf(root)}
-	for _, d := range []string{folder, temp} {
+	for _, d := range []string{folder, temp, reviewScratch} {
 		if d == "" {
 			continue
 		}

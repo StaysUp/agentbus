@@ -80,9 +80,8 @@ func TestPackageLayers(t *testing.T) {
 		{[]string{"folders"}, anything},
 		{controlSide, []string{"folders", "runner"}},
 		{[]string{"run"}, []string{"folders"}},
-		// owndirs, the folders a runner makes for itself, uses nothing of the
-		// module.
-		{[]string{"runner/owndirs"}, anything},
+		// Runner-owned folders, Git checkouts and review isolation use no other package here.
+		{[]string{"runner/owndirs", "runner/checkout", "reviewbox"}, anything},
 		// notice, the one shape of what AgentBus adds to a turn, uses nothing
 		// of the module: the queue, the runner side and replay write or read
 		// it, and the folder side must not reach the record through it.

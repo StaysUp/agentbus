@@ -40,12 +40,14 @@ type TurnList struct {
 // Turn is one turn: what its turn.started says, and what the events carrying
 // its id add up to.
 type Turn struct {
-	ID      string      `json:"id"`
-	Session string      `json:"session"`
-	Number  int         `json:"number,omitempty" doc:"The turn's place in its session, counted from 1 in the order the turns started: turn 3 is the session's third. Absent until the turn starts."`
-	Harness string      `json:"agent" doc:"From the turn's turn.started. Empty for a turn no run started."`
-	AgentID ids.AgentID `json:"agent_id,omitempty" doc:"From the turn's turn.started: the saved agent that ran it, as GET /api/v0/agents names it. Since 0.6.14 every turn of a session on an agent names the session's agent; turns of an older session may name different agents. Absent for a turn started by harness name alone, or no run started."`
-	Folder  string      `json:"folder" doc:"From the turn's turn.started. Empty for a turn no run started."`
+	Repository string      `json:"repository,omitempty" doc:"The folder_ref reviewed, from turn.started. Absent before a checkout was prepared."`
+	Commit     string      `json:"commit,omitempty" doc:"The exact Git commit checked out for review, from turn.started. Check state to see whether the review completed."`
+	ID         string      `json:"id"`
+	Session    string      `json:"session"`
+	Number     int         `json:"number,omitempty" doc:"The turn's place in its session, counted from 1 in the order the turns started: turn 3 is the session's third. Absent until the turn starts."`
+	Harness    string      `json:"agent" doc:"From the turn's turn.started. Empty for a turn no run started."`
+	AgentID    ids.AgentID `json:"agent_id,omitempty" doc:"From the turn's turn.started: the saved agent that ran it, as GET /api/v0/agents names it. Since 0.6.14 every turn of a session on an agent names the session's agent; turns of an older session may name different agents. Absent for a turn started by harness name alone, or no run started."`
+	Folder     string      `json:"folder" doc:"From the turn's turn.started. Empty for a turn no run started."`
 	// Model and ModelCalls are facts a list carries about a turn's calls. The
 	// last call is the turn's model.requested with the highest seq that is
 	// not a side call (lastCall); its reply is the model.responded of the
@@ -262,7 +264,7 @@ func turnsSQL(where string) string {
 		SELECT s.seq, s.session, s.turn, s.time,
 			COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
 			COALESCE(json_extract(s.data, '$.folder'), ''), COALESCE(json_extract(s.data, '$.idempotency_key'), ''), COALESCE(json_extract(s.data, '$.message'), ''),
-			COALESCE(json_extract(s.data, '$.origin'), ''),
+			COALESCE(json_extract(s.data, '$.origin'), ''), COALESCE(json_extract(s.data, '$.review_ref'), ''), COALESCE(json_extract(s.data, '$.commit'), ''),
 			u.calls, COALESCE(json_extract(q.data, '$.model'), ''),
 			CASE WHEN r.kind = 'replay.failed' OR COALESCE(json_extract(r.data, '$.status'), 0) NOT IN (0, 200) THEN ` + errorSQL("r") + ` END,
 			nb.base + ROW_NUMBER() OVER (PARTITION BY s.session ORDER BY s.seq)
@@ -434,7 +436,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		var origin string
 		var refusal sql.NullString
 		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.IdempotencyKey, &t.Message, &origin,
-			&t.ModelCalls, &t.Model, &refusal, &t.Number); err != nil {
+			&t.Repository, &t.Commit, &t.ModelCalls, &t.Model, &refusal, &t.Number); err != nil {
 			rows.Close()
 			return list, fmt.Errorf("store: read turns: %w", err)
 		}

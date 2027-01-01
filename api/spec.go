@@ -204,6 +204,8 @@ var constraints = map[string]func(*openapi3.Schema){
 	"TurnRequest.agent":      func(s *openapi3.Schema) { minLength(1)(s); maxLength(agents.MaxName)(s) },
 	"TurnRequest.folder":     func(s *openapi3.Schema) { minLength(1)(s); maxLength(maxNamedFolder)(s) },
 	"TurnRequest.folder_ref": pattern(queue.FolderRefShape.String()),
+	"TurnRequest.repository": pattern(queue.FolderRefShape.String()),
+	"TurnRequest.commit":     pattern(reviewCommit.String()),
 	"TurnRequest.on":         func(s *openapi3.Schema) { minLength(1)(s); maxLength(maxNamedMachine)(s) },
 	"TurnRequest.prompt":     minLength(1),
 	"TurnRequest.model":      pattern(runModel.String()),

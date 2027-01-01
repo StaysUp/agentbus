@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -129,13 +130,14 @@ const (
 
 // Failure reasons.
 const (
-	ReasonSetup      = "setup"       // the runner could not start the work
-	ReasonAgent      = "agent"       // the agent's turn ended in failure
-	ReasonRunnerLost = "runner_lost" // the runner's lease expired while running
-	ReasonTimeout    = "timeout"
-	ReasonExit       = "exit"    // a command (an exec job) exited with a code other than 0
-	ReasonRevoked    = "revoked" // the key it acts with ended before it was taken (live.go)
-	ReasonNoBox      = "box"     // before 0.8: its agent asked for no box, and its key did not allow it. Only read
+	ReasonSetup         = "setup"          // the runner could not start the work
+	ReasonAgent         = "agent"          // the agent's turn ended in failure
+	ReasonReviewCleanup = "review_cleanup" // the runner could not remove the review checkout
+	ReasonRunnerLost    = "runner_lost"    // the runner's lease expired while running
+	ReasonTimeout       = "timeout"
+	ReasonExit          = "exit"    // a command (an exec job) exited with a code other than 0
+	ReasonRevoked       = "revoked" // the key it acts with ended before it was taken (live.go)
+	ReasonNoBox         = "box"     // before 0.8: its agent asked for no box, and its key did not allow it. Only read
 )
 
 // DefaultTeam is the one team every job and runner belongs to for now. The id
@@ -387,6 +389,10 @@ type Spec struct {
 	// still hold a path; the runner that takes it registers it.
 	Folder    string `json:"folder,omitempty"`
 	FolderRef string `json:"folder_ref,omitempty"`
+	// Repository is a folder reference on Machine to read at Commit.
+	// The session's writable place remains its own scratch.
+	Repository string `json:"repository,omitempty"`
+	Commit     string `json:"commit,omitempty"`
 	// Machine is the id of the machine whose runner takes the job.
 	Machine string `json:"machine,omitempty"`
 	// Labels: a runner takes the job only if it has every one.
@@ -2940,11 +2946,20 @@ func (q *Queue) RenewLeases(lease time.Duration) (int, error) {
 // A turn that may not start (turnRefusal) ends failed here, and the runner, of any
 // version, hears ErrStale and drops it.
 func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duration) (att Attempt, cancel bool, err error) {
+	return q.StartOn(runnerID, attemptID, number, lease, false)
+}
+
+// StartOn refuses a review before the attempt starts if its runner would
+// ignore the checkout fields. Ordinary turns on older runners still work.
+func (q *Queue) StartOn(runnerID, attemptID string, number int, lease time.Duration, reviews bool) (att Attempt, cancel bool, err error) {
 	err = q.tx(func(tx *sql.Tx) error {
 		now := q.txNow()
 		a, j, err := current(tx, now, runnerID, attemptID, number)
 		if err != nil {
 			return err
+		}
+		if j.Kind == KindTurn && j.Spec.Commit != "" && !reviews {
+			return refuseStart(tx, a, j, ReasonSetup, http.StatusConflict, "this runner cannot check out a commit for review: update AgentBus on that machine", now)
 		}
 		if a.State == Taken {
 			// The turn keeps the lines it starts with (live.go). Work whose key ended since it was taken does not run.

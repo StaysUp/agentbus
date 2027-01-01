@@ -74,6 +74,8 @@ var keptFields = map[string][]string{
 		"Label",
 		// A repository's name, from the turn's own request: matched.
 		"Repository",
+		// The pair a caller sent and the runner confirmed. Match it too.
+		"ReviewRef", "Commit",
 		// Made by the vendor (a tool call's id) or the caller (an idempotency
 		// key): matched, though they look like ids.
 		"ToolID", "IdempotencyKey",

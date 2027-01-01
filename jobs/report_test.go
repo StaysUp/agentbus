@@ -26,6 +26,23 @@ func raw(t *testing.T, url, tok, path, body string) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
+func TestReviewStartProtocol(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]bool{
+		`{"number":1}`:               false,
+		`{"number":1,"protocol":28}`: false,
+		`{"number":1,"protocol":29}`: true,
+	} {
+		var b AttemptCall
+		if err := json.Unmarshal([]byte(body), &b); err != nil {
+			t.Fatal(err)
+		}
+		if b.canReview() != want {
+			t.Errorf("start %s: can review = %v, want %v", body, b.canReview(), want)
+		}
+	}
+}
+
 // The heartbeat of protocol 9: control hands out the probe interval, asks for
 // a report it does not hold, refuses an older generation with the one it
 // holds (409), and refuses a row named outside the registry and CUSTOM_.

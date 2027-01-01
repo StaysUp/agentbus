@@ -991,7 +991,8 @@ type Continuation struct {
 	// RanSinceResume: a turn that ran no model (continuity none) started
 	// after the run.ended that gave ResumeID. The vendor's conversation
 	// does not hold it, so a turn that would resume gets the earlier turns
-	// as text instead, where it is shown.
+	// as text instead, where it is shown. A removed home also makes a
+	// resume unusable, including the temporary home of a commit review.
 	RanSinceResume bool
 }
 
@@ -1037,6 +1038,10 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 				AND json_extract(t.data, '$.continuity') = 'none'
 				AND t.seq > (SELECT seq FROM events WHERE session = ?1 AND kind = 'run.ended'
 					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1))
+			OR EXISTS(SELECT 1 FROM events t WHERE t.session = ?1 AND t.kind = 'turn.started'
+				AND t.turn = (SELECT turn FROM events WHERE session = ?1 AND kind = 'run.ended'
+					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)
+				AND json_extract(t.data, '$.commit') IS NOT NULL)
 			OR EXISTS(SELECT 1 FROM events t WHERE t.session = ?1 AND t.kind = 'files.removed'
 				AND (json_extract(t.data, '$.removed.home') = 1 OR json_extract(t.data, '$.removed.home_gone') = 1)
 				AND COALESCE((SELECT json_extract(r.data, '$.session_home') FROM events r WHERE r.session = ?1 AND r.kind = 'run.started'

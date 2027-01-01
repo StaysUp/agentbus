@@ -1,6 +1,6 @@
 package: ask_agent
 kind: tool
-version: 4
+version: 5
 title: Ask an agent
 description: |
   Ask a saved AgentBus agent, of any vendor, to do work.
@@ -21,6 +21,12 @@ description: |
     works in a folder.
   - folder: the folder of that name, as GET /api/v0/folders lists it. It works
     in the folder itself, and its edits land there at once.
+  - repository and commit: read that exact commit in a clean, read-only
+    checkout. Write tests in $AGENTBUS_TEST_DIR. The checkout goes away
+    after the turn. For another look send both fields again with session.
+    Each review gets a turn, never a note. Without them the session works in
+    its own scratch. Requires an asker working in a folder with listFolders,
+    an agent on a model key and a Linux runner with bubblewrap.
 
   To share work you have not pushed, name your folder, send scratch asker, or
   push a branch and name it in the prompt.
@@ -51,6 +57,12 @@ description: |
 inputs:
   type: object
   properties:
+    repository:
+      type: string
+      description: "For a review, the Git repository's folder_ref from GET /api/v0/folders. Send with commit, without scratch or folder."
+    commit:
+      type: string
+      description: "For a review, the full commit id in that repository (40 or 64 lowercase hex digits)."
     agent:
       type: string
       description: "The saved agent to ask: its id or its name (not its harness), from GET /api/v0/agents."
@@ -81,6 +93,8 @@ call:
   method: POST
   path: /api/v0/turns
   body:
+    repository: "{inputs.repository}"
+    commit: "{inputs.commit}"
     agent: "{inputs.agent}"
     prompt: "{inputs.prompt}"
     session: "{inputs.session}"

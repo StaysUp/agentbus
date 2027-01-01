@@ -484,10 +484,14 @@ func (r *Runner) useFolders(job queue.Job) {
 	default:
 		return
 	}
-	if job.Spec.FolderRef == "" {
+	ref := job.Spec.FolderRef
+	if job.Kind == queue.KindTurn && job.Spec.Repository != "" {
+		ref = job.Spec.Repository
+	}
+	if ref == "" {
 		return
 	}
-	if err := f.Use(job.Spec.FolderRef); err != nil {
+	if err := f.Use(ref); err != nil {
 		r.cfg.Logf("folders.use job=%s: %v", job.ID, err)
 	}
 }

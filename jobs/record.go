@@ -242,6 +242,16 @@ type Recorder interface {
 	ForgetSent(hashes []string) error
 }
 
+// Only the start can confirm what the runner checked out. A queued
+// command would run after that checkout is gone, outside the review.
+func confirmReview(e *event.Event, spec queue.Spec) bool {
+	if e.Kind != event.TurnStarted {
+		e.ReviewRef, e.Commit = "", ""
+		return true
+	}
+	return e.ReviewRef == spec.Repository && e.Commit == spec.Commit && (spec.Commit == "" || !e.CommandsRun)
+}
+
 func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 	if s.cfg.Record == nil {
 		fail(w, http.StatusNotFound, "this service keeps no record")
@@ -383,6 +393,10 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		// Why the turn runs its model is the job's (queue.ModelSourceOf),
 		// on its start only, never the runner's word.
 		e.ModelSource = ""
+		if !confirmReview(&e, j.Spec) {
+			fail(w, http.StatusBadRequest, "the start must confirm the review repository and commit and refuse run_command")
+			return
+		}
 		if e.Kind == event.TurnStarted {
 			e.ModelSource = queue.ModelSourceOf(j)
 		}

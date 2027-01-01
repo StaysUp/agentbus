@@ -23,7 +23,7 @@ func marksFor(t *testing.T, name string) (f *turnFiles, root string) {
 		}
 	}
 	h, _ := harness.Get(name)
-	f = newTurnFiles(h.Info().FileTools, filepath.Join(root, "work"), filepath.Join(root, "temp"), filepath.Join(root, "home"))
+	f = newTurnFiles(h.Info().FileTools, filepath.Join(root, "work"), filepath.Join(root, "temp"), filepath.Join(root, "home"), "")
 	if f == nil {
 		t.Fatal("no marks for the turn")
 	}

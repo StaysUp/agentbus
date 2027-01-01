@@ -298,7 +298,9 @@ const (
 // agent saved before 0.7.8 or with home person (MinProtocol stays 26). A runner of
 // 28 also reports its release (queue.Capabilities.Version). A control of 27 refuses
 // it before it reads that field, and no release spoke 28 without it.
-const ProtocolVersion = 28
+// 29: a review starts in a read-only checkout of the job's commit.
+// Control refuses such a start on a runner that would ignore the commit.
+const ProtocolVersion = 29
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is
 // refused at its take and its sign-in, and its row says to update AgentBus there
@@ -1302,6 +1304,12 @@ type AttemptCall struct {
 	Checkpoints queue.Retired `json:"checkpoints,omitzero"`
 }
 
+// A runner before 29 would silently run the prompt without the checkout.
+// Check the start itself, even when a newer runner took the job.
+func (b AttemptCall) canReview() bool {
+	return b.Protocol >= 29 && speaks(b.Protocol)
+}
+
 // AttemptStarted is the answer to start.
 type AttemptStarted struct {
 	Attempt queue.Attempt `json:"attempt"`
@@ -1384,7 +1392,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 		fail(w, http.StatusBadRequest, "the body must be one JSON object with number")
 		return
 	}
-	a, c, err := s.cfg.Queue.Start(rn.ID, r.PathValue("id"), b.Number, s.cfg.Lease)
+	a, c, err := s.cfg.Queue.StartOn(rn.ID, r.PathValue("id"), b.Number, s.cfg.Lease, b.canReview())
 	if err != nil {
 		s.queueError(w, err)
 		return

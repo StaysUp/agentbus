@@ -5,6 +5,18 @@ import (
 	"testing"
 )
 
+func TestReviewDoesNotSteer(t *testing.T) {
+	t.Parallel()
+	sp := Spec{Repository: "fld_1234567890abcdef", Commit: "abcdef0123456789abcdef0123456789abcdef01"}
+	// Neither direction needs to read a queued message to reject it.
+	if steer, err := addSteer(nil, "team", "s", "t", "job", carried{}, sp, Links{}, 0); err != nil || steer != "" {
+		t.Fatalf("outgoing review offered as a note: %q, %v", steer, err)
+	}
+	if ok, err := (&Queue{}).noteLive(nil, nil, Job{Spec: sp}, "job"); err != nil || ok {
+		t.Fatalf("review accepted an incoming message as a note: %v, %v", ok, err)
+	}
+}
+
 // A note attached to a turn waits for its session's turn, which its
 // attempt's answers carry until the record says a turn was given it; then
 // no later attempt gets it again.
