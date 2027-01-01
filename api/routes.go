@@ -669,7 +669,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Get an agent",
-		doc:     "One saved agent. ETag is its version, the version field quoted: send it back in If-Match to edit or remove the agent.",
+		doc:     "One saved agent. ETag is its version, the version field quoted: send it back in If-Match to edit or remove the agent. It does not cover the policy of the agent's key, which has a version of its own (GET /api/v0/keys/{key_id}).",
 		replies: []reply{ok(200, SavedAgent{}, "The agent."), badRequest, fail(404, "No such agent.")},
 		serve:   (*API).getSaved},
 	{method: "PUT", path: "/api/v0/agents/{id}", op: "updateAgent", level: policy.Permissions, in: inNone, res: policy.Agent,

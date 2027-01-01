@@ -28,8 +28,8 @@ func rowOf(t *testing.T, q *Queue, id string) agentrow.Row {
 	return agentrow.Row{}
 }
 
-// An agent's row keeps the number of its last change: every change moves it
-// on, a removal too, and a reopen reads it back. A database made before agents
+// An agent's row counts its own changes: each moves its version on by one, a
+// removal too, another agent's never does, and a reopen reads it back. A database made before agents
 // had versions, without the column, as 0.8.2 left it, gets it when opened: its
 // agents are whole and read version 0 until their next change.
 func TestAgentRowKeepsItsVersion(t *testing.T) {
@@ -63,7 +63,7 @@ func TestAgentRowKeepsItsVersion(t *testing.T) {
 		}
 	}
 
-	// A change of another agent takes a number too: one count for all.
+	// A change of another agent leaves this one's count as it is.
 	if _, err := q.AddAgent("a_other", json.RawMessage(`{"id":"a_other"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_other"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -71,8 +71,8 @@ func TestAgentRowKeepsItsVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v1 != v0+2 || rowOf(t, q, "a_1").Version != v1 || rowOf(t, q, "a_other").Version != v0+1 {
-		t.Fatalf("versions %d, then %+v and %+v; want %d and %d", v0, rowOf(t, q, "a_1"), rowOf(t, q, "a_other"), v0+2, v0+1)
+	if v0 != 2 || v1 != 1 || rowOf(t, q, "a_1").Version != v1 || rowOf(t, q, "a_other").Version != 1 {
+		t.Fatalf("versions %d, then %+v and %+v; want 2, then 1 and 1", v0, rowOf(t, q, "a_1"), rowOf(t, q, "a_other"))
 	}
 	if err := q.RemoveAgent("a_1", agentrow.Change{Keys: []string{"a_1"}, If: agentrow.VersionOf(v1)}); err != nil {
 		t.Fatal(err)
@@ -85,9 +85,13 @@ func TestAgentRowKeepsItsVersion(t *testing.T) {
 	if r := rowOf(t, q, "a_1"); r.Version != v1+1 || r.State != agentrow.Removed {
 		t.Fatalf("after the removal and a reopen: %+v, want it removed at version %d", r, v1+1)
 	}
-	// No number comes back after a removal and a reopen.
-	if _, v2, err := q.AddAgentAt("a_next", json.RawMessage(`{"id":"a_next"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_next"}}); err != nil || v2 != v1+2 {
-		t.Fatalf("the next agent's version %d %v, want %d", v2, err, v1+2)
+	// A removed agent's row stays, so its id is never made again and no version
+	// of it comes back.
+	if _, err := q.AddAgent("a_1", json.RawMessage(`{"id":"a_1"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_1"}}); err == nil {
+		t.Fatal("a removed agent's id was made again")
+	}
+	if r := rowOf(t, q, "a_1"); r.Version != v1+1 || r.State != agentrow.Removed {
+		t.Fatalf("after its id was asked for again: %+v, want it removed at version %d", r, v1+1)
 	}
 }
 
@@ -96,7 +100,14 @@ func TestAgentRowKeepsItsVersion(t *testing.T) {
 // compare made before the transaction would pass for each.
 func TestOneWriteOfAVersionIsMade(t *testing.T) {
 	q := keysQueue(t)
-	before := rowOf(t, q, "a_1").Version
+	noted := func() (n int) {
+		t.Helper()
+		if err := q.db.QueryRow(`SELECT COUNT(*) FROM agent_changes`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before, had := rowOf(t, q, "a_1").Version, noted()
 	change := agentrow.Change{Keys: []string{"a_1"}, If: agentrow.VersionOf(before)}
 	hold, err := q.db.Begin()
 	if err != nil {
@@ -125,12 +136,8 @@ func TestOneWriteOfAVersionIsMade(t *testing.T) {
 			t.Errorf("an edit that lost: %v, want ErrChanged", err)
 		}
 	}
-	var changes int
-	if err := q.db.QueryRow(`SELECT COUNT(*) FROM agent_changes WHERE keys = '["a_1"]' AND seq > ?`, before).Scan(&changes); err != nil {
-		t.Fatal(err)
-	}
-	if made != 1 || changes != 1 {
-		t.Fatalf("%d edits were made and %d changes noted, want 1 of each", made, changes)
+	if changes, now := noted()-had, rowOf(t, q, "a_1").Version; made != 1 || changes != 1 || now != before+1 {
+		t.Fatalf("%d edits were made, %d changes noted and the version is %d; want 1, 1 and %d", made, changes, now, before+1)
 	}
 }
 

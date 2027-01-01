@@ -496,7 +496,7 @@ func addColumns(db *sql.DB) error {
 		// 0.7.7 and 0.7.8 marked a scratch boxed here. Nothing reads or writes
 		// it since (scratch.go).
 		{"copies", "boxed", "INTEGER NOT NULL DEFAULT 0"},
-		// The number of the agent's last change (agentChangedTx). An agent saved
+		// How often the agent was changed (agentChangedTx). An agent saved
 		// before the column is at 0 until its next one.
 		{"agents", "version", "INTEGER NOT NULL DEFAULT 0"},
 	} {

@@ -205,6 +205,53 @@ func TestAgentWriteNamesTheVersionItRead(t *testing.T) {
 	}
 }
 
+// A version counts its own agent's changes only. Two people each have a key and
+// an agent the other may not see. One edits theirs between the other's two
+// edits, and the other's version moves by exactly one each time, so it tells
+// nothing of anyone else's work.
+func TestAnAgentsVersionTellsNothingOfAnothers(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	call := func(key, method, path, body string) (string, int) {
+		t.Helper()
+		code, raw := with(t, e, key, method, path, body)
+		var a versioned
+		if code >= 300 || json.Unmarshal([]byte(raw), &a) != nil {
+			t.Fatalf("%s %s: %d %s", method, path, code, raw)
+		}
+		n, err := strconv.Atoi(a.Version)
+		if err != nil {
+			t.Fatalf("version %q is no number", a.Version)
+		}
+		return "/api/v0/agents/" + string(a.ID), n
+	}
+	edit := func(key, path, name, model string) int {
+		t.Helper()
+		_, n := call(key, "PUT", path, `{"name":"`+name+`","harness":"claude","access":"subscription","model":"`+model+`"}`)
+		return n
+	}
+	create := func(key, name string) (string, int) {
+		t.Helper()
+		return call(key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"`+name+`","harness":"claude","access":"subscription","mode":"direct"}`))
+	}
+	alice, bob := makeKeyAs(t, e, token, "alice").Key, makeKeyAs(t, e, token, "bob").Key
+	alices, made := create(alice, "Painter")
+	bobs, other := create(bob, "Mason")
+	if code, raw := with(t, e, alice, "GET", bobs, ""); code != http.StatusNotFound {
+		t.Fatalf("alice reads bob's agent: %d %s, want 404", code, raw)
+	}
+	first := edit(alice, alices, "Painter", "opus")
+	between := edit(bob, bobs, "Mason", "opus")
+	second := edit(alice, alices, "Painter", "sonnet")
+	if first != made+1 || second != first+1 {
+		t.Errorf("alice's versions are %d, %d, %d with bob's work between, want each one more", made, first, second)
+	}
+	if other != made || between != first {
+		t.Errorf("bob's versions are %d, %d, want %d, %d as alice's: each agent has a count of its own", other, between, made, first)
+	}
+}
+
 // versioned is the part of a SavedAgent the tests above read.
 type versioned struct {
 	ID      ids.AgentID `json:"id"`

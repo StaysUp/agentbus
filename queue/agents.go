@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS agents (
 	state   TEXT NOT NULL DEFAULT '',
 	key     TEXT NOT NULL UNIQUE,
 	updated INTEGER NOT NULL,
-	-- The seq of the agent's last row in agent_changes: its version.
+	-- How often the agent was changed, its making and removal too (agentChangedTx).
 	version INTEGER NOT NULL DEFAULT 0,
 	FOREIGN KEY (key, id) REFERENCES api_keys(id, agent)
 );
@@ -251,23 +251,24 @@ func putAgentTx(tx *sql.Tx, id string, data json.RawMessage, state, key string, 
 }
 
 // agentChangedTx notes change c of agent id for the record, in the change's own
-// transaction, so neither is kept without the other. The change's seq is the
-// agent's new version: agent_changes counts every change of any agent and, as
-// AUTOINCREMENT, gives no number twice.
+// transaction, so neither is kept without the other, and answers the agent's new
+// version: one more than its row's. The count is the agent's own, never the seq
+// of agent_changes, which would tell who reads it of changes to agents they may
+// not see. No version comes back: a removed agent's row stays, so its id is never
+// made again.
 func agentChangedTx(tx *sql.Tx, id string, c agentrow.Change, now time.Time) (version int64, err error) {
 	keys, err := json.Marshal(c.Keys)
 	if err != nil {
 		return 0, err
 	}
-	res, err := tx.Exec(`INSERT INTO agent_changes(id, time, keys, actor, package, due) VALUES (?, ?, ?, ?, ?, `+nextDue+`)`,
-		NewID("evt_"), nanos(now), string(keys), string(c.By), string(c.Package))
-	if err == nil {
-		version, err = res.LastInsertId()
-	}
-	if err != nil {
+	if _, err := tx.Exec(`INSERT INTO agent_changes(id, time, keys, actor, package, due) VALUES (?, ?, ?, ?, ?, `+nextDue+`)`,
+		NewID("evt_"), nanos(now), string(keys), string(c.By), string(c.Package)); err != nil {
 		return 0, fmt.Errorf("queue: write agent change: %w", err)
 	}
-	return version, oneRow(tx.Exec(`UPDATE agents SET version = ? WHERE id = ?`, version, id))
+	if err := tx.QueryRow(`UPDATE agents SET version = version + 1 WHERE id = ? RETURNING version`, id).Scan(&version); err != nil {
+		return 0, fmt.Errorf("queue: write agent: %w", err)
+	}
+	return version, nil
 }
 
 // agentKeyTx makes the key of agent id, made by key maker, with its own lines

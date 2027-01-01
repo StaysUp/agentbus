@@ -27,9 +27,9 @@ type Row struct {
 	// Key is the id of the agent's own key. The database fills it: a write
 	// never names one.
 	Key string
-	// Version is the number of the agent's last change, which the database
-	// gives it. It moves up with every change, a removal too, and never
-	// repeats. 0 for an agent not changed since agents have versions.
+	// Version counts the agent's own changes, its making and removal too. The
+	// database keeps it. It moves up by one with each and never repeats for
+	// this agent. 0 for an agent not changed since agents have versions.
 	Version int64
 }
 

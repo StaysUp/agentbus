@@ -87,7 +87,7 @@ type Agent struct {
 	// KeyID is the id of the agent's own key, from its row (Backend), never
 	// from this JSON: the row is the one owner of it.
 	KeyID string `json:"-"`
-	// Version is the number of the agent's last change, from its row
+	// Version counts the agent's own changes, from its row
 	// (agentrow.Row.Version), never from this JSON. A write that names it
 	// (UpdateIf, RemoveIf) is refused once another changed the agent.
 	Version int64 `json:"-"`

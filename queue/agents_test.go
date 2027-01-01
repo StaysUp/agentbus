@@ -12,11 +12,11 @@ import (
 	"github.com/staysup/agentbus/policy"
 )
 
-// agentState is every agent, key and owed change, as one string.
+// agentState is every agent with its version, every key and owed change, as one string.
 func agentState(t *testing.T, q *Queue) string {
 	t.Helper()
 	var out string
-	if err := q.db.QueryRow(`SELECT (SELECT COALESCE(group_concat(id || ' ' || state || ' ' || key || ' ' || COALESCE(data, ''), char(10)), '') FROM agents)
+	if err := q.db.QueryRow(`SELECT (SELECT COALESCE(group_concat(id || ' ' || state || ' ' || key || ' ' || version || ' ' || COALESCE(data, ''), char(10)), '') FROM agents)
 		|| '/' || (SELECT group_concat(id || ' ' || COALESCE(revoked, '') || ' ' || COALESCE(agent, ''), char(10)) FROM api_keys)
 		|| '/' || (SELECT COUNT(*) FROM agent_changes)`).Scan(&out); err != nil {
 		t.Fatal(err)
@@ -24,14 +24,18 @@ func agentState(t *testing.T, q *Queue) string {
 	return out
 }
 
-// A stop between any two writes of an agent's making or removal leaves what was
+// A stop between any two writes of an agent's making, edit or removal leaves what was
 // there before: never an agent without its key, a key without its agent, a
-// removed agent whose key works, or a change the record is not owed.
+// removed agent whose key works, a version with no change, or a change the record
+// is not owed.
 func TestAStopBetweenTheWritesOfAnAgent(t *testing.T) {
 	q := keysQueue(t)
 	add := func() error {
 		_, err := q.AddAgent("a_new", json.RawMessage(`{"id":"a_new"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_new"}})
 		return err
+	}
+	edit := func() error {
+		return q.SetAgent("a_new", json.RawMessage(`{"id":"a_new","model":"opus"}`), agentrow.Change{Keys: []string{"a_new.model"}})
 	}
 	remove := func() error { return q.RemoveAgent("a_new", agentrow.Change{Keys: []string{"a_new"}}) }
 	stopped := func(what, before string, write func() error) {
@@ -54,6 +58,12 @@ func TestAStopBetweenTheWritesOfAnAgent(t *testing.T) {
 		stopped("making", w, add)
 	}
 	if err := add(); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{`UPDATE OF data ON agents`, `INSERT ON agent_changes`, `UPDATE OF version ON agents`} {
+		stopped("editing", w, edit)
+	}
+	if err := edit(); err != nil {
 		t.Fatal(err)
 	}
 	for _, w := range []string{`UPDATE OF state ON agents`, `UPDATE OF revoked ON api_keys`, `INSERT ON agent_changes`, `UPDATE OF version ON agents`} {

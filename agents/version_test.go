@@ -97,8 +97,8 @@ func TestAnAgentFromBeforeVersionsMovesOn(t *testing.T) {
 	}
 	ed := s.As(nil, nil)
 	e, err := ed.UpdateIf(made.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "opus"}, old.Tag())
-	if err != nil || e.Version <= made.Version {
-		t.Fatalf("its first edit: %+v %v, want a version past %d", e, err, made.Version)
+	if err != nil || e.Version <= old.Version {
+		t.Fatalf("its first edit: %+v %v, want a version past %d", e, err, old.Version)
 	}
 	if err := ed.RemoveIf(made.ID, old.Tag()); !errors.Is(err, agentrow.ErrChanged) {
 		t.Fatalf("a remove from before the edit: %v, want ErrChanged", err)

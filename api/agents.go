@@ -56,7 +56,7 @@ type SavedAgent struct {
 	CannotRunOn []MachineRefusal   `json:"cannot_run_on,omitempty" doc:"Each machine that lacks something of from.needs or needs, with why: a turn or a new session of the agent there is refused with 409. A machine that has not said yet what it has is not in it: a turn there waits. Absent when there is none, for an agent with neither, and when your key may not list the machines (listRunners)."`
 	Created     time.Time          `json:"created"`
 	Updated     time.Time          `json:"updated"`
-	Version     string             `json:"version" doc:"The agent's version: it changes with every edit and never repeats. GET /api/v0/agents/{id} sends it as ETag too. Send it quoted in If-Match, such as If-Match: \"17\", to edit or remove the agent from what you read."`
+	Version     string             `json:"version" doc:"The agent's version: a count of this agent's own changes. It moves up by one with each and never repeats. GET /api/v0/agents/{id} sends it as ETag too. Send it quoted in If-Match, such as If-Match: \"17\", to edit or remove the agent from what you read."`
 	Warnings    []string           `json:"warnings,omitempty" doc:"On the reply to a create: what in its key's policy matches nothing now. On the reply to a rename: the policy lines that name the agent by its old name, and so match nothing now."`
 }
 
