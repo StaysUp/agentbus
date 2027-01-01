@@ -78,7 +78,7 @@ func TestOpenSocketIsOwnerOnlyAndMakesCodesOnly(t *testing.T) {
 	home := shortHome(t)
 	var log sockLog
 	n := 0
-	s, say := listenOpenSocket(home, kernelPeerUID, true, func() string { n++; return "http://127.0.0.1:1/?t=code" }, log.logf)
+	s, say := listenOpenSocket(home, kernelPeerUID, true, false, func() string { n++; return "http://127.0.0.1:1/?t=code" }, log.logf)
 	if say != "" {
 		t.Fatalf("no socket: %s", say)
 	}
@@ -121,7 +121,7 @@ func TestOpenSocketStopKeepsALaterStartsSocket(t *testing.T) {
 	home := shortHome(t)
 	var log sockLog
 	self := func(net.Conn) (int, error) { return os.Getuid(), nil }
-	first, say := listenOpenSocket(home, self, true, func() string { return "http://127.0.0.1:1/?t=a" }, log.logf)
+	first, say := listenOpenSocket(home, self, true, false, func() string { return "http://127.0.0.1:1/?t=a" }, log.logf)
 	if say != "" {
 		t.Fatal(say)
 	}
@@ -129,7 +129,7 @@ func TestOpenSocketStopKeepsALaterStartsSocket(t *testing.T) {
 	if err := os.Remove(filepath.Join(home, openSocketFile)); err != nil {
 		t.Fatal(err)
 	}
-	second, say := listenOpenSocket(home, self, true, func() string { return "http://127.0.0.1:1/?t=b" }, log.logf)
+	second, say := listenOpenSocket(home, self, true, false, func() string { return "http://127.0.0.1:1/?t=b" }, log.logf)
 	if say != "" {
 		t.Fatal(say)
 	}
@@ -151,7 +151,7 @@ func TestOpenSocketStopKeepsALaterStartsProof(t *testing.T) {
 	home := shortHome(t)
 	var log sockLog
 	self := func(net.Conn) (int, error) { return os.Getuid(), nil }
-	first, say := listenOpenSocket(home, self, true, func() string { return "http://127.0.0.1:1/?t=a" }, log.logf)
+	first, say := listenOpenSocket(home, self, true, false, func() string { return "http://127.0.0.1:1/?t=a" }, log.logf)
 	if say != "" {
 		t.Fatal(say)
 	}
@@ -170,7 +170,7 @@ func TestOpenSocketStopKeepsALaterStartsProof(t *testing.T) {
 		t.Fatalf("the later start's proof after the earlier stop: %q %v, want it kept", got, err)
 	}
 	// Its own proof a stop removes, as before.
-	second, say := listenOpenSocket(home, self, true, func() string { return "http://127.0.0.1:1/?t=b" }, log.logf)
+	second, say := listenOpenSocket(home, self, true, false, func() string { return "http://127.0.0.1:1/?t=b" }, log.logf)
 	if say != "" {
 		t.Fatal(say)
 	}
@@ -192,7 +192,7 @@ func TestOpenSocketRefusesAnotherUser(t *testing.T) {
 	var log sockLog
 	n := 0
 	other := func(net.Conn) (int, error) { return os.Getuid() + 1, nil }
-	s, say := listenOpenSocket(home, other, true, func() string { n++; return "http://127.0.0.1:1/?t=code" }, log.logf)
+	s, say := listenOpenSocket(home, other, true, false, func() string { n++; return "http://127.0.0.1:1/?t=code" }, log.logf)
 	if say != "" {
 		t.Fatalf("no socket: %s", say)
 	}
@@ -216,7 +216,7 @@ func TestOpenSocketNeedsTheProof(t *testing.T) {
 	home := shortHome(t)
 	var log sockLog
 	n := 0
-	s, say := listenOpenSocket(home, kernelPeerUID, true, func() string { n++; return "http://127.0.0.1:1/?t=code" }, log.logf)
+	s, say := listenOpenSocket(home, kernelPeerUID, true, false, func() string { n++; return "http://127.0.0.1:1/?t=code" }, log.logf)
 	if say != "" {
 		t.Fatalf("no socket: %s", say)
 	}
@@ -252,7 +252,7 @@ func TestOpenSocketNeedsTheProof(t *testing.T) {
 	if _, err := os.Stat(proofPath); err == nil {
 		t.Error("a clean stop left the proof")
 	}
-	s2, say := listenOpenSocket(home, kernelPeerUID, true, func() string { n++; return "http://127.0.0.1:1/?t=code" }, log.logf)
+	s2, say := listenOpenSocket(home, kernelPeerUID, true, false, func() string { n++; return "http://127.0.0.1:1/?t=code" }, log.logf)
 	if say != "" {
 		t.Fatal(say)
 	}
@@ -268,10 +268,10 @@ func TestOpenSocketSaysWhyThereIsNone(t *testing.T) {
 	t.Parallel()
 	var log sockLog
 	long := filepath.Join(shortHome(t), strings.Repeat("d", maxSocketPath))
-	if s, say := listenOpenSocket(long, kernelPeerUID, true, func() string { return "" }, log.logf); s != nil || say != openSocketTooLong {
+	if s, say := listenOpenSocket(long, kernelPeerUID, true, false, func() string { return "" }, log.logf); s != nil || say != openSocketTooLong {
 		t.Errorf("a long path: %v %q", s, say)
 	}
-	if s, say := listenOpenSocket(shortHome(t), nil, true, func() string { return "" }, log.logf); s != nil || say != openSocketNoOSHere {
+	if s, say := listenOpenSocket(shortHome(t), nil, true, false, func() string { return "" }, log.logf); s != nil || say != openSocketNoOSHere {
 		t.Errorf("no peer check: %v %q", s, say)
 	}
 }

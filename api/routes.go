@@ -777,7 +777,7 @@ var routes = slices.Concat([]route{
 		tag:     "Machines",
 		summary: "Make a join code",
 		doc: "Make a code that lets one machine join by itself, with nobody approving it while it waits. " +
-			"On the machine, run agentbus join URL -code-stdin and give it the code on standard input, or run agentbus join URL with the code in AGENTBUS_JOIN_CODE. " +
+			"On the machine, run agentbus join URL -code-stdin and give it the code on standard input, or run agentbus join URL with the code in AGENTBUS_JOIN_CODE. When control was started with -url, the reply's command is that line with its address. " +
 			"The code works once, for 10 minutes. A restart of control ends every code not yet used: make a new one. At most 32 wait at once, and one more ends the oldest. " +
 			"Who may approve a machine (approveMachine) may make one, an API key and a turn alike, and that is asked again when the code is used: a code whose maker's key was revoked, or may no longer approve a machine, joins nothing. " +
 			"The machine gets a runner's token and nothing more: the code is no sign-in, and POST /api/v0/signin refuses it. " +

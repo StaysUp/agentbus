@@ -131,6 +131,9 @@ type xproc struct {
 	serverHome string
 	base       string // http://127.0.0.1:PORT
 	tok        string // control's first API key
+	// client sends the test's own calls (do); nil is http.DefaultClient. A
+	// test that reaches control through a TLS proxy sets one that trusts it.
+	client *http.Client
 	// agentEnv is added to every runner's environment, for the fake agent:
 	// ABTEST_FAKE_* knobs a test sets before it adds a runner.
 	agentEnv []string
@@ -512,7 +515,11 @@ func (x *xproc) do(method, path string, body any) (int, []byte) {
 	if method == "PUT" {
 		req.Header.Set("If-Match", "*") // a settings PUT replaces whatever is there
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := http.DefaultClient
+	if x.client != nil {
+		client = x.client
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		x.t.Fatalf("%s %s: %v", method, path, err)
 	}

@@ -368,6 +368,9 @@ type JoinCodeRequest struct {
 // JoinCode is POST /api/v0/runners/codes's reply.
 type JoinCode struct {
 	Code string `json:"code" doc:"The join code, this once. It lets one machine join, once, for 10 minutes. Give it to agentbus join on standard input or in its environment, never on the command line."`
+	// Command is what to run on the machine, when control knows its own
+	// address (Config.URL).
+	Command string `json:"command,omitempty" doc:"What to run on the machine, with control's address as it was started with -url, such as agentbus join https://control.example -code-stdin; then give it the code on standard input. Absent when control was given no -url: then run agentbus join with the address that machine opens control by."`
 }
 
 // POST /api/v0/runners/codes
@@ -405,7 +408,11 @@ func (a *API) newJoinCode(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, JoinCode{Code: code})
+	out := JoinCode{Code: code}
+	if a.cfg.URL != "" {
+		out.Command = "agentbus join " + a.cfg.URL + " -code-stdin"
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // POST /api/v0/runners/pending/{id}/approve

@@ -252,12 +252,12 @@ const (
 // refusal no limit covers does not belong: an agent may do what its owner may,
 // narrowed by the three only (his call, 2026-11-25).
 var agentRefusals = map[string]string{
-	`API.ServeHTTP: "no preflight is answered on this path"`:                                   limNoAgent,
-	`API.ServeHTTP: "the Host header must name this service on 127.0.0.1, localhost or [::1]"`: limNoAgent,
-	`API.ServeHTTP: "this origin is not allowed"`:                                              limNoAgent,
-	`API.signIn: "a sign-in code is taken only from this service's own address"`:               limNoAgent,
-	`API.runnerLogin: "a machine asks to join only with agentbus join, not from a web page"`:   limNoAgent,
-	`API.askOf: turnSessionTwice`:                                                              limNoAgent, // a turn named in two sessions at once
+	`API.ServeHTTP: "no preflight is answered on this path"`:                                 limNoAgent,
+	`API.ServeHTTP: hostRefused`:                                                             limNoAgent,
+	`API.ServeHTTP: "this origin is not allowed"`:                                            limNoAgent,
+	`API.signIn: "a sign-in code is taken only from this service's own address"`:             limNoAgent,
+	`API.runnerLogin: "a machine asks to join only with agentbus join, not from a web page"`: limNoAgent,
+	`API.askOf: turnSessionTwice`:                                                            limNoAgent, // a turn named in two sessions at once
 	// A copy that is not the turn's own: where its edits land.
 	`API.mayWorkIn: why`:                       limWhere,
 	`agentLimits.delivers: turnDeliverRefused`: limWhere,
