@@ -177,7 +177,7 @@ type keyPatchBody struct {
 type KeyView struct {
 	queue.Key
 	Inherits []string `json:"inherits" doc:"The keys above it, the nearest first, the root key last. Each must let a request pass."`
-	SeenBy   []string `json:"seen_by" doc:"The keys that were given sight over this one by a line on a tree it is in (on Tree::key_...), so they see what it makes for what that line names, beside itself and the keys above it. Each by its id alone: to read more of one, its own row must be readable."`
+	SeenBy   []string `json:"seen_by" doc:"The keys that were given sight over this one by a line on a tree it is in (on Tree::key_...), and may still do at least one thing with what it makes, beside itself and the keys above it. It goes by the lines as they are now: a turn that already runs keeps the lines it started with until it ends, so one of a key that was taken off this list may still read. Each by its id alone: to read more of one, its own row must be readable."`
 	Warnings []string `json:"warnings,omitempty" doc:"On the reply to a change: what in its policy matches nothing now, such as a line that names an agent that does not exist yet, or is not applied in this release; and, when lines that share a thing are the first a key gets, that it now may do only what its lines say. The policy is kept as sent."`
 	// SignIn is the calling sign-in, on GET /api/v0/keys/me only.
 	SignIn *queue.SignIn `json:"signin,omitempty" doc:"On GET /api/v0/keys/me, when the call came through a cockpit sign-in of the key: that sign-in. DELETE /api/v0/keys/{id}/signins/{signin} with its id signs this browser out."`
@@ -613,7 +613,7 @@ func (a *API) warningsOf(c *caller, id string, spec policy.Spec) []string {
 		return out
 	}
 	for _, field := range policy.GivesNothing(chain, tree) {
-		out = append(out, field+": gives nothing now: it names no one live key whose whole tree the key above this one sees. If two keys have the name, use the id")
+		out = append(out, field+": gives nothing now: of the trees the key above this one sees for this action, it names none, or names two of them. Use the id of one")
 	}
 	return out
 }

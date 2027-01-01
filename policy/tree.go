@@ -13,8 +13,10 @@ import "slices"
 // gives it to itself never (Narrows).
 //
 // A name is not a key's alone, and a key may end. So in doubt a line on a tree gives less:
-// what gives (an allow's on, a forbid's except) names one live key or nothing, and what
-// takes away (a forbid's on, an allow's except) names each key that has or had the name.
+// what takes away (a forbid's on, an allow's except) names each key that has or had the
+// name, and what gives names one live key or nothing. Of an allow's on that is one of the
+// keys whose tree the key above sees: one it does not see takes nothing from the line, or
+// its name would tell of it. Of a forbid's except it is one of all.
 
 // Tree is the type of an on that names a key's whole tree. No thing is of this type.
 const Tree = "Tree"
@@ -121,24 +123,55 @@ func (ask asked) seesTree(chain []Link, top string) bool {
 	})
 }
 
-// givenTo says allow r of the last key of chain gives it the tree ask's thing is in, for
-// the action r itself names.
-func (r Rule) givenTo(chain []Link, ask asked) bool {
-	if !isTree(r.On) {
-		return false
+// covers says do holds of some action r names: each one filed under its level, or its own.
+// What a line gives is asked of each, and not of its own word: the key above may hold only
+// some of them.
+func (r Rule) covers(do func(action string, level Level) bool) bool {
+	for a, l := range actions {
+		if r.names(a, l) && do(a, l) {
+			return true
+		}
 	}
-	ask.Action = r.Action
-	return !r.skipsThing(ask, true) && slices.Contains(ask.of, ask.given(chain, r.On))
+	return false
+}
+
+// givenTo says allow r of the last key of chain gives it the tree ask's thing is in, for an
+// action r names, whichever ask is of.
+func (r Rule) givenTo(chain []Link, ask asked) bool {
+	return isTree(r.On) && !r.skipsThing(ask, true) && r.covers(func(action string, _ Level) bool {
+		ask.Action = action
+		return slices.Contains(ask.of, ask.given(chain, r.On))
+	})
 }
 
 // Given says a line of the last key of chain gives it sight over key id, and so over what
-// id made, for some action: for the row of id, which lists who was given it.
+// id made, for at least one action that the lines up chain let through: for the row of id,
+// which lists who was given it. A line that names one thing or type of thing may let one
+// through and refuse another: such a key is listed.
 func Given(chain []Link, id string, keys Keys) bool {
 	if len(chain) == 0 || chain[len(chain)-1].Spec == nil {
 		return false
 	}
 	ask := asked{Ask{On: Named(KeyType, id), Keys: keys}, keys.Up(id)}
-	return slices.ContainsFunc(chain[len(chain)-1].Spec.Allow, func(r Rule) bool { return r.givenTo(chain, ask) })
+	return slices.ContainsFunc(chain[len(chain)-1].Spec.Allow, func(r Rule) bool {
+		return isTree(r.On) && !r.skipsThing(ask, true) && r.covers(func(action string, level Level) bool {
+			ask.Action = action
+			return slices.Contains(ask.of, ask.given(chain, r.On)) && !slices.ContainsFunc(chain, func(k Link) bool { return k.stops(ask, level) })
+		})
+	})
+}
+
+// stops says k's lines refuse ask's action on every thing of the key ask is of.
+func (k Link) stops(ask asked, level Level) bool {
+	if k.Spec == nil {
+		return true
+	}
+	// on says r is of things of that key: of any thing, of a tree it is in, or of a name.
+	on := func(r Rule, named bool) bool {
+		return r.names(ask.Action, level) && (r.On == "" || isTree(r.On) && ask.calledIn(r.On) || !isTree(r.On) && named)
+	}
+	return slices.ContainsFunc(k.Spec.Forbid, func(r Rule) bool { return on(r, false) && !slices.ContainsFunc(r.Except, isObject) }) ||
+		k.Spec.Allow != nil && !slices.ContainsFunc(k.Spec.Allow, func(r Rule) bool { return on(r, true) })
 }
 
 // GivesNothing are the fields of the allow lines on a tree of the last key of chain that
@@ -148,7 +181,9 @@ func GivesNothing(chain []Link, keys Keys) (fields []string) {
 		return nil
 	}
 	for i, r := range chain[len(chain)-1].Spec.Allow {
-		if isTree(r.On) && (asked{Ask: Ask{Action: r.Action, Keys: keys}}).given(chain, r.On) == "" {
+		if isTree(r.On) && !r.covers(func(action string, _ Level) bool {
+			return (asked{Ask: Ask{Action: action, Keys: keys}}).given(chain, r.On) != ""
+		}) {
 			fields = append(fields, at("allow", i)+".on")
 		}
 	}

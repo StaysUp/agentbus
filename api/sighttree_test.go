@@ -18,6 +18,31 @@ import (
 // her are Easel, an agent, and what it made by itself. Bob is another team, and Rook is an
 // agent of the root.
 
+// tellsAt says the field at path of raw, or of an item of a list on the way, is word: a row's
+// own id, say, and not a text or another field that happens to hold it.
+func tellsAt(raw, path, word string) bool {
+	var v any
+	return json.Unmarshal([]byte(raw), &v) == nil && fieldIs(v, strings.Split(path, "."), word)
+}
+
+func fieldIs(v any, path []string, word string) bool {
+	switch v := v.(type) {
+	case []any:
+		return slices.ContainsFunc(v, func(x any) bool { return fieldIs(x, path, word) })
+	case map[string]any:
+		return len(path) > 0 && fieldIs(v[path[0]], path[1:], word)
+	}
+	return len(path) == 0 && v == word
+}
+
+// streamTells says stream holds an event of kind whose field at path is word.
+func streamTells(stream string, kind event.Kind, path, word string) bool {
+	return slices.ContainsFunc(strings.Split(stream, "\n"), func(line string) bool {
+		data, ok := strings.CutPrefix(line, "data: ")
+		return ok && tellsAt(data, "kind", string(kind)) && tellsAt(data, path, word)
+	})
+}
+
 // onTree are lines for each action, on the tree of key.
 func onTree(key string, actions ...string) (lines []policy.Rule) {
 	for _, a := range actions {
@@ -57,15 +82,23 @@ func TestEveryRouteFollowsALineOnATree(t *testing.T) {
 	runs := x.keyOf(t, token, "runs", onTree(root, "read", "runAutomation")...)
 	x.joined(t, x.alice.key.Key, box1)
 	// What each list tells of a thing in the tree.
-	lists := map[string]func(p person) string{
-		"listTurns": func(p person) string { return p.turn }, "listSessions": func(p person) string { return p.session },
-		"listOns": func(p person) string { return p.onRow }, "listCosts": func(p person) string { return string(p.agent) },
-		"listAgents": func(p person) string { return string(p.agent) }, "listAutomations": func(p person) string { return p.autoName },
-		"listRuns": func(p person) string { return p.run }, "listKeys": func(p person) string { return p.key.ID },
-		"listWorkspaces": func(p person) string { return p.workspace },
-		"listRunners":    func(person) string { return box1 },
-		"getOwnKey":      nil, // its own row alone
-		"streamEvents":   nil, // does not end: TestAStreamFollowsALineOnATree
+	type told struct {
+		at string // where its row names it
+		of func(p person) string
+	}
+	lists := map[string]*told{
+		"listTurns":       {"turns.id", func(p person) string { return p.turn }},
+		"listSessions":    {"sessions.id", func(p person) string { return p.session }},
+		"listOns":         {"ons.id", func(p person) string { return p.onRow }},
+		"listCosts":       {"costs.id", func(p person) string { return string(p.agent) }},
+		"listAgents":      {"agents.id", func(p person) string { return string(p.agent) }},
+		"listAutomations": {"automations.name", func(p person) string { return p.autoName }},
+		"listRuns":        {"runs.id", func(p person) string { return p.run }},
+		"listKeys":        {"keys.id", func(p person) string { return p.key.ID }},
+		"listWorkspaces":  {"workspaces.workspace", func(p person) string { return p.workspace }},
+		"listRunners":     {"runners.id", func(person) string { return box1 }},
+		"getOwnKey":       nil, // its own row alone
+		"streamEvents":    nil, // does not end: TestAStreamFollowsALineOnATree
 	}
 	part := func(rt route) bool { // names a part no test thing has
 		return strings.Contains(rt.path, "{call}") || strings.Contains(rt.path, "{message}") || strings.Contains(rt.path, "{signin}")
@@ -96,10 +129,10 @@ func TestEveryRouteFollowsALineOnATree(t *testing.T) {
 					asker = runs.Key // it lists those the asker may run
 				}
 				code, raw := with(t, x.env, asker, rt.method, rt.path+query, "")
-				if code != http.StatusOK || !strings.Contains(raw, of(p)) {
+				if code != http.StatusOK || !tellsAt(raw, of.at, of.of(p)) {
 					t.Errorf("%s: %s with the line: %d %.300s", who, rt.op, code, raw)
 				}
-				if _, raw = with(t, x.env, blind.Key, rt.method, rt.path+query, ""); strings.Contains(raw, of(p)) && rt.op != "listRunners" {
+				if _, raw = with(t, x.env, blind.Key, rt.method, rt.path+query, ""); strings.Contains(raw, of.of(p)) && rt.op != "listRunners" {
 					t.Errorf("%s: %s without it: %.300s", who, rt.op, raw)
 				}
 			case id == "":
@@ -126,16 +159,16 @@ func TestEveryRouteFollowsALineOnATree(t *testing.T) {
 	}
 	// Search, by the words of the turn costTurn started.
 	search := "/api/v0/sessions/" + x.easels.session + "/search?q=go"
-	if code, raw := with(t, x.env, wide.Key, "GET", search, ""); code != http.StatusOK || !strings.Contains(raw, x.easels.turn) {
+	if code, raw := with(t, x.env, wide.Key, "GET", search, ""); code != http.StatusOK || !tellsAt(raw, "hits.turn", x.easels.turn+"c") {
 		t.Errorf("search with the line: %d %s", code, raw)
 	}
 	if code, raw := with(t, x.env, blind.Key, "GET", search, ""); code != http.StatusNotFound {
 		t.Errorf("search without it: %d %s", code, raw)
 	}
 	// The names of things in other rows are told too.
-	for path, name := range map[string]string{"/api/v0/costs?by=agent": x.alice.agentName, "/api/v0/automations/runs": x.easels.autoName} {
-		if _, raw := with(t, x.env, wide.Key, "GET", path, ""); !strings.Contains(raw, name) {
-			t.Errorf("%s without the name %s: %s", path, name, raw)
+	for path, named := range map[string][2]string{"/api/v0/costs?by=agent": {"costs.name", x.alice.agentName}, "/api/v0/automations/runs": {"runs.automation", x.easels.autoName}} {
+		if _, raw := with(t, x.env, wide.Key, "GET", path, ""); !tellsAt(raw, named[0], named[1]) {
+			t.Errorf("%s without the name %s: %s", path, named[1], raw)
 		}
 	}
 }
@@ -321,9 +354,19 @@ func TestAStreamFollowsALineOnATree(t *testing.T) {
 		t.Fatal(err)
 	}
 	stream := streamUntil(t, x.env, wide.Key, "x.end.tree")
-	for what, w := range map[string]string{"a session": x.bob.session, "a run": x.bob.run, "an on": x.bob.onRow, "a key": x.bob.key.ID, "a machine": box1, "one further down": x.easels.turn} {
-		if !strings.Contains(stream, w) {
-			t.Errorf("the stream with the line lacks %s, %s", what, w)
+	for what, c := range map[string]struct {
+		kind     event.Kind
+		at, word string
+	}{
+		"a session":            {event.SessionCreated, "session", x.bob.session},
+		"a run":                {event.AutomationRunStarted, "automation.run", x.bob.run},
+		"an on":                {event.OnRegistered, "on.id", x.bob.onRow},
+		"a key":                {event.KeyCreated, "key_id", x.bob.key.ID},
+		"a machine":            {event.RunnerEnrolled, "runner", box1},
+		"a turn, further down": {event.TurnAsked, "turn", x.easels.turn},
+	} {
+		if !streamTells(stream, c.kind, c.at, c.word) {
+			t.Errorf("the stream with the line lacks %s, %s", what, c.word)
 		}
 	}
 }
@@ -345,7 +388,7 @@ func TestMachinesFollowALineOnATree(t *testing.T) {
 		}
 	}
 	reader := x.keyOf(t, token, "reader", onTree(alice.ID, "read")...)
-	if _, raw := get(reader.Key, "/api/v0/runners"); !strings.Contains(raw, box1) || strings.Contains(raw, box2) || !strings.Contains(raw, `"record":null`) {
+	if _, raw := get(reader.Key, "/api/v0/runners"); !tellsAt(raw, "runners.id", box1) || strings.Contains(raw, box2) || !strings.Contains(raw, `"record":null`) {
 		t.Errorf("the machines of her tree alone: %s", raw)
 	}
 	do(reader.Key, "GET", box1, "", http.StatusOK)
@@ -358,7 +401,7 @@ func TestMachinesFollowALineOnATree(t *testing.T) {
 
 	// Who reads every machine, but hers.
 	not := keyWith(t, x.env, token, "not hers", `"policy":{"forbid":[{"action":"read","on":"Tree::alice"}]}`)
-	if _, raw := get(not.Key, "/api/v0/runners"); strings.Contains(raw, box1) || !strings.Contains(raw, box2) {
+	if _, raw := get(not.Key, "/api/v0/runners"); strings.Contains(raw, box1) || !tellsAt(raw, "runners.id", box2) {
 		t.Errorf("all machines but hers: %s", raw)
 	}
 
@@ -397,10 +440,11 @@ func TestTimersFollowALineOnATree(t *testing.T) {
 		t.Fatal(err)
 	}
 	stream := streamUntil(t, x.env, key.Key, "x.end.on")
-	for where, raw := range map[string]string{"list": list, "stream": stream} {
-		if !strings.Contains(raw, hers) || strings.Contains(raw, his) {
-			t.Errorf("the %s holds hers %v, his %v", where, strings.Contains(raw, hers), strings.Contains(raw, his))
-		}
+	if !tellsAt(list, "ons.id", hers) || !streamTells(stream, event.OnRegistered, "on.id", hers) {
+		t.Errorf("hers is told in the list %v, in the stream %v", tellsAt(list, "ons.id", hers), streamTells(stream, event.OnRegistered, "on.id", hers))
+	}
+	if strings.Contains(list, his) || strings.Contains(stream, his) {
+		t.Error("his is told")
 	}
 	if code, raw := with(t, x.env, key.Key, "DELETE", "/api/v0/ons/"+hers, ""); code != http.StatusForbidden {
 		t.Errorf("removed by who may read: %d %s", code, raw)
@@ -458,6 +502,21 @@ func TestAKeysRowSaysWhoSeesIt(t *testing.T) {
 	if got := seenBy(x.bob.key.Key, "/api/v0/keys/"+x.bob.key.ID); len(got) != 0 {
 		t.Errorf("bob's: %v", got)
 	}
+	// One whose giver was narrowed to one action since is listed for that, and not once the
+	// giver holds nothing of it.
+	giver := x.keyOf(t, token, "giver", append(onTree(x.root.key.ID, "read"), policy.Rule{Action: "createKey"})...)
+	low := x.keyOf(t, giver.Key, "low", onTree("alice", "read")...)
+	x.lines(t, giver.ID, policy.Spec{Allow: onTree(x.root.key.ID, "getTurn")})
+	code, _ := with(t, x.env, low.Key, "GET", "/api/v0/turns/"+x.alice.turn, "")
+	if got := seenBy(x.alice.key.Key, "/api/v0/keys/me"); code != http.StatusOK || !slices.Contains(got, low.ID) {
+		t.Errorf("it reads her turn (%d), and her row says %v", code, got)
+	}
+	x.lines(t, giver.ID, policy.Spec{Allow: onTree("bob", "read")})
+	code, _ = with(t, x.env, low.Key, "GET", "/api/v0/turns/"+x.alice.turn, "")
+	if got := seenBy(x.alice.key.Key, "/api/v0/keys/me"); code != http.StatusNotFound || slices.Contains(got, low.ID) {
+		t.Errorf("it reads her turn no more (%d), and her row says %v", code, got)
+	}
+	x.endsKey(t, giver.ID)
 	x.endsKey(t, team.ID)
 	if got := seenBy(x.alice.key.Key, "/api/v0/keys/me"); !slices.Equal(got, []string{org.ID}) {
 		t.Errorf("after one ended: %v", got)
@@ -487,7 +546,7 @@ func TestARootsForbidOnATree(t *testing.T) {
 			t.Errorf("%s: %d %s, want %d", path, code, raw, want)
 		}
 	}
-	if _, raw := with(t, x.env, token, "GET", "/api/v0/turns", ""); strings.Contains(raw, x.alice.turn) || !strings.Contains(raw, x.bob.turn) {
+	if _, raw := with(t, x.env, token, "GET", "/api/v0/turns", ""); strings.Contains(raw, x.alice.turn) || !tellsAt(raw, "turns.id", x.bob.turn) {
 		t.Errorf("the turns: %s", raw)
 	}
 }
@@ -518,7 +577,7 @@ func TestScoutReadsWhatAnotherAgentOpened(t *testing.T) {
 			t.Errorf("GET %s: %d %s", path, code, raw)
 		}
 	}
-	if _, raw := with(t, x.env, tok, "GET", "/api/v0/turns?limit=1000", ""); !strings.Contains(raw, x.easels.turn) || !strings.Contains(raw, x.bob.turn) {
+	if _, raw := with(t, x.env, tok, "GET", "/api/v0/turns?limit=1000", ""); !tellsAt(raw, "turns.id", x.easels.turn) || !tellsAt(raw, "turns.id", x.bob.turn) {
 		t.Errorf("its list: %.500s", raw)
 	}
 	for _, c := range [][3]string{{"POST", "/api/v0/turns/" + x.easels.turn + "/stop", ""}, {"POST", "/api/v0/turns", `{"agent":"Painter","prompt":"hi"}`}, {"DELETE", "/api/v0/agents/" + string(x.alice.agent), ""}} {
@@ -532,7 +591,11 @@ func TestScoutReadsWhatAnotherAgentOpened(t *testing.T) {
 	}
 	x.lines(t, scout, policy.Spec{Allow: append(lines, policy.Rule{Action: "mcp"})})
 	call := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_api","arguments":{"path":"/api/v0/turns/` + x.easels.turn + `"}}}`
-	if code, raw := with(t, x.env, tok, "POST", "/api/v0/mcp", call); code != http.StatusOK || !strings.Contains(raw, x.easels.session) {
+	code, raw := with(t, x.env, tok, "POST", "/api/v0/mcp", call)
+	var reply struct {
+		Result struct{ Content []struct{ Text string } }
+	}
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &reply) != nil || len(reply.Result.Content) != 1 || !tellsAt(reply.Result.Content[0].Text, "turn.id", x.easels.turn) {
 		t.Errorf("read_api, with mcp: %d %s", code, raw)
 	}
 }
