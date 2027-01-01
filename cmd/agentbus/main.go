@@ -3,6 +3,7 @@
 //	agentbus up [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-name NAME]
 //	agentbus server [-listen 127.0.0.1:8787]
 //	agentbus runner -server URL
+//	agentbus join URL
 //	agentbus version
 //
 // modes.go says what each mode runs. up starts one service on one address, 127.0.0.1:8787 unless -listen says
@@ -161,7 +162,19 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// join is the documented name (0.6.11); login, its name before, does
 	// the same.
 	if args[0] == "join" || args[0] == "login" {
-		return runLogin(args[1:], runnerRoot, stdout, stderr, systemLogin(getenv, runnerRoot))
+		d := systemLogin(getenv, runnerRoot)
+		d.goOn = func(root string, runArgs []string) int {
+			// No agent the runner starts has the join code in its environment.
+			_ = os.Unsetenv(joinCodeEnv)
+			// As agentbus runner started by hand on that folder.
+			return run(runArgs, func(k string) string {
+				if k == runnerHomeEnv {
+					return root
+				}
+				return getenv(k)
+			}, stdout, stderr)
+		}
+		return runLogin(args[1:], runnerRoot, stdout, stderr, d)
 	}
 	if args[0] == "open" {
 		return runOpen(args[1:], home, getenv, stdout, stderr)

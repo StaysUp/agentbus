@@ -54,7 +54,7 @@ func TestXProcAMachineJoinsWithACode(t *testing.T) {
 	var said strings.Builder
 	join := func(code, name, home string, fromEnv bool) (string, error) {
 		t.Helper()
-		args := []string{"join", x.base, "-name", name}
+		args := []string{"join", x.base, addOnly, "-name", name}
 		env := append(ownEnv(t).Environ(), runnerFolderEnv(home))
 		if fromEnv {
 			env = append(env, joinCodeEnv+"="+code)

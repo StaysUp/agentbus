@@ -230,7 +230,10 @@ stays.
 
 Agents can also run on other machines (early): see `agentbus join --help`.
 
-To keep a Linux runner running, a systemd user unit, in
+### Keep a runner running
+
+`agentbus join` runs the machine's runner until Ctrl-C, and makes no background
+service. To keep a Linux runner running, a systemd user unit, in
 `~/.config/systemd/user/agentbus-runner.service`. `ExecStart` is the command
 `agentbus join` printed, with `-finish-within 3h` added and the full path of
 `agentbus`, and `PATH` names the folders your harnesses are in:

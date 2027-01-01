@@ -4,9 +4,10 @@ package main
 // control as a runner. The machine asks control
 // (POST /api/v0/runner/login), shows the code control gave, and waits while
 // the person types that code on the cockpit's Machines page. Once approved it
-// saves its runner identity in the state folder of the runner's own folder (runner.json) and prints the one command that starts the runner. It sets up no
-// background service: the runner runs where that command is run. It takes
-// agentbus runner's flags, which that command carries.
+// saves its runner identity in the state folder of the runner's own folder
+// (runner.json) and goes on as agentbus runner, in the foreground, with the
+// flags it was given. -add-only ends it once the machine is added. It sets up
+// no background service: it prints the command one would run.
 //
 // Given a join code made ahead (POST /api/v0/runners/codes), on standard input
 // or in the environment, it waits for nobody (joinCode).
@@ -45,14 +46,23 @@ import (
 	"github.com/staysup/agentbus/tokenshape"
 )
 
-const loginUsage = "usage: agentbus join URL [agentbus runner's flags: -name NAME -folder DIR -labels a,b]\n" +
+const loginUsage = "usage: agentbus join URL [-add-only] [agentbus runner's flags: -name NAME -folder DIR -labels a,b]\n" +
 	"  URL is control's address, such as http://192.168.1.10:8787. agentbus login URL does the same.\n" +
+	"  The machine joins, and its runner runs here until Ctrl-C. -add-only adds the machine and starts no runner.\n" +
+	"  It makes no background service: it prints the command that starts the runner again, for one you make.\n" +
 	"  With a join code made ahead (POST /api/v0/runners/codes) nobody has to approve it: add -code-stdin and give\n" +
 	"  the code on standard input, or set " + joinCodeEnv + "."
 
 // joinCodeEnv holds a join code, for agentbus join. codeStdin is its flag to
 // read one from standard input.
 const joinCodeEnv, codeStdin = "AGENTBUS_JOIN_CODE", "-code-stdin"
+
+// addOnly is agentbus join's flag to add the machine and start no runner, as a
+// setup script does whose service starts it.
+const addOnly = "-add-only"
+
+// serviceDoc is where a person reads how to make a service of a runner.
+const serviceDoc = "https://github.com/staysup/agentbus#keep-a-runner-running"
 
 // loginDeps is what agentbus login reaches outside itself, so a test can
 // stand in for it.
@@ -73,6 +83,9 @@ type loginDeps struct {
 	folder func(ctx context.Context, server string) (string, error)
 	// signals ends the wait on Ctrl-C.
 	signals func(context.Context) (context.Context, context.CancelFunc)
+	// goOn runs agentbus runner with args on the runner folder root, once the
+	// machine has joined, and answers its exit code. Nil starts none.
+	goOn func(root string, args []string) int
 	// save writes the approved identity; nil is runner.SaveIdentity.
 	save func(path string, rn queue.Runner, token string, heartbeatMS, leaseMS int64) error
 }
@@ -144,28 +157,53 @@ func (d loginDeps) joinCode(args []string) (code string, rest []string, err erro
 }
 
 // runLogin is agentbus join. The identity it saves goes in the state folder of
-// the runner's folder for that control (loginDeps.folder), else of root.
+// the runner's folder for that control (loginDeps.folder), else of root. Once
+// joined, it is that runner (loginDeps.goOn): its exit code is the runner's.
 func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps) int {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help") {
+		fmt.Fprintln(stdout, loginUsage)
+		return 0
+	}
+	var rest []string
+	for _, a := range args {
+		if a == addOnly || a == "-"+addOnly {
+			d.goOn = nil
+			continue
+		}
+		rest = append(rest, a)
+	}
+	root, runArgs, code := join(rest, root, stdout, stderr, d)
+	if code != 0 || d.goOn == nil {
+		return code
+	}
+	return d.goOn(root, runArgs)
+}
+
+// join adds the machine, and answers the runner folder it joined with and the
+// command line of its runner. code is 0 once it joined. Its locks and its signal
+// handling have ended by then: the runner has its own.
+func join(args []string, root string, stdout, stderr io.Writer, d loginDeps) (_ string, _ []string, exit int) {
+	no := func(code int) (string, []string, int) { return "", nil, code }
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		fmt.Fprintln(stderr, "agentbus join needs control's address, such as agentbus join http://192.168.1.10:8787")
 		fmt.Fprintln(stderr, loginUsage)
-		return 2
+		return no(2)
 	}
 	target := strings.TrimRight(args[0], "/")
 	code, given, err := d.joinCode(args[1:])
 	if err != nil {
 		fmt.Fprintf(stderr, "agentbus join: %v\n", err)
-		return 2
+		return no(2)
 	}
 	var flags []string
 	for _, a := range given {
 		if a == "-server" || strings.HasPrefix(a, "-server=") || strings.HasPrefix(a, "--server") {
 			fmt.Fprintln(stderr, "agentbus join: control's address is its first argument, not -server")
-			return 2
+			return no(2)
 		}
 		if a == "-enroll-token-file" || strings.HasPrefix(a, "-enroll-token-file=") || strings.HasPrefix(a, "--enroll-token-file") {
 			fmt.Fprintln(stderr, "agentbus join: -enroll-token-file was removed in 0.5.1; agentbus join needs none")
-			return 2
+			return no(2)
 		}
 		flags = append(flags, a)
 	}
@@ -173,13 +211,13 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 	runArgs := append([]string{"runner", "-server", target}, flags...)
 	c, ok := parse(runArgs, "", stderr)
 	if !ok {
-		return 2
+		return no(2)
 	}
 	// A -name, checked as jobs.RunnerNameOK checks it (control's checks
 	// and UTF-8), before anything is made or asked.
 	if !nameOK(c.runnerName) {
 		fmt.Fprintf(stderr, "agentbus join: %s\n", nameRule)
-		return 2
+		return no(2)
 	}
 	ctx, cancel := d.signals(context.Background())
 	defer cancel()
@@ -188,13 +226,13 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 		case errors.Is(err, errNoControl):
 			if old := runner.OlderControlAt(ctx, d.http, target, build(debug.ReadBuildInfo()).Version); old != nil {
 				fmt.Fprintf(stderr, "agentbus join: %s. Then run agentbus join again\n", old)
-				return 1
+				return no(1)
 			}
 			fmt.Fprintln(stderr, "agentbus join: "+notThisRelease)
-			return 1
+			return no(1)
 		case err != nil:
 			fmt.Fprintf(stderr, "agentbus join: %s could not be reached\n", target)
-			return 1
+			return no(1)
 		}
 	}
 	// The runner may start in another folder: the command needs the
@@ -205,7 +243,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 	home := stateOf(root)
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		fmt.Fprintf(stderr, "agentbus join: the runner's folder %s could not be made\n", home)
-		return 1
+		return no(1)
 	}
 	// One login at a time on a runner's folder, for its whole run. An identity
 	// already here is never read for its token, sent or asked about: this
@@ -214,9 +252,14 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 	unlock, err := lockLogin(home)
 	if err != nil {
 		fmt.Fprintf(stderr, "agentbus join: %v\n", err)
-		return 1
+		return no(1)
 	}
 	defer unlock()
+	if d.goOn != nil && held(config{home: home}.storePath()+".lock") {
+		// Before the code is used up. This runner goes on as it is.
+		fmt.Fprintf(stderr, "agentbus join: this machine's runner for that control runs already, in %s. Nothing changed. To sign the machine in again without starting a runner, add %s\n", root, addOnly)
+		return no(1)
+	}
 	name := c.runnerName
 	if name == "" {
 		name, _ = os.Hostname()
@@ -239,7 +282,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 	fr, err := folders.Open(filepath.Join(home, "folders.json"))
 	if err != nil {
 		fmt.Fprintf(stderr, "agentbus join: %s/folders.json cannot be read\n", home)
-		return 1
+		return no(1)
 	}
 	caps := d.caps()
 	if caps == nil {
@@ -253,31 +296,31 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 	if err == nil && status == http.StatusBadRequest {
 		if old := runner.OldControlOf(ctx, d.http, target, status, "", why, build(debug.ReadBuildInfo()).Version); old != nil {
 			fmt.Fprintf(stderr, "agentbus join: %s. Then run agentbus join again\n", old)
-			return 1
+			return no(1)
 		}
 	}
 	switch {
 	case err != nil:
 		fmt.Fprintf(stderr, "agentbus join: %s could not be reached\n", target)
-		return 1
+		return no(1)
 	case status == http.StatusTooManyRequests:
 		fmt.Fprintln(stderr, "agentbus join: too many machines wait for approval on that control; approve or refuse them on its Machines page, then try again")
-		return 1
+		return no(1)
 	case status == http.StatusNotFound:
 		fmt.Fprintln(stderr, "agentbus join: "+notThisRelease)
-		return 1
+		return no(1)
 	case code != "" && status == http.StatusUnauthorized:
 		fmt.Fprintln(stderr, "agentbus join: the join code is wrong, used or expired, or its maker may no longer approve a machine. This machine has not joined. Make a new code, then run agentbus join again")
-		return 1
+		return no(1)
 	case code != "" && status == http.StatusForbidden:
 		fmt.Fprintf(stderr, "agentbus join: the join code was made for another machine. This machine has not joined. Make a code for this one, %s, then run agentbus join again\n", caps.Machine)
-		return 1
+		return no(1)
 	case code != "" && status == http.StatusConflict:
 		fmt.Fprintf(stderr, "agentbus join: that control knows this machine already, and this join code adds a new one only, so nothing changed. Make a code for this machine, %s, then run agentbus join again\n", caps.Machine)
-		return 1
+		return no(1)
 	case status != http.StatusCreated:
 		fmt.Fprintf(stderr, "agentbus join: control refused the request to join (HTTP %d)\n", status)
-		return 1
+		return no(1)
 	}
 	if code == "" {
 		fmt.Fprintf(stdout, "\nTo let this machine (%s) work for %s, open its cockpit's Machines page and approve it with this code:\n\n    %s\n\n", name, target, started.Code)
@@ -304,7 +347,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 			wctx, wcancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_, _, _ = loginCall(wctx, d.http, "DELETE", target+"/api/v0/runner/login", started.Token, nil, nil)
 			wcancel()
-			return 1
+			return no(1)
 		case <-time.After(poll):
 		}
 		status, _, err := loginCall(ctx, d.http, "GET", target+"/api/v0/runner/login", started.Token, nil, &st)
@@ -312,7 +355,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 			// Control may be restarting: keep asking until the sign-in expires.
 			if clock.Now().After(started.Expires) {
 				fmt.Fprintln(stderr, "agentbus join: control did not answer before the request to join expired. Run agentbus join again.")
-				return 1
+				return no(1)
 			}
 			continue
 		}
@@ -324,17 +367,17 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 	case queue.LoginApproved:
 	case queue.LoginRefused:
 		fmt.Fprintln(stderr, "agentbus join: the request to join was refused on the Machines page. Nothing was saved.")
-		return 1
+		return no(1)
 	case queue.LoginExpired:
 		fmt.Fprintln(stderr, "agentbus join: nobody approved the request to join within 15 minutes. Run agentbus join again.")
-		return 1
+		return no(1)
 	default:
 		fmt.Fprintf(stderr, "agentbus join: the request to join ended %s. Run agentbus join again.\n", st.State)
-		return 1
+		return no(1)
 	}
 	if st.Runner == nil {
 		fmt.Fprintln(stderr, "agentbus join: control approved the request to join but sent no runner. Run agentbus join again.")
-		return 1
+		return no(1)
 	}
 	statePath := filepath.Join(home, runnerState)
 	kept := ""
@@ -343,7 +386,7 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 		if err := os.Rename(statePath, kept); err != nil {
 			fmt.Fprintf(stderr, "agentbus join: approved, but the identity already in %s could not be kept aside; nothing was changed. "+
 				"The sign-in just approved will take no work. Run agentbus join again\n", statePath)
-			return 1
+			return no(1)
 		}
 	}
 	save := d.save
@@ -361,9 +404,9 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 		}
 		fmt.Fprintf(stderr, "agentbus join: approved, but %s could not be written.%s "+
 			"The sign-in just approved will take no work. Run agentbus join again\n", statePath, back)
-		return 1
+		return no(1)
 	}
-	fmt.Fprintf(stdout, "Approved: this machine is a runner of %s. Its credential is in %s (mode 0600).\n", target, statePath)
+	fmt.Fprintf(stdout, "This machine has joined %s. Its credential is in %s (mode 0600).\n", target, statePath)
 	if kept != "" {
 		// Control lists the machine once, by its machine id: the new
 		// sign-in takes its row over at its first report.
@@ -375,8 +418,13 @@ func runLogin(args []string, root string, stdout, stderr io.Writer, d loginDeps)
 		// Named, since the runner may start with another environment.
 		line = runnerHomeEnv + "=" + shellQuote(root) + " " + line
 	}
-	fmt.Fprintf(stdout, "Start the runner with: %s\n", line)
-	return 0
+	if d.goOn == nil {
+		fmt.Fprintf(stdout, "Start the runner with: %s\n", line)
+	} else {
+		fmt.Fprintf(stdout, "Its runner runs here now, until Ctrl-C. Start it again with: %s\n", line)
+	}
+	fmt.Fprintf(stdout, "To keep it running, make a service of that command: %s\n", serviceDoc)
+	return root, runArgs, 0
 }
 
 // notThisRelease is what join says of an address that answers as no control it

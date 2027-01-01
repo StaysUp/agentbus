@@ -58,7 +58,7 @@ func TestXProcAMachineWithUpWorksForASecondControl(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	join := exec.Command(up.bin, "join", second.base, "-name", "laptop")
+	join := exec.Command(up.bin, "join", second.base, addOnly, "-name", "laptop")
 	join.Env = append(env, joinCodeEnv+"="+joinCodeOf(t, second, ""))
 	if out, err := join.CombinedOutput(); err != nil {
 		t.Fatalf("join: %v\n%s", err, out)

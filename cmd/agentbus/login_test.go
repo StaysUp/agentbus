@@ -311,3 +311,53 @@ func TestJoinWithACodeFinishesByItself(t *testing.T) {
 		}
 	}
 }
+
+// Once joined, join goes on as agentbus runner with its own flags, on the folder
+// it joined with, and ends with its exit code. It does not with -add-only, nor
+// when it did not join.
+func TestJoinGoesOnAsTheRunner(t *testing.T) {
+	t.Parallel()
+	srv, js, _ := loginControl(t)
+	for _, c := range []struct {
+		name, code string
+		args       []string
+		exit       int
+		runs       string
+	}{
+		{"joined", js.NewJoinCode(nil, ""), []string{"-name", "box"}, 7, "runner -server " + srv.URL + " -name box"},
+		{"only added", js.NewJoinCode(nil, ""), []string{"-name", "box", addOnly}, 0, ""},
+		{"not joined", "abe_wrong", []string{"-name", "box"}, 1, ""},
+	} {
+		home, ran := t.TempDir(), ""
+		d := joinDeps(srv, c.code, "")
+		d.goOn = func(root string, args []string) int {
+			if root != home || !signedIn(stateOf(root)) {
+				t.Errorf("%s: the runner starts on %s", c.name, root)
+			}
+			// The locks of join have ended: the runner may take its own.
+			unlock, err := lockLogin(stateOf(root))
+			if err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			} else {
+				unlock()
+			}
+			ran = strings.Join(args, " ")
+			return 7
+		}
+		var b bytes.Buffer
+		if exit := runLogin(append([]string{srv.URL}, c.args...), home, &b, &b, d); exit != c.exit || ran != c.runs {
+			t.Errorf("%s: exit %d, ran %q; want %d, %q\n%s", c.name, exit, ran, c.exit, c.runs, b.String())
+		}
+	}
+}
+
+// agentbus join --help is an answer, not a mistake.
+func TestJoinHelp(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{"-h", "-help", "--help"} {
+		var out, errb bytes.Buffer
+		if exit := runLogin([]string{arg}, t.TempDir(), &out, &errb, loginDeps{}); exit != 0 || errb.Len() != 0 || !strings.Contains(out.String(), addOnly) || !strings.Contains(out.String(), codeStdin) {
+			t.Errorf("%s: exit %d\n%s%s", arg, exit, out.String(), errb.String())
+		}
+	}
+}

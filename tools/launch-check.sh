@@ -54,7 +54,7 @@
 # the VM's own agentbus-runner or its data. Do not run it beside a gate on
 # this machine: the VM takes much of its CPU.
 #   vm-install    the VM installs AgentBus, the same version as this machine
-#   vm-join       agentbus join on the VM; the check approves it with the code
+#   vm-join       agentbus join -add-only on the VM; the check approves it with the code
 #                 join shows (POST /api/v0/runners/pending/{id}/approve)
 #   vm-runner     the runner command join prints is started, and the runner
 #                 is online with a Linux machine of its own (GET /api/v0/runners/{id})
@@ -625,7 +625,7 @@ step_vm_install() {
 
 step_vm_join() {
   # join waits for approval, so it runs on in the VM after limactl returns.
-  in_vm sh -c 'cd "$1" && (AGENTBUS_RUNNER_HOME="$1/data" nohup "$1/bin/agentbus" join "$2" -name "$3" -folder "$1/folder" > "$1/join.log" 2>&1 < /dev/null & echo $! > "$1/join.pid")' \
+  in_vm sh -c 'cd "$1" && (AGENTBUS_RUNNER_HOME="$1/data" nohup "$1/bin/agentbus" join "$2" -add-only -name "$3" -folder "$1/folder" > "$1/join.log" 2>&1 < /dev/null & echo $! > "$1/join.pid")' \
     sh "$vmdir" "http://host.lima.internal:$port" "$vmname" 2>>"$tmp/vm.log" || { why="could not start agentbus join in $rvm"; return 1; }
   # The code join shows; read into a variable only, never printed.
   jcode=

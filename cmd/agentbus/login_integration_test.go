@@ -61,7 +61,7 @@ func TestLoginApproved(t *testing.T) {
 	}
 	// It names no sign-in id: control lists the machine by its own id,
 	// which join sent from this data folder.
-	if strings.Contains(out.String(), rn.ID) || !strings.Contains(out.String(), "Approved: this machine is a runner of "+srv.URL) ||
+	if strings.Contains(out.String(), rn.ID) || !strings.Contains(out.String(), "This machine has joined "+srv.URL) ||
 		rn.MachineID() == "" || readMachine(t, home) != rn.MachineID() ||
 		!strings.Contains(out.String(), "Start the runner with: AGENTBUS_RUNNER_HOME="+home+" /opt/agentbus/agentbus runner -server "+srv.URL+" -name box -folder /srv/app\n") {
 		t.Fatalf("out: %s", out.String())
