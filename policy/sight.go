@@ -16,6 +16,9 @@ import (
 // thing, it shows the thing to every key below that key, for the actions it names. On
 // any other key it narrows, as every line does. A line with no on, and no list at all,
 // share nothing: they say what a key may do with what it sees.
+//
+// One on a Tree shares nothing either: it gives the key that holds it sight of that tree,
+// and no key below it (tree.go).
 
 // Made is who made the thing an Ask is about.
 type Made struct {
@@ -46,10 +49,12 @@ func Held(on string) bool {
 }
 
 // Losing is what to tell who gives a key that had no allow list, was, one that shares a
-// thing, now: a list is all the key may do, so the rest goes unless it is written too. ""
+// thing or gives it a tree, now: a list is all the key may do, so the rest goes unless it is written too. ""
 // when nothing does.
 func Losing(was, now Spec) string {
-	shares := func(r Rule) bool { return held[typeOf(r.On)] && slices.Contains(ResourceTypes, typeOf(r.On)) }
+	shares := func(r Rule) bool {
+		return isTree(r.On) || held[typeOf(r.On)] && slices.Contains(ResourceTypes, typeOf(r.On))
+	}
 	if was.Allow != nil || !slices.ContainsFunc(now.Allow, shares) {
 		return ""
 	}
@@ -63,7 +68,7 @@ func Losing(was, now Spec) string {
 		return ""
 	}
 	return "allow: this key had no list, so it could do all that the key above it may. Now it may do only what these lines say, and so may every key below it. " +
-		"To share and lose nothing, also add a line for each level it should keep, with no on. These have none: " + strings.Join(gone, ", ")
+		"To lose nothing, also add a line for each level it should keep, with no on. These have none: " + strings.Join(gone, ", ")
 }
 
 // SeesAll says the acting key of chain is a root, which sees every thing.
@@ -75,10 +80,11 @@ func SeesAll(chain []Link) bool { return len(chain) == 1 }
 //
 // In a session that is the acting key's own, no line on it is asked: a turn there never
 // was. In any other, one of an agent's maker too, a forbid that names it holds.
-func DecideIn(chain []Link, ask Ask) Decision {
+func DecideIn(chain []Link, about Ask) Decision {
+	ask := whose(chain, about)
 	level, ok := ActionLevel(ask.Action)
 	if !ok || len(chain) == 0 {
-		return Decide(chain, ask)
+		return Decide(chain, about)
 	}
 	if d, ok := unseen(chain, ask, level); !ok {
 		return d
@@ -106,8 +112,9 @@ func (m *Made) own(chain []Link) bool {
 // unseen is why chain does not see the thing of ask, as a refusal; ok is true when it
 // does. A thing that is there only for other actions is no secret, so its refusal is
 // not Hidden. An ask that does not say who made its thing is refused.
-func unseen(chain []Link, ask Ask, level Level) (d Decision, ok bool) {
-	if !Held(ask.On) || SeesAll(chain) {
+func unseen(chain []Link, ask asked, level Level) (d Decision, ok bool) {
+	// A thing of no type that says who made it is asked too: a timer of no session.
+	if !Held(ask.On) && (ask.On != "" || ask.Made == nil) || SeesAll(chain) {
 		return d, true
 	}
 	d = Decision{Hidden: true, Rule: "another key made it and does not share it, or it is not there"}
@@ -121,16 +128,27 @@ func unseen(chain []Link, ask Ask, level Level) (d Decision, ok bool) {
 	if m.Shown {
 		d = Decision{Rule: "it is another key's, and only that key and those above it may"}
 	}
-	for _, k := range chain[:len(chain)-1] {
+	if me := chain[len(chain)-1]; me.Spec != nil {
+		for _, r := range me.Spec.Allow {
+			switch {
+			case !isTree(r.On):
+			case r.allows(chain, ask, level):
+				return Decision{}, true
+			case r.givenTo(chain, ask):
+				d = Decision{Rule: me.Key + " sees it for other actions", Key: me.Key}
+			}
+		}
+	}
+	for i, k := range chain[:len(chain)-1] {
 		if k.Key != m.By || k.Spec == nil {
 			continue
 		}
 		for _, r := range k.Spec.Allow {
 			switch {
-			case r.On == "":
-			case r.allows(ask, level):
+			case r.On == "" || isTree(r.On):
+			case r.allows(chain[:i+1], ask, level):
 				return Decision{}, true
-			case r.onMatches(ask):
+			case r.onMatches(ask, true):
 				d = Decision{Rule: k.Key + " made it, and shares it for other actions", Key: k.Key}
 			}
 		}

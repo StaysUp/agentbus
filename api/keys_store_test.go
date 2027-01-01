@@ -159,7 +159,7 @@ func (m *memKeys) CreateKeyBy(_, name string, spec policy.Spec, asker *queue.By,
 	if err != nil {
 		return queue.Key{}, err
 	}
-	if gap := policy.Covered(m.chain(maker), spec); gap != nil {
+	if gap := policy.Covered(m.chain(maker), spec, nil); gap != nil {
 		return queue.Key{}, gap
 	}
 	m.n++

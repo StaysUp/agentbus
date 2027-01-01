@@ -288,11 +288,11 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 	if name == "" {
 		name = string(spec.AgentID)
 	}
-	made, err := q.agentMade(team, string(spec.AgentID))
+	made, keys, err := q.agentMade(team, string(spec.AgentID))
 	if err != nil {
 		return "", err
 	}
-	if d := policy.Decide(chain, policy.Ask{Action: "startTurn", On: policy.Named(policy.Agent, name), Made: made}); !d.Allow {
+	if d := policy.Decide(chain, policy.Ask{Action: "startTurn", On: policy.Named(policy.Agent, name), Made: made, Keys: keys}); !d.Allow {
 		return "the policy refuses startTurn: " + d.Line(key), nil
 	}
 	if q.runs.Sends != nil {
@@ -303,20 +303,21 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 
 // agentMade is who made agent id: the key that made its own, which sees it and shares
 // it, as do its own key and those above. The other agents of that maker see it too. nil for one that has no row.
-func (q *Queue) agentMade(team, id string) (*policy.Made, error) {
+// With it, the key tree it was read from.
+func (q *Queue) agentMade(team, id string) (*policy.Made, KeyTree, error) {
 	key, err := keyOfAgent(q.rd, Spec{AgentID: ids.AgentID(id)})
 	if errors.Is(err, ErrNoAgentKey) {
-		return nil, nil
+		return nil, KeyTree{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, KeyTree{}, err
 	}
 	t, err := q.KeyTree(team)
 	if err != nil {
-		return nil, err
+		return nil, t, err
 	}
 	by := t.By(key)
-	return &policy.Made{By: by, Of: t.Up(key), Agents: t.Agents(by)}, nil
+	return &policy.Made{By: by, Of: t.Up(key), Agents: t.Agents(by)}, t, nil
 }
 
 // specOfColumn is a key's own lines as its policy column holds them, written

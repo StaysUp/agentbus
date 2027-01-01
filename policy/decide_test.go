@@ -203,7 +203,7 @@ func TestTheWalks(t *testing.T) {
 	for walk, keys := range map[string][]string{"A": {"B", "C"}, "B": {"W", "R", "comp"}, "C": {"P", "D", "rd"}} {
 		for _, k := range keys {
 			up := chain(walk, k)
-			if gap := Covered(up[:len(up)-1], *specs[k]); gap != nil {
+			if gap := Covered(up[:len(up)-1], *specs[k], nil); gap != nil {
 				t.Errorf("walk %s: %s cannot be made: %v", walk, k, gap)
 			}
 		}

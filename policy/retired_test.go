@@ -159,28 +159,28 @@ func TestAKeyWithABoxLineStillFits(t *testing.T) {
 	some := stored(t, `{"allow":[{"action":"read"},{"action":"write"},{"action":"permissions"}]}`)
 	steward := stored(t, `{"allow":[{"action":"read","on":"Integration::github"},{"action":"box","on":"Box::none"}]}`)
 	above := []Link{{"key_above", &some}}
-	if gap := Covered(above, steward); gap != nil {
+	if gap := Covered(above, steward, nil); gap != nil {
 		t.Errorf("the box's line under a key of some levels: %v", gap)
 	}
 	for _, doc := range boxForms {
 		s := stored(t, doc)
-		if gap := Covered([]Link{{"key_above", &s}}, s); gap != nil {
+		if gap := Covered([]Link{{"key_above", &s}}, s, nil); gap != nil {
 			t.Errorf("%s: the same lines below it: %v", doc, gap)
 		}
 		narrower := s.Clone()
 		narrower.Forbid = append(narrower.Forbid, Rule{Action: "delete"})
-		if why := Narrows(s, narrower); why != "" {
+		if why := Narrows(s, narrower, nil); why != "" {
 			t.Errorf("%s: with a forbid more: %s", doc, why)
 		}
 		bare := withoutBox(s)
-		if gap := Covered([]Link{{"key_above", &s}}, bare); gap != nil {
+		if gap := Covered([]Link{{"key_above", &s}}, bare, nil); gap != nil {
 			t.Errorf("%s: the same lines with the box's words out: %v", doc, gap)
 		}
-		if why := Narrows(s, bare); why != "" {
+		if why := Narrows(s, bare, nil); why != "" {
 			t.Errorf("%s: the box's words taken off: %s", doc, why)
 		}
 	}
-	if gap := Covered(above, Spec{Allow: []Rule{{Action: "launchRocket"}}}); gap == nil {
+	if gap := Covered(above, Spec{Allow: []Rule{{Action: "launchRocket"}}}, nil); gap == nil {
 		t.Error("a word that never was an action is covered by some levels")
 	}
 }

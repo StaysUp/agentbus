@@ -52,7 +52,7 @@ func TestCovered(t *testing.T) {
 		{"a key's id may be the skipped name", []Rule{r("getKey", "", "Key::ci")}, r("getKey", "Key::key_1"), false},
 	} {
 		s := Spec{Allow: []Rule{c.n}}
-		gap := Covered([]Link{{"key_m", &Spec{Allow: c.has}}}, s)
+		gap := Covered([]Link{{"key_m", &Spec{Allow: c.has}}}, s, nil)
 		if (gap == nil) != c.ok {
 			t.Errorf("%s: %v, want covered %v", c.name, gap, c.ok)
 		}
@@ -73,12 +73,12 @@ func TestCovered(t *testing.T) {
 		{[]Link{{"key_root", &root}, {"key_old", nil}}, "key_old"},
 		{[]Link{{"key_root", &root}, {"key_e", &Spec{Allow: []Rule{}}}}, "key_e"},
 	} {
-		gap := Covered(c.chain, line)
+		gap := Covered(c.chain, line, nil)
 		if (gap == nil) != (c.by == "") || gap != nil && gap.Key != c.by {
 			t.Errorf("%v: %v, want a gap at %q", c.chain, gap, c.by)
 		}
 	}
-	if gap := Covered([]Link{{"key_e", &Spec{Allow: []Rule{}}}}, Spec{Forbid: []Rule{r("send", "")}}); gap != nil {
+	if gap := Covered([]Link{{"key_e", &Spec{Allow: []Rule{}}}}, Spec{Forbid: []Rule{r("send", "")}}, nil); gap != nil {
 		t.Errorf("forbids need no cover: %v", gap)
 	}
 }
@@ -105,7 +105,7 @@ func TestNarrows(t *testing.T) {
 		{"a forbid given a hole", Spec{Forbid: []Rule{{Action: "permissions"}}}, Spec{Forbid: []Rule{{Action: "permissions", Except: []string{"createKey"}}}}, false},
 		{"a forbid's hole closed", Spec{Forbid: []Rule{{Action: "permissions", Except: []string{"createKey"}}}}, Spec{Forbid: []Rule{{Action: "permissions"}}}, true},
 	} {
-		if why := Narrows(c.cur, c.next); (why == "") != c.ok {
+		if why := Narrows(c.cur, c.next, nil); (why == "") != c.ok {
 			t.Errorf("%s: %q, want ok %v", c.name, why, c.ok)
 		}
 	}
@@ -200,7 +200,7 @@ func TestAChildNeverGetsMore(t *testing.T) {
 			}
 		}
 		maker, line := genRules(r, 5), genRule(r)
-		if Covered([]Link{{"key_m", &Spec{Allow: maker}}}, Spec{Allow: []Rule{line}}) != nil {
+		if Covered([]Link{{"key_m", &Spec{Allow: maker}}}, Spec{Allow: []Rule{line}}, nil) != nil {
 			continue
 		}
 		covers++
@@ -232,7 +232,7 @@ func TestNarrowingNeverWidens(t *testing.T) {
 		if r.Intn(2) == 0 {
 			next.Forbid = append(next.Forbid, cur.Forbid...)
 		}
-		if Narrows(*cur, *next) != "" {
+		if Narrows(*cur, *next, nil) != "" {
 			continue
 		}
 		for range 6 {

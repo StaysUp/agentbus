@@ -74,6 +74,14 @@ func TestAnOnStartsOnlyAnAgentItsKeySees(t *testing.T) {
 	if may(bobs) == "" {
 		t.Error("an agent of a key below starts one of the key above its maker")
 	}
+	onTree := policy.Spec{Allow: []policy.Rule{{Action: "startTurn", On: "Tree::" + root.ID}}}
+	org, err := q.CreateKey(DefaultTeam, "org", onTree, byRef(root.ID), "h-org", time.Unix(1_800_000_001, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why := may(org.ID); why != "" {
+		t.Errorf("a key with a line on the root's tree: %s", why)
+	}
 	tree, err := q.KeyTree(DefaultTeam)
 	if err != nil {
 		t.Fatal(err)

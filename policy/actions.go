@@ -236,5 +236,5 @@ const (
 // ResourceTypes, and sharing one has no shape yet.
 const Machine = "Machine"
 
-// ResourceTypes are the types a line's object names.
-var ResourceTypes = []string{Agent, Session, KeyType, Integration, Model, Folder, Automation}
+// ResourceTypes are the types a line's object names: of a thing, or a key's whole Tree.
+var ResourceTypes = []string{Agent, Session, KeyType, Integration, Model, Folder, Automation, Tree}

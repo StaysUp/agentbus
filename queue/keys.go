@@ -236,7 +236,11 @@ func policyUnder(tx *sql.Tx, team, maker string, spec policy.Spec) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if gap := policy.Covered(chain, spec); gap != nil {
+	keys, err := keyTree(tx, team)
+	if err != nil {
+		return "", err
+	}
+	if gap := policy.Covered(chain, spec, keys); gap != nil {
 		return "", gap
 	}
 	return SpecColumn(spec)
@@ -485,15 +489,19 @@ func (q *Queue) UpdateKey(team, id string, by *By, version int, spec policy.Spec
 		if out.Version != version {
 			return &KeyVersionError{Version: out.Version}
 		}
+		keys, err := keyTree(tx, team)
+		if err != nil {
+			return err
+		}
 		if self && out.MadeBy != "" {
 			if out.Policy == nil {
 				return &KeyWidens{Why: "the key's policy cannot be read; a key above it sets a new one"}
 			}
-			if why := policy.Narrows(*out.Policy, spec); why != "" {
+			if why := policy.Narrows(*out.Policy, spec, keys); why != "" {
 				return &KeyWidens{Why: why}
 			}
 		}
-		if gap := policy.Covered(above, spec); gap != nil {
+		if gap := policy.Covered(above, spec, keys); gap != nil {
 			return gap
 		}
 		if err := setLinesTx(tx, team, id, spec, actor, now); err != nil {

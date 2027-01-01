@@ -54,11 +54,11 @@ func (q *Queue) changeMachine(team, machine, action string, by *By, write func(t
 // mayChangeTx says whether control knows machine, a removed one too, and whether who acts
 // by chain may do action to it: whose it is now (machineMade), and then the lines.
 func mayChangeTx(tx *sql.Tx, team string, chain []policy.Link, action string, machine ids.MachineID) (known, may bool, err error) {
-	made, err := machineMade(tx, team, machine)
+	made, keys, err := machineMade(tx, team, machine)
 	if err != nil || made == nil {
 		return false, false, err
 	}
-	return true, policy.Decide(chain, policy.Ask{Action: action, On: policy.Named(policy.Machine, string(machine)), Made: made}).Allow, nil
+	return true, policy.Decide(chain, policy.Ask{Action: action, On: policy.Named(policy.Machine, string(machine)), Made: made, Keys: keys}).Allow, nil
 }
 
 // mayTakeTx says key may let in the machine that calls itself machine: a new one, or
