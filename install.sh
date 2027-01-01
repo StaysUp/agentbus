@@ -67,6 +67,20 @@ in_quotes() {
   printf '%s' "$1" | sed "s/'/'\\\\''/g"
 }
 
+# next_steps says what to run now, with the binary just installed
+# ($quoted_bin). On Linux with no display there is no browser to open here:
+# up runs agents on this machine too, server runs control alone (#1001).
+next_steps() {
+  if [ "$os" = linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    say "Next: '$quoted_bin' up       to run control and agents on this machine"
+    say "  or: '$quoted_bin' server   to run control alone, for agents on other machines"
+    say "Either prints a one-time sign-in link. Behind an HTTPS proxy, add -url with its address."
+  else
+    say "Next: '$quoted_bin' up -open"
+    say "It opens the cockpit in your browser, signed in."
+  fi
+}
+
 # other_first says that another agentbus than the one just installed in $1 comes
 # first on PATH, and what to do. The old one is left as it is: the person may
 # still run it. False when a bare agentbus is the one just installed, by a link
@@ -353,5 +367,4 @@ say ""
 # agentbus may be another one earlier on PATH, or none at all.
 next_dir=$(CDPATH= cd -P "$dir" && pwd -P)
 quoted_bin=$(in_quotes "$next_dir/agentbus")
-say "Next: '$quoted_bin' up -open"
-say "It opens the cockpit in your browser, signed in."
+next_steps
