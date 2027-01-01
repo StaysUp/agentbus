@@ -65,6 +65,12 @@ leaves the box: model calls, tools, delivery.
    it read.
 8. **Secrets never reach the record.** No credential, header value or token is
    written to an event, a log or a file.
+34. **Vendor secrets** (a tool's login, a vendor's API key) are how an engine
+    reaches its model. A tool's login stays where the tool keeps it: AgentBus
+    never moves, copies or manages it. A vendor API key is a secret the person
+    sets on control: held there, added at AgentBus's edge, never shown. Either
+    way, a secret only tells which runners can serve a turn; it never ties a turn
+    to one.
 27. **We build the promises; everything else we adopt.** The promises are ours
     to build and review hardest: the record, made by the edge and not by the
     agent; every action traced to the person it acted for; the edges and the
