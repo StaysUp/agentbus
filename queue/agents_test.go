@@ -50,13 +50,13 @@ func TestAStopBetweenTheWritesOfAnAgent(t *testing.T) {
 			t.Errorf("%s stopped before %s left:\n%s\nwant:\n%s", what, before, now, was)
 		}
 	}
-	for _, w := range []string{`INSERT ON api_keys`, `INSERT ON agents`, `INSERT ON agent_changes`} {
+	for _, w := range []string{`INSERT ON api_keys`, `INSERT ON agents`, `INSERT ON agent_changes`, `UPDATE OF version ON agents`} {
 		stopped("making", w, add)
 	}
 	if err := add(); err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range []string{`UPDATE OF state ON agents`, `UPDATE OF revoked ON api_keys`, `INSERT ON agent_changes`} {
+	for _, w := range []string{`UPDATE OF state ON agents`, `UPDATE OF revoked ON api_keys`, `INSERT ON agent_changes`, `UPDATE OF version ON agents`} {
 		stopped("removing", w, remove)
 	}
 	if err := remove(); err != nil {

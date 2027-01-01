@@ -2,11 +2,14 @@ package queue
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // rowOf is agent id's row in q.
@@ -85,5 +88,64 @@ func TestAgentRowKeepsItsVersion(t *testing.T) {
 	// No number comes back after a removal and a reopen.
 	if _, v2, err := q.AddAgentAt("a_next", json.RawMessage(`{"id":"a_next"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_next"}}); err != nil || v2 != v1+2 {
 		t.Fatalf("the next agent's version %d %v, want %d", v2, err, v1+2)
+	}
+}
+
+// The compare and the write are one transaction: of many edits based on one
+// version, exactly one is made. All of them wait for the database at once, so a
+// compare made before the transaction would pass for each.
+func TestOneWriteOfAVersionIsMade(t *testing.T) {
+	q := keysQueue(t)
+	before := rowOf(t, q, "a_1").Version
+	change := agentrow.Change{Keys: []string{"a_1"}, If: agentrow.VersionOf(before)}
+	hold, err := q.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := make([]error, 32)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = q.SetAgent("a_1", json.RawMessage(`{"id":"a_1"}`), change)
+		}()
+	}
+	// One waits for the connection, the others behind it.
+	testwait.Until(t, "every edit to wait", func() bool { return q.db.gate.queued() == len(errs)-1 })
+	if err := hold.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	made := 0
+	for _, err := range errs {
+		if err == nil {
+			made++
+		} else if !errors.Is(err, agentrow.ErrChanged) {
+			t.Errorf("an edit that lost: %v, want ErrChanged", err)
+		}
+	}
+	var changes int
+	if err := q.db.QueryRow(`SELECT COUNT(*) FROM agent_changes WHERE keys = '["a_1"]' AND seq > ?`, before).Scan(&changes); err != nil {
+		t.Fatal(err)
+	}
+	if made != 1 || changes != 1 {
+		t.Fatalf("%d edits were made and %d changes noted, want 1 of each", made, changes)
+	}
+}
+
+// A caller who may not change the agent is refused for that, whatever version
+// it names: a refusal never says whether a version is the agent's.
+func TestAVersionIsComparedForWhoMayChangeTheAgent(t *testing.T) {
+	q := keysQueue(t)
+	beside, err := q.CreateKey(DefaultTeam, "beside", policy.Spec{}, nil, "h-beside", q.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := rowOf(t, q, "a_1").Version
+	for _, v := range []agentrow.Version{agentrow.VersionOf(at), agentrow.VersionOf(at + 100)} {
+		if err := q.SetAgent("a_1", json.RawMessage(`{}`), agentrow.Change{Asker: byRef(beside.ID), If: v}); !errors.Is(err, ErrNotAbove) {
+			t.Errorf("at version %s: %v, want ErrNotAbove", v, err)
+		}
 	}
 }

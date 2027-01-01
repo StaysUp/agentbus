@@ -3,6 +3,8 @@ package agents
 import (
 	"errors"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/staysup/agentbus/agentrow"
@@ -103,5 +105,45 @@ func TestAnAgentFromBeforeVersionsMovesOn(t *testing.T) {
 	}
 	if err := ed.RemoveIf(made.ID, e.Tag()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Of several edits made from one read at once, exactly one succeeds: the
+// others get ErrChanged, and the agent and its row are that one's.
+func TestOneOfManyEditsFromOneReadSucceeds(t *testing.T) {
+	s, db := openAt(t, t.TempDir())
+	a, err := s.Create(Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "sonnet", Mode: settings.ModeDirect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	made, errs := make([]Agent, 20), make([]error, 20)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range made {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			made[i], errs[i] = s.As(nil, nil).UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "m-" + strconv.Itoa(i)}, a.Tag())
+		}()
+	}
+	close(start)
+	wg.Wait()
+	var won []Agent
+	for i, err := range errs {
+		if err == nil {
+			won = append(won, made[i])
+		} else if !errors.Is(err, agentrow.ErrChanged) {
+			t.Errorf("an edit that lost: %v, want ErrChanged", err)
+		}
+	}
+	if len(won) != 1 {
+		t.Fatalf("%d edits from one read succeeded, want 1", len(won))
+	}
+	if got, err := s.Get(a.ID); err != nil || got.Model != won[0].Model || got.Version != won[0].Version {
+		t.Errorf("the agent is %+v %v, want %+v", got, err, won[0])
+	}
+	if rows, err := db.Agents(); err != nil || len(rows) != 1 || rows[0].Version != won[0].Version {
+		t.Errorf("the row is %+v %v, want version %d", rows, err, won[0].Version)
 	}
 }

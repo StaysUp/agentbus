@@ -150,6 +150,20 @@ func TestAgentWriteNamesTheVersionItRead(t *testing.T) {
 			t.Fatalf("after If-Match %s the model is %q, want opus", c.match, m)
 		}
 	}
+	// Nor is one that is there but empty, or sent twice, taken as none.
+	for _, sent := range [][]string{{""}, {"", created}, {edited, created}} {
+		for method, body := range map[string]string{"PUT": `{"name":"Reviewer","harness":"claude","access":"subscription","model":"sonnet"}`, "DELETE": ""} {
+			r := e.req(t, method, path, strings.NewReader(body))
+			r.Header["If-Match"] = sent
+			if resp, raw := do(t, r); resp.StatusCode != http.StatusPreconditionRequired {
+				t.Fatalf("%s with If-Match %q: %d %s, want 428", method, sent, resp.StatusCode, raw)
+			}
+			if m := model(string(ag.ID)); m != "opus" {
+				t.Fatalf("after %s with If-Match %q the model is %q, want opus", method, sent, m)
+			}
+		}
+	}
+
 	// * replaces whatever is there.
 	resp, raw = send("PUT", path, "*", `{"name":"Reviewer","harness":"claude","access":"subscription","model":"haiku"}`)
 	if resp.StatusCode != http.StatusOK {

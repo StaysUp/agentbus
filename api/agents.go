@@ -120,7 +120,7 @@ var agentWriteHeaders = []param{{name: "If-Match", doc: "The agent's version, qu
 
 var (
 	agentChanged = fail(http.StatusPreconditionFailed, "The agent changed since the version in If-Match was read. GET it again and apply your change to what is there now.")
-	agentNoMatch = fail(http.StatusPreconditionRequired, "If-Match is not a quoted version or *.")
+	agentNoMatch = fail(http.StatusPreconditionRequired, "If-Match is not one quoted version or *.")
 )
 
 // agentIfMatchRequired refuses an agent's write that sends no If-Match with
@@ -134,14 +134,17 @@ const agentChangedMsg = "the agent changed since the version in If-Match was rea
 
 // agentMatch is the version an agent's write names in If-Match, or false
 // once it has answered. While agentIfMatchRequired is off, a write with no
-// If-Match is taken as If-Match: *.
+// If-Match is taken as If-Match: *. One that is there and names no version, an
+// empty one too, never is.
 func agentMatch(w http.ResponseWriter, r *http.Request) (agentrow.Version, bool) {
-	m := strings.TrimSpace(r.Header.Get("If-Match"))
-	if m == "" && !agentIfMatchRequired {
+	sent := r.Header.Values("If-Match")
+	if len(sent) == 0 && !agentIfMatchRequired {
 		return agentrow.Any, true
 	}
-	if v, ok := ifMatch(m); ok {
-		return v, true
+	if len(sent) == 1 {
+		if v, ok := ifMatch(sent[0]); ok {
+			return v, true
+		}
 	}
 	writeError(w, http.StatusPreconditionRequired, "send If-Match with the ETag of your GET, or * to replace whatever is there")
 	return agentrow.Any, false
