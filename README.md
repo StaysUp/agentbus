@@ -194,11 +194,12 @@ managing agents, keys, secrets, integrations, automations, tools and machines. A
 package can bring its own lines.
 
 **An agent from a general package manages AgentBus as you can.** Claude, Codex,
-Antigravity and OpenCode bring no lines; the role packages do. To what you made,
-such an agent can:
+Antigravity and OpenCode bring no lines; the role packages do. Such an
+agent can:
 
 - replace or remove any saved secret, and list their names, never a value;
-- add or remove any integration, with its token.
+- add or remove any integration, with its token;
+- add or remove any tool, for every agent on control.
 
 Your own machines, agents, automations and keys it cannot change. What it makes
 is below its own key. To take managing away, put `forbid permissions` on its
