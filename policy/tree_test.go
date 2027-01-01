@@ -338,7 +338,7 @@ func TestGiven(t *testing.T) {
 	o := newOrg()
 	o.lines["scout"] = &Spec{Allow: []Rule{on("read", "Tree::root", "Tree::alice"), on("stopTurn", "Tree::nobody"), on("read", "Agent::X")}}
 	o.lines["bob"] = &Spec{Allow: []Rule{on("read", "Tree::b"), on("stopTurn", "Tree::a")}}
-	for id, want := range map[string]string{"b": "scout", "a": "scout bob", "alice": "bob", "painter": "bob", "root": "scout"} {
+	for id, want := range map[string]string{"b": "scout", "a": "scout bob", "alice": "scout bob", "painter": "scout bob", "root": "scout"} {
 		var got []string
 		for _, k := range []string{"scout", "low", "bob", "carol"} {
 			if Given(o.chain(k), id, o) {
@@ -357,54 +357,84 @@ func TestGiven(t *testing.T) {
 	}
 }
 
-// A key is listed by what still comes through to it: the giver's own line, a list or a forbid
-// above it may have narrowed its line to one action, or to none.
-func TestGivenForWhatComesThrough(t *testing.T) {
+// Who is listed: each key whose line gives the tree for an action that the line names, and
+// nothing of what other lines leave of it. The promise, asked of Decide for every action and
+// every kind of thing: whoever may do an act on a thing by a tree line is listed.
+func TestWhoReadsByATreeLineIsListed(t *testing.T) {
 	t.Parallel()
 	every := Rule{Action: "read"}
+	lines := func(allow ...Rule) *Spec { return &Spec{Allow: allow} }
+	but := func(s *Spec, forbid ...Rule) *Spec { return &Spec{Allow: s.Allow, Forbid: forbid} }
+	wide, low := lines(on("read", "Tree::root")), lines(on("read", "Tree::a"))
 	for name, c := range map[string]struct {
 		root, scout, low *Spec
-		want             bool
+		can              bool // low may do some act on some thing of a's
+		listed           bool // on a's row
 		nothing          bool // low's line gives nothing, and it is told so
 	}{
-		"all of it":                         {nil, &Spec{Allow: []Rule{on("read", "Tree::root")}}, &Spec{Allow: []Rule{on("read", "Tree::a")}}, true, false},
-		"the giver holds one action of it":  {nil, &Spec{Allow: []Rule{on("getTurn", "Tree::root")}}, &Spec{Allow: []Rule{on("read", "Tree::a")}}, true, false},
-		"the giver holds all but one":       {nil, &Spec{Allow: []Rule{on("read", "Tree::root", "getTurn")}}, &Spec{Allow: []Rule{on("read", "Tree::a")}}, true, false},
-		"and that one is all it was given":  {nil, &Spec{Allow: []Rule{on("read", "Tree::root", "getTurn")}}, &Spec{Allow: []Rule{on("getTurn", "Tree::a")}}, false, true},
-		"another action than the giver's":   {nil, &Spec{Allow: []Rule{on("stopTurn", "Tree::root")}}, &Spec{Allow: []Rule{on("read", "Tree::a")}}, false, true},
-		"a forbid of its own, on all of it": {nil, &Spec{Allow: []Rule{on("read", "Tree::root")}}, &Spec{Allow: []Rule{on("read", "Tree::a")}, Forbid: []Rule{every}}, false, false},
-		"a forbid of the giver's, on it":    {nil, &Spec{Allow: []Rule{on("read", "Tree::root")}, Forbid: []Rule{on("read", "Tree::a")}}, &Spec{Allow: []Rule{on("read", "Tree::a")}}, false, false},
-		"a forbid on one action":            {nil, &Spec{Allow: []Rule{on("read", "Tree::root")}, Forbid: []Rule{on("getTurn", "")}}, &Spec{Allow: []Rule{on("read", "Tree::a")}}, true, false},
-		"a forbid on another tree":          {nil, &Spec{Allow: []Rule{on("read", "Tree::root")}, Forbid: []Rule{on("read", "Tree::b")}}, &Spec{Allow: []Rule{on("read", "Tree::a")}}, true, false},
-		"a forbid on a type of thing":       {nil, &Spec{Allow: []Rule{on("read", "Tree::root")}, Forbid: []Rule{on("read", "Agent::**")}}, &Spec{Allow: []Rule{on("read", "Tree::a")}}, true, false},
-		"a root that forbids it":            {&Spec{Allow: Root().Allow, Forbid: []Rule{every}}, &Spec{Allow: []Rule{on("read", "Tree::root")}}, &Spec{Allow: []Rule{on("read", "Tree::a")}}, false, false},
+		"all of it":                           {nil, wide, low, true, true, false},
+		"but the keys":                        {nil, wide, lines(on("read", "Tree::a", "Key::**")), true, true, false}, // Codex, round two
+		"but every kind of thing but one":     {nil, wide, lines(on("read", "Tree::a", "Key::**", "Agent::**", "Session::**")), true, true, false},
+		"but the tree itself":                 {nil, wide, lines(on("read", "Tree::a", "Tree::a")), false, true, false},
+		"a forbid but for a tree apart":       {nil, wide, but(low, on("read", "", "Tree::b")), false, true, false}, // Codex, round two
+		"a forbid but for a tree in it":       {nil, wide, but(low, on("read", "", "Tree::alice")), true, true, false},
+		"a forbid but for the sessions":       {nil, wide, but(low, on("read", "", "Session::**")), true, true, false},
+		"a forbid of its own, on all of it":   {nil, wide, but(low, every), false, true, false},
+		"the giver but for the keys":          {nil, lines(on("read", "Tree::root", "Key::**")), low, true, true, false},
+		"the giver but for that tree":         {nil, lines(on("read", "Tree::root", "Tree::a")), low, false, true, false},
+		"two givers' lines, each but a kind":  {nil, lines(on("read", "Tree::root", "Key::**"), on("read", "Tree::a", "Session::**")), low, true, true, false},
+		"a forbid of the giver's, on it":      {nil, but(wide, on("read", "Tree::a")), low, false, true, false},
+		"a forbid of the giver's, one action": {nil, but(wide, on("getTurn", "")), low, true, true, false},
+		"a forbid on another tree":            {nil, but(wide, on("read", "Tree::b")), low, true, true, false},
+		"a forbid on a type of thing":         {nil, but(wide, on("read", "Agent::**")), low, true, true, false},
+		"a root that forbids it":              {but(&Spec{Allow: Root().Allow}, every), wide, low, false, true, false},
+		"the giver holds one action of it":    {nil, lines(on("getTurn", "Tree::root")), low, true, true, false},
+		"the giver holds all but one":         {nil, lines(on("read", "Tree::root", "getTurn")), low, true, true, false},
+		"and that one is all it was given":    {nil, lines(on("read", "Tree::root", "getTurn")), lines(on("getTurn", "Tree::a")), false, false, true},
+		"another action than the giver's":     {nil, lines(on("stopTurn", "Tree::root")), low, false, false, true},
+		"the giver was given another tree":    {nil, lines(on("read", "Tree::b")), low, false, false, true},
+		"no line on a tree":                   {nil, wide, lines(every), false, false, false},
 	} {
 		o := newOrg()
 		if c.root != nil {
 			o.lines["root"] = c.root
 		}
 		o.lines["scout"], o.lines["low"] = c.scout, c.low
-		if got := Given(o.chain("low"), "a", o); got != c.want {
+		if got := Given(o.chain("low"), "a", o); got != c.listed {
 			t.Errorf("%s: listed %v", name, got)
 		}
 		if got := len(GivesNothing(o.chain("low"), o)) > 0; got != c.nothing {
 			t.Errorf("%s: gives nothing %v", name, got)
 		}
-		// It is listed when Decide lets it do some act with some thing of that key.
 		can := false
-		for action := range Actions() {
-			for _, typ := range []string{Agent, Session, Automation, KeyType} {
-				can = can || o.asks("low", Ask{Action: action, On: typ + "::x", Made: &Made{By: "a", Of: o.Up("a")}}) == "yes"
+		for of := range o.by {
+			if slices.Contains(o.Up(of), "low") || slices.Contains(o.Up("low"), of) {
+				continue // its own, or a key above it, whose row lists it in no case
+			}
+			for typ := range held {
+				for action := range Actions() {
+					ask := Ask{Action: action, On: typ + "::x", Made: &Made{By: of, Of: o.Up(of)}}
+					if typ == KeyType {
+						ask.On = Named(KeyType, of)
+					}
+					if o.asks("low", ask) != "yes" {
+						continue
+					}
+					can = can || slices.Contains(o.Up(of), "a")
+					if !Given(o.chain("low"), of, o) {
+						t.Errorf("%s: it may %s on a %s of %s, whose row does not list it", name, action, typ, of)
+					}
+				}
 			}
 		}
-		if can != c.want {
-			t.Errorf("%s: it can do something %v, and is listed %v", name, can, c.want)
+		if can != c.can {
+			t.Errorf("%s: it can do something with a's: %v", name, can)
 		}
 	}
 	// What is given for one action is there: another act on it is refused, and not as on
 	// what is not there.
 	o := newOrg()
-	o.lines["scout"], o.lines["low"] = &Spec{Allow: []Rule{on("getTurn", "Tree::root")}}, &Spec{Allow: []Rule{on("read", "Tree::a")}}
+	o.lines["scout"], o.lines["low"] = lines(on("getTurn", "Tree::root")), low
 	if got := o.may("low", "getTurn", "alice") + " " + o.may("low", "getSession", "alice"); got != "yes no" {
 		t.Errorf("the one action, another: %s", got)
 	}

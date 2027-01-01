@@ -126,9 +126,9 @@ func (ask asked) seesTree(chain []Link, top string) bool {
 // covers says do holds of some action r names: each one filed under its level, or its own.
 // What a line gives is asked of each, and not of its own word: the key above may hold only
 // some of them.
-func (r Rule) covers(do func(action string, level Level) bool) bool {
+func (r Rule) covers(do func(action string) bool) bool {
 	for a, l := range actions {
-		if r.names(a, l) && do(a, l) {
+		if r.names(a, l) && do(a) {
 			return true
 		}
 	}
@@ -138,40 +138,34 @@ func (r Rule) covers(do func(action string, level Level) bool) bool {
 // givenTo says allow r of the last key of chain gives it the tree ask's thing is in, for an
 // action r names, whichever ask is of.
 func (r Rule) givenTo(chain []Link, ask asked) bool {
-	return isTree(r.On) && !r.skipsThing(ask, true) && r.covers(func(action string, _ Level) bool {
+	return isTree(r.On) && !r.skipsThing(ask, true) && r.covers(func(action string) bool {
 		ask.Action = action
 		return slices.Contains(ask.of, ask.given(chain, r.On))
 	})
 }
 
-// Given says a line of the last key of chain gives it sight over key id, and so over what
-// id made, for at least one action that the lines up chain let through: for the row of id,
-// which lists who was given it. A line that names one thing or type of thing may let one
-// through and refuse another: such a key is listed.
+// Given says an allow line of the last key of chain, on a tree that key id is in, gives that
+// tree for at least one action it names, as Decide finds it (given): for the row of id, which
+// lists who was given sight over it. No forbid and no thing in an except is looked at, of any
+// key of chain: what those leave of it Decide alone says. So a key whose other lines narrow
+// it, or stop it, is listed too.
 func Given(chain []Link, id string, keys Keys) bool {
 	if len(chain) == 0 || chain[len(chain)-1].Spec == nil {
 		return false
 	}
-	ask := asked{Ask{On: Named(KeyType, id), Keys: keys}, keys.Up(id)}
+	up := keys.Up(id)
 	return slices.ContainsFunc(chain[len(chain)-1].Spec.Allow, func(r Rule) bool {
-		return isTree(r.On) && !r.skipsThing(ask, true) && r.covers(func(action string, level Level) bool {
-			ask.Action = action
-			return slices.Contains(ask.of, ask.given(chain, r.On)) && !slices.ContainsFunc(chain, func(k Link) bool { return k.stops(ask, level) })
-		})
+		return r.givesOneOf(chain, keys, func(top string) bool { return slices.Contains(up, top) })
 	})
 }
 
-// stops says k's lines refuse ask's action on every thing of the key ask is of.
-func (k Link) stops(ask asked, level Level) bool {
-	if k.Spec == nil {
-		return true
-	}
-	// on says r is of things of that key: of any thing, of a tree it is in, or of a name.
-	on := func(r Rule, named bool) bool {
-		return r.names(ask.Action, level) && (r.On == "" || isTree(r.On) && ask.calledIn(r.On) || !isTree(r.On) && named)
-	}
-	return slices.ContainsFunc(k.Spec.Forbid, func(r Rule) bool { return on(r, false) && !slices.ContainsFunc(r.Except, isObject) }) ||
-		k.Spec.Allow != nil && !slices.ContainsFunc(k.Spec.Allow, func(r Rule) bool { return on(r, true) })
+// givesOneOf says allow r of the last key of chain gives, for some action it names, a tree
+// whose key is one of those in says. The ask is of no thing, so no except skips it.
+func (r Rule) givesOneOf(chain []Link, keys Keys, in func(top string) bool) bool {
+	return isTree(r.On) && r.covers(func(action string) bool {
+		top := asked{Ask: Ask{Action: action, Keys: keys}}.given(chain, r.On)
+		return top != "" && in(top)
+	})
 }
 
 // GivesNothing are the fields of the allow lines on a tree of the last key of chain that
@@ -181,9 +175,7 @@ func GivesNothing(chain []Link, keys Keys) (fields []string) {
 		return nil
 	}
 	for i, r := range chain[len(chain)-1].Spec.Allow {
-		if isTree(r.On) && !r.covers(func(action string, _ Level) bool {
-			return (asked{Ask: Ask{Action: action, Keys: keys}}).given(chain, r.On) != ""
-		}) {
+		if isTree(r.On) && !r.givesOneOf(chain, keys, func(string) bool { return true }) {
 			fields = append(fields, at("allow", i)+".on")
 		}
 	}

@@ -499,8 +499,8 @@ func TestAKeysRowSaysWhoSeesIt(t *testing.T) {
 	if got := seenBy("tok_"+x.easel.Turn, "/api/v0/keys/me"); !slices.Equal(got, []string{team.ID, org.ID}) {
 		t.Errorf("her agent's: %v", got)
 	}
-	if got := seenBy(x.bob.key.Key, "/api/v0/keys/"+x.bob.key.ID); len(got) != 0 {
-		t.Errorf("bob's: %v", got)
+	if got := seenBy(x.bob.key.Key, "/api/v0/keys/"+x.bob.key.ID); !slices.Equal(got, []string{org.ID}) {
+		t.Errorf("bob's, whom an except leaves out: %v", got)
 	}
 	// One whose giver was narrowed to one action since is listed for that, and not once the
 	// giver holds nothing of it.

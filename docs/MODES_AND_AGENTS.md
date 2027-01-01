@@ -441,6 +441,10 @@ change none of it:
   gives nothing when two live keys have it and the key that gives the line sees
   both trees.
 - It works with every level and action, in `forbid` and in `except` too.
+- The row of each key in the tree lists the auditor by its id (`seen_by`): each key
+  that holds an allow line on a tree the key is in, when that line gives it the
+  tree for at least one action it names. Forbid lines and things named in `except`
+  are not looked at, so a key whose other lines narrow or stop it is listed too.
 - Add `{"action": "stopTurn", "on": "Tree::Team A"}` and it may stop a turn there,
   and nothing more.
 - Only who sees that tree can give it. The keys below the auditor do not get it.

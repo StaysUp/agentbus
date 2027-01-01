@@ -119,9 +119,11 @@ organisation, or its whole team.
 - It gives nobody another's keys, agents, automations or timers to change. Those
   are changed with a key they belong to, or one above it. Machines are the
   exception: see below.
-- A key's own row lists the ids of the keys that were given sight over it
-  (`seen_by`) and may still do at least one thing there. It goes by the lines as
-  they are now.
+- A key's own row lists who was given sight over it (`seen_by`), by their ids: each
+  key that holds an allow line on a tree this key is in, when that line gives it
+  the tree for at least one action it names. Forbid lines and things named in
+  `except` are not looked at. So the list may hold a key whose other lines narrow
+  or stop what it reads. It goes by the lines as they are now.
 - A turn that runs keeps the lines it started with, these too, until it ends. So
   a turn of a key that was just taken off that list may still read. To end its
   sight at once, stop the turn or revoke its key.
