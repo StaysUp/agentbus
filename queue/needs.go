@@ -1,8 +1,10 @@
 package queue
 
-// Where a turn may run, by what its agent's package needs of a machine (package
-// needs). An agent made from a package keeps the needs of the version it was
-// made from (from.needs in its row); every other agent has none.
+// Where a turn may run, by what its agent needs of a machine (package needs).
+// An agent made from a package keeps the needs of the version it was made from
+// (from.needs in its row), and may have needs of its own (needs in its row,
+// 0.8.2): its turns are placed by both, joined into one list (needs.Join). An
+// agent with neither has none.
 //
 // One rule, Runner.Has read by needs.Unmet, and PlaceTurn over the machines a
 // turn may run on, decides five things, so none can say another thing than the
@@ -17,6 +19,7 @@ package queue
 // since here a person asked and can be told.
 
 import (
+	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
@@ -33,16 +36,16 @@ import (
 	"github.com/staysup/agentbus/needs"
 )
 
-// agentNeeds is, in SQL, the agent of job j when it has needs, as an, by the
-// index agents_with_needs. The index is named, since SQLite otherwise finds the
+// agentNeeds is, in SQL, the agent of job j when it has needs, its package's or
+// its own, as an, by the index agents_needs. The index is named, since SQLite otherwise finds the
 // agent by its id and reads its whole row, role and all, for each queued turn
 // (2026-12-29: 50 us more a take, measured with a role of 15 KB).
-const agentNeeds = `agents an INDEXED BY agents_with_needs WHERE an.id = json_extract(j.spec, '$.agent_id') AND json_extract(an.data, '$.from.needs') IS NOT NULL`
+const agentNeeds = `agents an INDEXED BY agents_needs WHERE an.id = json_extract(j.spec, '$.agent_id') AND (json_extract(an.data, '$.from.needs') IS NOT NULL OR json_extract(an.data, '$.needs') IS NOT NULL)`
 
 // needsTake: a turn whose agent has needs goes only to a runner whose machine
 // has them all, by the one rule (hasNeeds). A turn with none reads nothing but
 // that its agent is not in the index (BenchmarkTake200).
-var needsTake = `NOT EXISTS (SELECT 1 FROM ` + agentNeeds + ` AND NOT agentbus_needs(json_extract(an.data, '$.from.needs'), json_extract(j.spec, '$.agent'),
+var needsTake = `NOT EXISTS (SELECT 1 FROM ` + agentNeeds + ` AND NOT agentbus_needs(json_extract(an.data, '$.from.needs'), json_extract(an.data, '$.needs'), json_extract(j.spec, '$.agent'),
 	json_extract(r.caps, '$.os'), json_extract(r.caps, '$.clis'), r.labels,
 	(SELECT json_group_array(ml.label) FROM machine_labels ml WHERE ml.team = r.team AND ml.removed IS NULL AND ml.machine = ` + machineColOf("r") + `),
 	r.reported, r.probe_ms, r.protocol_at, ` + nowParam + `))`
@@ -51,7 +54,7 @@ var needsTake = `NOT EXISTS (SELECT 1 FROM ` + agentNeeds + ` AND NOT agentbus_n
 // connection to SQLite in this program has the function: it is registered
 // before any is opened.
 func init() {
-	sqlite.MustRegisterDeterministicScalarFunction("agentbus_needs", 10, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+	sqlite.MustRegisterDeterministicScalarFunction("agentbus_needs", 11, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 		return hasNeeds(args), nil
 	})
 }
@@ -62,20 +65,21 @@ func init() {
 func hasNeeds(args []driver.Value) bool {
 	text := func(i int) []byte { s, _ := args[i].(string); return []byte(s) }
 	number := func(i int) int64 { n, _ := args[i].(int64); return n }
-	var list []needs.RunnerNeed
-	now := fromNanos(number(9))
-	r := Runner{Seen: now, ProbeEvery: time.Duration(number(7)) * time.Millisecond, Caps: &Capabilities{OS: string(text(2))}}
-	if json.Unmarshal(text(0), &list) != nil || args[3] != nil && json.Unmarshal(text(3), &r.Caps.CLIs) != nil ||
-		json.Unmarshal(text(4), &r.Labels) != nil || json.Unmarshal(text(5), &r.SetLabels) != nil {
+	var from, own []needs.RunnerNeed
+	now := fromNanos(number(10))
+	r := Runner{Seen: now, ProbeEvery: time.Duration(number(8)) * time.Millisecond, Caps: &Capabilities{OS: string(text(3))}}
+	if args[0] != nil && json.Unmarshal(text(0), &from) != nil || args[1] != nil && json.Unmarshal(text(1), &own) != nil ||
+		args[4] != nil && json.Unmarshal(text(4), &r.Caps.CLIs) != nil ||
+		json.Unmarshal(text(5), &r.Labels) != nil || json.Unmarshal(text(6), &r.SetLabels) != nil {
 		return false
 	}
-	if args[6] != nil {
-		r.Reported = fromNanos(number(6))
+	if args[7] != nil {
+		r.Reported = fromNanos(number(7))
 	}
-	if args[8] != nil {
-		r.ProtocolAt = fromNanos(number(8))
+	if args[9] != nil {
+		r.ProtocolAt = fromNanos(number(9))
 	}
-	missing, unknown := needs.Unmet(NeedsOf(list, string(text(1))), r.Has(now))
+	missing, unknown := needs.Unmet(NeedsOf(needs.Join(from, own), string(text(2))), r.Has(now))
 	return len(missing)+len(unknown) == 0
 }
 
@@ -85,7 +89,7 @@ func isHarness(name string) bool {
 }
 
 // NeedsOf is what a turn on the harness named on needs of list, its agent's
-// package's needs: all but another harness, since a person changed the agent's
+// package's needs joined with its own (needs.Join): all but another harness, since a person changed the agent's
 // or the package lists each it can take. The harness itself is one of them,
 // listed or not, so an agent with needs is placed by them alone (harnessTake),
 // also once a person changed it from the only harness its package lists.
@@ -171,6 +175,9 @@ type Placement struct {
 	// so only who may read the agent is told them.
 	Agent ids.AgentID
 	File  bool
+	// own says some of list is the agent's own, which no list of packages shows:
+	// a sentence with no room for what is needed sends the reader to the agent.
+	own bool
 }
 
 // PlaceTurn places a turn that needs list over all, the team's runner rows. tied is
@@ -310,7 +317,7 @@ func getting(thing needs.RunnerNeed, place string, label bool) [3]string {
 func (p Placement) For(has, names func(machine string) bool) Placement {
 	if !p.tied && !p.Run {
 		to := PlaceTurn(p.list, "", slices.DeleteFunc(slices.Clone(p.all), func(r Runner) bool { return !has(r.MachineID()) }), p.now)
-		to.Agent, to.File = p.Agent, p.File
+		to.Agent, to.File, to.own = p.Agent, p.File, p.own
 		p = to
 	}
 	p.names = names
@@ -331,6 +338,30 @@ func (p Placement) NoneWhy(machine string) string {
 // there in full.
 const listed = "The list of packages says what, and how to get it."
 
+// ownListed is listed for an agent with needs of its own, which the agent
+// shows, and no list of packages.
+const ownListed = "The agent's needs say what, and how to get it."
+
+// listed is what ends a sentence of p with no room for what is needed.
+func (p Placement) listed() string {
+	if p.own {
+		return ownListed
+	}
+	return listed
+}
+
+// whose is who needs what p's turn needs, as a short sentence says it: the
+// agent's package, or the agent when it has needs of its own.
+func (p Placement) whose(agent string) string {
+	switch {
+	case p.own:
+		return agent
+	case agent == "it":
+		return "its package"
+	}
+	return agent + "'s package"
+}
+
 // private ends a sentence for one who may not be told what is needed (Placement.File).
 const private = "What it needs is shown to whoever may read the agent."
 
@@ -342,13 +373,13 @@ func (p Placement) none(head, short string) string {
 		place = "on a " + needs.OSWord(goos) + " machine"
 	}
 	if thing.Name == "" {
-		return fits(head+"Connect a "+needs.OSWord(goos)+" machine.", short+listed)
+		return fits(head+"Connect a "+needs.OSWord(goos)+" machine.", short+p.listed())
 	}
 	if goos != "" {
 		thing = thing.On(goos)
 	}
 	get := getting(thing, place, false)
-	return fits(head+get[0], head+get[1], head+get[2], short+listed)
+	return fits(head+get[0], head+get[1], head+get[2], short+p.listed())
 }
 
 // lack is what the machine a turn is tied to does not have, as the end of a
@@ -401,13 +432,13 @@ func (p Placement) WaitWhy(named, reads bool) string {
 
 func (p Placement) waitWhy(named bool) string {
 	what := needs.What(p.list)
-	const short = "Waits: no machine it may run on has all that its agent's package needs. "
+	short := "Waits: no machine it may run on has all that " + p.whose("its agent") + " needs. "
 	switch {
 	case p.Run:
 		return ""
 	case p.tied && len(p.lacks) > 0:
 		lack, get := p.lack(named)
-		return fits("Waits: its agent "+lack+get[0], "Waits: its agent "+lack+get[1], "Waits: its agent "+lack+get[2], short+listed)
+		return fits("Waits: its agent "+lack+get[0], "Waits: its agent "+lack+get[1], "Waits: its agent "+lack+get[2], short+p.listed())
 	case p.never != nil && len(p.away) == 0:
 		why := p.never.neverWhy(p.now, named && p.told(*p.never))
 		return fits("Waits: its agent needs "+needs.What(p.unsaid)+". "+why, "Waits. "+why, why)
@@ -415,7 +446,7 @@ func (p Placement) waitWhy(named bool) string {
 		return fits("Waits: its agent needs "+needs.What(p.unsaid)+". "+NoMachine, "Waits. "+NoMachine)
 	case p.tied && p.unsaid != nil:
 		const end = ", and its machine has not said yet whether it has it."
-		return fits("Waits: its agent needs "+needs.What(p.unsaid)+end, "Waits: its machine has not said yet what it has, and its agent's package needs something of it.")
+		return fits("Waits: its agent needs "+needs.What(p.unsaid)+end, "Waits: its machine has not said yet what it has, and "+p.whose("its agent")+" needs something of it.")
 	case p.tied:
 		return ""
 	case len(p.away) > 0:
@@ -426,9 +457,9 @@ func (p Placement) waitWhy(named bool) string {
 		} else {
 			who = first + " and " + strconv.Itoa(len(p.away)-1) + " more have it and are"
 		}
-		return fits("Waits: its agent needs "+what+". "+who+" offline: "+do, "Waits: each machine that has what its agent's package needs is offline: start the runner of one.")
+		return fits("Waits: its agent needs "+what+". "+who+" offline: "+do, "Waits: each machine that has what "+p.whose("its agent")+" needs is offline: start the runner of one.")
 	case p.unsaid != nil:
-		return fits("Waits: its agent needs "+needs.What(p.unsaid)+", and no machine has said yet that it has it.", "Waits: no machine has said yet that it has what its agent's package needs.")
+		return fits("Waits: its agent needs "+needs.What(p.unsaid)+", and no machine has said yet that it has it.", "Waits: no machine has said yet that it has what "+p.whose("its agent")+" needs.")
 	}
 	return p.none("Waits: no machine has "+needs.What(p.lacks)+", which its agent needs. ", short)
 }
@@ -438,7 +469,8 @@ func (p Placement) waitWhy(named bool) string {
 type NeedsError struct {
 	name    string // the agent's
 	pkg     string
-	implied bool // what is missing is its harness, which its package does not list
+	implied bool // what is missing is not of its package's list: its harness, or the agent's own
+	own     bool // what is missing is the agent's own, and not of its package's list
 	place   Placement
 }
 
@@ -478,13 +510,13 @@ func (e *NeedsError) Error() string {
 // is needed, wherever the needs came from.
 func (e *NeedsError) Unnamed() string {
 	p := e.place
-	const all = "No machine has all that this agent's package needs. "
+	all := "No machine has all that " + p.whose("this agent") + " needs. "
 	if !p.tied {
 		return p.none("No machine has "+needs.What(p.lacks)+", which this agent needs. ", all)
 	}
 	lack, get := p.lack(false)
 	head := "This agent cannot run on its session's machine: it " + lack
-	return fits(head+get[0], head+get[1], head+get[2], "This agent cannot run on its session's machine, which lacks something its package needs. "+listed)
+	return fits(head+get[0], head+get[1], head+get[2], "This agent cannot run on its session's machine, which lacks something "+p.whose("it")+" needs. "+p.listed())
 }
 
 // Named is Error with the agent, its package and the machine named, and what
@@ -492,6 +524,9 @@ func (e *NeedsError) Unnamed() string {
 func (e *NeedsError) Named() string {
 	p := e.place
 	of := " (package " + e.pkg + ")"
+	if e.pkg == "" || e.own {
+		of = ""
+	}
 	if !p.tied {
 		return p.none("No machine has "+needs.What(p.lacks)+", which "+e.name+" needs"+of+". ", "No machine has all that "+e.name+" needs"+of+". ")
 	}
@@ -502,7 +537,11 @@ func (e *NeedsError) Named() string {
 	}
 	nameless, _ := p.lack(false)
 	head2 := e.name + " cannot run on its session's machine: it " + nameless
-	return fits(head+get[0], head+get[1], head2+get[2], e.name+" cannot run on its session's machine, which lacks something its package "+e.pkg+" needs. "+listed)
+	last := e.name + " cannot run on its session's machine, which lacks something its package " + e.pkg + " needs. " + listed
+	if p.own || e.pkg == "" {
+		last = e.name + " cannot run on its session's machine, which lacks something it needs. " + p.listed()
+	}
+	return fits(head+get[0], head+get[1], head2+get[2], last)
 }
 
 // needy is a turn whose agent has needs: what they are for its harness, and
@@ -511,12 +550,23 @@ type needy struct {
 	turn, agent, name, pkg string
 	file                   bool // from a package file (Placement.File)
 	list                   []needs.RunnerNeed
+	// from are its package's needs, as the agent keeps them, and own the
+	// agent's own: list is not its package's alone when own has any.
+	from, own []needs.RunnerNeed
+}
+
+// needyOfLists is n with its needs, its package's (from) and its own, for a
+// turn on the harness named on.
+func needyOfLists(n needy, from, own []needs.RunnerNeed, on string) needy {
+	n.from, n.own = from, own
+	n.list = NeedsOf(needs.Join(from, own), on)
+	return n
 }
 
 // placed is PlaceTurn of n, with whose needs they are.
 func (n needy) placed(tied string, all []Runner, now time.Time) Placement {
 	p := PlaceTurn(n.list, tied, all, now)
-	p.Agent, p.File = ids.AgentID(n.agent), n.file
+	p.Agent, p.File, p.own = ids.AgentID(n.agent), n.file, len(n.own) > 0
 	return p
 }
 
@@ -527,7 +577,7 @@ func needyOf(db reader, team string, turns []string) ([]needy, error) {
 		return nil, fmt.Errorf("queue: read needs: %w", err)
 	}
 	rows, err := db.Query(`SELECT j.turn, an.id, COALESCE(json_extract(an.data, '$.name'), an.id), COALESCE(json_extract(an.data, '$.from.package'), ''),
-		COALESCE(json_extract(an.data, '$.from.source') = 'file', 0), json_extract(an.data, '$.from.needs'), COALESCE(json_extract(j.spec, '$.agent'), '')
+		COALESCE(json_extract(an.data, '$.from.source') = 'file', 0), json_extract(an.data, '$.from.needs'), json_extract(an.data, '$.needs'), COALESCE(json_extract(j.spec, '$.agent'), '')
 		FROM json_each(?) t CROSS JOIN jobs j INDEXED BY jobs_turn ON j.turn = t.value AND j.team = ? CROSS JOIN `+agentNeeds, string(arg), team)
 	if err != nil {
 		return nil, fmt.Errorf("queue: read needs: %w", err)
@@ -536,16 +586,16 @@ func needyOf(db reader, team string, turns []string) ([]needy, error) {
 	var out []needy
 	for rows.Next() {
 		var n needy
-		var list, on string
-		if err := rows.Scan(&n.turn, &n.agent, &n.name, &n.pkg, &n.file, &list, &on); err != nil {
+		var fromText, ownText sql.NullString
+		var on string
+		if err := rows.Scan(&n.turn, &n.agent, &n.name, &n.pkg, &n.file, &fromText, &ownText, &on); err != nil {
 			return nil, fmt.Errorf("queue: read needs: %w", err)
 		}
-		var all []needs.RunnerNeed
-		if err := json.Unmarshal([]byte(list), &all); err != nil {
-			return nil, fmt.Errorf("queue: read the needs of agent %s: %w", n.agent, err)
+		var from, own []needs.RunnerNeed
+		if fromText.Valid && json.Unmarshal([]byte(fromText.String), &from) != nil || ownText.Valid && json.Unmarshal([]byte(ownText.String), &own) != nil {
+			return nil, fmt.Errorf("queue: read the needs of agent %s", n.agent)
 		}
-		n.list = NeedsOf(all, on)
-		out = append(out, n)
+		out = append(out, needyOfLists(n, from, own, on))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("queue: read needs: %w", err)
@@ -582,25 +632,43 @@ func (n needy) refused(tied string, all []Runner, now time.Time) *NeedsError {
 	if !p.Refuse {
 		return nil
 	}
+	// The sentence names the package only for a need the package lists: the
+	// agent's harness, which it may not list, and the agent's own are its own.
 	thing, goos := thingOf(p.lacks)
-	return &NeedsError{name: n.name, pkg: n.pkg, implied: goos == "" && thing.How == "", place: p}
+	said := thing
+	if goos != "" {
+		said = needs.RunnerNeed{OS: goos}
+	}
+	implied := !slices.ContainsFunc(n.from, said.Same)
+	return &NeedsError{name: n.name, pkg: n.pkg, implied: implied, own: implied && slices.ContainsFunc(n.own, said.Same), place: p}
 }
 
-// needyAs is a turn that is no job: turn says its agent and its harness, and from
-// what the agent was made from. ok is false when it needs nothing.
-func needyAs(turn Spec, from *event.PackageRef) (n needy, ok bool) {
-	if from == nil || len(from.Needs) == 0 {
+// AgentNeeds is what a saved agent needs of a machine: from, the package it was
+// made from (nil for none), and own, its own needs.
+type AgentNeeds struct {
+	From *event.PackageRef
+	Own  []needs.RunnerNeed
+}
+
+// needyAs is a turn that is no job: turn says its agent and its harness, and of
+// what its agent needs. ok is false when it needs nothing.
+func needyAs(turn Spec, of AgentNeeds) (n needy, ok bool) {
+	var from []needs.RunnerNeed
+	n = needy{agent: string(turn.AgentID), name: turn.AgentName}
+	if of.From != nil {
+		from, n.pkg, n.file = of.From.Needs, of.From.Package, of.From.Source == "file"
+	}
+	if len(from)+len(of.Own) == 0 {
 		return needy{}, false
 	}
-	return needy{agent: string(turn.AgentID), name: turn.AgentName, pkg: from.Package, file: from.Source == "file",
-		list: NeedsOf(from.Needs, turn.Harness)}, true
+	return needyOfLists(n, from, of.Own, turn.Harness), true
 }
 
-// PlaceRefusal is the *NeedsError that turn, of an agent made from from, would be
+// PlaceRefusal is the *NeedsError that turn, of an agent that needs of, would be
 // refused with where it names its place, before there is such a turn. It is nil for
 // a place on no machine yet: the machine that takes its first turn has what it needs.
-func (q *Queue) PlaceRefusal(team string, turn Spec, from *event.PackageRef) error {
-	n, ok := needyAs(turn, from)
+func (q *Queue) PlaceRefusal(team string, turn Spec, of AgentNeeds) error {
+	n, ok := needyAs(turn, of)
 	if !ok {
 		return nil
 	}
@@ -621,10 +689,10 @@ func (q *Queue) PlaceRefusal(team string, turn Spec, from *event.PackageRef) err
 	return nil
 }
 
-// MachineRefusals is why turn, of an agent made from from, cannot run on each
+// MachineRefusals is why turn, of an agent that needs of, cannot run on each
 // machine of all that it cannot run on: what it would be refused with there.
-func MachineRefusals(turn Spec, from *event.PackageRef, all []Runner, now time.Time) (out []*NeedsError) {
-	n, ok := needyAs(turn, from)
+func MachineRefusals(turn Spec, of AgentNeeds, all []Runner, now time.Time) (out []*NeedsError) {
+	n, ok := needyAs(turn, of)
 	if !ok {
 		return nil
 	}

@@ -104,16 +104,32 @@ func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, f
 	return now, why
 }
 
+// heldTo is all a saved agent's turns are held to, its package's needs as it
+// keeps them and its own, in the one list the queue places them by
+// (needs.Join), before its harness is added (queue.NeedsOf).
+func heldTo(ag agents.Agent) []needs.RunnerNeed {
+	var from []needs.RunnerNeed
+	if ag.From != nil {
+		from = ag.From.Needs
+	}
+	return needs.Join(from, ag.Needs)
+}
+
+// agentNeeds is what the queue places ag's turns by.
+func agentNeeds(ag agents.Agent) queue.AgentNeeds {
+	return queue.AgentNeeds{From: ag.From, Own: ag.Needs}
+}
+
 // needsOfAgent is what a saved agent needs of a machine, by what it keeps of
-// its package as it was made. One that keeps nothing is held to nothing: it
-// shows whether the names its package in this release needs are there, as
-// before, and note says what else the package has come to need.
+// its package as it was made, and its own needs. One that keeps nothing is held
+// to nothing: it shows whether the names its package in this release needs are
+// there, as before, and note says what else the package has come to need.
 func (a *API) needsOfAgent(ag agents.Agent) (list []needs.RunnerNeed, note string) {
+	if held := heldTo(ag); len(held) > 0 {
+		return queue.NeedsOf(held, ag.Harness), ""
+	}
 	if ag.From == nil {
 		return nil, ""
-	}
-	if len(ag.From.Needs) > 0 {
-		return queue.NeedsOf(ag.From.Needs, ag.Harness), ""
 	}
 	p := a.cfg.Packages.MadeFrom(ag.From)
 	if p.Needs == nil {
@@ -175,14 +191,14 @@ type MachineRefusal struct {
 // cannotRunOn is each machine ag cannot run on, for c to read, who may read ag. A
 // key that may not list the machines is told none.
 func cannotRunOn(c *caller, ag agents.Agent, found func() (machinesNow, error)) (out []MachineRefusal) {
-	if ag.From == nil || len(ag.From.Needs) == 0 || !listsMachines(c) {
+	if len(heldTo(ag)) == 0 || !listsMachines(c) {
 		return nil
 	}
 	on, err := found()
 	if err != nil {
 		return nil // why says that they could not be read (needsNow)
 	}
-	for _, no := range queue.MachineRefusals(AgentSpec(ag), ag.From, on.all, on.now) {
+	for _, no := range queue.MachineRefusals(AgentSpec(ag), agentNeeds(ag), on.all, on.now) {
 		if on.names(no.Machine()) {
 			out = append(out, MachineRefusal{Machine: no.Machine(), Why: no.For(on.has, on.names).Named()})
 		}
@@ -199,7 +215,7 @@ func (a *API) mayOpenOn(w http.ResponseWriter, c *caller, ag agents.Agent, at st
 	}
 	spec := AgentSpec(ag)
 	placeOn(&spec, at, owner)
-	err := a.cfg.Queue.PlaceRefusal(queue.DefaultTeam, spec, ag.From)
+	err := a.cfg.Queue.PlaceRefusal(queue.DefaultTeam, spec, agentNeeds(ag))
 	if err == nil {
 		return true
 	}

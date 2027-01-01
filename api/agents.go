@@ -17,6 +17,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/needs"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -31,29 +32,30 @@ type AgentList struct {
 // its key is set is answered by GET /api/v0/subscriptions (api_keys for a
 // stored key, env_keys for an openrouter agent's key_env), not carried here.
 type SavedAgent struct {
-	Viewed      viewed            `json:"-"`
-	ID          ids.AgentID       `json:"id" doc:"The agent's id. A session's first turn names it in agent, and the session's turns all run on it."`
-	Name        string            `json:"name" doc:"What the person calls it, such as Claude Code · sonnet. Unique, ignoring case."`
-	Description string            `json:"description,omitempty" doc:"The agent's role: a first line that says what it is for, then, after a blank line, the role text, at most 16 KiB. A claude or codex turn is told it whole, in the instructions it gets; opencode and agy turns get no instructions. Absent when none was given."`
-	Owner       event.Owner       `json:"owner" doc:"Whose authority and subscription the agent uses: today the person who owns this record (kind person, and the id events carry in for)."`
-	Harness     string            `json:"harness" doc:"The program that runs the agent's loop."`
-	Access      string            `json:"access" doc:"How the harness reaches its model: subscription (the tool's own login on the machine that runs the turn), openrouter (the OpenRouter key, the secret model/openrouter), api (the vendor's API key, the secret model/<name>), or a provider: xai (the xAI API key, the secret model/xai). Each key is set with PUT /api/v0/secrets/model/<name>."`
-	Model       string            `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default."`
-	KeyEnv      string            `json:"key_env,omitempty" doc:"For openrouter: the name of the variable the agent's CLI reads its key from. It holds only a placeholder: control's relay adds the key, the secret model/openrouter. Control reads no key from its environment. Never the key."`
-	KeyID       string            `json:"key_id" doc:"The id of the agent's own key, made with it: its turns act with it. It has no value, and GET /api/v0/keys lists it. Revoking it, or a key above it, ends the agent's work: it takes no new turn. Removing the agent ends it, and every key and agent made below it."`
-	Policy      *policy.Spec      `json:"policy,omitempty" doc:"On the reply to a create: the lines its key holds, sent or its package's. GET /api/v0/keys/{key_id} reads them later."`
-	From        *event.PackageRef `json:"from,omitempty" doc:"The package the agent was made from: its name, its version and what that version needs of a machine, kept as made and read-only, with source file when the package's text came with the create. Absent for an agent made without one, as releases before 0.7.8 made some. The agent's own fields say how its turns run, and from.needs where they may."`
-	Mode        string            `json:"mode" doc:"Where the agent's edits land: direct (where it is pointed, the folder as it is too), or copy, which only an agent saved before 0.7.7 has. Set when the agent is created, and fixed after. In a session with no folder it changes nothing. What it may do is its key's lines' to say (key_id). A copy agent is refused on a folder with 409. Whoever opens a session never picks it."`
-	Home        string            `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions). An agent with home agent made from 0.7.8 on has login, which says the login its turns use, and a home that holds nothing of yours: only its own memory files and no home_files. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. The folder's own CLAUDE.md, AGENTS.md and .claude files still load. One saved before 0.7.8 has no login: on access subscription its turns run on a login of the home's own or end failed with the line that logs it in, and never use your own. Set when the agent is created, and fixed after."`
-	Login       string            `json:"login,omitempty" doc:"For an agent whose home is its own, made from 0.7.8 on: which login its turns use, read-only. machine: the tool's own login on the machine that runs the turn, the one its user logged in there, with the tool's settings in the agent's home (Claude Code). If the tool is not logged in there, the turn ends failed, naming the tool and the machine. home: a login kept in the agent's home on each machine, which you log in there (Codex and agy; GET /api/v0/runners lists each home's line under logins). none: a key, with no login of the tool's; the turn never uses one of the machine's. Set from harness and access when the agent is made, and again when an edit changes either. Absent: an agent saved before 0.7.8, whose turns run as they always did; it never gets one."`
-	Memory      map[string]string `json:"memory,omitempty" doc:"The agent's memory files, path to text, written into its home on each machine under the tool's config folder at its next turn there. Each file is given once to each home, and again only under another tool's config folder when the agent's harness changes, or in a home made anew: from then on it is the agent's, and AgentBus never overwrites it, writes it again or removes it. Only an agent with login has them. Absent: none."`
-	Ready       bool              `json:"ready" doc:"Its key, and every key above it, still works, and one machine seen in the last minute has all of from.needs, and the agent's own harness; a harness that is not its own is not counted. For an agent with no from.needs, whose turns are held to none: some machine has each name its package in this release needs. True for an agent made from no package, or from one that needs nothing. It does not say whether the harness is signed in: GET /api/v0/harnesses does."`
-	Why         string            `json:"why,omitempty" doc:"When not ready: why, in the words a turn on it is refused with when its key has ended, else the need that is not met, with how to meet it, in the package's own words."`
-	NeedsNote   string            `json:"needs_note,omitempty" doc:"For an agent made from an older version of its package, when the package now needs a system or a version of something and the agent is not held to it: what it needs now, and how to be held to it. One sentence or two of at most 300 bytes for a person. Absent otherwise."`
-	CannotRunOn []MachineRefusal  `json:"cannot_run_on,omitempty" doc:"Each machine that lacks something of from.needs, with why: a turn or a new session of the agent there is refused with 409. A machine that has not said yet what it has is not in it: a turn there waits. Absent when there is none, for an agent with no from.needs, and when your key may not list the machines (listRunners)."`
-	Created     time.Time         `json:"created"`
-	Updated     time.Time         `json:"updated"`
-	Warnings    []string          `json:"warnings,omitempty" doc:"On the reply to a create: what in its key's policy matches nothing now. On the reply to a rename: the policy lines that name the agent by its old name, and so match nothing now."`
+	Viewed      viewed             `json:"-"`
+	ID          ids.AgentID        `json:"id" doc:"The agent's id. A session's first turn names it in agent, and the session's turns all run on it."`
+	Name        string             `json:"name" doc:"What the person calls it, such as Claude Code · sonnet. Unique, ignoring case."`
+	Description string             `json:"description,omitempty" doc:"The agent's role: a first line that says what it is for, then, after a blank line, the role text, at most 16 KiB. A claude or codex turn is told it whole, in the instructions it gets; opencode and agy turns get no instructions. Absent when none was given."`
+	Owner       event.Owner        `json:"owner" doc:"Whose authority and subscription the agent uses: today the person who owns this record (kind person, and the id events carry in for)."`
+	Harness     string             `json:"harness" doc:"The program that runs the agent's loop."`
+	Access      string             `json:"access" doc:"How the harness reaches its model: subscription (the tool's own login on the machine that runs the turn), openrouter (the OpenRouter key, the secret model/openrouter), api (the vendor's API key, the secret model/<name>), or a provider: xai (the xAI API key, the secret model/xai). Each key is set with PUT /api/v0/secrets/model/<name>."`
+	Model       string             `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default."`
+	KeyEnv      string             `json:"key_env,omitempty" doc:"For openrouter: the name of the variable the agent's CLI reads its key from. It holds only a placeholder: control's relay adds the key, the secret model/openrouter. Control reads no key from its environment. Never the key."`
+	KeyID       string             `json:"key_id" doc:"The id of the agent's own key, made with it: its turns act with it. It has no value, and GET /api/v0/keys lists it. Revoking it, or a key above it, ends the agent's work: it takes no new turn. Removing the agent ends it, and every key and agent made below it."`
+	Policy      *policy.Spec       `json:"policy,omitempty" doc:"On the reply to a create: the lines its key holds, sent or its package's. GET /api/v0/keys/{key_id} reads them later."`
+	From        *event.PackageRef  `json:"from,omitempty" doc:"The package the agent was made from: its name, its version and what that version needs of a machine, kept as made and read-only, with source file when the package's text came with the create. Absent for an agent made without one, as releases before 0.7.8 made some. The agent's own fields say how its turns run, and from.needs where they may."`
+	Mode        string             `json:"mode" doc:"Where the agent's edits land: direct (where it is pointed, the folder as it is too), or copy, which only an agent saved before 0.7.7 has. Set when the agent is created, and fixed after. In a session with no folder it changes nothing. What it may do is its key's lines' to say (key_id). A copy agent is refused on a folder with 409. Whoever opens a session never picks it."`
+	Home        string             `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions). An agent with home agent made from 0.7.8 on has login, which says the login its turns use, and a home that holds nothing of yours: only its own memory files and no home_files. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. The folder's own CLAUDE.md, AGENTS.md and .claude files still load. One saved before 0.7.8 has no login: on access subscription its turns run on a login of the home's own or end failed with the line that logs it in, and never use your own. Set when the agent is created, and fixed after."`
+	Login       string             `json:"login,omitempty" doc:"For an agent whose home is its own, made from 0.7.8 on: which login its turns use, read-only. machine: the tool's own login on the machine that runs the turn, the one its user logged in there, with the tool's settings in the agent's home (Claude Code). If the tool is not logged in there, the turn ends failed, naming the tool and the machine. home: a login kept in the agent's home on each machine, which you log in there (Codex and agy; GET /api/v0/runners lists each home's line under logins). none: a key, with no login of the tool's; the turn never uses one of the machine's. Set from harness and access when the agent is made, and again when an edit changes either. Absent: an agent saved before 0.7.8, whose turns run as they always did; it never gets one."`
+	Needs       []needs.RunnerNeed `json:"needs,omitempty" doc:"What a machine must have to run the agent's turns, beside from.needs, as whoever made or edited the agent said: each a thing by name, with a version range or not, or an operating system, with how a person gets it. Its turns run only on a machine that has all of from.needs and all of these, by the one rule from.needs is read by. Absent: none of its own."`
+	Memory      map[string]string  `json:"memory,omitempty" doc:"The agent's memory files, path to text, written into its home on each machine under the tool's config folder at its next turn there. Each file is given once to each home, and again only under another tool's config folder when the agent's harness changes, or in a home made anew: from then on it is the agent's, and AgentBus never overwrites it, writes it again or removes it. Only an agent with login has them. Absent: none."`
+	Ready       bool               `json:"ready" doc:"Its key, and every key above it, still works, and one machine seen in the last minute has all of from.needs and needs, and the agent's own harness; a harness that is not its own is not counted. For an agent with neither, whose turns are held to none: some machine has each name its package in this release needs. True for an agent made from no package, or from one that needs nothing. It does not say whether the harness is signed in: GET /api/v0/harnesses does."`
+	Why         string             `json:"why,omitempty" doc:"When not ready: why, in the words a turn on it is refused with when its key has ended, else the need that is not met, with how to meet it, in the package's own words."`
+	NeedsNote   string             `json:"needs_note,omitempty" doc:"For an agent made from an older version of its package, when the package now needs a system or a version of something and the agent is not held to it: what it needs now, and how to be held to it. One sentence or two of at most 300 bytes for a person. Absent otherwise."`
+	CannotRunOn []MachineRefusal   `json:"cannot_run_on,omitempty" doc:"Each machine that lacks something of from.needs or needs, with why: a turn or a new session of the agent there is refused with 409. A machine that has not said yet what it has is not in it: a turn there waits. Absent when there is none, for an agent with neither, and when your key may not list the machines (listRunners)."`
+	Created     time.Time          `json:"created"`
+	Updated     time.Time          `json:"updated"`
+	Warnings    []string           `json:"warnings,omitempty" doc:"On the reply to a create: what in its key's policy matches nothing now. On the reply to a rename: the policy lines that name the agent by its old name, and so match nothing now."`
 }
 
 // AgentRequest is the body of PUT /api/v0/agents/{id}. Leaving mode out, or
@@ -84,10 +86,10 @@ type newAgentBody struct {
 const (
 	noAgents    = "this service keeps no saved agents"
 	noAgent     = "no such agent"
-	badNewAgent = "the body must be one JSON object with from, a package's name, or file, a package's text, and optionally with, the package's inputs, and name, description, access, model, key_env, mode, home, memory and policy"
+	badNewAgent = "the body must be one JSON object with from, a package's name, or file, a package's text, and optionally with, the package's inputs, and name, description, access, model, key_env, mode, home, memory, needs and policy"
 	noPackageIn = `name the package to make the agent from, such as {"from": {"package": "claude"}}; GET /api/v0/packages?kind=agent lists them. For a package of your own, send its text in file`
 	twoPackages = "send from, a package's name, or file, a package's text, not both"
-	badAgent    = "the body must be one JSON object with name, harness and access, and optionally model, key_env, description, mode, home and memory"
+	badAgent    = "the body must be one JSON object with name, harness and access, and optionally model, key_env, description, mode, home, memory and needs"
 	tooManyAgs  = "too many agents; remove some first"
 )
 
@@ -102,7 +104,7 @@ func (a *API) saved(c *caller, ag agents.Agent, found func() (machinesNow, error
 		why = a.endedWhy(c, ended) + keyEndedSo
 	}
 	return SavedAgent{Viewed: viewOf(ag.ID), Ready: why == "", Why: why, NeedsNote: note, CannotRunOn: cannotRunOn(c, ag, found), ID: ag.ID, Name: ag.Name, Description: ag.Description, Owner: ag.Owner, Harness: ag.Harness, Access: ag.Access, Model: ag.Model,
-		KeyEnv: ag.KeyEnv, KeyID: ag.KeyID, From: ag.From, Mode: ag.Mode, Home: ag.Home, Login: ag.Login, Memory: ag.Memory, Created: ag.Created, Updated: ag.Updated}
+		KeyEnv: ag.KeyEnv, KeyID: ag.KeyID, From: ag.From, Needs: ag.Needs, Mode: ag.Mode, Home: ag.Home, Login: ag.Login, Memory: ag.Memory, Created: ag.Created, Updated: ag.Updated}
 }
 
 func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {
@@ -291,7 +293,7 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 
 // newAgentKeys are the JSON names of NewAgent's fields.
 var newAgentKeys = map[string]bool{"name": true, "description": true, "harness": true, "access": true, "model": true,
-	"key_env": true, "mode": true, "home": true, "memory": true, "from": true, "with": true, "policy": true, "file": true}
+	"key_env": true, "mode": true, "home": true, "memory": true, "needs": true, "from": true, "with": true, "policy": true, "file": true}
 
 // over is base with every field the body sent laid over it, by its JSON
 // name in sent: a body's field wins over the package's, an empty string
@@ -326,6 +328,9 @@ func over(base, body agents.Fields, sent map[string]json.RawMessage) agents.Fiel
 	}
 	if given("memory") {
 		out.Memory = body.Memory
+	}
+	if given("needs") {
+		out.Needs = body.Needs
 	}
 	return out
 }
