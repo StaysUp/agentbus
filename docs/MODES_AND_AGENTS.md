@@ -56,10 +56,11 @@ changed.
 What the agent may do in AgentBus is up to the lines on its key. Each agent has
 one, made with it, and it takes nothing away unless you or its package say so. So
 an agent from a general package (`claude`, `codex`, `agy`, `opencode`) manages
-AgentBus as you can, automations included. Of what you made, it can:
+AgentBus as you can, automations included. It can:
 
 - replace or remove any saved secret, and list their names, never a value;
-- add or remove any integration, with its token.
+- add or remove any integration, with its token;
+- add or remove any tool, for every agent on control.
 
 Your machines, agents, automations and keys it cannot change: what it makes is
 its own, below its key. It never does more than the key that made it. One thing

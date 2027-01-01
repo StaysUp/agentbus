@@ -181,7 +181,7 @@ each of them. No line names one machine yet. A machine with no key recorded,
 from before 0.8, is the first key's.
 
 What sight does not hold yet: reading machines, and their folders, integrations,
-settings, the names of secrets, plan usage, and a workspace no session works in.
+tools, settings, the names of secrets, plan usage, and a workspace no session works in.
 Lines alone decide those. Two keys whose
 agents run on one machine still share that machine: see below what an agent can
 reach there.
@@ -226,24 +226,29 @@ works in a folder of yours, or in a scratch when its session has no folder.
 | See and check the folders of a machine | yes | yes | no |
 | Change agents, secrets and its own key's machines, and list the names of secrets | yes | yes | yes |
 | Add or remove an integration | yes | yes | yes |
+| Add or remove a tool | yes | yes | yes |
 | Make and revoke keys | yes | yes | yes |
 | Archive a session, which removes its files | yes | no (a guard: it acts as you) | no |
 
 **The lines on its key take a "yes" away.** `forbid permissions` takes the
-changes to agents, secrets, machines, integrations and keys. To keep an
+changes to agents, secrets, machines, integrations, tools and keys. To keep an
 agent from the sessions a key above shares, forbid them, such as `forbid read on
 Session::s_plan`.
 
 **An agent from a general package manages AgentBus as its maker may,**
 automations included: the general packages (Claude, Codex, Antigravity and
-OpenCode) bring no lines. Reviewer, Designer and Builder bring `forbid
-permissions`; Steward and Gap Scout an allow list. Of what its maker made, such
-an agent can change:
+OpenCode) bring no lines. Reviewer, Designer, Builder and Demo Recorder bring
+`forbid permissions`; Steward and Gap Scout an allow list. Such an agent can
+change these, whoever made them:
 
 - **Saved secrets:** replace or remove any, and list their names. It never reads
   a value. Lines alone decide secrets, so this holds for every secret on
   control, not only its maker's.
 - **Integrations:** add and remove any. Removing one removes its token.
+- **Tools:** add and remove any, those every install serves too, such as
+  `ask_agent`. All agents on control use the same tools. So it can take a tool
+  from all of them, or put another with other words in its place, which they then
+  read. A tool it adds does no more than the key of the agent that calls it may.
 - **Machines, agents, automations and keys:** none of its maker's. It can make
   its own (a machine's join code, an agent, an automation, a key, a cockpit
   sign-in code for its own key), and they are below its key. A key it makes

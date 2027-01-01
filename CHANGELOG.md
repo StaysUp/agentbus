@@ -32,7 +32,7 @@ ships in 0.7.3.
 - **An agent that records demos:** the Demo Recorder package films one real take
   of a cockpit, cuts it, and adds captions and an end card. Keys, tokens and the
   filmed address are hidden before the page has them. It needs Chrome, ffmpeg
-  and Node.js on its machine.
+  and Node.js 22 or later on its machine, each with its label.
 - **The GitHub package reads releases, tags and commits:** `list_releases`,
   `get_latest_release`, `list_tags` and `list_commits`, each a read.
 - **A key can be given sight of another key's whole tree.** Put
@@ -52,7 +52,7 @@ ships in 0.7.3.
 - **A new agent from a general package can manage AgentBus** as the key that
   made it can, automations included: Claude, Codex, Antigravity and OpenCode no
   longer bring `forbid permissions`. It can replace or remove saved secrets and
-  add or remove integrations; its maker's machines, agents, automations and keys
+  add or remove integrations and the tools all agents use; its maker's machines, agents, automations and keys
   it cannot change. Role packages keep their lines, and an agent you already
   have keeps its own. To take it away, put `forbid permissions` on its key.
 - **How to push through GitHub is in its package,** no longer in the guide,

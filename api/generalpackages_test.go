@@ -62,7 +62,7 @@ func TestAGeneralPackagesAgentAddsAnAutomation(t *testing.T) {
 
 // What an agent from a general package can do to what its maker made, as
 // README, SECURITY.md and docs/MODES_AND_AGENTS.md list it: it replaces and
-// removes saved secrets and adds and removes integrations, as its maker may,
+// removes saved secrets and adds and removes integrations and tools, as its maker may,
 // and never more than its maker. Its maker's machines, agents, automations
 // and keys it cannot change.
 func TestAGeneralPackagesAgentChangesWhatItsMakerMay(t *testing.T) {
@@ -93,6 +93,15 @@ func TestAGeneralPackagesAgentChangesWhatItsMakerMay(t *testing.T) {
 	}
 	if code, raw := with(t, x.env, tok, "DELETE", "/api/v0/integrations/github", ""); code != http.StatusNoContent {
 		t.Errorf("it removes alice's integration: %d %s", code, raw)
+	}
+	if code, raw := with(t, x.env, token, "GET", "/api/v0/tools/ask_agent", ""); code != http.StatusOK {
+		t.Fatalf("the tool every install serves: %d %s", code, raw)
+	}
+	if code, raw := with(t, x.env, tok, "DELETE", "/api/v0/tools/ask_agent", ""); code != http.StatusNoContent {
+		t.Errorf("it removes a tool all agents use: %d %s", code, raw)
+	}
+	if code, _ := with(t, x.env, token, "GET", "/api/v0/tools/ask_agent", ""); code != http.StatusNotFound {
+		t.Errorf("the tool it removed: %d, want it gone for the root too", code)
 	}
 	for what, c := range map[string]struct{ method, path, body string }{
 		"label alice's machine":      {"PUT", "/api/v0/runners/" + box1 + "/labels/gpu", ""},
@@ -152,6 +161,33 @@ func TestAGeneralPackagesAgentChangesWhatItsMakerMay(t *testing.T) {
 	}
 	if code, _ := with(t, x.env, made.Key, "GET", "/api/v0/keys/me", ""); code != http.StatusUnauthorized {
 		t.Errorf("the agent is removed, and the key it made still works: %d", code)
+	}
+}
+
+// What is one for the whole control and changed at permissions, an agent from a
+// general package may change whoever made it. SECURITY.md lists those things, so a
+// new route of this kind fails here until the page names what it changes.
+func TestWhatAnyManagingAgentMayChangeIsListed(t *testing.T) {
+	t.Parallel()
+	want := []string{
+		"addTool", "removeTool",
+		"createIntegration", "refreshIntegration", "removeIntegration",
+		"setSecret", "removeSecret",
+		// A model's key by its older path, which is the saved secret model/<name>.
+		"setAnthropicKey", "setGeminiKey", "setOpenAIKey", "setOpenRouterKey", "setXaiKey",
+		"removeAnthropicKey", "removeGeminiKey", "removeOpenAIKey", "removeOpenRouterKey", "removeXaiKey",
+		"newJoinCode", // for a machine of its own, or one its key may change
+	}
+	slices.Sort(want)
+	var got []string
+	for _, rt := range routes {
+		if rt.level == policy.Permissions && rt.open == openShared && rt.method != "GET" {
+			got = append(got, rt.op)
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("SECURITY.md (An agent from a general package) speaks of %v; the routes are %v", want, got)
 	}
 }
 
