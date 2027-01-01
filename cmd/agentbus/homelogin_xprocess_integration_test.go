@@ -12,11 +12,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
@@ -33,6 +37,38 @@ type homeLoginRig struct {
 	out, argv            string // the stand-in's turn report and its sign-in argv
 	folderRef, machine   string
 	runnerEnv, loginEnvs []string
+	// reports is held for writing while control gets none of the runner's
+	// reports (holdReports).
+	reports sync.RWMutex
+}
+
+// front is control's address for the rig's runner: a proxy that passes all on,
+// each report of the runner once reports lets it.
+func (g *homeLoginRig) front(t *testing.T) string {
+	t.Helper()
+	u := mustURL(g.x.base)
+	p := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(u) }, FlushInterval: -1}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v0/runner/heartbeat" {
+			g.reports.RLock()
+			g.reports.RUnlock()
+		}
+		p.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// holdReports keeps the runner's reports from control until the function it
+// answers is called, or the test ends. One that passed before was read before,
+// so control learns nothing of what changes on the machine from here on,
+// however many probes run.
+func (g *homeLoginRig) holdReports(t *testing.T) (release func()) {
+	t.Helper()
+	g.reports.Lock()
+	release = sync.OnceFunc(g.reports.Unlock)
+	t.Cleanup(release)
+	return release
 }
 
 func newHomeLoginRig(t *testing.T, probeMS string, serverEnv ...string) *homeLoginRig {
@@ -64,7 +100,7 @@ func newHomeLoginRig(t *testing.T, probeMS string, serverEnv ...string) *homeLog
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	g.x.addRunner("r", folder)
+	g.x.addRunnerVia(g.front(t), "r", folder)
 	root, err := filepath.EvalSymlinks(g.x.runnerHomes["r"])
 	if err != nil {
 		t.Fatal(err)
@@ -466,10 +502,12 @@ func TestXProcCodexOwnLoginInItsHome(t *testing.T) {
 // login line before any turn, on a machine that is there and on one that joins
 // later. The person runs the line, and the agent's first message runs. The
 // machines probe once an hour here, so nothing waits for a probe of the clock:
-// the new agent itself asks for one, and the row still reads no as the first
-// message runs. An agent on a key or on the machine's login gets no home ahead. A
-// key that may not see the agent is not told of it. Removing the agent, which ran
-// on one machine only, takes its home from both.
+// the new agent itself asks for one. One more than its row needed may be waiting
+// or under way, which can read the new login, so the runner's reports are held
+// from before the login: the row still reads no as the first message runs. An
+// agent on a key or on the machine's login gets no home ahead. A key that may not
+// see the agent is not told of it. Removing the agent, which ran on one machine
+// only, takes its home from both.
 func TestXProcNewAgentsLoginLineComesBeforeItsFirstMessage(t *testing.T) {
 	t.Parallel()
 	g := newHomeLoginRig(t, "3600000")
@@ -504,6 +542,7 @@ func TestXProcNewAgentsLoginLineComesBeforeItsFirstMessage(t *testing.T) {
 		t.Errorf("a key that may not see the agent reads its row: %d %s", code, raw)
 	}
 
+	release := g.holdReports(t)
 	if code, out := g.run(t, row.Line); code != 0 {
 		t.Fatalf("%s: exit %d, %q", row.Line, code, out)
 	}
@@ -511,6 +550,7 @@ func TestXProcNewAgentsLoginLineComesBeforeItsFirstMessage(t *testing.T) {
 		t.Fatalf("the row reads %q before a probe: this test must send the first message while it reads no", now.Login)
 	}
 	_, rep := g.turn(t, own, "first")
+	release()
 	assertOnlyPins(t, "codex", home, rep)
 
 	later := t.TempDir()
