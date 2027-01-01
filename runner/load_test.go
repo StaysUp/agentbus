@@ -120,8 +120,8 @@ func TestLoadReadsACPUCounterThatBeganAgain(t *testing.T) {
 	}
 }
 
-// Under a cgroup v2 memory limit, memory is the limit less the working set,
-// and the stalls are the cgroup's own.
+// Under a cgroup v2 memory limit, on a machine with more left than that,
+// memory is the limit less the working set, and the stalls are the cgroup's own.
 func TestLoadInACgroup(t *testing.T) {
 	const gb = int64(1 << 30)
 	container := with(linuxHost, map[string]string{
@@ -160,27 +160,101 @@ func TestLoadInACgroup(t *testing.T) {
 }
 
 // Which limit counts: the smallest one over the runner, and none when there
-// is none, when it is no less than the machine, or on cgroup v1.
+// is none, when it is no less than the machine, or on cgroup v1. The memory in
+// use and the stalls are then of that same cgroup, or of the machine.
 func TestLoadScope(t *testing.T) {
 	const unit, slice = "/sys/fs/cgroup/system.slice/agentbus.service", "/sys/fs/cgroup/system.slice"
+	const mb, host = int64(1 << 20), int64(4013220 * 1024)
+	// What each cgroup says of itself: no number of one is the other's.
+	both := with(linuxHost, map[string]string{
+		unit + "/memory.current":   "104857600\n",
+		unit + "/memory.stat":      "inactive_file 0\n",
+		unit + "/memory.pressure":  "some avg10=0.00 avg60=0.00 avg300=0.00 total=11\n",
+		unit + "/cpu.pressure":     "some avg10=0.00 avg60=0.00 avg300=0.00 total=12\n",
+		slice + "/memory.current":  "314572800\n",
+		slice + "/memory.stat":     "inactive_file 104857600\n",
+		slice + "/memory.pressure": "some avg10=0.00 avg60=0.00 avg300=0.00 total=21\n",
+		slice + "/cpu.pressure":    "some avg10=0.00 avg60=0.00 avg300=0.00 total=22\n",
+	})
+	type want struct {
+		scope                  string
+		limit, available       int64
+		memStalled, cpuStalled int64
+	}
+	ofUnit := want{"cgroup", 1024 * mb, 924 * mb, 11, 12}
+	ofSlice := want{"cgroup", 1024 * mb, 824 * mb, 21, 22}
+	ofHost := want{"host", host, 3401888 * 1024, 1000000, 5000000}
 	for _, c := range []struct {
 		name  string
 		files map[string]string
-		scope string
-		limit int64
+		want  want
 	}{
-		{"its own", map[string]string{unit + "/memory.max": "1073741824\n", slice + "/memory.max": "max\n"}, "cgroup", 1 << 30},
-		{"one above it", map[string]string{unit + "/memory.max": "max\n", slice + "/memory.max": "1073741824\n"}, "cgroup", 1 << 30},
-		{"both, the one above smaller", map[string]string{unit + "/memory.max": "2147483648\n", slice + "/memory.max": "1073741824\n"}, "cgroup", 1 << 30},
-		{"none", map[string]string{unit + "/memory.max": "max\n", slice + "/memory.max": "max\n"}, "host", 4013220 * 1024},
-		{"no less than the machine", map[string]string{unit + "/memory.max": "68719476736\n"}, "host", 4013220 * 1024},
+		{"its own", map[string]string{unit + "/memory.max": "1073741824\n", slice + "/memory.max": "max\n"}, ofUnit},
+		{"one above it", map[string]string{unit + "/memory.max": "max\n", slice + "/memory.max": "1073741824\n"}, ofSlice},
+		{"both, its own smaller", map[string]string{unit + "/memory.max": "1073741824\n", slice + "/memory.max": "2147483648\n"}, ofUnit},
+		{"both, the one above smaller", map[string]string{unit + "/memory.max": "2147483648\n", slice + "/memory.max": "1073741824\n"}, ofSlice},
+		{"none", map[string]string{unit + "/memory.max": "max\n", slice + "/memory.max": "max\n"}, ofHost},
+		{"no less than the machine", map[string]string{unit + "/memory.max": "68719476736\n"}, ofHost},
 		{"cgroup v1", map[string]string{"/proc/self/cgroup": "5:memory:/docker/abc\n1:name=systemd:/docker/abc\n",
-			"/sys/fs/cgroup/memory/memory.limit_in_bytes": "1073741824\n"}, "host", 4013220 * 1024},
-		{"a cgroup out of its view", map[string]string{"/proc/self/cgroup": "0::/../other\n", "/sys/fs/cgroup/other/memory.max": "1073741824\n"}, "host", 4013220 * 1024},
+			"/sys/fs/cgroup/memory/memory.limit_in_bytes": "1073741824\n"}, ofHost},
+		{"a cgroup out of its view", map[string]string{"/proc/self/cgroup": "0::/../other\n", "/sys/fs/cgroup/other/memory.max": "1073741824\n"}, ofHost},
 	} {
-		if m := linuxAt(loadStart, with(linuxHost, c.files)); m.scope != c.scope || m.limit == nil || *m.limit != c.limit {
-			t.Errorf("%s: scope %s limit %v, want %s %d", c.name, m.scope, m.limit, c.scope, c.limit)
+		m := linuxAt(loadStart, with(both, c.files))
+		if m.limit == nil || m.available == nil || m.memStalled == nil || m.cpuStalled == nil {
+			t.Errorf("%s: %+v, want every number", c.name, m)
+			continue
 		}
+		if got := (want{m.scope, *m.limit, *m.available, *m.memStalled, *m.cpuStalled}); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+// A cgroup with room under its limit, on a machine with less left than that:
+// what is available is what the machine has. A machine that does not say
+// leaves the cgroup's own number.
+func TestLoadInACgroupOnAShortMachine(t *testing.T) {
+	const gb = int64(1 << 30)
+	files := with(linuxHost, map[string]string{
+		"/proc/meminfo":                 "MemTotal:       16777216 kB\nMemFree:          102400 kB\nMemAvailable:     512000 kB\n",
+		"/proc/self/cgroup":             "0::/\n",
+		"/sys/fs/cgroup/memory.max":     "8589934592\n",
+		"/sys/fs/cgroup/memory.current": "1073741824\n",
+		"/sys/fs/cgroup/memory.stat":    "inactive_file 0\n",
+	})
+	silent := with(files, map[string]string{"/proc/meminfo": "MemTotal:       16777216 kB\n"})
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		want  int64
+	}{{"500 MiB left on the machine", files, 512000 * 1024}, {"a machine that does not say", silent, 7 * gb}} {
+		m := linuxAt(loadStart, c.files)
+		if m.scope != "cgroup" || m.limit == nil || *m.limit != 8*gb || m.available == nil || *m.available != c.want {
+			g, _ := json.Marshal(loadBetween(m, m))
+			t.Errorf("%s: %s, want %d available of %d", c.name, g, c.want, 8*gb)
+		}
+	}
+}
+
+// Two readings with no time between them, or a clock that went back, say
+// nothing of stalls, and no CPU ticks between them nothing of the CPU. What
+// does not rest on them stays.
+func TestLoadWithNothingBetweenTwoReadings(t *testing.T) {
+	was := linuxAt(loadStart, linuxHost)
+	moved := with(linuxHost, map[string]string{
+		"/proc/stat":            "cpu  1300 50 300 8900 200 10 40 100 70 5\n",
+		"/proc/pressure/memory": "some avg10=0.00 avg60=0.00 avg300=0.00 total=1000500\n",
+		"/proc/pressure/cpu":    "some avg10=0.00 avg60=0.00 avg300=0.00 total=5000500\n",
+	})
+	for _, over := range []time.Duration{0, -time.Second} {
+		l := loadBetween(was, linuxAt(loadStart.Add(over), moved))
+		if l.MemoryStalled != nil || l.CPUStalled != nil || l.CPUUtilization == nil || *l.CPUUtilization != 0.25 {
+			t.Errorf("%v between two readings: %+v, want no stalls and cpu_utilization 0.25", over, l)
+		}
+	}
+	l := loadBetween(was, linuxAt(loadStart.Add(time.Second), linuxHost))
+	if l.CPUUtilization != nil || l.MemoryStalled == nil || *l.MemoryStalled != 0 || l.MemoryAvailable == nil {
+		t.Errorf("no CPU ticks between two readings: %+v, want no cpu_utilization and the rest", l)
 	}
 }
 

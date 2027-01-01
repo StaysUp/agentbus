@@ -7,7 +7,8 @@ package runner
 // A number that cannot be read is left out, never 0 and never worked out from
 // something else. What a system gives:
 //   - Linux: all of it, where the kernel keeps its pressure files (PSI).
-//     Under a cgroup v2 memory limit, memory and stalls are the cgroup's.
+//     Under a cgroup v2 memory limit, memory and stalls are the cgroup's, but
+//     no more is available than the machine itself has left.
 //   - macOS: memory and CPU (load_darwin.go). It keeps no stall time.
 //
 // The Linux readings are parsed here, from a reader of files, so their tests
@@ -100,6 +101,7 @@ func readLinux(at time.Time, read func(name string) (string, bool)) machineReadi
 		m.memStalled, m.cpuStalled = stalledIn(read, "/proc/pressure/memory"), stalledIn(read, "/proc/pressure/cpu")
 		return m
 	}
+	host := m.available
 	m.scope, m.group, m.limit, m.available = queue.LoadCgroup, dir, &limit, nil
 	current, _ := read(dir + "/memory.current")
 	stat, _ := read(dir + "/memory.stat")
@@ -107,6 +109,10 @@ func readLinux(at time.Time, read func(name string) (string, bool)) machineReadi
 		// The working set: what is used, less the file cache the kernel gives
 		// back first. Kubernetes counts a container's memory the same way.
 		left := max(limit-max(*used-*cache, 0), 0)
+		// The limit promises nothing the machine no longer has.
+		if host != nil {
+			left = min(left, *host)
+		}
 		m.available = &left
 	}
 	m.memStalled, m.cpuStalled = stalledIn(read, dir+"/memory.pressure"), stalledIn(read, dir+"/cpu.pressure")
