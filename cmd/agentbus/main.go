@@ -417,6 +417,10 @@ type config struct {
 	listen string
 	origin string
 	hosts  []string // more names the API answers to on loopback (-host)
+	// url is the address people and other machines open control by (-url),
+	// such as https://control.example behind a proxy; empty when none was
+	// given (api.Config.URL).
+	url string
 	// home is this part's own folder: control's data folder for up and
 	// server, the state/ half of the runner's own folder for a runner.
 	home string
@@ -676,6 +680,9 @@ func start(c config) (*service, error) {
 	}
 	if err := checkOrigin(c.origin); err != nil {
 		return nil, err
+	}
+	if c.url != "" && !api.CheckURL(c.url) {
+		return nil, fmt.Errorf("-url %q %s", c.url, api.URLRule)
 	}
 	// Before anything is written: first whether the data folder is from before
 	// 0.7.6, whose own steps come before the record's (upgraded). Then this
@@ -1177,7 +1184,7 @@ func start(c config) (*service, error) {
 		keys = q
 	}
 	acfg := api.Config{Store: st, Keys: keys, Port: port, AnyHost: !loopback,
-		BaseURL: baseURL, Origin: c.origin, Hosts: c.hosts, Getenv: c.getenvOr(), Build: build(debug.ReadBuildInfo()),
+		BaseURL: baseURL, URL: c.url, Origin: c.origin, Hosts: c.hosts, Getenv: c.getenvOr(), Build: build(debug.ReadBuildInfo()),
 		Queue: q, Jobs: runnerJobs, Engine: eng, TurnWait: c.turnWait, Agents: saved, Settings: cfgStore,
 		Tools: toolReg, Packages: pkgs, Logf: svcLog.Printf}
 	if q != nil {
