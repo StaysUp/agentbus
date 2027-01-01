@@ -75,3 +75,31 @@ func TestXProcAMachineWithUpWorksForASecondControl(t *testing.T) {
 		t.Errorf("runner folders beside up's: %q, want the second control's", beside)
 	}
 }
+
+// A machine that joined with 0.8.0 has the first folder, which does not say whose it is.
+// Its runner starts there for its own control, which knows it by a proof of its token, and
+// another control is not taken for it.
+func TestXProcAFolderFromBefore081IsFound(t *testing.T) {
+	t.Parallel()
+	x, other := startServer(t), startServer(t)
+	home := realTemp(t)
+	first := filepath.Join(home, ".local", "share", runnerFolderName)
+	env := append(ownEnv(t).Environ(), "HOME="+home, "XDG_DATA_HOME=", runnerHomeEnv+"=", "PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"))
+	join := exec.Command(x.bin, "join", x.base, "-name", "older", addOnly)
+	join.Env = append(append([]string{}, env...), runnerFolderEnv(first), joinCodeEnv+"="+joinCodeOf(t, x, ""))
+	if out, err := join.CombinedOutput(); err != nil {
+		t.Fatalf("join: %v\n%s", err, out)
+	}
+	if err := os.Remove(filepath.Join(stateOf(first), controlFile)); err != nil {
+		t.Fatal(err)
+	}
+	wrong := exec.Command(x.bin, "runner", "-server", other.base)
+	wrong.Env = env
+	if out, err := wrong.CombinedOutput(); err == nil || !strings.Contains(string(out), "has not joined this control") {
+		t.Errorf("the runner for a control it never joined: %v\n%s", err, out)
+	}
+	x.spawnProc(t, "runner:older", []string{"runner", "-server", x.base}, env, reRunnerReady)
+	if m, ok := readMark(stateOf(first)); !ok || m.Control == "" {
+		t.Error("the folder does not say whose it is, once its runner ran")
+	}
+}

@@ -32,7 +32,7 @@ func loginEnv(t *testing.T, path string, c *movedClock) (*httptest.Server, *Serv
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 50 * time.Millisecond})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 50 * time.Millisecond, Control: testControl})
 	if err != nil {
 		t.Fatal(err)
 	}

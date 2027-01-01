@@ -27,6 +27,7 @@ import (
 
 	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
 )
 
@@ -89,12 +90,9 @@ var (
 	errNoControl   = errors.New("no control of this release answers there")
 )
 
-// askControl asks the control at server who it is, and whether it knows machine.
-func askControl(ctx context.Context, c *http.Client, server, machine string) (jobs.ControlAnswer, error) {
-	u := strings.TrimRight(server, "/") + "/api/v0/runner/join"
-	if machine != "" {
-		u += "?machine=" + url.QueryEscape(machine)
-	}
+// askControl asks the control at server who it is.
+func askControl(ctx context.Context, c *http.Client, server, query string) (jobs.ControlAnswer, error) {
+	u := strings.TrimRight(server, "/") + "/api/v0/runner/join" + query
 	var is jobs.ControlAnswer
 	status, _, err := loginCall(ctx, c, "GET", u, "", nil, &is)
 	switch {
@@ -106,6 +104,18 @@ func askControl(ctx context.Context, c *http.Client, server, machine string) (jo
 	return is, nil
 }
 
+// letIn says the control is, at server, let in the runner whose token is in the state
+// folder state. The token is never sent, since this may be another control: what is
+// sent is a proof for this one alone (queue.RunnerProof).
+func letIn(ctx context.Context, c *http.Client, server, control, state string) (bool, error) {
+	_, token, ok := runner.SavedIdentity(filepath.Join(state, runnerState))
+	if !ok {
+		return false, nil
+	}
+	is, err := askControl(ctx, c, server, "?proof="+queue.RunnerProof(control, queue.HashToken(token)))
+	return is.Known && is.Control == control, err
+}
+
 // controlFolder is the runner folder for the control at server. first is the
 // machine's first folder. joining takes a folder that is not there yet, and needs
 // control's answer: errControlAway or errNoControl without one. A runner starts
@@ -113,11 +123,13 @@ func askControl(ctx context.Context, c *http.Client, server, machine string) (jo
 // that address.
 func controlFolder(ctx context.Context, c *http.Client, first, server string, joining bool) (string, error) {
 	mark, marked := readMark(stateOf(first))
-	machine := ""
-	if !marked && signedIn(stateOf(first)) {
-		machine = machineIn(filepath.Join(stateOf(first), "folders.json"))
+	// From before 0.8.1, the first folder does not say whose it is.
+	unmarked := !marked && signedIn(stateOf(first))
+	is, err := askControl(ctx, c, server, "")
+	its := marked && mark.Control == is.Control
+	if err == nil && unmarked {
+		its, err = letIn(ctx, c, server, is.Control, stateOf(first))
 	}
-	is, err := askControl(ctx, c, server, machine)
 	switch {
 	case err != nil && joining:
 		return "", err
@@ -125,14 +137,14 @@ func controlFolder(ctx context.Context, c *http.Client, first, server string, jo
 		if at := lastFolder(first, addressKey(server)); at != "" {
 			return at, nil
 		}
-		if machine != "" {
-			return first, nil // from before 0.8.1: it does not say whose it is
+		if unmarked {
+			return first, nil
 		}
 		return "", errors.New("control at " + addressKey(server) + " did not say which control it is, and this machine has joined none at that address. " +
 			"Start the runner again once control answers, or join it with agentbus join")
 	}
 	root := first + "-" + strings.TrimPrefix(is.Control, "ctl_")
-	if marked && mark.Control == is.Control || is.Known {
+	if its {
 		root = first
 	}
 	if !joining && !signedIn(stateOf(root)) {

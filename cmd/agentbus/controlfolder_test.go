@@ -19,7 +19,9 @@ import (
 const ctlA, ctlB = "ctl_00000000000000aa", "ctl_00000000000000bb"
 
 // saysControl is an address where the control *id answers that it is *id and
-// knows the machine known. "" is an address whose control is away.
+// that it let in the runner whose token's proof it is sent, known, by the token
+// itself. "" is an address whose control is away. It fails on a token, or on
+// anything but the proof, which another control would read.
 func saysControl(t *testing.T, id *string, known string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -27,23 +29,28 @@ func saysControl(t *testing.T, id *string, known string) *httptest.Server {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		m := r.URL.Query().Get("machine")
-		_ = json.NewEncoder(w).Encode(jobs.ControlAnswer{Control: *id, Known: m != "" && m == known})
+		q := r.URL.Query()
+		proof := q.Get("proof")
+		if q.Del("proof"); r.Header.Get("Authorization") != "" || len(q) > 0 || proof != "" && proof == queue.HashToken(joinedToken) {
+			t.Errorf("a control was told more than a proof for it: %s", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(jobs.ControlAnswer{Control: *id, Known: known != "" && proof == queue.RunnerProof(*id, queue.HashToken(known))})
 	}))
 	t.Cleanup(srv.Close)
 	return srv
 }
 
-// joinedFolder makes the runner folder root one that joined, and answers its
-// machine's id. control and its addresses are its mark; "" leaves none, as a
+// joinedToken is the runner token in each of joinedFolder's folders.
+const joinedToken = "abr_x"
+
+// joinedFolder makes the runner folder root one that joined. control and its addresses are its mark; "" leaves none, as a
 // runner before 0.8.1 does.
-func joinedFolder(t *testing.T, root, control string, addresses ...string) string {
+func joinedFolder(t *testing.T, root, control string, addresses ...string) {
 	t.Helper()
-	fr, err := runnerFolders(root)
-	if err != nil {
+	if _, err := runnerFolders(root); err != nil {
 		t.Fatal(err)
 	}
-	if err := runner.SaveIdentity(filepath.Join(stateOf(root), runnerState), queue.Runner{ID: "run_0123456789abcdef"}, "abr_x", 1, 1); err != nil {
+	if err := runner.SaveIdentity(filepath.Join(stateOf(root), runnerState), queue.Runner{ID: "run_0123456789abcdef"}, joinedToken, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	for _, a := range addresses {
@@ -51,7 +58,6 @@ func joinedFolder(t *testing.T, root, control string, addresses ...string) strin
 			t.Fatal(err)
 		}
 	}
-	return fr.Machine()
 }
 
 // Each control has a folder, whatever the address it is reached by, and join and
@@ -107,14 +113,14 @@ func TestEachControlHasItsRunnerFolder(t *testing.T) {
 }
 
 // A machine that joined before 0.8.1 keeps its folder, which does not say whose
-// it is: control knows its machine. Another control does not, and gets a folder
-// of its own.
+// it is: control knows its runner by a proof of the token. Another control does not,
+// and gets a folder of its own.
 func TestAMachineThatJoinedBeforeKeepsItsFolder(t *testing.T) {
 	t.Parallel()
 	first := filepath.Join(t.TempDir(), runnerFolderName)
-	machine := joinedFolder(t, first, "")
+	joinedFolder(t, first, "")
 	a, b := ctlA, ctlB
-	its, other := saysControl(t, &a, machine), saysControl(t, &b, "con_00000000000000ff")
+	its, other := saysControl(t, &a, joinedToken), saysControl(t, &b, "abr_another")
 	for _, joining := range []bool{true, false} {
 		if got, err := controlFolder(context.Background(), http.DefaultClient, first, its.URL, joining); err != nil || got != first {
 			t.Errorf("its control, joining %t: %q %v", joining, got, err)

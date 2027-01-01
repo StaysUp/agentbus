@@ -59,9 +59,9 @@ var runnerRoutes = []route{
 		tag:     "Runners",
 		summary: "Ask which control this is",
 		doc: "Control's id, before a machine joins or its runner starts, with no token. A machine keeps one runner folder for each control it joins, and finds the right one by this id, whatever address it reaches control by. " +
-			"machine asks whether control knows that machine: so a runner folder from before 0.8.1, which does not say whose it is, is found too. " +
+			"A runner folder from before 0.8.1 does not say whose it is, so its machine asks with a proof that it holds the token of a runner this control let in. The proof is a hash made of this control's id and of the token's own hash: it is no credential, and another control can do nothing with it. Nobody is told whether control knows a machine by its id. " +
 			"It is refused (403) from a web page and never carries Access-Control-Allow-Origin.",
-		query:   []param{{name: "machine", doc: "A machine's id (con_ and 16 hex digits). Another shape is refused (400)."}},
+		query:   []param{{name: "proof", doc: "The proof, 64 hex digits. Another shape is refused (400)."}},
 		replies: []reply{ok(200, jobs.ControlAnswer{}, "Which control this is."), badRequest, storeFailed},
 		public:  true, self: true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/join", op: "joinMachine",
