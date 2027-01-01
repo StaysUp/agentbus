@@ -176,10 +176,31 @@ works in a folder of yours, or in a scratch when its session has no folder.
 | Archive a session, which removes its files | yes | no (a guard: it acts as you) | no |
 
 **The lines on its key take a "yes" away.** `forbid permissions` takes the
-changes to agents, secrets, machines, integrations and keys. The four general
-packages (Claude, Codex, Antigravity and OpenCode) bring that line. To keep an
+changes to agents, secrets, machines, integrations and keys. To keep an
 agent from the sessions a key above shares, forbid them, such as `forbid read on
 Session::s_plan`.
+
+**An agent from a general package manages AgentBus as its maker may,**
+automations included: the general packages (Claude, Codex, Antigravity and
+OpenCode) bring no lines. Reviewer, Designer and Builder bring `forbid
+permissions`; Steward and Gap Scout an allow list. Of what its maker made, such
+an agent can change:
+
+- **Saved secrets:** replace or remove any, and list their names. It never reads
+  a value. Lines alone decide secrets, so this holds for every secret on
+  control, not only its maker's.
+- **Integrations:** add and remove any. Removing one removes its token.
+- **Machines, agents, automations and keys:** none of its maker's. It can make
+  its own (a machine's join code, an agent, an automation, a key, a cockpit
+  sign-in code for its own key), and they are below its key.
+
+It never does more than its maker: a line on the maker's key holds for it too.
+`api/generalpackages_test.go` holds each of these.
+
+**To take managing away,** put `forbid permissions` on the agent's key: send
+`policy` with `POST /api/v0/agents`, or later `PATCH /api/v0/keys/{id}`, the
+`key_id` of `GET /api/v0/agents/{id}`. An agent made before 0.8.2 keeps the lines
+it has.
 
 **An agent can ask a stronger agent.** A turn acts with the key of the agent that
 runs it, not of the one that asked. So an agent whose key is narrow, but may
