@@ -734,10 +734,10 @@ var routes = slices.Concat([]route{
 			"Just after a runner starts, the answer waits for its first report, up to 15 seconds.",
 		replies: []reply{ok(200, HarnessList{}, "The harnesses."), badRequest, storeFailed},
 		serve:   plain((*API).listHarnesses)},
-	{method: "GET", path: "/api/v0/runners", op: "listRunners", level: policy.Read, in: inNone, open: openShared,
+	{method: "GET", path: "/api/v0/runners", op: "listRunners", level: policy.Read, in: inNone, open: openShared, at: atMachine,
 		tag:     "Machines",
 		summary: "List runners",
-		doc: "The runners control knows, one per machine, for a person: each one's name, id, role, labels (its runner's -labels and those set through the API, PUT /api/v0/runners/{id}/labels/{label}; labels_set lists the latter), whether it is online, " +
+		doc: "The runners control knows, one per machine, for a person. A caller that may read only the machines of a tree (on Tree::key_...) gets those alone, and record is null. Each one's name, id, role, labels (its runner's -labels and those set through the API, PUT /api/v0/runners/{id}/labels/{label}; labels_set lists the latter), whether it is online, " +
 			"when it was last seen, and its report. A machine is named by one id, con_ and 16 hex digits, which the machine makes once and keeps in its data folder: id and machine both hold it, and every route, event and field that names a machine uses it. " +
 			"A machine is listed once control knows its id: from the moment it joins, or for the runner of agentbus up from its first report. One that signs in again with the same data folder (agentbus join again) keeps its one row: its id, its turns at once and its sessions. " +
 			"Its report: each CLI installed or not, its version and its login (yes, no, ineligible or unknown, with since and, for unknown, reason), its inventory, its storage, its logins (each agent home's own sign-in, as its runner's probe read it), and its traits. A turn that ends failed because its agent has no login on a machine says so in a sentence for a person, which names no route: the line that logs the agent in there is line, on that agent's row of that machine's logins. Online means it asked for work in the last minute. While it is not online, not_running says why and what to run on it: a machine that joined and whose runner has not run since (never_connected) reads otherwise than one that ran and went away. An agent's why, a waiting turn's wait_why and a typed folder's refusal say it in the same words, in place of what no connected machine has. " +
@@ -764,7 +764,7 @@ var routes = slices.Concat([]route{
 			"No token is in the answer. No body is read.",
 		replies: []reply{ok(200, RunnerList{}, "The runners."), badRequest, storeFailed},
 		serve:   plain((*API).listRunners)},
-	{method: "GET", path: "/api/v0/runners/{id}", op: "getRunner", level: policy.Read, in: inNone, open: openShared,
+	{method: "GET", path: "/api/v0/runners/{id}", op: "getRunner", level: policy.Read, in: inNone, open: openShared, at: atMachine,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Get a runner",

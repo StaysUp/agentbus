@@ -332,7 +332,7 @@ func (r *eventReader) seesOn(on queue.On) bool {
 	if id := on.Action.Automation; id != "" {
 		return r.c.sees(r.c.automation(&event.Automation{ID: id, Name: on.Action.Name}))
 	}
-	return on.Session != "" || r.c.ownsKey(on.AsksWith())
+	return on.Session != "" || r.c.sees(r.c.ofKey(on.AsksWith(), false))
 }
 
 // onSeen is on as r's caller is shown it, seen false when it is told of none: one
@@ -410,7 +410,11 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 		}
 		// One of a session the caller does not see is not there for it.
 		for _, s := range []string{on.Session, on.Filter.Session} {
-			if (s != "" || s == on.Session) && !c.decideOr(a, w, question{do: "removeOn", of: c.session(s)}, noOn) {
+			of := c.session(s)
+			if s == "" {
+				of = c.ofKey(on.AsksWith(), true)
+			}
+			if (s != "" || s == on.Session) && !c.decideOr(a, w, question{do: "removeOn", of: of}, noOn) {
 				return
 			}
 		}

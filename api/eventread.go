@@ -272,19 +272,19 @@ var eventGuards = map[event.Kind]eventGuard{
 
 	// It names the key the machine was born with, left out as any key is.
 	event.RunnerEnrolled: func(r *eventReader, e *event.Event) bool {
-		return r.may("listRunners", object{}) && r.shows(e, "getTurn")
+		return byMachine(r, e) && r.shows(e, "getTurn")
 	},
-	event.RunnerGone:         asks("listRunners", object{}),
-	event.RunnerBack:         asks("listRunners", object{}),
-	event.RunnerAsked:        asks("listRunners", object{}),
-	event.RunnerDeclined:     asks("listRunners", object{}),
-	event.RunnerReported:     asks("listRunners", object{}),
-	event.RunnerRemoved:      asks("listRunners", object{}),
-	event.RunnerLabelSet:     asks("listRunners", object{}), // as the machine's row does
-	event.RunnerLabelRemoved: asks("listRunners", object{}),
+	event.RunnerGone:         byMachine,
+	event.RunnerBack:         byMachine,
+	event.RunnerAsked:        byMachine,
+	event.RunnerDeclined:     byMachine,
+	event.RunnerReported:     byMachine,
+	event.RunnerRemoved:      byMachine,
+	event.RunnerLabelSet:     byMachine, // as the machine's row does
+	event.RunnerLabelRemoved: byMachine,
 	event.FolderRegistered: func(r *eventReader, e *event.Event) bool {
 		reach, err := r.c.limits.machines(r.a)
-		return err == nil && r.may("listFolders", object{}) && reach.folder(e.Machine, e.FolderRef)
+		return err == nil && r.may("listFolders", object{}) && r.may("listFolders", r.c.readMachine(ids.MachineID(e.Machine))) && reach.folder(e.Machine, e.FolderRef)
 	},
 	event.PlanUsage:             asks("listPlanUsage", object{}),
 	event.SubscriptionConnected: asks("listSubscriptions", object{}),
@@ -391,6 +391,11 @@ func asks(action string, of object) eventGuard {
 	return func(r *eventReader, _ *event.Event) bool { return r.may(action, of) }
 }
 
+// byMachine asks as GET /api/v0/runners does of the machine.
+func byMachine(r *eventReader, e *event.Event) bool {
+	return r.may("listRunners", r.c.readMachine(ids.MachineID(e.Runner)))
+}
+
 func byKey(r *eventReader, e *event.Event) bool { return r.key(e.KeyID, e.KeyName) }
 
 // byIntegration asks for the version of a secret too, which the integration
@@ -432,13 +437,11 @@ func byOn(r *eventReader, e *event.Event) bool {
 // one that starts an automation, by its id, whoever reads that; one that names neither is
 // its key's.
 func (r *eventReader) on(session, key string, automation ids.AutomationID) bool {
-	if !r.c.keepsIn("listOns", session) {
-		return false
+	of := r.c.session(session)
+	if session == "" {
+		of = r.c.ofKey(key, automation != "")
 	}
-	if automation != "" {
-		return r.c.readsAdded(automation)
-	}
-	return session != "" || r.c.ownsKey(key)
+	return r.may("listOns", of) && (automation == "" || r.c.readsAdded(automation))
 }
 
 // onOwner is the key an on asks with and the id of the automation it starts, which are

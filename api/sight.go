@@ -51,9 +51,10 @@ const (
 
 // What the routes' descriptions say of sight and of a share.
 const (
-	machineDoc = "A machine belongs to the key it joined with (key_id) and to every key above that one. Only those may change it, whatever another key's lines allow: another key gets 403, and 404 for a machine that is not in its list. No line shares a machine yet. "
-	sightDoc   = "A key sees what it and the keys below it made, and nothing else: another key's, and that key itself, is left out here, and by its id it is answered as one that is not there (404). An agent also sees what the key that made it made itself, so the agents of one key see each other. The key that made a thing shares it with the keys below by an allow line with an on that names it. The root key sees everything."
-	shareDoc   = "An allow line with an on, on the key that made an agent, a session, an automation or a key, also shares it with every key below, for the action it names: read on Agent::Codex shows Codex, and startTurn on Agent::Codex lets it be asked. A line with no on shares nothing, and on any other key a line with an on only narrows. "
+	machineDoc = "A machine belongs to the key it joined with (key_id) and to every key above that one. Only those, and a key with an allow line for the act on a tree the machine is in (on Tree::key_...), may change it: another key gets 403, and 404 for a machine that is not in its list. "
+	sightDoc   = "A key sees what it and the keys below it made, and nothing else: another key's, and that key itself, is left out here, and by its id it is answered as one that is not there (404). An agent also sees what the key that made it made itself, so the agents of one key see each other. The key that made a thing shares it with the keys below by an allow line with an on that names it, and a line on a key's tree (on Tree::key_...) shows its holder all that this key and the keys below it made. The root key sees everything."
+	shareDoc   = "An allow line with an on, on the key that made an agent, a session, an automation or a key, also shares it with every key below, for the action it names: read on Agent::Codex shows Codex, and startTurn on Agent::Codex lets it be asked. A line with no on shares nothing, and on any other key a line with an on only narrows. " +
+		"A line on Tree::<a key's id or name> is the other way round: it gives the key that holds it, and no key below it, that action on all that the named key and every key below it made or will make. It counts only while the key above its holder sees that whole tree too, and the name is of one live key. "
 )
 
 // checkOpen says why rt is refused, or "": a route of an agent, a session, an automation,
@@ -69,8 +70,33 @@ func checkOpen(rt route) string {
 	return ""
 }
 
-// own is a thing no key is asked about: the caller is making it.
+// own is a thing no key is asked about, and no key's: a command, or one that is not there.
+// What is the caller's, or is being made by it, is mine.
 var own = &policy.Made{Own: true}
+
+// mine is who made what is c's own, or what it is making, which belongs to its key.
+func (c *caller) mine() *policy.Made {
+	m := &policy.Made{Own: true}
+	for _, k := range c.Chain {
+		m.Of = append(m.Of, k.Key)
+	}
+	return m
+}
+
+// opened is m, of a thing c reads whoever made it, whose lines are asked all the same.
+func opened(m *policy.Made) *policy.Made {
+	if m == nil {
+		return own
+	}
+	return &policy.Made{Own: true, Of: m.Of}
+}
+
+// namesTree says a line c acts under names a key's whole tree, so who made a thing is asked
+// even where it else is not.
+func (c *caller) namesTree() bool { return policy.NamesTree(c.Chain) }
+
+// asksNone says no line and no sight asks c who made a thing: a root with no line on a tree.
+func (c *caller) asksNone() bool { return policy.SeesAll(c.Chain) && !c.namesTree() }
 
 // object is what a question is of: the words a line may call it by, and who made it, by
 // its id. The zero object is no typed one, such as the settings.
@@ -86,16 +112,27 @@ type question struct {
 	of    object
 }
 
-func (q question) policy() policy.Ask {
-	return policy.Ask{Action: q.do, Level: q.level, On: q.of.words, Also: q.of.also, Made: q.of.made}
+// ask is q as policy takes it, with the key tree when a line of c names a tree.
+func (c *caller) ask(q question) policy.Ask {
+	ask := policy.Ask{Action: q.do, Level: q.level, On: q.of.words, Also: q.of.also, Made: q.of.made}
+	if c.kept() && c.namesTree() {
+		if t, err := c.sight.keys(); err != nil {
+			c.sight.fail(err)
+		} else {
+			ask.Keys = t
+		}
+	}
+	return ask
 }
 
 // every is each thing of typ, as a list asks before it asks of each.
 func every(typ string) object { return object{words: policy.Every(typ)} }
 
 // fresh is a thing of typ being made that has no name yet, and making one that has.
-func fresh(typ string) object        { return object{words: policy.New(typ)} }
-func making(typ, name string) object { return object{words: policy.Named(typ, name), made: own} }
+func fresh(typ string) object { return object{words: policy.New(typ)} }
+func (c *caller) making(typ, name string) object {
+	return object{words: policy.Named(typ, name), made: c.mine()}
+}
 
 // absent is a thing of typ no id is known for. Only a root is told so by its lines: any
 // other is answered that it is not there.
@@ -127,15 +164,47 @@ func (c *caller) session(id string) object {
 	}
 	o := object{words: policy.Named(policy.Session, id)}
 	switch {
-	case policy.SeesAll(c.Chain):
+	case c.asksNone():
 	case c.Session != "" && id == c.Session:
-		o.made = own // a turn's own
+		return c.ownSession(id)
 	case c.kept():
 		o.made = c.sight.session(id)
 	default:
 		o.made = c.rootMade()
 	}
 	return o
+}
+
+// ownSession is session id, one c reads whoever made it: its own, or that of the turn that
+// asked for its turn.
+func (c *caller) ownSession(id string) object {
+	o := object{words: policy.Named(policy.Session, id), made: own}
+	if c.kept() && c.namesTree() {
+		o.made = opened(c.sight.session(id))
+	}
+	return o
+}
+
+// ofKey is a thing of no session that key made, such as a timer. With shown, something else
+// says c may be told of it, and only its lines are asked.
+func (c *caller) ofKey(key string, shown bool) object {
+	switch {
+	case c.asksNone() || shown && !c.namesTree() || !c.kept() && shown:
+		return object{}
+	case key != "" && len(c.Chain) > 0 && key == c.Chain[len(c.Chain)-1].Key:
+		return object{made: c.mine()}
+	case key == "" || !c.kept():
+		return object{made: &policy.Made{}}
+	}
+	m, err := c.sight.byKey(key)
+	if err != nil {
+		c.sight.fail(err)
+		return object{made: &policy.Made{}}
+	}
+	if shown {
+		m = opened(m)
+	}
+	return object{made: m}
 }
 
 // agent is agent id, a removed one too: by the name it has or had, and, once it is
@@ -151,7 +220,7 @@ func (c *caller) agent(id ids.AgentID) object {
 		}
 	}
 	switch {
-	case policy.SeesAll(c.Chain):
+	case c.asksNone():
 	case agents.IsCommand(string(id)):
 		o.made = own
 	case c.kept():
@@ -170,9 +239,9 @@ func (c *caller) key(id, name string) object {
 		o.also = policy.Named(policy.KeyType, name)
 	}
 	switch {
-	case policy.SeesAll(c.Chain):
+	case c.asksNone():
 	case id != "" && id == ownKey(c):
-		o.made = own
+		o.made = c.mine()
 	case c.kept():
 		o.made = c.sight.key(id)
 	default:
@@ -188,12 +257,12 @@ func (c *caller) key(id, name string) object {
 func (c *caller) machine(id ids.MachineID) object {
 	o := object{words: policy.Named(policy.Machine, string(id))}
 	switch {
-	case policy.SeesAll(c.Chain):
+	case c.asksNone():
 	case !c.kept():
 		o.made = c.rootMade()
 	default:
 		o.made = c.sight.machine(id)
-		if o.made != nil && seesMachines(c) {
+		if o.made != nil && !c.saved && c.keeps("listRunners", c.readMachine(id)) {
 			_, err := c.sight.a.cfg.Queue.Machine(queue.DefaultTeam, string(id))
 			if err != nil && !errors.Is(err, queue.ErrNotFound) {
 				c.sight.fail(err)
@@ -204,12 +273,22 @@ func (c *caller) machine(id ids.MachineID) object {
 	return o
 }
 
+// readMachine is machine id to a read of it, which asks nobody who added it: its lines alone
+// decide, and one on a tree takes the machines of that tree.
+func (c *caller) readMachine(id ids.MachineID) object {
+	o := object{words: policy.Named(policy.Machine, string(id)), made: own}
+	if id != "" && c.kept() && c.namesTree() {
+		o.made = opened(c.sight.machine(id))
+	}
+	return o
+}
+
 // automation is the automation of, as the record or a request's name gave it, there or
 // removed: its name is for the lines, and who added it is found by its id.
 func (c *caller) automation(of *event.Automation) object {
 	o := object{words: policy.Named(policy.Automation, of.Name)}
 	switch {
-	case policy.SeesAll(c.Chain):
+	case c.asksNone():
 	case !c.kept():
 		o.made = c.rootMade()
 	default:
@@ -224,7 +303,7 @@ func (c *caller) automation(of *event.Automation) object {
 func (c *caller) run(of *event.Automation) object {
 	o := object{words: policy.Named(policy.Automation, of.Name)}
 	switch {
-	case policy.SeesAll(c.Chain):
+	case c.asksNone():
 	case !c.kept():
 		o.made = c.rootMade()
 	default:
@@ -274,7 +353,7 @@ type addedAutomation struct {
 
 // Decide is policy.Decide for c. Every question a caller asks goes through it or, for an
 // act in a session that its lines decide by something else, decideInSession.
-func (c *caller) Decide(q question) policy.Decision { return c.Grant.Decide(q.policy()) }
+func (c *caller) Decide(q question) policy.Decision { return c.Grant.Decide(c.ask(q)) }
 
 // decideNamed is Decide of a thing a text names that may not be there, such as an agent
 // a line or an automation's step names: one c does not see is decided as one that is not
@@ -318,7 +397,7 @@ func (c *caller) decidesIn(a *API, w http.ResponseWriter, action, missing string
 }
 
 func (c *caller) decideInSession(q question) policy.Decision {
-	return policy.DecideIn(c.Chain, q.policy())
+	return policy.DecideIn(c.Chain, c.ask(q))
 }
 
 // readsAgentName says c may be told text, which the record holds for an agent: its id, or
@@ -332,11 +411,11 @@ func (c *caller) readsAgentName(name string, whole bool) bool {
 		if !c.keeps("getAgent", c.agent(id)) {
 			return false
 		}
-		if !whole || policy.SeesAll(c.Chain) || !c.kept() || len(c.sight.agentsCalled(name)) == 0 {
+		if !whole || c.asksNone() || !c.kept() || len(c.sight.agentsCalled(name)) == 0 {
 			return true
 		}
 	}
-	if policy.SeesAll(c.Chain) || !c.kept() {
+	if c.asksNone() || !c.kept() {
 		return c.keeps("getAgent", absent(policy.Agent, name))
 	}
 	var had []object
@@ -348,7 +427,7 @@ func (c *caller) readsAgentName(name string, whole bool) bool {
 
 // readsAutomationName is readsAgentName of an automation's name.
 func (c *caller) readsAutomationName(name string, whole bool) bool {
-	if policy.SeesAll(c.Chain) || !c.kept() {
+	if c.asksNone() || !c.kept() {
 		return c.keeps("getAutomation", absent(policy.Automation, name))
 	}
 	var had []object
@@ -374,37 +453,13 @@ func (c *caller) readsAdded(id ids.AutomationID) bool {
 // addedAs is the name automation id was added with, for a root's lines: c.automation
 // reads it itself for any other. A root that no line narrows is not asked.
 func (c *caller) addedAs(id ids.AutomationID) string {
-	if c.sight == nil || !policy.SeesAll(c.Chain) || policy.Everything(c.Chain) {
+	if c.sight == nil || !c.asksNone() || policy.Everything(c.Chain) {
 		return ""
 	}
 	if m := c.sight.automation(id); m != nil {
 		return m.name
 	}
 	return ""
-}
-
-// ownsKey says key is c's own, one below it, or the one that made c's agent: whose thing
-// of no other maker is c's to see, such as a timer that names no session.
-func (c *caller) ownsKey(key string) bool {
-	if policy.SeesAll(c.Chain) {
-		return true
-	}
-	if key == "" || len(c.Chain) == 0 {
-		return false
-	}
-	mine := c.Chain[len(c.Chain)-1].Key
-	if key == mine {
-		return true
-	}
-	if c.sight == nil || c.sight.a.cfg.Queue == nil {
-		return false
-	}
-	m, err := c.sight.byKey(key)
-	if err != nil {
-		c.sight.fail(err)
-		return false
-	}
-	return slices.Contains(m.Of, mine) || slices.Contains(m.Agents, mine)
 }
 
 // keepsRun says a list keeps the run whose start is of.
@@ -432,7 +487,7 @@ func (c *caller) failed() error {
 
 // know reads who made each of sessions, in one read, before a list asks about each.
 func (c *caller) know(sessions []string) error {
-	if c.sight == nil || c.sight.a.cfg.Queue == nil || policy.SeesAll(c.Chain) {
+	if c.sight == nil || c.sight.a.cfg.Queue == nil || c.asksNone() {
 		return nil
 	}
 	return c.sight.know(sessions)
@@ -440,7 +495,7 @@ func (c *caller) know(sessions []string) error {
 
 // knowRows is know of sessions as a list read them, which says who made each.
 func (c *caller) knowRows(rows []store.Session) error {
-	if c.sight == nil || c.sight.a.cfg.Queue == nil || policy.SeesAll(c.Chain) {
+	if c.sight == nil || c.sight.a.cfg.Queue == nil || c.asksNone() {
 		return nil
 	}
 	made := make(map[string]store.SessionMade, len(rows))

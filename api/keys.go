@@ -177,6 +177,7 @@ type keyPatchBody struct {
 type KeyView struct {
 	queue.Key
 	Inherits []string `json:"inherits" doc:"The keys above it, the nearest first, the root key last. Each must let a request pass."`
+	SeenBy   []string `json:"seen_by" doc:"The keys that were given sight over this one by a line on a tree it is in (on Tree::key_...), so they see what it makes for what that line names, beside itself and the keys above it. Each by its id alone: to read more of one, its own row must be readable."`
 	Warnings []string `json:"warnings,omitempty" doc:"On the reply to a change: what in its policy matches nothing now, such as a line that names an agent that does not exist yet, or is not applied in this release; and, when lines that share a thing are the first a key gets, that it now may do only what its lines say. The policy is kept as sent."`
 	// SignIn is the calling sign-in, on GET /api/v0/keys/me only.
 	SignIn *queue.SignIn `json:"signin,omitempty" doc:"On GET /api/v0/keys/me, when the call came through a cockpit sign-in of the key: that sign-in. DELETE /api/v0/keys/{id}/signins/{signin} with its id signs this browser out."`
@@ -446,7 +447,8 @@ func (a *API) createKey(w http.ResponseWriter, r *http.Request) {
 	}
 	// The door decided createKey on some key; here it is on this one's name. Another may have
 	// it: a name is no key's own, so nothing says so.
-	c, ask := callerOf(r), question{do: "createKey", of: making(policy.KeyType, body.Name)}
+	c := callerOf(r)
+	ask := question{do: "createKey", of: c.making(policy.KeyType, body.Name)}
 	if !c.decideAsk(a, w, ask) {
 		return
 	}
@@ -468,7 +470,7 @@ func (a *API) createKey(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	made.Warnings = spec.Warnings(a.existsFor(c))
+	made.Warnings = a.warningsOf(c, made.ID, spec)
 	writeJSON(w, http.StatusCreated, made)
 }
 
@@ -524,7 +526,8 @@ func (a *API) existsFor(c *caller) policy.Exists {
 			}
 			m, of, err := a.automationCalled(c, name)
 			return m != nil, err == nil && reads("getAutomation", of)
-		case policy.KeyType:
+		case policy.KeyType, policy.Tree:
+			typ = policy.KeyType
 			if a.cfg.Keys == nil || !reads("getKey", absent(typ, name)) {
 				return false, false
 			}
@@ -548,15 +551,71 @@ func (a *API) keyViews(ks []queue.Key) ([]KeyView, error) {
 	for _, k := range all {
 		above[k.ID] = k.MadeBy
 	}
+	given, tree, err := a.givenTrees(all)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]KeyView, 0, len(ks))
 	for _, k := range ks {
-		v := KeyView{Key: k, Inherits: []string{}}
+		v := KeyView{Key: k, Inherits: []string{}, SeenBy: []string{}}
 		for up := k.MadeBy; up != "" && !slices.Contains(v.Inherits, up); up = above[up] {
 			v.Inherits = append(v.Inherits, up)
+		}
+		for _, chain := range given {
+			by := chain[len(chain)-1].Key
+			if by != k.ID && !slices.Contains(v.Inherits, by) && policy.Given(chain, k.ID, tree) {
+				v.SeenBy = append(v.SeenBy, by)
+			}
 		}
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// givenTrees are the chains of those of all, the live keys, that hold an allow line on a
+// tree, with the key tree they are read by.
+func (a *API) givenTrees(all []queue.Key) (given [][]policy.Link, tree queue.KeyTree, err error) {
+	of := make(map[string]queue.Key, len(all))
+	for _, k := range all {
+		of[k.ID] = k
+	}
+	for _, k := range all {
+		if k.Policy == nil || !policy.NamesTree([]policy.Link{{Key: k.ID, Spec: &policy.Spec{Allow: k.Policy.Allow}}}) {
+			continue
+		}
+		var chain []policy.Link
+		for up, ok := k, true; ok; up, ok = of[up.MadeBy] {
+			chain = append(chain, policy.Link{Key: up.ID, Spec: up.Policy})
+		}
+		slices.Reverse(chain)
+		given = append(given, chain)
+	}
+	if len(given) > 0 && a.cfg.Queue != nil {
+		tree, err = a.cfg.Queue.KeyTree(queue.DefaultTeam)
+	}
+	return given, tree, err
+}
+
+// warningsOf are what c, who wrote spec on key id, is told of it: what of it matches nothing
+// now, and which of its lines on a tree give nothing. That says the same of a key that is
+// not there and of one the keys above id do not see.
+func (a *API) warningsOf(c *caller, id string, spec policy.Spec) []string {
+	out := spec.Warnings(a.existsFor(c))
+	if a.cfg.Keys == nil || a.cfg.Queue == nil || !policy.NamesTree([]policy.Link{{Spec: &spec}}) {
+		return out
+	}
+	chain, err := a.cfg.Keys.Chain(queue.DefaultTeam, id)
+	if err != nil {
+		return out
+	}
+	tree, err := a.cfg.Queue.KeyTree(queue.DefaultTeam)
+	if err != nil {
+		return out
+	}
+	for _, field := range policy.GivesNothing(chain, tree) {
+		out = append(out, field+": gives nothing now: it names no one live key whose whole tree the key above this one sees. If two keys have the name, use the id")
+	}
+	return out
 }
 
 func (a *API) keyView(k queue.Key) (KeyView, error) {
@@ -872,7 +931,7 @@ func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {
 		a.internal(w)
 		return
 	}
-	v.Warnings = spec.Warnings(a.existsFor(c))
+	v.Warnings = a.warningsOf(c, k.ID, spec)
 	if wasErr == nil && was.Policy != nil {
 		if why := policy.Losing(*was.Policy, spec); why != "" {
 			v.Warnings = append(v.Warnings, why)

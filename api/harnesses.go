@@ -98,7 +98,7 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	reports, _, err := a.runnerReports(r)
+	reports, _, err := a.runnersFor(r, "listHarnesses")
 	if err != nil {
 		a.internal(w)
 		return
@@ -216,7 +216,7 @@ func (a *API) listFolders(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
-	reports, _, err := a.runnerReports(r)
+	reports, _, err := a.runnersFor(r, "listFolders")
 	if err != nil {
 		a.internal(w)
 		return

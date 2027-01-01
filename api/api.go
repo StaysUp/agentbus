@@ -1003,12 +1003,24 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// keyAgain is c, a stream's caller, as its key is now: c itself when nothing
+// keyAgain is keyNow, and, for lines that name a tree, one that reads the keys again: whose
+// tree a line gives hangs on keys above and below, which end with no change of c's own.
+func (a *API) keyAgain(r *http.Request, c *caller) (*caller, bool) {
+	now, ok := a.keyNow(r, c)
+	if ok && now.namesTree() {
+		fresh := *now
+		fresh.sight = a.newSight()
+		now = &fresh
+	}
+	return now, ok
+}
+
+// keyNow is c, a stream's caller, as its key is now: c itself when nothing
 // changed, one with the new lines when they did, and false when the key, or one
 // above it, has ended, or its lines let it open this stream no more. A turn's
 // token is asked as the door asks it: false once the turn has ended. The turn
 // keeps the lines it started with, so it is c itself until then.
-func (a *API) keyAgain(r *http.Request, c *caller) (*caller, bool) {
+func (a *API) keyNow(r *http.Request, c *caller) (*caller, bool) {
 	if c.Turn != "" {
 		_, ok := a.authorized(r)
 		return c, ok

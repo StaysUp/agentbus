@@ -23,8 +23,10 @@ func TestOnlySightSaysWhatAnObjectIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	only := map[string][]string{
-		// a new agent or its new name, a new automation, a new key, and the turn that asked for this one
-		"making": {"createAgent", "updateSaved", "addAutomation", "createKey", "askOf"},
+		// a new agent or its new name, a new automation, a new key
+		"making": {"createAgent", "updateSaved", "addAutomation", "createKey"},
+		// the turn that asked for this one
+		"ownSession": {"askOf"},
 		// {id} of a route, the record's own ids, and a text that is one already
 		"ids.AgentID": {"agentOf", "getSaved", "updateSaved", "removeSaved", "askOf", "openSession", "readsAgentName", "eventGuards", "namedAgents", "sessionWhys", "readAgents"},
 	}
@@ -59,7 +61,11 @@ func TestOnlySightSaysWhatAnObjectIs(t *testing.T) {
 					at(w + " is asked through caller.Decide")
 				}
 			case *ast.CallExpr:
-				if w := word(n.Fun); only[w] != nil && (w != "making" || !sight) {
+				w := word(n.Fun)
+				if i := strings.LastIndex(w, "."); i >= 0 && only[w[i+1:]] != nil {
+					w = w[i+1:] // a caller's
+				}
+				if only[w] != nil && (w != "making" && w != "ownSession" || !sight) {
 					if used[w] = append(used[w], in); !slices.Contains(only[w], in) {
 						at(w + " is not for " + in)
 					}

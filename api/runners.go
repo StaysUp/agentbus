@@ -153,13 +153,13 @@ func (a *API) listRunners(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
-	list, del, err := a.runnerReports(r)
+	list, del, err := a.runnersFor(r, "listRunners")
 	if err != nil {
 		a.internal(w)
 		return
 	}
 	out := RunnerList{Runners: list, Pending: []PendingMachine{}, Delegated: del}
-	if a.cfg.Store != nil {
+	if all := callerOf(r).keeps("listRunners", object{}); a.cfg.Store != nil && all {
 		// A size control cannot read leaves record null: the list of
 		// runners still answers.
 		if size, err := a.cfg.Store.Size(a.cfg.Now()); err == nil {
@@ -175,7 +175,7 @@ func (a *API) getRunner(w http.ResponseWriter, r *http.Request, id string) {
 	if !noBody(w, r) {
 		return
 	}
-	list, _, err := a.runnerReports(r)
+	list, _, err := a.runnersFor(r, "getRunner")
 	if err != nil {
 		a.internal(w)
 		return
@@ -204,6 +204,25 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 		return nil, Delegated{}, err
 	}
 	return a.runnerViews(callerOf(r), all...)
+}
+
+// runnersFor are the rows of runnerReports that r's caller may do action, a read, with: each
+// as its lines let it read that machine (readMachine). One whose lines give it only the
+// machines of a tree is told how turns stand on those.
+func (a *API) runnersFor(r *http.Request, action string) ([]RunnerInfo, Delegated, error) {
+	list, del, err := a.runnerReports(r)
+	c := callerOf(r)
+	list = slices.DeleteFunc(list, func(v RunnerInfo) bool { return !c.keeps(action, c.readMachine(ids.MachineID(v.ID))) })
+	if err == nil {
+		err = c.failed()
+	}
+	if !c.keeps(action, object{}) {
+		del = Delegated{}
+		for _, v := range list {
+			del.Busy, del.Waiting = del.Busy+v.Delegated.Busy, del.Waiting+v.Delegated.Waiting
+		}
+	}
+	return list, del, err
 }
 
 // runnerViews are runners as c may read them, and how delegated turns stand across all:

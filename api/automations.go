@@ -278,7 +278,7 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, bad.Error())
 		return
 	}
-	if !c.decide(a, w, "addAutomation", making(policy.Automation, p.Package)) {
+	if !c.decide(a, w, "addAutomation", c.making(policy.Automation, p.Package)) {
 		return
 	}
 	var own ownStart

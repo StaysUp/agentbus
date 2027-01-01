@@ -271,13 +271,13 @@ func (a *API) otherHarness(p packages.Package, filled packages.Filled, asked str
 // agent; the caller's policy decides it here on the agent's name. lines are its
 // key's own; with none, the key keeps every line of its maker.
 func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Fields, from *event.PackageRef, lines policy.Spec) {
-	if !callerOf(r).decide(a, w, "createAgent", making(policy.Agent, strings.TrimSpace(f.Name))) {
+	if !callerOf(r).decide(a, w, "createAgent", callerOf(r).making(policy.Agent, strings.TrimSpace(f.Name))) {
 		return
 	}
 	ag, err := a.agentsAs(r).CreateFrom(f, from, lines)
 	var gap *policy.Gap
 	if errors.As(err, &gap) {
-		a.refuse(w, callerOf(r), question{do: "createAgent", of: making(policy.Agent, strings.TrimSpace(f.Name))}, policy.Decision{Rule: gap.Error()})
+		a.refuse(w, callerOf(r), question{do: "createAgent", of: callerOf(r).making(policy.Agent, strings.TrimSpace(f.Name))}, policy.Decision{Rule: gap.Error()})
 		return
 	}
 	if a.agentFailed(w, r, err) {
@@ -285,7 +285,7 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 	}
 	out := a.saved(callerOf(r), ag, a.onRunners(), map[string]error{})
 	out.Policy = &lines
-	out.Warnings = lines.Warnings(a.existsFor(callerOf(r)))
+	out.Warnings = a.warningsOf(callerOf(r), ag.KeyID, lines)
 	a.writeShown(w, callerOf(r), http.StatusCreated, &out, "createAgent")
 }
 
@@ -368,7 +368,7 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 			writeError(w, http.StatusBadRequest, agents.NoPattern)
 			return
 		}
-		if !callerOf(r).decide(a, w, "updateAgent", making(policy.Agent, name)) {
+		if !callerOf(r).decide(a, w, "updateAgent", callerOf(r).making(policy.Agent, name)) {
 			return
 		}
 	}
