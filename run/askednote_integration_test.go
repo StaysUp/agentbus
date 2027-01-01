@@ -20,8 +20,7 @@ import (
 func TestAskedLineGoesAsANote(t *testing.T) {
 	for _, h := range []string{"claude", "codex", "opencode"} {
 		d := t.TempDir()
-		var walls []Wall
-		e, _ := toolsEngine(t, d, &walls)
+		e, _ := toolsEngine(t, d)
 		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 		var notes []string
 		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames,
@@ -42,12 +41,11 @@ func TestAskedLineGoesAsANote(t *testing.T) {
 }
 
 // A turn in its asker's scratch is told that the files are before it. One in a
-// scratch of its own, asked from a folder, is told how to read the changes.
+// scratch of its own is told that it started empty, and how to get that work.
 func TestAskedLineInScratch(t *testing.T) {
 	const own, asker = "s0000002", "s0000001"
-	for scratch, want := range map[string]string{asker: "You work in the same scratch folder as that agent", own: "To read what that turn changed"} {
-		var walls []Wall
-		e, _ := toolsEngine(t, t.TempDir(), &walls)
+	for scratch, want := range map[string]string{asker: "You work in the same scratch folder as that agent", own: "You work in a scratch folder of your own, which started empty."} {
+		e, _ := toolsEngine(t, t.TempDir())
 		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 		var notes []string
 		turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Scratch: scratch, NewSession: own, Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL,
@@ -67,8 +65,7 @@ func TestAskedLineInScratch(t *testing.T) {
 // instructions, as before.
 func TestAskedLineStaysWithoutReplay(t *testing.T) {
 	d := t.TempDir()
-	var walls []Wall
-	e, _ := toolsEngine(t, d, &walls)
+	e, _ := toolsEngine(t, d)
 	var notes []string
 	turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL,
 		Origin: &event.Origin{Kind: event.OriginAsked, Session: "s0000001", Turn: "t_asker"},

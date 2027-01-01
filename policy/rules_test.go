@@ -11,7 +11,7 @@ import (
 func TestActionLevel(t *testing.T) {
 	t.Parallel()
 	for action, want := range map[string]Level{"read": Read, "permissions": Permissions, "startTurn": Write, "listSecrets": Permissions,
-		"discardWorkspace": Delete, "runShell": Permissions, "getKey": Permissions, "updateKey": Permissions, "box": Permissions} {
+		"removeOn": Delete, "runShell": Permissions, "getKey": Permissions, "updateKey": Permissions} {
 		if l, ok := ActionLevel(action); !ok || l != want {
 			t.Errorf("%s: %s %v, want %s", action, l, ok, want)
 		}
@@ -140,9 +140,9 @@ func TestWarnings(t *testing.T) {
 	warns(`{"forbid":[{"action":"permissions","except":["createAgent"]}]}`)
 	warns(`{"forbid":[{"action":"permissions","except":["startTurn","makeAgent"]}]}`, "forbid[0].except[0]", "forbid[0].except[1]")
 	warns(`{"forbid":[{"action":"startTurn","except":["stopTurn"]}]}`, "forbid[0].except[0]")
-	warns(`{"allow":[{"action":"use","on":"Integration::github"},{"action":"use"},{"action":"box","on":"Box::none"},{"action":"write","on":"Folder::mac:~/x"},{"action":"use","on":"Model::gpt"}]}`,
-		"allow[0].on", "allow[3].on", "allow[4].on")
-	warns(`{"forbid":[{"action":"box","on":"Box::srt"}]}`, "forbid[0].on")
+	warns(`{"allow":[{"action":"use","on":"Integration::github"},{"action":"use"},{"action":"write","on":"Folder::mac:~/x"},{"action":"use","on":"Model::gpt"}]}`,
+		"allow[0].on", "allow[2].on", "allow[3].on")
+	warns(`{"forbid":[{"action":"box","on":"Box::none"},{"action":"permissions","except":["box"]}]}`, "forbid[0].action", "forbid[0].on", "forbid[1].except[0]")
 	// Using, adding and removing an integration is decided; nothing else on one is.
 	warns(`{"forbid":[{"action":"createIntegration","on":"Integration::x"},{"action":"removeIntegration","on":"Integration::*"},{"action":"permissions","on":"Integration::x"},{"action":"permissions","except":["Integration::x"]}]}`)
 	warns(`{"forbid":[{"action":"write","on":"Integration::*"},{"action":"use","on":"Integration::*"},{"action":"getIntegration","on":"Integration::*"},{"action":"read","on":"Integration::x"},{"action":"send","except":["Integration::x"]}]}`,

@@ -436,7 +436,7 @@ func TestSearchReadsNoCallsList(t *testing.T) {
 	longSession(t, s, "s1", 60)
 	want := rawJSON(search(t, s, SearchQuery{Q: "needle"}))
 	withIndex(t, s, "full")
-	if _, err := s.w.Exec(`UPDATE calls SET pieces = 'not a list'`); err != nil {
+	if _, err := s.w.Exec(`UPDATE calls SET list = x'80'`); err != nil {
 		t.Fatal(err)
 	}
 	reads, matches := 0, 0

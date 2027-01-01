@@ -15,8 +15,9 @@ import (
 	"github.com/staysup/agentbus/proctag"
 )
 
-// A walled turn's private temp folder (his decision 2026-12-21, roadmap
-// 0.7.1 item 3). Its TMPDIR is a short path of the turn's own:
+// A turn's private temp folder (his decision 2026-12-21, roadmap 0.7.1 item
+// 3): a turn in the box's first, and every turn's since 0.8 (#944). Its TMPDIR
+// is a short path of the turn's own:
 //
 //	/tmp/ab-<uid>/<runner>/<turn>/
 //
@@ -44,14 +45,12 @@ import (
 //     turns can never get the same folder, and a name taken is drawn again.
 //
 // The root and the runner's folder are each 0700, a real folder (not a
-// link) owned by the runner's user, or no walled turn starts. The wall
-// hides the root whole and opens only the turn's own folder in it
-// (wall.Spec.Own), so another turn's temp, of this runner or another, is
-// hidden. The engine makes the folder at the turn's start and removes it
+// link) owned by the runner's user, or none is used: a turn starts with the
+// runner's own temp folder. The engine makes the folder at the turn's start and removes it
 // after its run.ended, and at its own start removes what a crash left in
 // its runner's folder (New).
 
-// TurnTempMax is the most bytes a walled turn's TMPDIR takes, as the kernel
+// TurnTempMax is the most bytes a turn's TMPDIR takes, as the kernel
 // names it, on a runner outside any turn, for a uid of up to 5 digits:
 // /private/tmp/ab-<uid>/<8>/<8>/.
 const TurnTempMax = 40
@@ -60,19 +59,23 @@ const TurnTempMax = 40
 // for its own turns' TMPDIR: ab/<8>/<8>/.
 const NestedTempExtra = len("ab/") + 9 + 9
 
-// TurnTempRootVar names a root of walled turns' temp folders a test gives
+// TurnTempRootVar names a root of turns' temp folders a test gives
 // its processes (TurnTempRoot). Read in a test build only (testBuild).
 const TurnTempRootVar = "AGENTBUS_TEST_TURN_TEMP_ROOT"
 
-// TurnTempRoot is the machine's root of walled turns' temp folders for the
+// TurnTempRoot is the machine's root of turns' temp folders for the
 // runner's user: /tmp/ab-<uid>. Not os.TempDir: on macOS that is a
 // /var/folders path of about 49 bytes.
 //
+// A TMPDIR the person set for the runner is kept: the root is ab-<uid> in
+// it. They chose that disk, since /tmp may be small, in memory or mounted
+// noexec. The paths are then as long as their folder makes them.
+//
 // A runner that runs inside a turn (its environment names one,
 // proctag.Turn: a scratch runner an agent started) writes no /tmp: that
-// turn's wall refuses it. Its root is ab in its own TMPDIR, the outer
-// turn's own temp folder, which is short in turn (found 2026-12-21: every
-// walled turn of a runner inside a Copy turn was refused).
+// turn's wall refused it, up to 0.7.8. Its root is ab in its own TMPDIR, the
+// outer turn's own temp folder, which is short in turn (found 2026-12-21:
+// every walled turn of a runner inside a Copy turn was refused).
 //
 // A test build's processes get a root of the test's own in TurnTempRootVar,
 // so no test writes the machine's real root; it is checked as the real one
@@ -91,11 +94,10 @@ func TurnTempRootOfTestBuild(getenv func(string) string) string {
 }
 
 // turnTempRoot is TurnTempRoot; in a test build of the binary (testBuild),
-// with no root of the test's own, it is "", so no walled turn of a test's
-// runner starts in the machine's real root (review P3, 2026-12-21).
+// with no root of the test's own, it is "", so no turn of a test's runner
+// makes its temp folder in the machine's real root (review P3, 2026-12-21).
 //
-// Only a test build reads TurnTempRootVar: a release build ignores it, so
-// no setting of the environment moves a runner's turns' temp folders.
+// Only a test build reads TurnTempRootVar: a release build ignores it.
 func turnTempRoot(getenv func(string) string, testBuild bool) string {
 	if testBuild {
 		if r := getenv(TurnTempRootVar); filepath.IsAbs(r) {
@@ -103,10 +105,20 @@ func turnTempRoot(getenv func(string) string, testBuild bool) string {
 		}
 		return ""
 	}
-	if tmp := getenv("TMPDIR"); getenv(proctag.Turn) != "" && filepath.IsAbs(tmp) {
+	tmp := getenv("TMPDIR")
+	if getenv(proctag.Turn) != "" && filepath.IsAbs(tmp) {
 		return filepath.Join(tmp, "ab")
 	}
-	return "/tmp/ab-" + strconv.Itoa(os.Geteuid())
+	if !filepath.IsAbs(tmp) || systemsTemp(tmp) {
+		tmp = "/tmp"
+	}
+	return filepath.Join(tmp, "ab-"+strconv.Itoa(os.Geteuid()))
+}
+
+// systemsTemp is whether tmp is the TMPDIR macOS gives each user's session,
+// which nobody chose: /var/folders/<2>/<30>/T/.
+func systemsTemp(tmp string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(filepath.Clean(tmp), "/private"), "/var/folders/")
 }
 
 // ownerFile, in a runner's folder of turns' temp folders, holds the real
@@ -384,7 +396,7 @@ func realOf(p string) string {
 
 // rootPathOf is root as the kernel names it, with its own last name as
 // given: its parent's links resolved (realOf), never the root's own. A
-// turn's TMPDIR, its wall's rule and its refusal note then name one path
+// turn's TMPDIR and what names it then name one path
 // (found 2026-12-22: /var/folders/... as given, /private/var/folders/... in
 // the note), and a root that is itself a link is still seen and refused
 // (openRootPath; review P1, 2026-12-22: resolving the root whole took a
@@ -400,7 +412,7 @@ func rootPathOf(root string) string {
 	return filepath.Join(realOf(filepath.Dir(root)), filepath.Base(root))
 }
 
-// turnTemps is the engine's pinned tree of its walled turns' temp folders
+// turnTemps is the engine's pinned tree of its turns' temp folders
 // and its book of the live ones, by name in the runner's folder.
 type turnTemps struct {
 	mu   sync.Mutex
@@ -501,12 +513,9 @@ func (e *Engine) newTurnTemp(turn string) (*ownTemp, error) {
 			e.temps.live = map[string]bool{}
 		}
 		e.temps.live[name] = true
-		t := &ownTemp{path: filepath.Join(base, name), name: name, rootPath: e.temps.path, runner: e.temps.name}
+		t := &ownTemp{path: filepath.Join(base, name), name: name}
 		var werr error
-		if t.root, werr = e.temps.root.OpenRoot("."); werr == nil {
-			t.parent, werr = d.OpenRoot(".")
-		}
-		if werr == nil {
+		if t.parent, werr = d.OpenRoot("."); werr == nil {
 			if werr = t.parent.WriteFile(name+turnSuffix, []byte(turn), 0o600); werr == nil {
 				t.own, _, werr = stepDown(t.parent, name)
 			}
@@ -549,13 +558,9 @@ func (t *ownTemp) close(logf func(string, ...any)) {
 		t.parent.Close()
 		t.parent = nil
 	}
-	if t.root != nil {
-		t.root.Close()
-		t.root = nil
-	}
 }
 
-// TurnTemps is the path of the runner's folder of its walled turns' temp
+// TurnTemps is the path of the runner's folder of its turns' temp
 // folders, for a turn's TMPDIR and the storage report. "" is none pinned.
 func (e *Engine) TurnTemps() string {
 	e.temps.mu.Lock()
@@ -566,56 +571,17 @@ func (e *Engine) TurnTemps() string {
 	return filepath.Join(e.temps.path, e.temps.name)
 }
 
-// heldFolder answers a new handle on a turn's own temp folder, from the
-// handle the turn holds (ownTemp.open).
-type heldFolder func() (*os.Root, error)
-
-// openUnder opens sub, one name in a folder, as an os.Root: with held, the
-// turn's own temp folder from the handle the turn opened at its start
-// (ownTemp), so a turn's tools and login folders are made where its TMPDIR
-// and its wall name, never in a folder picked since, and nothing makes the
-// turn's folder again (review P2, 2026-12-21); a folder gone fails. Without
-// held, base is a folder of the runner's no turn writes, opened by its path
-// (openSub).
-func openUnder(base string, held heldFolder, sub string, create bool) (*os.Root, error) {
-	if held == nil {
-		return openSub(base, sub, create)
-	}
-	return held()
-}
-
-// ownTemp is a walled turn's own temp folder, opened once at its start: the
+// ownTemp is a turn's own temp folder, opened once at its start: the
 // runner's folder as it was then (parent) and the turn's folder in it
 // (own), both the turn's own handles, closed by its end (endTurnTemp).
 // Every later step of the turn goes through them, never the engine's pin:
 // a pin picked again mid-turn (its folder removed or replaced) changes
 // nothing for a turn already running, and closes no handle it holds.
 type ownTemp struct {
-	path     string // its TMPDIR
-	name     string // its name in the runner's folder
-	rootPath string // the root's path, which its TMPDIR goes through
-	runner   string // the runner's folder's name in the root
-	root     *os.Root
-	parent   *os.Root
-	own      *os.Root
-}
-
-// turnTempMade is called when a walled turn's temp folder is made, before
-// anything is put in it: a test removes the root there.
-var turnTempMade = func() {}
-
-// errTempGone is a turn's temp folder no longer in its runner's folder.
-// Fixed wording.
-var errTempGone = errors.New("the turn's temp folder is gone")
-
-// sameAt is whether name in r is the folder held is opened on, not a link.
-func sameAt(r *os.Root, name string, held *os.Root) bool {
-	fi, err := r.Lstat(name)
-	if err != nil || fi.Mode()&fs.ModeSymlink != 0 {
-		return false
-	}
-	got, err := held.Stat(".")
-	return err == nil && os.SameFile(fi, got)
+	path   string // its TMPDIR
+	name   string // its name in the runner's folder
+	parent *os.Root
+	own    *os.Root
 }
 
 // pathOf is the folder's path, "" for none.
@@ -624,23 +590,6 @@ func (t *ownTemp) pathOf() string {
 		return ""
 	}
 	return t.path
-}
-
-// open answers a new handle on the turn's folder, once its TMPDIR still
-// leads to it: the root's path names the root of the turn's start, the
-// runner's name in it that runner's folder, and the turn's name in that
-// the folder the turn holds. A folder removed, moved or replaced on the way
-// fails, with errTempGone.
-func (t *ownTemp) open() (*os.Root, error) {
-	if t == nil || t.own == nil || !rootUnchanged(t.rootPath, t.root) ||
-		!sameAt(t.root, t.runner, t.parent) || !sameAt(t.parent, t.name, t.own) {
-		return nil, errTempGone
-	}
-	r, err := t.own.OpenRoot(".")
-	if err != nil {
-		return nil, errTempGone
-	}
-	return r, nil
 }
 
 // Measure is called with each file and folder a walk of turns' temp
@@ -867,9 +816,11 @@ func removeIn(r *os.Root, name string, logf func(string, ...any)) error {
 var removeStep = func(string) {}
 
 // openUp makes the folder name in r, and every folder in it, writable by
-// its owner, each by a handle of its own (stepDown). A folder that cannot
-// be opened, as one with no read or search mode, is left as it is and
-// logged: its mode is never changed by name.
+// its owner, each by a handle of its own (stepDown). One no handle opens, as
+// a folder with no read or search mode, is made its owner's by its name in r
+// first: Root.Chmod follows a link only inside r, so a link swapped in for it
+// changes the mode of something else in r, at most. One that still cannot be
+// opened is left as it is and logged.
 func openUp(r *os.Root, name string, logf func(string, ...any)) {
 	fi, err := r.Lstat(name)
 	if err != nil || !fi.IsDir() {
@@ -877,6 +828,10 @@ func openUp(r *os.Root, name string, logf func(string, ...any)) {
 	}
 	removeStep(name)
 	sub, _, err := stepDown(r, name)
+	if errors.Is(err, fs.ErrPermission) {
+		_ = r.Chmod(name, 0o700)
+		sub, _, err = stepDown(r, name)
+	}
 	if err != nil {
 		if logf != nil {
 			logf("run.temp_left reason=%q", "a folder in a turn's temp folder could not be opened")

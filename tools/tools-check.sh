@@ -224,9 +224,10 @@ own_client=no
 command -v agentbus-api >/dev/null 2>&1 && own_client=yes
 prompt_tools="Do two things, then reply in one line. First, run this exact shell command with your shell tool and keep its output: $line . Second, call your AgentBus tool call_api with method GET and path /api/v0/turns?limit=1. Reply with the command's output, then CALL_API=ok if the tool answered with JSON, or CALL_API=none if you have no call_api tool."
 
-# agent NAME HARNESS ACCESS MODEL [KEY_ENV]: saves an agent, sets agent.
+# agent NAME HARNESS ACCESS MODEL [KEY_ENV]: makes an agent from the package
+# named as its harness, sets agent.
 agent() {
-  body="{\"mode\":\"direct\",\"name\":\"$1\",\"harness\":\"$2\",\"access\":\"$3\""
+  body="{\"from\":{\"package\":\"$2\"},\"name\":\"$1\",\"access\":\"$3\""
   [ -n "$4" ] && body="$body,\"model\":\"$4\""
   [ -n "${5:-}" ] && body="$body,\"key_env\":\"$5\""
   api POST /api/v0/agents "$body}"

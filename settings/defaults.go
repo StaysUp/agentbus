@@ -10,11 +10,9 @@ package settings
 // defaultPolicy is the policy of a person who changed nothing, written out
 // in full, so a change of fill() cannot change it.
 func defaultPolicy() Policy {
-	putAway := DefaultPutAwayAfterMinutes
 	budget := DefaultHistoryBudget
 	return Policy{
-		HomeFiles:  []string{},
-		Context:    Context{HistoryBudget: &budget},
-		Workspaces: Workspaces{PutAwayAfterMinutes: &putAway},
+		HomeFiles: []string{},
+		Context:   Context{HistoryBudget: &budget},
 	}
 }

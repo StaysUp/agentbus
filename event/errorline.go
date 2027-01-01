@@ -49,6 +49,17 @@ func ExitError(code int) string {
 	return fmt.Sprintf("the agent exited with code %d and wrote no reason to its error output", code)
 }
 
+// Named is a sentence of AgentBus's own that names something, such as a machine
+// or an agent: say(name), or say(plain) when the name makes it longer than
+// ErrorLineMax. So a long name is said in plain words, such as "the machine that
+// runs it", and the sentence is never cut.
+func Named(name, plain string, say func(name string) string) string {
+	if s := say(name); len(s) <= ErrorLineMax {
+		return s
+	}
+	return say(plain)
+}
+
 // bound cuts s at white space, never inside a word, so no part of a key is
 // kept: a part would match neither its shape nor its value.
 func bound(s string) string {

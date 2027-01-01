@@ -619,6 +619,7 @@ func textOnly(raw json.RawMessage) bool {
 
 // RequestEvents: a request whose last message is a person's words starts a
 // turn. A request whose last message carries tool results continues one.
+// Every result after the model's last message is reported.
 // Claude Code's quota check starts nothing; its model.requested is marked as
 // a probe.
 func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
@@ -630,31 +631,46 @@ func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
 		return []event.Event{{Kind: event.ModelRequested, Model: req.Model, ToolsOffered: []string{}, Probe: true}}, nil
 	}
 	var evs []event.Event
-	if i := lastTurnMessage(req.Messages); i >= 0 && req.Messages[i].Role == "user" {
-		bs, err := blocks(req.Messages[i].Content)
-		if err != nil {
-			return nil, fmt.Errorf("anthropic request content: %w", err)
+	if last := lastTurnMessage(req.Messages); last >= 0 && req.Messages[last].Role == "user" {
+		// The results new in this request are those after the model's last
+		// message, as the other formats read them. They are not always in
+		// the last one: AgentBus's note goes in a user message after them, and
+		// the result that brought the note was then never recorded (#866).
+		first := last
+		for first > 0 && req.Messages[first-1].Role != "assistant" {
+			first--
 		}
-		results := 0
-		for _, b := range bs {
-			if b.Type != "tool_result" {
+		results := 0 // in the last message
+		var words []block
+		for i := first; i <= last; i++ {
+			if req.Messages[i].Role != "user" {
 				continue
 			}
-			results++
-			out, err := blocks(b.Content)
+			bs, err := blocks(req.Messages[i].Content)
 			if err != nil {
-				return nil, fmt.Errorf("anthropic tool_result content: %w", err)
+				return nil, fmt.Errorf("anthropic request content: %w", err)
 			}
-			isErr := b.IsError
-			evs = append(evs, event.Event{
-				Kind:       event.ToolCompleted,
-				ToolID:     b.ToolUseID,
-				ToolError:  &isErr,
-				ToolOutput: joinText(out),
-			})
+			results, words = 0, bs
+			for _, b := range bs {
+				if b.Type != "tool_result" {
+					continue
+				}
+				results++
+				out, err := blocks(b.Content)
+				if err != nil {
+					return nil, fmt.Errorf("anthropic tool_result content: %w", err)
+				}
+				isErr := b.IsError
+				evs = append(evs, event.Event{
+					Kind:       event.ToolCompleted,
+					ToolID:     b.ToolUseID,
+					ToolError:  &isErr,
+					ToolOutput: joinText(out),
+				})
+			}
 		}
 		if results == 0 {
-			evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(bs)})
+			evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(words)})
 		}
 	}
 	tools := make([]string, 0, len(req.Tools))

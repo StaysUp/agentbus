@@ -24,15 +24,7 @@ A source build prints `agentbus dev` and the commit Go read from git, with `, mo
 tree had changes. Release builds set the version and commit through the ldflags in
 `.goreleaser.yaml` (`main.version`, `main.commit`).
 
-Releases build with `CGO_ENABLED=0`; a plain `go build` with gcc installed uses cgo. Both must run
-`up` and `runner` in their own user namespace on Linux. The namespace child must clear its ambient
-capabilities on every thread before it starts an agent. Go's `AllThreadsSyscall` cannot do that in a
-cgo build, so `cmd/agentbus/userns_cgo_linux.go` clears them in a C constructor, before Go starts a
-second thread, and `clearAmbient` reads every thread's set back in both builds.
-
-Overlay mounts belong to the runner that made them. A runner unmounts every overlay in its workdir
-when it stops, and again when it starts (what a crash left); a session's next turn mounts its copy
-again. A test that opens a copy must close it, or stop its runner, or the temp folder cannot go.
+Releases build with `CGO_ENABLED=0`; a plain `go build` with gcc installed uses cgo.
 
 ## Tests and the gate
 
@@ -96,7 +88,8 @@ and every review checks against it. The rules below say how they apply to this c
   to control's relay are no sign-in: `X-Agentbus-Exchange` is read only as an exchange id's shape,
   `X-Agentbus-Edited` only as words of a fixed list and counts under such words
   (`gateway.EditedOf`, `gateway.ChangedOf`), and `X-Agentbus-Line`
-  only as its one word (`gateway.OffLineOf`). A vendor gets none of them. The gateway also reads
+  only as its one word (`gateway.OffLineOf`). A vendor gets none of them. `X-Agentbus-Reply` on a
+  reply says control itself wrote it, and is read only as its one word. The gateway also reads
   whether a request's `anthropic-beta` header names the inline-tools beta and the per-turn-control
   one (`gateway.Betas`), and only those two yes or no leave the gateway, to own replay.
 - **Error text is fixed wording.** Never pass Go's own error message on: it can quote a header. A
@@ -121,50 +114,59 @@ and every review checks against it. The rules below say how they apply to this c
   every runner, the built-in one too, takes jobs through the runner protocol over HTTP. A runner
   starts a turn through `run/`, never through the API.
 - **One program per machine.** A machine's runner holds its folders and does their jobs itself:
-  the copy, the turns, the apply. A job that names a machine (`spec.connector`, the machine's id)
-  goes to that machine's runner only (`queue/caps.go`, `machineTake`), so a session runs on the
-  machine that holds its folder for its whole life. Folder jobs take places of their own
+  the turns, and the check, list and make of a folder a person types. A job that names a machine
+  (`spec.connector`, the machine's id) goes to that machine's runner only (`queue/caps.go`,
+  `machineTake`), so a session runs on the machine that holds its folder for its whole life. Folder jobs take places of their own
   (`queue.FolderCapacity`), never a turn's.
-- **Control never touches a folder.** Control (`api/`, `jobs/`, `queue/`, `agents/`, `store/`,
-  `gateway/`, `replay/`, `settings/`) knows a person's folder by its reference only. The folder
-  side (`folders/`, `connector/`) is the only code that reads or writes the person's folder:
-  checks of typed folders, base content lent to a copy, applies in. The runner side (`runner/`,
-  `run/`, `isolation/`) works in copies and never imports the folder side; the command wires the
-  two into each machine's runner through interfaces (`isolation.Lender`, `runner.FolderSide`).
-  A turn's changes go through control's blob store (`blobs/`), where an apply reads them. Two tests hold it: no control package
-  imports the folder or runner side, and no control package calls a function that touches files
+- **Control never touches a folder.** Control (`api/`, `jobs/`, `queue/`, `agents/`, `packages/`,
+  `store/`, `gateway/`, `replay/`, `settings/`, `credentials/`, `models/`, `integration/`) knows a
+  person's folder by its reference only. The runner side (`runner/`, `run/`) knows its machine's
+  folders by path. `runner/` checks, lists and makes one through `folders/` alone, and `run/` never
+  imports `folders/`. The runner's own code writes in a person's folder nothing but the new, empty
+  folder they asked for (`folders.Make`). Every other write there is the agent's, in a turn on that
+  folder. Three tests hold it: no control package imports `folders/` or `runner/`; no
+  control package calls a function that touches files
   or starts a program (`os.Stat`, `os.OpenRoot`, `filepath.EvalSymlinks`, `exec.Command` and the
-  like), but the few its own data folder needs, listed in `controlAllowed`. That list only
+  like), but the few its own data folder needs, listed in `controlAllowed`; and
+  `TestTheRunnerWritesNoPersonsFolder` lists every write of `folders/`. `controlAllowed` only
   shrinks: an entry no call needs fails the test.
-- **The package rule is tested** (`cmd/agentbus/layers_test.go`): `harness/`, `settings/` and
-  `tokenshape/` (the shapes of AgentBus's tokens, which the gateway's guard and the secret store's
-  Sender both check) import nothing of the module, so every package may use them; `gateway/`, `adapter/`,
-  `event/`, `cost/`, `replay/`, `store/`, `body/` and `logfile/` import nothing from `run/`,
-  `workspace/`, `queue/`, `jobs/` or `runner/`; `run/` imports nothing from the queue side;
-  `agents/` (the saved agents) may use `run/`, never the queue side or `workspace/`;
-  `isolation/` (a session's copies) may use `workspace/` and `blobs/` only, and the runner uses it;
-  `connector/` uses `folders/`, `blobs/`, `workspace/` and the queue's types, nothing of the runner
-  side or the record; `blobs/` and `folders/` import nothing of the module;
-  `queue/` may use `run/` and `workspace/`, never the reverse.
-- **Isolation goes through `isolation.Backend`.** A session's copy is opened, checkpointed,
-  diffed and closed by its backend, never by git calls or file copies elsewhere. Its changes go
-  out as a changeset (`isolation.ChangesetOf`); applying them is the folder side's (`connector/`). A new
-  backend (a VM) is one more entry in its registry; nothing above it changes.
-- **Settings go through `settings.Store`.** The three values left (home files, the history budget,
-  the put-away minutes) are read through the store, never by a path, and nothing in the service
-  changes one. Control's store is `settings.DB` (`settings.db` in the data folder). A test sets a
+- **The package rule is tested** (`cmd/agentbus/layers_test.go`, over every import, direct or not):
+  - These import nothing of the module, so every package may use them, but for the two rules on
+    `folders/` below: `harness/`, `settings/`, `tokenshape/` (the shapes of AgentBus's tokens, which
+    the gateway's guard and the secret store's Sender both check), `agentrow/`, `integrationrow/`,
+    `folders/`, `runner/owndirs/` (the scratches and caches a runner makes for itself), `notice/`,
+    `models/`, `homefiles/`, `proctag/`, `brand/`, `redact/`, `clock/`,
+    `needs/` (what a package needs of a machine, and the one rule that says whether it has it), and for tests
+    `testwait/`, `proctest/`, `racetest/` and `testchild/`.
+  - `gateway/`, `adapter/`, `event/`, `cost/`, `replay/`, `store/`, `body/` and `logfile/` import
+    nothing from `run/`, `agents/`, `workspace/`, `api/`, `queue/`, `jobs/` or `runner/`.
+  - `run/` imports nothing from `agents/`, `workspace/`, `folders/`, `api/` or the queue side
+    (`queue/`, `jobs/`, `runner/`).
+  - `agents/` (the saved agents) may use `run/`, never the queue side, `workspace/` or `api/`.
+    `packages/` may use `agents/`, never the queue side, `workspace/`, `folders/` or `api/`.
+  - `workspace/` (the one key of a workspace's line) uses nothing of `run/`, `agents/`, `api/` or the
+    queue side. `queue/` may use `run/` and `workspace/`, never the reverse.
+  - `queue/` never uses `jobs/`, `runner/` or `api/`; `jobs/` never `runner/` or `api/`; `runner/`
+    never `api/`.
+  - No control package imports `folders/` or `runner/`.
+  - `credentials/` uses `redact/`, `clock/` and `tokenshape/` only. `integration/` uses
+    `credentials/`, `redact/` and `policy/`, and nothing of the turn, queue, record or folder side.
+  - No package imports a library that reads git's formats. Only tests use `racetest/`.
+- **Settings go through `settings.Store`.** The two values left (home files and the history budget)
+  are read through the store, never by a path, and nothing in the service changes one. Control's store is `settings.DB` (`settings.db` in the data folder). A test sets a
   value with `settings/settingstest`. A runner's store is `settings.Remote`, read from its server.
   `settings.Files` keeps settings as files for tests only; no service reads it.
 - **An agent and its key are one write.** The saved agents are in `jobs.db`, beside the keys
   (`queue/agents.go`), and the schema refuses an agent with no key of its own. A turn acts with
-  one key, its agent's. The key that asked is checked once, when the ask is made, and is a name in
-  the record after that.
+  one key, its agent's. What the asking key may ask is checked once, when the ask is made; the
+  work then belongs to it too, and sends and starts nothing more once it has ended.
 - **A live run beats a fixture.** Vendors change their wire formats. Check a change against a real
   agent when it touches an adapter or the gateway.
 - **The principles apply as written** in `DESIGN_PRINCIPLES.md`: no custom rulings in core (#9),
   extend the primitive one step (#10), async by default (#12), parts talk only through the event
   log or the public API (#13), start simple from what already works (#16), fix the root cause
-  (#18), experiments change one thing (#22). They are not repeated here.
+  (#18), experiments change one thing (#22), no silent fallbacks (#32). They are not repeated
+  here.
 - **Deployed is not committed.** After changing anything that is deployed or installed, check that
   the running artefact matches the repo: read the version off the running binary, not the file date.
 
@@ -182,7 +184,10 @@ differs per harness lives in `harness/`, one file each, and the rest of the code
    in `planned` instead, as opencode did before it could run.
 3. Add its cases to `cmd/agentbus/launch_integration_test.go`, run it with `-update-launch`, and
    read the diff of `testdata/launch.golden` line by line. Existing lines must not change.
-4. Own replay needs a history format in `replay/`. Without one, leave `Info.Replay` empty: its
+4. Add `gateway/testdata/wire/<name>.http`: the request line and headers it really sends, captured
+   against a local stand-in (never the vendor), every value invented, with its version and date.
+   The gateway's wire test fails without it.
+5. Own replay needs a history format in `replay/`. Without one, leave `Info.Replay` empty: its
    sessions continue by the vendor's resume. The gateway refuses a harness's tool that an AgentBus
    tool replaces (`Info.Replacements`, `gateway/guard.go`) by API format, so check that it sees the
    new harness's calls.

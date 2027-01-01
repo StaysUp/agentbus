@@ -135,6 +135,7 @@ func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) 
 	case err == nil:
 		ic.completed(sent.Status, sent.Down, "")
 	case errors.As(err, &ref):
+		ic.ended = ref.Ended
 		ic.completed(sent.Status, sent.Down, ref.Why)
 		if ref.Cut || ctx.Err() != nil {
 			// Never a clean end: git would read what it got as whole.

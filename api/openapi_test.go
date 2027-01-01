@@ -21,7 +21,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -107,8 +106,6 @@ func TestOpenAPIRequiredQueryParameters(t *testing.T) {
 		{client, "/api/v0/sessions/{id}/search", "q", true, text, "1 to 256 bytes of UTF-8"},
 		{client, "/api/v0/sessions/{id}/search", "before", false, text, "next_before"},
 		{client, "/api/v0/sessions/{id}/search", "limit", false, openapi3.NewIntegerSchema().WithMin(1).WithMax(200), "20 when absent"},
-		{client, "/api/v0/workspaces/{id}/outcome", "event", true, text, "evt_"},
-		{client, "/api/v0/workspaces/{id}/changes", "event", false, text, "changes.previewed"},
 	} {
 		t.Run(tc.path+"/"+tc.name, func(t *testing.T) {
 			item := tc.doc.Paths.Value(tc.path)
@@ -139,18 +136,13 @@ func TestRequiredQueryParametersAtRuntime(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	seedWorkspace(t, e.store, "s1", "/project", false)
-	if _, _, err := e.store.Append(event.Event{ID: "evt_closed", Kind: event.WorkspaceClosed, Workspace: "s1", Time: time.Now().UTC()}); err != nil {
-		t.Fatal(err)
-	}
 	const (
-		models  = "/api/v0/harnesses/claude/models"
-		search  = "/api/v0/sessions/s1/search"
-		outcome = "/api/v0/workspaces/s1/outcome"
+		models = "/api/v0/harnesses/claude/models"
+		search = "/api/v0/sessions/s1/search"
 	)
 	for _, tc := range []struct{ path, message string }{
 		{models, "access is required: subscription, openrouter, api or a provider (xai)"},
 		{search, "q is required once: 1 to 256 bytes of UTF-8, with no NUL byte"},
-		{outcome, "event must be sent once: the event a workspace action's 202 named (evt_...)"},
 	} {
 		resp, raw := do(t, e.req(t, "GET", tc.path, nil))
 		var got Error
@@ -158,7 +150,7 @@ func TestRequiredQueryParametersAtRuntime(t *testing.T) {
 			t.Errorf("GET %s = %d %s, want 400 with %q", tc.path, resp.StatusCode, raw, tc.message)
 		}
 	}
-	for _, path := range []string{models + "?access=subscription", search + "?q=hello", outcome + "?event=evt_closed"} {
+	for _, path := range []string{models + "?access=subscription", search + "?q=hello"} {
 		if resp, raw := do(t, e.req(t, "GET", path, nil)); resp.StatusCode != 200 {
 			t.Errorf("GET %s = %d %s, want 200", path, resp.StatusCode, raw)
 		}
@@ -326,7 +318,7 @@ func specOps(doc *openapi3.T) []string {
 	var ops []string
 	for p, item := range doc.Paths.Map() {
 		for m := range item.Operations() {
-			ops = append(ops, m+" "+strings.NewReplacer("{id}", "abc", "{call}", "abc", "{message}", "abc", "{n}", "0", "{kind}", "abc", "{name}", "abc").Replace(p))
+			ops = append(ops, m+" "+strings.NewReplacer("{id}", "abc", "{call}", "abc", "{message}", "abc", "{signin}", "abc", "{n}", "0", "{kind}", "abc", "{name}", "abc").Replace(p))
 		}
 	}
 	sort.Strings(ops)
@@ -359,7 +351,7 @@ func routeLiterals(t *testing.T) (paths, prefixes, words []string) {
 				return true
 			}
 			s, _ := strconv.Unquote(lit.Value)
-			s = strings.NewReplacer("{id}", "abc", "{call}", "abc", "{kind}", "abc", "{name}", "abc").Replace(s)
+			s = strings.NewReplacer("{id}", "abc", "{call}", "abc", "{kind}", "abc", "{name}", "abc", "{signin}", "abc").Replace(s)
 			switch {
 			case strings.HasPrefix(s, "/api/") && strings.HasSuffix(s, "/"):
 				prefixes = append(prefixes, s)
@@ -530,21 +522,34 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// what work cost, which starts no turn. 106 without GET and PUT
 	// /api/v0/settings/instructions (0.7.4), whose setting is gone. 101
 	// without the two approvals routes and the three of
-	// /api/v0/settings/permissions (0.7.4).
-	if len(ops) != 101 {
-		t.Errorf("%d endpoints, want 101: %v", len(ops), ops)
+	// /api/v0/settings/permissions (0.7.4). 109 with the eight of
+	// /api/v0/automations (0.7.6): a run's turns are started by its steps'
+	// calls, each POST /api/v0/turns. 112 with POST
+	// /api/v0/integrations/{id}/tools, an integration's tools read again, and
+	// GET /api/v0/keys/{id}/signins and DELETE
+	// /api/v0/keys/{id}/signins/{signin}, a key's cockpit sign-ins listed and
+	// ended (0.7.7): none starts a turn. 103 since the nine routes of a copy's
+	// changes went (0.7.7). 105 with PUT and DELETE
+	// /api/v0/runners/{id}/labels/{label}, a machine's labels (0.7.8): neither
+	// starts a turn. 106 with POST /api/v0/keys/{id}/secret, a key's secret
+	// replaced (0.7.8), which starts no turn. 107 with POST
+	// /api/v0/runners/codes, a code a machine joins with (0.8), which starts no
+	// turn.
+	if len(ops) != 107 {
+		t.Errorf("%d endpoints, want 107: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
-		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
 		"GET /api/v0/turns/{id}/calls/{call}", "GET /api/v0/turns/{id}/calls/{call}/pieces/{n}", "GET /api/v0/sessions/{id}/events"} {
 		if !slices.Contains(ops, want) {
 			t.Errorf("%s is not in the description", want)
 		}
 	}
-	// The per-turn apply and per-session changes routes moved to the workspace;
-	// the compaction routes went (0.6.11); the folder routes went into the
+	// The routes of a copy's changes went with Copy (0.7.7); the compaction routes went (0.6.11); the folder routes went into the
 	// machine actions route (0.7.0).
 	for _, gone := range []string{"POST /api/v0/turns/{id}/apply", "GET /api/v0/sessions/{id}/changes",
+		"GET /api/v0/turns/{id}/diff", "GET /api/v0/turns/{id}/changes", "POST /api/v0/updates", "GET /api/v0/workspaces/{id}/outcome",
+		"GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply", "POST /api/v0/workspaces/{id}/discard",
+		"POST /api/v0/workspaces/{id}/update", "POST /api/v0/workspaces/{id}/close",
 		"GET /api/v0/settings/compaction", "PUT /api/v0/settings/compaction",
 		"POST /api/v0/folders", "POST /api/v0/folder-lists", "POST /api/v0/folder-makes", "GET /api/v0/folder-checks/{id}"} {
 		if slices.Contains(ops, gone) {
@@ -569,11 +574,11 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// agent is required only on a session's first turn on an agent: later
 	// turns run on the session's agent. session is required unless a first
 	// turn names its folder (folder or folder_ref) to open one (0.7.1), which
-	// the route checks: the schema requires only prompt.
-	if !slices.Equal(req.Required, []string{"prompt"}) {
-		t.Errorf("TurnRequest requires %v, want prompt only: session, or folder or folder_ref with agent, is checked by the route", req.Required)
+	// the route checks. So is prompt, which a command has none of (0.7.6).
+	if len(req.Required) != 0 {
+		t.Errorf("TurnRequest requires %v, want nothing: what a turn needs is checked by the route", req.Required)
 	}
-	for _, f := range []string{"session", "folder", "folder_ref", "on", "agent"} {
+	for _, f := range []string{"prompt", "command", "session", "folder", "folder_ref", "on", "agent"} {
 		if req.Properties[f] == nil {
 			t.Errorf("TurnRequest has no %s", f)
 		}
@@ -665,7 +670,6 @@ func TestOpenAPISchemasMatchTypes(t *testing.T) {
 		"Turn":           reflect.TypeFor[Turn](),
 		"OneTurn":        reflect.TypeFor[OneTurn](),
 		"OneSession":     reflect.TypeFor[OneSession](),
-		"SessionCopy":    reflect.TypeFor[SessionCopy](),
 		"SessionUpdate":  reflect.TypeFor[SessionUpdate](),
 		"Started":        reflect.TypeFor[Started](),
 		"EventRequest":   reflect.TypeFor[EventRequest](),
@@ -721,13 +725,13 @@ func TestOpenAPICreateSessionResponse(t *testing.T) {
 	doc := loadSpec(t)
 	e := newJobsEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
-	ws := e.makeWorkspace(t, ref, machine, true)
+	ws := e.makeWorkspace(t, ref, machine, false)
 	check(t, doc, e, http.MethodPost, path, `{"workspace":"`+ws+`","title":"hello"}`, true, http.StatusCreated)
 	check(t, doc, e, http.MethodPost, path, `{"workspace":"`+ws+`"}`, true, http.StatusCreated)
 
 	reply := doc.Paths.Find(path).Post.Responses.Status(http.StatusCreated).Value
 	schema := reply.Content.Get("application/json").Schema.Value
-	if got, want := slices.Sorted(maps.Keys(schema.Properties)), []string{"reviews_workspace", "session", "title", "workspace"}; !slices.Equal(got, want) {
+	if got, want := slices.Sorted(maps.Keys(schema.Properties)), []string{"session", "title", "workspace"}; !slices.Equal(got, want) {
 		t.Errorf("session response fields = %v, want %v", got, want)
 	}
 	// workspace is absent for a session with no folder.
@@ -936,5 +940,15 @@ func TestOpenAPITellsARoutesOwn403(t *testing.T) {
 	}
 	if own == 0 {
 		t.Fatal("no route lists a 403 of its own")
+	}
+}
+
+// #935: the sentence a turn with no login ends with names no route, so the
+// description says where a caller finds the login line.
+func TestTheDescriptionSaysWhereTheLoginLineIs(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t).Paths.Value("/api/v0/runners").Get.Description
+	if want := "the line that logs the agent in there is line, on that agent's row of that machine's logins"; !strings.Contains(doc, want) {
+		t.Errorf("GET /api/v0/runners does not say %q", want)
 	}
 }

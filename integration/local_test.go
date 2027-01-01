@@ -183,8 +183,7 @@ func TestRunLocalReachesOneAddress(t *testing.T) {
 // How a local call fails is one word, which control has the sentence for: the
 // address and the runner.
 func TestRunLocalSaysWhy(t *testing.T) {
-	gone, _ := localServer(t, nil)
-	gone.Close()
+	gone := &httptest.Server{URL: testwait.NoServer}
 	refuses := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
 	defer refuses.Close()
 	big, _ := localServer(t, func(http.ResponseWriter, *http.Request) string { return strings.Repeat("x", MaxMCPAnswer) })
@@ -223,7 +222,7 @@ func TestRunLocalSaysWhy(t *testing.T) {
 // the runner, which control cannot do: control does not know the runner's. It is
 // told by its name, as a remote server's is, and nothing of the credential leaves.
 func TestALocalToolThatHoldsACredential(t *testing.T) {
-	const held, shaped = "runner-only-CREDENTIAL-0123456789", "ghp_FAKElocalTOOLname0123456789abcdefXYZ"
+	const held, shaped = "runner-only-CREDENTIAL-0123456789", "abp_FAKElocalTOOLname0123456789abcdefXYZ"
 	redact.Known.Remember(held)
 	object := map[string]any{"type": "object"}
 	srv, _ := localServerOf(t, nil,
@@ -232,7 +231,7 @@ func TestALocalToolThatHoldsACredential(t *testing.T) {
 		map[string]any{"name": "value", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"k": map[string]any{"default": held}}}},
 		map[string]any{"name": "key", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{held: map[string]any{}}}},
 		map[string]any{"name": held, "inputSchema": object},
-		map[string]any{"name": shaped, "inputSchema": object}, // one the runner never handled
+		map[string]any{"name": shaped, "inputSchema": object}, // a key of AgentBus the runner never handled
 		map[string]any{"name": "extra", "description": held, "inputSchema": object, "annotations": map[string]any{"title": held, "readOnlyHint": true}})
 	in := localInput(srv.URL + "/mcp")
 	in.MCP.Tools = map[string]string{"look": KindRead, "says": KindRead, "value": KindRead, "key": KindRead}

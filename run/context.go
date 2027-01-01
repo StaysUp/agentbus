@@ -81,13 +81,12 @@ func folderDoc(h harness.Harness, folder string) (text, why string) {
 func contextText(s string) string { return notice.Of(notice.Context, s) }
 
 // addedContext is the context.added pieces of a turn's hint: the folder's
-// AGENTS.md, the instructions, who asked and that its copy is a new one, in
-// the order joinText joins them. A part that is empty is not given, so it is
+// AGENTS.md, the instructions, and who asked, in the order joinText joins them. A part that is empty is not given, so it is
 // not listed.
-func addedContext(doc, instructions, asked, newCopy string) []event.Added {
+func addedContext(doc, instructions, asked string) []event.Added {
 	var out []event.Added
 	for _, p := range []event.Added{{Kind: event.AddedAgentsMD, Text: doc}, {Kind: event.AddedInstructions, Text: instructions},
-		{Kind: event.AddedAskedBy, Text: asked}, {Kind: event.AddedNewCopy, Text: newCopy}} {
+		{Kind: event.AddedAskedBy, Text: asked}} {
 		if p.Text != "" {
 			p.Bytes = len(p.Text)
 			out = append(out, p)
@@ -157,9 +156,10 @@ func (e *Engine) home(session string, first bool, h harness.Harness, env []strin
 
 // ownHome is session's home in Homes, and whether a turn may use it: it is
 // a folder there that this runner made, by its record in HomesMade. A Copy
-// turn's wall leaves new names in Homes writable (srt cannot allow a folder
-// inside a denied one), so a turn could make another session's home before
-// it is made, with a shell's startup file in it. One there without a record
+// turn's wall, up to 0.7.7, left new names in Homes writable, so a turn could
+// make another session's home before it was made, with a shell's startup file
+// in it. Since 0.8 an agent runs as the runner's user and can write Homes and
+// HomesMade both, so this keeps out only a folder made by other means. One there without a record
 // is removed and never used (found in review 2026-12-01), and so is one
 // whose record is a link or anything but a regular file: the runner makes
 // its records as files, so it did not make that one. With no HomesMade,
@@ -197,55 +197,6 @@ func (e *Engine) RemoveHome(session string) error {
 	// A read-only folder, as a module cache a turn filled has, keeps what
 	// it holds until it may be written (removeTree).
 	return removeTree(dir)
-}
-
-// linkHome links each of links, files of the person's home (realHome),
-// relative to it, into home, a session's own home, at the same place: the
-// tool reads its login through the link, and the person's file stays the
-// one copy (harness.Info.HomeLinks). The wall refuses a write through a
-// link, since the person's home is on no list. A link already there to the
-// same file is kept; anything else at that name goes first. Each step is
-// made through an os.Root opened at home, so a link a turn put on the way
-// (a .gemini that points elsewhere) is never followed out of the home. A
-// file the person does not have is not linked.
-func linkHome(home, realHome string, links []string) error {
-	if len(links) == 0 {
-		return nil
-	}
-	if !filepath.IsAbs(realHome) {
-		return errors.New("run: no home to link from")
-	}
-	r, err := os.OpenRoot(home)
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	return linkIn(r, ".", realHome, links)
-}
-
-// linkIn links each of links, relative to realHome, into dir, a folder of r
-// (linkHome): every step goes through r, so a link on the way out of r is
-// never followed.
-func linkIn(r *os.Root, dir, realHome string, links []string) error {
-	for _, l := range links {
-		target, rel := filepath.Join(realHome, l), filepath.Join(dir, l)
-		if _, err := os.Lstat(target); err != nil {
-			continue
-		}
-		if got, err := r.Readlink(rel); err == nil && got == target {
-			continue
-		}
-		if err := r.MkdirAll(filepath.Dir(rel), 0o700); err != nil {
-			return err
-		}
-		if err := r.RemoveAll(rel); err != nil {
-			return err
-		}
-		if err := r.Symlink(target, rel); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // removeTree is os.RemoveAll that also removes what a read-only folder

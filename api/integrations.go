@@ -40,6 +40,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/staysup/agentbus/credentials"
@@ -62,7 +63,7 @@ type IntegrationList struct {
 // IntegrationState is whether an integration is ready.
 type IntegrationState struct {
 	Ready     bool   `json:"ready" doc:"Its calls can go: all its package needs is met, such as its secret, and the last answer that says so, in the record, shows the service took it. That is the read of its tools when its secret was set, or any call since. With an MCP server and no such answer yet, it is not ready, and why says it has not been checked. One with no MCP server has nothing to check it with, so it is ready until a call shows otherwise."`
-	Why       string `json:"why,omitempty" doc:"When not ready: why, in words for the person, such as that its secret is not set, with how to get one, that a runner lacks what its package needs, that the service refused the token (401), could not be reached or has not been checked yet. A caller that may not know which secrets are set (its key forbids permissions, as a copy agent's does by default) reads the same words whatever the reason; one whose key lets it use the integration still learns how each of its calls ended."`
+	Why       string `json:"why,omitempty" doc:"When not ready: why, in words for the person, such as that its secret is not set, with how to get one, that a runner lacks what its package needs, that the service refused the token (401), could not be reached or has not been checked yet. A caller that may not know which secrets are set (its key forbids permissions, as a general package's agent's does) reads the same words whatever the reason; one whose key lets it use the integration still learns how each of its calls ended."`
 	SecretSet *bool  `json:"secret_set,omitempty" doc:"Its secret is saved. Absent when it takes none, and for a caller that may not know which secrets are set."`
 }
 
@@ -95,7 +96,8 @@ type SecretIntegration struct {
 type IntegrationView struct {
 	integration.Record
 	IntegrationState
-	Remote string `json:"remote,omitempty" doc:"With a git form: the path its repositories are served at, such as /api/v0/integrations/github/git/. A turn joins it to control's address in its environment, $AGENTBUS_URL, which its runner handed it: never plain http to a host off the runner's machine. A git remote is $AGENTBUS_URL<remote><owner>/<repo>.git, sent with the turn's own token ($AGENTBUS_TOKEN) as a bearer token. Control passes git's bytes on to the service, with the integration's secret added."`
+	Unserved []string `json:"unserved,omitempty" doc:"The tools its package offers that its tool list, as AgentBus keeps it, lacks, by their names in the package, such as create_issue: no agent is offered them, and a call of one is refused. The service did not list them at the last read, as the token's rights or the service's own release had it then, or listed them with a credential in them, or its tools have not been read yet. POST /api/v0/integrations/{id}/tools reads the list again with the token kept, and a call of one of them reads it once more before it is refused."`
+	Remote   string   `json:"remote,omitempty" doc:"With a git form: the path its repositories are served at, such as /api/v0/integrations/github/git/. A turn joins it to control's address in its environment, $AGENTBUS_URL, which its runner handed it: never plain http to a host off the runner's machine. A git remote is $AGENTBUS_URL<remote><owner>/<repo>.git, sent with the turn's own token ($AGENTBUS_TOKEN) as a bearer token. Control passes git's bytes on to the service, with the integration's secret added."`
 	ToolsRead
 }
 
@@ -123,20 +125,20 @@ const (
 var (
 	integrationMissing = fail(http.StatusNotFound, noIntegrations+", or no integration has that name.")
 	integrationRoutes  = []route{
-		{method: "GET", path: "/api/v0/integrations", op: "listIntegrations", level: policy.Read, in: inNone,
+		{method: "GET", path: "/api/v0/integrations", op: "listIntegrations", level: policy.Read, in: inNone, open: openShared,
 			tag:     "Settings",
 			summary: "List integrations",
 			doc:     "The integrations control keeps, each with its tools and their kinds, its http form's paths, the name of its secret (never its value), the package it was made from, and whether it is ready or why not. packages are the ones not added yet, each with what it needs and how to get it. " + integrationDoc + "No body is read.",
 			replies: []reply{ok(200, IntegrationList{}, "The integrations."), badRequest, fail(404, noIntegrations)},
 			serve:   plain((*API).listIntegrations)},
-		{method: "GET", path: "/api/v0/integrations/{id}", op: "getIntegration", level: policy.Read, in: inNone,
+		{method: "GET", path: "/api/v0/integrations/{id}", op: "getIntegration", level: policy.Read, in: inNone, open: openShared,
 			idDoc:   "An integration's name, such as github. Another shape gets 404.",
 			tag:     "Settings",
 			summary: "Read an integration",
 			doc:     "One integration, with remote, when it has a git form: the path its git repositories are served at, which a turn joins to $AGENTBUS_URL. No body is read.",
 			replies: []reply{ok(200, IntegrationView{}, "The integration."), badRequest, integrationMissing},
 			serve:   (*API).getIntegration},
-		{method: "POST", path: "/api/v0/integrations", op: "createIntegration", level: policy.Permissions, in: inNone, res: policy.Integration,
+		{method: "POST", path: "/api/v0/integrations", op: "createIntegration", level: policy.Permissions, in: inNone, open: openShared, res: policy.Integration,
 			tag:     "Settings",
 			summary: "Add an integration",
 			doc: "Add the integration of a package. It asks for no secret: the integration is not ready, and nothing is sent to its service, until PUT /api/v0/secrets/integration/<name> sets it. " + integrationDoc +
@@ -148,7 +150,20 @@ var (
 			replies: []reply{ok(201, IntegrationView{}, "Added; ready says whether it can be used yet."), badRequest, fail(404, noIntegrations),
 				fail(http.StatusConflict, "An integration of that name is kept, a tool has one of its names, or there are too many; error says which."), storeFailed},
 			serve: plain((*API).createIntegration)},
-		{method: "DELETE", path: "/api/v0/integrations/{id}", op: "removeIntegration", level: policy.Permissions, in: inNone, res: policy.Integration,
+		{method: "POST", path: "/api/v0/integrations/{id}/tools", op: "refreshIntegration", level: policy.Permissions, in: inNone, open: openShared, res: policy.Integration,
+			idDoc:   "An integration's name, such as github. Another shape gets 404.",
+			tag:     "Settings",
+			summary: "Read an integration's tools again",
+			doc: "Read the tools of an integration's MCP server again, with the secret it keeps, as setting the secret does, without setting it again: for when the token's rights changed at the service, or the service offers more of the package's tools than when the secret was set. " +
+				"Like setting the secret, it is at permissions, and decided on Integration::<name>: refreshIntegration, or permissions, on it. " +
+				"The read is recorded as integration.requested and integration.completed, as any call. It waits for the service, 30 seconds at most. The tools read are served from then on; a read that fails keeps those there were, and why says, in fixed words, what happened. " +
+				"The reply is the integration, with unlisted and refused for this read and unserved for what its list lacks now. One that cannot send now, such as with no secret set, is not read, and nothing is sent: ready and why say why. " +
+				"An integration with no MCP server, one whose package is not in this release, and one whose server is on a runner's machine, whose tools the runner of the next turn that may use it reads, get 409, and nothing is sent. " +
+				"A call of a tool the package offers and the list lacks reads the list once more on its own, before it is refused, at most once in 10 minutes for each integration. No body is read.",
+			replies: []reply{ok(200, IntegrationView{}, "Read, or not, and how the integration stands: ready and why say what happened."), badRequest, integrationMissing,
+				fail(http.StatusConflict, "It has no MCP server, its package is not in this release, or its server is on a runner's machine; error says which. Nothing was sent."), storeFailed},
+			serve: (*API).refreshIntegration},
+		{method: "DELETE", path: "/api/v0/integrations/{id}", op: "removeIntegration", level: policy.Permissions, in: inNone, open: openShared, res: policy.Integration,
 			idDoc:   "An integration's name, such as github. Another shape gets 404.",
 			tag:     "Settings",
 			summary: "Remove an integration",
@@ -160,27 +175,27 @@ var (
 	// routes.
 	integrationHTTPDoc = "A path of the integration's http form, a request/response API, passed through to its service as it is, with the integration's secret added by control. Never git's smart HTTP: that is the git form (/api/v0/integrations/{id}/git/{path}). " +
 		"Send the turn's own token as a bearer token. Only the paths the integration lists are passed, each decided by the caller's key: use on Integration::<name>, at the level of the path's kind. A key also needs getting here at all: integrationGet or integrationPost, at read. " +
-		"Only the request's Content-Type, Accept and Content-Encoding go on. Of the answer only a Content-Type of application/json or text/plain comes back, with Cache-Control: no-cache; the answer is read whole and passes the redactor, and one that holds what looks like a credential, or is git's own, gets 502; a non-2xx answer gets its status with fixed words, which say when the service refused the token (401) or the request (403), never the service's body. " +
+		"Only the request's Content-Type, Accept and Content-Encoding go on. Of the answer only a Content-Type of application/json or text/plain comes back, with Cache-Control: no-cache; the answer is read whole and passes the redactor, and one that holds a credential AgentBus handles, or is git's own, gets 502; a non-2xx answer gets its status with fixed words, which say when the service refused the token (401) or the request (403), never the service's body. " +
 		"Recorded as integration.requested and integration.completed. The body is at most 256 MiB."
 	integrationHTTPReplies = []reply{{status: 200, doc: "The service's answer, passed through.", raw: true}, badRequest,
 		fail(http.StatusForbidden, "The caller's key does not let it use the integration at the path's level: rule names the line. Or the service refused the request."),
 		fail(http.StatusNotFound, "No such integration, or it passes no such path."),
 		fail(http.StatusBadGateway, "The integration is not ready, such as with no secret set, and nothing was sent; or the service could not be reached. error says which.")}
 	integrationHTTPRoutes = []route{
-		{method: "GET", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationGet", level: policy.Read, in: inNone, perCall: true,
+		{method: "GET", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationGet", level: policy.Read, in: inNone, open: openCarries, perCall: true,
 			idDoc: "An integration's name, such as github. Another shape gets 404.",
 			tag:   "Service", summary: "Pass GET through an integration", doc: integrationHTTPDoc,
 			replies: integrationHTTPReplies, serve: (*API).integrationHTTP},
-		{method: "POST", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationPost", level: policy.Read, in: inNone, perCall: true,
+		{method: "POST", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationPost", level: policy.Read, in: inNone, open: openCarries, perCall: true,
 			idDoc: "An integration's name, such as github. Another shape gets 404.",
 			tag:   "Service", summary: "Pass POST through an integration", doc: integrationHTTPDoc,
 			body: map[string]any{}, bodyOpt: true,
 			replies: integrationHTTPReplies, serve: (*API).integrationHTTP},
-		{method: "GET", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitGet", level: policy.Read, in: inNone, perCall: true,
+		{method: "GET", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitGet", level: policy.Read, in: inNone, open: openCarries, perCall: true,
 			idDoc: "An integration's name, such as github. Another shape gets 404.",
 			tag:   "Service", summary: "Read an integration's git repository", doc: integrationGitDoc,
 			replies: integrationGitReplies, serve: (*API).integrationGit},
-		{method: "POST", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitPost", level: policy.Read, in: inNone, perCall: true,
+		{method: "POST", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitPost", level: policy.Read, in: inNone, open: openCarries, perCall: true,
 			idDoc: "An integration's name, such as github. Another shape gets 404.",
 			tag:   "Service", summary: "Fetch or push a repository", doc: integrationGitDoc,
 			body: map[string]any{}, bodyOpt: true,
@@ -214,7 +229,7 @@ func isIntegrationGit(p string) bool {
 // viewOf is rec, kept, as c sees it.
 func (a *API) viewOf(c *caller, rec integration.Record) (IntegrationView, error) {
 	st, err := a.keptState(c, rec)
-	v := IntegrationView{Record: rec, IntegrationState: st}
+	v := IntegrationView{Record: rec, IntegrationState: st, Unserved: rec.Unserved()}
 	if !seesSecrets(c) {
 		v.SecretVersion = "" // it changes with every set of the secret
 	}
@@ -237,7 +252,7 @@ const notReady = "it is not ready; the person can see why in AgentBus"
 
 // unchecked is an integration whose service has given no answer, in the
 // record, to a call with the secret it now takes.
-const unchecked = "it has not been checked yet: the record holds no answer of its service to a call with what it uses now; to check it, set its secret again, or, if it takes none, remove it and add it again"
+const unchecked = "it has not been checked yet: the record holds no answer of its service to a call with what it uses now; to check it, read its tools again (POST /api/v0/integrations/{id}/tools)"
 
 // keptState says whether rec, kept, is ready, as c may know it.
 func (a *API) keptState(c *caller, rec integration.Record) (IntegrationState, error) {
@@ -317,7 +332,7 @@ func (a *API) addable(c *caller) []IntegrationPackage {
 // seesSecrets says c may know which secrets are set: one whose policy lets it
 // list them (GET /api/v0/secrets), so one that
 // may not is not told here either.
-func seesSecrets(c *caller) bool { return c.Decide(policy.Ask{Action: "listSecrets"}).Allow }
+func seesSecrets(c *caller) bool { return c.keeps("listSecrets", object{}) }
 
 func shown(b bool) *bool { return &b }
 
@@ -374,15 +389,16 @@ func (a *API) createIntegration(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "from.package: no integration package named "+strconv.Quote(req.From.Package)+"; GET /api/v0/packages?kind=integration lists them")
 		return
 	}
-	if !callerOf(r).decide(a, w, "createIntegration", policy.Named(policy.Integration, rec.Name)) {
+	if !callerOf(r).decide(a, w, "createIntegration", open(policy.Integration, rec.Name, "")) {
 		return
 	}
 	rec.Added = a.cfg.Now().UTC()
 	// Bound to no secret, even with one of its name kept: a secret goes to a
 	// service only once it is set for the integration that is added.
+	c := integrationCaller(r)
 	hold := toolsHold{a: a}
 	defer hold.end()
-	if a.integrationFailed(w, a.cfg.Integrations.Add(integrationCaller(r), rec, func() error {
+	if a.integrationFailed(w, r, a.cfg.Integrations.Add(c, rec, func() error {
 		hold.start()
 		return a.namesFree(rec)
 	})) {
@@ -392,14 +408,217 @@ func (a *API) createIntegration(w http.ResponseWriter, r *http.Request) {
 	a.syncIntegrations(a.cfg.Integrations.List())
 	hold.end()
 	if a.recordIntegrations() != nil {
-		a.integrationFailed(w, errAddNotRecorded)
+		a.integrationFailed(w, r, errAddNotRecorded)
 		return
 	}
 	v, err := a.checkIntegration(r, rec)
-	if a.integrationFailed(w, err) {
+	if a.integrationFailed(w, r, err) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, v)
+}
+
+// refreshIntegration reads the tools of an integration again with the secret
+// it keeps: POST /api/v0/integrations/{id}/tools. The door has decided
+// refreshIntegration on Integration::<id>, at permissions, as setting its
+// secret is. It is checkIntegration, which a set of the secret ends with, and
+// the store's write it ends with takes the caller whole (keepTools).
+func (a *API) refreshIntegration(w http.ResponseWriter, r *http.Request, id string) {
+	if !noBody(w, r) {
+		return
+	}
+	// The one check of the caller, whole (queue.By), before anything is said
+	// or sent: a read that has nothing to send, or nothing to keep, still
+	// answers no caller that has ended.
+	if a.integrationFailed(w, r, a.withLive(r, func() error { return nil })) {
+		return
+	}
+	if why := a.mayStillSend(callerOf(r)).Refusal(false); why != "" {
+		writeError(w, http.StatusConflict, why) // a turn that was stopped
+		return
+	}
+	rec, ok := a.cfg.Integrations.Get(id) // a nil store has none
+	if !ok {
+		writeError(w, http.StatusNotFound, noIntegration)
+		return
+	}
+	switch {
+	case rec.Gone():
+		writeError(w, http.StatusConflict, "the integration "+rec.Name+" has no package in this release of AgentBus, so nothing was sent: it can only be removed")
+		return
+	case rec.MCP == nil:
+		writeError(w, http.StatusConflict, "the integration "+rec.Name+" has no MCP server, so it has no tools to read, and nothing was sent")
+		return
+	case rec.Local():
+		writeError(w, http.StatusConflict, "the integration "+rec.Name+" has its server on the runner's machine, so nothing was sent: the runner of the next turn that may use it reads its tools there")
+		return
+	}
+	v, err := a.checkIntegration(r, rec)
+	if a.integrationFailed(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// toolsAgainEvery bounds the reads of an integration's tools that calls of a
+// tool its package offers and its list lacks make (readAgain): one for each
+// integration in this time, whatever tools are called and however many calls
+// come at once, timed by Config.Now. A restart forgets it, so the first such call
+// after one may read again.
+const toolsAgainEvery = 10 * time.Minute
+
+// toolsAgain is control's own work on the lists of integrations' tools, which no
+// other part reads: when readAgain last read each integration's, by name, one
+// entry for each read within toolsAgainEvery, and who reads one now (reading).
+type toolsAgain struct {
+	mu   sync.Mutex
+	at   map[string]time.Time
+	busy map[toolsRead]*readers
+}
+
+// toolsRead is an integration at one version of its secret: one read of its tools.
+type toolsRead struct{ name, secretVersion string }
+
+// readers are who reads the tools of one toolsRead, or waits to.
+type readers struct {
+	turn chan struct{} // held by the one that reads
+	n    int           // how many read or wait, under toolsAgain.mu
+}
+
+// reading waits until nobody else reads the tools of rec at its version of the
+// secret, and is the only reader until done. So a list read earlier never takes
+// the place of one read later. A read with a secret replaced since holds nobody
+// up: what it reads is not kept (Store.Refresh). ok is false when ctx ended first.
+func (t *toolsAgain) reading(ctx context.Context, rec integration.Record) (done func(), ok bool) {
+	of := toolsRead{rec.Name, rec.SecretVersion}
+	t.mu.Lock()
+	if t.busy == nil {
+		t.busy = map[toolsRead]*readers{}
+	}
+	in := t.busy[of]
+	if in == nil {
+		in = &readers{turn: make(chan struct{}, 1)}
+		t.busy[of] = in
+	}
+	in.n++
+	t.mu.Unlock()
+	leave := func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if in.n--; in.n == 0 {
+			delete(t.busy, of)
+		}
+	}
+	select {
+	case in.turn <- struct{}{}:
+		return func() { <-in.turn; leave() }, true
+	case <-ctx.Done():
+		leave()
+		return nil, false
+	}
+}
+
+// take says the tools of the integration name may be read again now, and
+// counts the read if so. The clock is read under the lock, so two calls at once
+// are in one order.
+func (t *toolsAgain) take(name string, clock func() time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := clock()
+	for n, at := range t.at {
+		if now.Sub(at) >= toolsAgainEvery || now.Before(at) {
+			delete(t.at, n)
+		}
+	}
+	if _, read := t.at[name]; read {
+		return false
+	}
+	if t.at == nil {
+		t.at = map[string]time.Time{}
+	}
+	t.at[name] = now
+	return true
+}
+
+// readAgain reads the tools of the integration that has the tool name once
+// more, before a call of name, which it does not serve, is refused: its
+// package offers the tool, and the service may list it now (the token's rights
+// changed, or its release). It reads as checkIntegration does, recorded as any
+// call, with the secret kept, and keeps what it read; a read that fails keeps
+// the list there was. Calls that come while it reads wait for it, and use what
+// it read. It reads only for a caller whose key lets it call the
+// tool and read through the integration, and who may still send, of one ready to
+// send, and at most once
+// for each integration in toolsAgainEvery (toolsAgain). A local server's tools
+// are read by the turn's own list (readLocalTools), not here. It says whether
+// the integration serves name now.
+func (a *API) readAgain(r *http.Request, name string) bool {
+	if a.cfg.Integrations == nil {
+		return false
+	}
+	c := callerOf(r)
+	for _, rec := range a.cfg.Integrations.List() {
+		if rec.MCP == nil || rec.Local() {
+			continue
+		}
+		i := slices.IndexFunc(rec.MCP.Tools, func(t integration.ServerTool) bool { return integration.ToolName(rec.Name, t.Name) == name })
+		if i < 0 {
+			continue
+		}
+		if !c.Decide(useOf(rec.Name, rec.MCP.Tools[i].Kind)).Allow || !c.Decide(useOf(rec.Name, integration.KindRead)).Allow ||
+			a.unready(c, rec) != "" || a.edge(c).Usable(rec) != nil || c.live(a) != nil {
+			return false
+		}
+		done, ok := a.toolsAgain.reading(r.Context(), rec)
+		if !ok {
+			return false
+		}
+		defer done()
+		served := func() bool {
+			now, _ := a.cfg.Integrations.Get(rec.Name)
+			_, is := now.ServedTool(name)
+			return is
+		}
+		if served() {
+			return true // whoever read before this call found it
+		}
+		// Asked again after the wait, before the one read in toolsAgainEvery is
+		// counted: what may not read does not use it up.
+		if c.live(a) != nil || !a.stillReadable(c, rec) || !a.toolsAgain.take(rec.Name, a.cfg.Now) {
+			return false
+		}
+		if _, why, err := a.readRemote(r, rec); err != nil {
+			if a.cfg.Logf != nil {
+				a.cfg.Logf("integration.tools_not_kept name=%s", rec.Name)
+			}
+			return false
+		} else if why != "" {
+			return false
+		}
+		return served()
+	}
+	return false
+}
+
+// stillReadable says rec is the integration kept, at the version of its secret
+// kept, with what a read of its tools needs: it may have been removed, or its
+// secret set again, while its reader waited (toolsAgain.reading).
+func (a *API) stillReadable(c *caller, rec integration.Record) bool {
+	now, kept := a.cfg.Integrations.Get(rec.Name)
+	return kept && now.Same(rec) && now.SecretVersion == rec.SecretVersion && a.edge(c).Usable(rec) == nil
+}
+
+// readRemote reads the tools of rec, whose server control calls, and keeps
+// them. The caller is their only reader (toolsAgain.reading), and rec is
+// stillReadable. A caller that goes away does not cut the read short: the
+// record would then say that the service failed.
+func (a *API) readRemote(r *http.Request, rec integration.Record) (listed integration.Listed, why string, err error) {
+	r = r.WithContext(context.WithoutCancel(r.Context()))
+	listed, why, err = a.readTools(r, rec, outsideLimit)
+	if err == nil && why == "" {
+		err = a.keepTools(r, listed.Record)
+	}
+	return listed, why, err
 }
 
 // checkIntegration is what an add and a set of a secret end with: it reads the
@@ -408,21 +627,30 @@ func (a *API) createIntegration(w http.ResponseWriter, r *http.Request) {
 // were. It asks for the secret only, not for what a runner must have: it goes
 // from control, and the integration is then ready as soon as a runner has that.
 // A local server's are not read here: no turn asks, so there is no runner.
-// It holds no lock: the service may take its time. Its error is the
-// caller's key revoked, or the record or the store unread.
+// It holds no lock, but the one that makes it the only reader of these tools:
+// the service may take its time. Its error is the caller's key revoked, or the
+// record or the store unread.
 func (a *API) checkIntegration(r *http.Request, rec integration.Record) (IntegrationView, error) {
 	var read ToolsRead
 	why := ""
 	if rec.MCP != nil && !rec.Local() && a.edge(callerOf(r)).Usable(rec) == nil {
-		listed, failed, err := a.readTools(r, rec, outsideLimit)
-		if err == nil && failed == "" {
-			read = ToolsRead{Unlisted: listed.Missing, Refused: listed.Refused}
-			err = a.keepTools(r, listed.Record)
+		done, ok := a.toolsAgain.reading(r.Context(), rec)
+		if !ok {
+			return IntegrationView{}, r.Context().Err() // the caller went away
 		}
-		if err != nil {
-			return IntegrationView{}, err
+		defer done()
+		// Else it was removed, or its secret set again, while this waited: the
+		// answer says how it stands now.
+		if a.stillReadable(callerOf(r), rec) {
+			listed, failed, err := a.readRemote(r, rec)
+			if err != nil {
+				return IntegrationView{}, err
+			}
+			if failed == "" {
+				read = ToolsRead{Unlisted: listed.Missing, Refused: listed.Refused}
+			}
+			why = failed
 		}
-		why = failed
 	}
 	now, kept := a.cfg.Integrations.Get(rec.Name)
 	if !kept {
@@ -439,7 +667,7 @@ func (a *API) checkIntegration(r *http.Request, rec integration.Record) (Integra
 
 // integrationCaller is r's caller as a change of an integration names it.
 func integrationCaller(r *http.Request) integration.Caller {
-	return integration.Caller{Ref: callerRef(r), By: actorOf(r)}
+	return integration.Caller{Asker: askedBy(r), By: actorOf(r)}
 }
 
 // toolsHold is toolsMu held over the end of a change of an integration: taken
@@ -542,7 +770,7 @@ func (a *API) readTools(r *http.Request, rec integration.Record, limit time.Dura
 		why = callFailed
 		var ref *integration.Refused
 		if errors.As(err, &ref) {
-			why = ref.Why
+			why, ic.ended = ref.Why, ref.Ended
 		}
 	}
 	ic.completed(listed.Status, listed.Bytes, why)
@@ -668,22 +896,22 @@ func (a *API) removeIntegration(w http.ResponseWriter, r *http.Request, id strin
 		}
 		return a.cfg.Secrets.Remove(sec, credentials.Write{By: c.By, Expect: credentials.Expect{Any: true}})
 	})
-	if a.integrationFailed(w, err) {
+	if a.integrationFailed(w, r, err) {
 		return
 	}
 	a.logKey("integration.removed name=%s", id)
 	a.syncIntegrations(a.cfg.Integrations.List())
 	hold.end()
 	if a.recordIntegrations() != nil {
-		a.integrationFailed(w, errRemoveNotRecorded)
+		a.integrationFailed(w, r, errRemoveNotRecorded)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // integrationFailed answers err, if there is one, and says whether it did.
-func (a *API) integrationFailed(w http.ResponseWriter, err error) bool {
-	if writeRevoked(w, err) {
+func (a *API) integrationFailed(w http.ResponseWriter, r *http.Request, err error) bool {
+	if a.writeKeyEnded(w, r, err) {
 		return true
 	}
 	if err == nil {
@@ -753,13 +981,32 @@ func (a *API) syncIntegrations(list []integration.Record) {
 // edge is the integrations' edge for c's calls: control's secret store, and for a
 // local server the runner of c's turn.
 func (a *API) edge(c *caller) *integration.Edge {
-	e := &integration.Edge{Secrets: a.cfg.Secrets, Via: a.cfg.IntegrationVia, Version: a.cfg.Build.Version}
+	e := &integration.Edge{Secrets: a.cfg.Secrets, Via: a.cfg.IntegrationVia, Version: a.cfg.Build.Version, Live: a.mayStillSend(c)}
 	if c.Turn != "" && a.cfg.LocalCall != nil {
 		e.Local = func(ctx context.Context, call integration.LocalCall) (integration.LocalAnswer, string, error) {
 			return a.cfg.LocalCall(ctx, c.Turn, call)
 		}
 	}
 	return e
+}
+
+// mayStillSend is integration.Live for c: c's own answer (caller.live), in words that
+// name no key, as the record keeps them (integration.completed).
+func (a *API) mayStillSend(c *caller) integration.Live {
+	return func() string {
+		err := c.live(a)
+		switch {
+		case err == nil:
+			return ""
+		case errors.Is(err, queue.ErrTurnStopped):
+			return "this turn was stopped"
+		case errors.Is(err, queue.ErrRunEnded):
+			return runOver
+		case errors.Is(err, queue.ErrTreeRevoked):
+			return keyEndedWhy
+		}
+		return "whether this caller may still send could not be read"
+	}
 }
 
 // noRunner is why c calls no tool of rec, or "": rec's server is on a runner's
@@ -783,8 +1030,8 @@ func integrationAnnotations(kind string) map[string]any {
 // useOf is what a call of kind through the integration name asks of policy.Decide,
 // and what the tool list asks before it shows the tool: one question, so the list
 // and the call read a line the same way.
-func useOf(name, kind string) policy.Ask {
-	return policy.Ask{Action: policy.Use, Level: integration.Level(kind), On: policy.Named(policy.Integration, name)}
+func useOf(name, kind string) question {
+	return question{do: policy.Use, level: integration.Level(kind), of: open(policy.Integration, name, "")}
 }
 
 // mayUse decides a call of tool, of kind, through rec by c's key. A refusal is
@@ -835,27 +1082,44 @@ type integrationCall struct {
 	// form's: the bytes of the turn's request that went up.
 	repo string
 	sent int64
+	// step is the step of a run that makes the call; nil for any other caller.
+	step *event.Origin
+	// ended: its caller's end cut it short, so it says nothing of the service
+	// (Store.LastIntegrationCall).
+	ended bool
 }
 
 func (a *API) newIntegrationCall(r *http.Request, c *caller, rec integration.Record, name, kind string) *integrationCall {
-	return &integrationCall{a: a, r: r, g: &c.Grant, rec: rec, name: name, kind: kind, id: "ic_" + randomHex(8), start: a.cfg.Now(), by: jobs.EventBy(c.actor())}
+	ic := &integrationCall{a: a, r: r, g: &c.Grant, rec: rec, name: name, kind: kind, id: "ic_" + randomHex(8), start: a.cfg.Now(), by: jobs.EventBy(c.actor())}
+	if c.step != nil {
+		ic.step = c.origin()
+	}
+	return ic
 }
 
 func (ic *integrationCall) event(kind event.Kind) event.Event {
 	// By is the resolved caller: the key's person, or the turn's agent
 	// (review P2, 2026-12-21: a key's call recorded no by).
-	return event.Event{ID: newEventID(), Kind: kind, Time: ic.a.cfg.Now().UTC(), Session: ic.g.Session, Turn: ic.g.Turn,
+	return event.Event{ID: newEventID(), Kind: kind, Time: ic.a.cfg.Now().UTC(), Session: ic.g.Session, Turn: ic.g.Turn, Origin: ic.step,
 		Integration: ic.rec.Name, ToolName: ic.name, ToolID: ic.id, IntegrationKind: ic.kind, Secret: ic.rec.Secret, SecretVersion: ic.rec.SecretVersion, By: ic.by, Repository: ic.repo, IntegrationSent: ic.sent}
 }
 
-// requested records integration.requested, if the turn's token is live:
-// false once it answered 401's words.
+// requested records integration.requested, unless the caller is a key that has ended
+// (whileRuns). Whether the
+// caller may still send is asked again as each request leaves
+// (integration.Edge.Live): a call of which none did has a completed that says so.
 func (ic *integrationCall) requested() error {
 	e := ic.event(event.IntegrationRequested)
-	err := ic.a.withLive(ic.r, func() error {
+	write := func() error {
 		_, _, err := ic.a.cfg.Store.Append(e)
 		return err
-	})
+	}
+	var err error
+	if ic.step != nil {
+		err = write() // the edge asks for all of a step's keys and its run, and says why not
+	} else {
+		err = ic.a.whileRuns(ic.r, write)
+	}
 	if err != nil && !errors.Is(err, queue.ErrTreeRevoked) && ic.a.cfg.Logf != nil {
 		ic.a.cfg.Logf("store.error what=%s", e.Kind)
 	}
@@ -869,6 +1133,9 @@ func (ic *integrationCall) requested() error {
 func (ic *integrationCall) completed(status int, bytes int64, why string) {
 	e := ic.event(event.IntegrationCompleted)
 	e.Status, e.IntegrationBytes, e.Error = status, bytes, why
+	if ic.ended {
+		e.ErrorOf = &event.ErrorOf{Author: event.ErrorAgentBus, Kind: event.WhyStopped}
+	}
 	ms := ic.a.cfg.Now().Sub(ic.start).Milliseconds()
 	e.LatencyMS = &ms
 	if _, _, err := ic.a.cfg.Store.Append(e); err != nil && ic.a.cfg.Logf != nil {
@@ -919,6 +1186,7 @@ func (a *API) runIntegration(r *http.Request, st servedTool, args map[string]any
 		why, told := callFailed, callFailed
 		if errors.As(err, &ref) {
 			why, told = ref.Why, a.told(c, rec, ref)
+			ic.ended = ref.Ended
 		}
 		ic.completed(ans.Status, ans.Bytes, why)
 		return toolFail("The call through the integration " + rec.Name + " did not complete: " + told)
@@ -932,7 +1200,7 @@ func (a *API) runIntegration(r *http.Request, st servedTool, args map[string]any
 	if text == "" {
 		text = "(the tool answered with no text)"
 	}
-	return toolResult{Content: []textContent{{"text", text}}, IsError: ans.IsError}
+	return toolResult{Content: []textContent{{"text", text}}, IsError: ans.IsError, said: true}
 }
 
 // integrationHTTP passes one request of a turn through an integration's
@@ -974,7 +1242,7 @@ func (a *API) integrationHTTP(w http.ResponseWriter, r *http.Request, id string)
 	body, refused := integration.Body(r)
 	ic := a.newIntegrationCall(r, c, rec, name, p.Kind)
 	if err := ic.requested(); err != nil {
-		if writeRevoked(w, err) {
+		if a.writeKeyEnded(w, r, err) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "the call could not be recorded, so it did not leave")
@@ -991,6 +1259,7 @@ func (a *API) integrationHTTP(w http.ResponseWriter, r *http.Request, id string)
 	case err == nil:
 		ic.completed(sent.Status, sent.Bytes, "")
 	case errors.As(err, &ref):
+		ic.ended = ref.Ended
 		ic.completed(sent.Status, sent.Bytes, ref.Why)
 		switch {
 		case ref.Status != 0:

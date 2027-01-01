@@ -19,7 +19,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
@@ -146,8 +145,7 @@ type ReplyManifest struct {
 // RunnerKinds are the event kinds a runner may send in a RecordBatch: those
 // its run engine (run/), its gateway and adapters, and its replay write for
 // a turn. Every other kind is control's own and is refused: events.dropped
-// (the store's, marking other sessions'), turn.changed and turn.applied
-// (control's record of a job's end, outcome.go), plan.usage (control's
+// (the store's, marking other sessions'), plan.usage (control's
 // reading of a subscription it holds, gateway/plan.go; taken from a runner
 // only for a turn on its tool's own login, own.go), tools.listed
 // (control's tool server), session.renamed (the API), control's operations
@@ -162,6 +160,7 @@ var RunnerKinds = map[event.Kind]bool{
 	// history beside its turn.started, in the batch that starts the turn
 	// (run/run.go): a kind left off here refused the turn's start.
 	event.HistoryMissing: true,
+	event.ToolOutside:    true,
 	event.ToolRefused:    true, event.CallRefused: true, event.VendorCalled: true,
 	// A runner reads the writes a turn's wall refused once its command ends
 	// and records each before run.ended (run/run.go); a kind left off here
@@ -206,15 +205,9 @@ type Recorder interface {
 	// Turns lists turns as the record holds them: a turn's start and end,
 	// for how long a command line's turn ran (queue.SpanReader).
 	Turns(q store.TurnQuery) (store.TurnList, error)
-	// Applied is a workspace's applied state, folded from the record, its one
-	// owner: the queue reads it for apply, preview, discard and update.
-	Applied(ws ids.WorkspaceID) (applied.State, error)
 	// Workspace is a workspace as control's record holds it: its folder, for
 	// a runner's turn.started and run.started (record).
 	Workspace(id ids.WorkspaceID) (store.Workspace, bool, error)
-	// WorkspaceUsedAfter says whether the workspace was used after a record
-	// seq, for a put-away (queue.ActivityReader).
-	WorkspaceUsedAfter(ws ids.WorkspaceID, after int64) (bool, error)
 	// OpenHoldsOfTurn are the runs of a turn the record saw start and not end
 	// (closeOpenRuns).
 	OpenHoldsOfTurn(turn string) ([]store.OpenHold, error)
@@ -247,7 +240,6 @@ type Recorder interface {
 	// hashes they were sent under: the body's content is kept with it, and
 	// its manifest is a transport copy, never kept.
 	ForgetSent(hashes []string) error
-	Finder
 }
 
 func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
@@ -377,11 +369,11 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		e.AgentID, e.Origin, e.Message = j.Spec.AgentID, jobOrigin(j), j.Links.Message
 		// The API key the turn's request was started with (carried down the
 		// tree, queue/keyof.go), or none: never what the runner sent.
-		e.KeyID, e.KeyName = j.Links.KeyID, j.Links.KeyName
+		e.KeyID, e.KeyName, e.SignIn = j.Links.KeyID, j.Links.KeyName, signInOf(j)
 		// And the key the turn acts with, its agent's.
 		e.AgentKeyID = j.Spec.AgentKey
-		// The turn's policy, from its job (PolicyOf), never the runner's.
-		e.Policy = PolicyOf(j).Mode
+		// The turn's mode, from its job (modeOf), never the runner's.
+		e.Policy = modeOf(j)
 		// A call is priced by control at API prices, a call on the tool's
 		// own login (a subscription) too: the runner's cost is not taken.
 		s.prices.Stamp(&e)

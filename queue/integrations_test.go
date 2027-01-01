@@ -12,7 +12,7 @@ import (
 )
 
 func keepIntegration(q *Queue, ref, kind, name string) error {
-	return q.ChangeIntegration(ref, func() (*integrationrow.Change, error) {
+	return q.ChangeIntegration(byRef(ref), func() (*integrationrow.Change, error) {
 		return &integrationrow.Change{Kind: kind, Name: name, Data: json.RawMessage(`{"name":"` + name + `"}`)}, nil
 	})
 }
@@ -61,18 +61,18 @@ func TestIntegrationEventsOutliveAStop(t *testing.T) {
 func TestARevokedKeyChangesNoIntegration(t *testing.T) {
 	q, _ := open(t)
 	now := time.Now()
-	k, _, err := q.CreateKey(DefaultTeam, "script", false, policy.Spec{}, "", "h-script", now)
+	k, err := q.CreateKey(DefaultTeam, "script", policy.Spec{}, nil, "h-script", now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := keepIntegration(q, k.ID, integrationrow.Added, "gh"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, k.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	ran := false
-	err = q.ChangeIntegration(k.ID, func() (*integrationrow.Change, error) {
+	err = q.ChangeIntegration(byRef(k.ID), func() (*integrationrow.Change, error) {
 		ran = true
 		return &integrationrow.Change{Kind: integrationrow.Removed, Name: "gh"}, nil
 	})

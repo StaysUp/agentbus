@@ -56,15 +56,15 @@ const RefusedPrefix = "AgentBusRefused_"
 const refusedCallText = "Refused by the AgentBus gateway. The call did not run."
 
 // replacedText is what the model reads in place of a call a replacement
-// refused: what is replaced (the tool, or the tool in its mode only, so the
-// model knows the tool itself still works) and the harness's own words for
-// what to do instead.
+// refused, one line: what did not run (the tool, or the tool in its mode only,
+// so the model knows the tool itself still works) and the harness's own words
+// for the one thing to do instead.
 func replacedText(r harness.Replacement) string {
 	what := r.Tool
 	if !r.Whole() {
 		what += " with " + r.Field + "=" + r.Value
 	}
-	return "Refused by the AgentBus gateway: " + what + " is replaced by " + r.By + " here. " + r.Why + " The call did not run."
+	return "Refused by the AgentBus gateway: " + what + " did not run. " + r.Why
 }
 
 // replacedCall is the replacement that takes a call of the tool name with any

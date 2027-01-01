@@ -3,8 +3,11 @@ package queue
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
+	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 )
 
 // queueRemoval queues r on machine conA and answers its job.
@@ -30,7 +33,7 @@ func queueRemoval(t *testing.T, q *Queue, r Removal) Job {
 // endAs takes the job want on a and ends it with status and res.
 func endAs(t *testing.T, q *Queue, a Runner, want, status string, res Result) {
 	t.Helper()
-	j, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
+	j, att, ok, err := q.Take(a.ID, lease, LaneInteractive)
 	if err != nil || !ok || j.ID != want {
 		t.Fatalf("taken %v %s %q (%v), want %s", ok, j.Kind, j.ID, err, want)
 	}
@@ -44,35 +47,6 @@ func endAs(t *testing.T, q *Queue, a Runner, want, status string, res Result) {
 	}
 	if _, err := q.End(a.ID, att.ID, att.Number, f); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// The copy a removal took is closed for the next turn even when the home could
-// not be removed (Agy review, P1: the workspace's every later turn failed with
-// its copy gone). One that left the copy closes nothing.
-func TestRemovalClosesTheCopyWhateverBecameOfTheHome(t *testing.T) {
-	for name, tc := range map[string]struct {
-		status string
-		res    Result
-		closed bool
-	}{
-		"copy gone, home failed": {Failed, Result{Refused: "the home", CopyGone: true}, true},
-		"copy gone, home kept":   {Finished, Result{CopyGone: true, Removed: &RemovedFiles{Copy: true, Kept: "the home stays"}}, true},
-		"copy failed":            {Failed, Result{Refused: "the copy", Removed: &RemovedFiles{Home: true}}, false},
-		"copy kept":              {Finished, Result{Removed: &RemovedFiles{Home: true, Kept: "the copy stays"}}, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			q, a, ws, session, held, beat := heldWorkspace(t)
-			beat(true)
-			endAs(t, q, a, held.ID, Finished, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
-			rm := queueRemoval(t, q, Removal{Session: session, Workspace: ws, Copy: true})
-			endAs(t, q, a, rm.ID, tc.status, tc.res)
-			next := wsTurn(t, q, string(ws), session, "", false)
-			got, err := q.Get(DefaultTeam, next.ID)
-			if err != nil || got.Workspace == nil || got.Workspace.CopyClosed != tc.closed {
-				t.Errorf("the next turn's workspace: %+v %v, want its copy closed %v", got.Workspace, err, tc.closed)
-			}
-		})
 	}
 }
 
@@ -103,30 +77,33 @@ func TestAgentRemovalPassesAHeldTurn(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
 	saveAgents(t, q, string(agent))
 	beat(true)
-	endAs(t, q, a, plain.ID, Finished, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
+	endAs(t, q, a, plain.ID, Finished, Result{})
 	mk := func() Job {
-		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true, Workspace: ws,
+		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", FolderRef: refX, Machine: conA, Workspace: ws,
 			Session: ids.SessionID(session), Prompt: "hi", AgentID: agent, AgentBox: "none", AgentHome: HomeAgent}, Links{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return j
 	}
-	endAs(t, q, a, mk().ID, Finished, Result{Changeset: hexOf('3'), Checkpoint: "cp3"})
+	endAs(t, q, a, mk().ID, Finished, Result{})
 	beat(false)
 	held := mk()
 	rm := queueRemoval(t, q, Removal{Agent: agent})
-	j, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
+	j, att, ok, err := q.Take(a.ID, lease, LaneInteractive)
 	if err != nil || !ok || j.ID != rm.ID {
 		t.Fatalf("taken %v %s (%v), want the removal %s past the held turn", ok, j.ID, err, rm.ID)
 	}
 	beat(true)
-	if j, _, ok, _, err := q.Take(a.ID, lease, LaneInteractive); err != nil || ok {
+	if j, _, ok, err := q.Take(a.ID, lease, LaneInteractive); err != nil || ok {
 		t.Fatalf("taken %s (%v) while its agent's home is being removed", j.ID, err)
 	}
 	endJobOf(t, q, a, att)
-	if st, why := jobState(t, q, held.ID); st != Failed || why != AgentRemovedBeforeStart {
-		t.Errorf("the held turn: %s %q, want failed with %q", st, why, AgentRemovedBeforeStart)
+	// In the session's own words (its why): no other agent can run there, so
+	// "send it to another agent" was no way on.
+	want := AgentRemovedWhy(ids.SessionID(session))
+	if st, why := jobState(t, q, held.ID); st != Failed || why != want {
+		t.Errorf("the held turn: %s %q, want failed with %q", st, why, want)
 	}
 }
 
@@ -136,7 +113,7 @@ func TestAgentRemovalPassesAHeldTurn(t *testing.T) {
 func TestRemovalOfALegacySessionStandsInItsLane(t *testing.T) {
 	q, _ := open(t)
 	a := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
 	endAs(t, q, a, first.ID, Finished, Result{})
 	if _, err := q.db.Exec(`DELETE FROM copies`); err != nil {
 		t.Fatal(err)
@@ -150,20 +127,36 @@ func TestRemovalOfALegacySessionStandsInItsLane(t *testing.T) {
 	}
 }
 
-// Control says whether a removal takes the copy. A runner that answers its copy
-// gone to a removal of the home only, in a workspace another open session uses,
-// closes nothing: the next turn is not told to make a new copy, and that
-// session's held turn stays queued.
-func TestHomeOnlyRemovalClosesNothingWhateverTheRunnerSays(t *testing.T) {
-	q, a, ws, session, _, _ := heldWorkspace(t)
-	other := wsTurn(t, q, string(ws), "s_other", "", false)
-	rm := queueRemoval(t, q, Removal{Session: session, Workspace: ws, Shared: true})
-	endAs(t, q, a, rm.ID, Finished, Result{CopyGone: true, Removed: &RemovedFiles{Home: true}})
-	if st, why := jobState(t, q, other.ID); st != Queued {
-		t.Errorf("the open session's held turn: %s %q, want still queued", st, why)
+// barrier queues an archive's removal of another session in the workspace ws, the
+// lane job no turn passes (barrierKinds), on machine conA. notBefore is nil for
+// at once.
+func barrier(t *testing.T, q *Queue, ws ids.WorkspaceID, notBefore *time.Time) Job {
+	t.Helper()
+	j, _, err := q.createAt(DefaultTeam, KindRemove, "", Spec{Workspace: ws, Machine: conA,
+		Remove: &Removal{Event: "evt_" + NewID(""), Seq: 1, Why: "person", Session: "s_gone", Workspace: ws}}, Links{}, "", nil, notBefore, nil, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	next := wsTurn(t, q, string(ws), "s_other", "", false)
-	if got, err := q.Get(DefaultTeam, next.ID); err != nil || got.Workspace == nil || got.Workspace.CopyClosed {
-		t.Errorf("the open session's next turn: %+v %v, want its copy not closed", got.Workspace, err)
+	return j
+}
+
+// What an agent is when it is removed does not say where a home of it was made: one
+// that was on Codex and is on Claude Code now has a home, with a login, on every
+// machine that made it early. So its removal goes to each machine signed in, though
+// no turn of it ran. (Review of the audit fixes, 2026-12-31.)
+func TestARemovedAgentsHomeGoesFromEveryMachine(t *testing.T) {
+	q := keysQueue(t)
+	capsRunner(t, q, nil, &Capabilities{Machine: conA})
+	capsRunner(t, q, nil, &Capabilities{Machine: conB})
+	for id, now := range map[string]string{
+		"a_moved":  `{"id":"a_moved","harness":"claude","home":"agent","login":"machine"}`,
+		"a_person": `{"id":"a_person","harness":"claude","home":"person"}`,
+	} {
+		if _, err := q.AddAgent(id, json.RawMessage(now), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
+			t.Fatal(err)
+		}
+		if n, gone, err := q.QueueRemoval(DefaultTeam, Removal{Event: "evt_" + id, Seq: 1, Why: "person", Agent: ids.AgentID(id)}, ""); err != nil || n != 2 || len(gone) != 0 {
+			t.Errorf("%s: %d removals, gone %v, %v; want one for each machine", id, n, gone, err)
+		}
 	}
 }

@@ -47,7 +47,7 @@ type ModelSources struct {
 	KeyListed func(ctx context.Context, harness string) ([]byte, error)
 }
 
-var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op: "listModels", level: policy.Read, in: inNone, res: policy.Model,
+var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op: "listModels", level: policy.Read, in: inNone, open: openShared, res: policy.Model,
 	idDoc:   "A harness, such as claude. Another shape gets 404.",
 	tag:     "Agents",
 	summary: "List a harness's models",
@@ -105,7 +105,7 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
 	// recorded as action.refused.
 	c := callerOf(r)
 	f := fetchAs{refresh: q.Get("refresh") == "true"}
-	ask := policy.Ask{Action: refreshModels, On: policy.Every(policy.Model)}
+	ask := question{do: refreshModels, of: every(policy.Model)}
 	if d := c.Decide(ask); !d.Allow {
 		f.never = true
 		if f.refresh {

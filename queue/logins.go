@@ -15,6 +15,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/staysup/agentbus/policy"
 )
 
 const loginsSchema = `
@@ -54,7 +56,7 @@ const (
 const LoginTTL = 15 * time.Minute
 
 // MaxPendingLogins bounds the sign-ins waiting at once, so a caller who may
-// ask (anyone who reaches control) cannot fill the Runners page.
+// ask (anyone who reaches control) cannot fill the Machines page.
 const MaxPendingLogins = 20
 
 var (
@@ -64,6 +66,13 @@ var (
 	ErrWrongCode = errors.New("queue: the code does not match")
 	// ErrRunnerOnline: an online runner is not removed.
 	ErrRunnerOnline = errors.New("queue: the runner is online")
+	// ErrMayNotApprove: the maker of a join code may approve no machine now.
+	ErrMayNotApprove = errors.New("queue: the code's maker may not approve a machine")
+	// ErrMachineKnown: control knows the machine, and the code was not made
+	// for it.
+	ErrMachineKnown = errors.New("queue: the machine is no new one")
+	// ErrOtherMachine: the code was made for another machine.
+	ErrOtherMachine = errors.New("queue: the code is another machine's")
 )
 
 // Login is one machine's sign-in.
@@ -85,18 +94,8 @@ type Login struct {
 // what the machine shows, and tokenHash the hash of the runner token the
 // machine holds; neither is read back by a list.
 func (q *Queue) StartLogin(team, name string, labels []string, tokenHash, code string, caps *Capabilities) (Login, error) {
-	if labels == nil {
-		labels = []string{}
-	}
 	now := q.now().UTC()
-	l := Login{ID: NewID("lgn_"), Team: team, Name: name, Labels: labels, Caps: caps,
-		Created: now, Expires: now.Add(LoginTTL), State: LoginPending}
-	lb, _ := json.Marshal(labels)
-	var cb any
-	if caps != nil {
-		b, _ := json.Marshal(caps)
-		cb = string(b)
-	}
+	l := newLogin(team, name, labels, caps, now)
 	err := q.tx(func(tx *sql.Tx) error {
 		// A withdrawn sign-in counts until its expiry, as if it still
 		// waited: so a caller who may ask, anyone who reaches control, asks
@@ -110,17 +109,113 @@ func (q *Queue) StartLogin(team, name string, labels []string, tokenHash, code s
 		if n >= MaxPendingLogins {
 			return ErrTooManyLogins
 		}
-		if _, err := tx.Exec(`INSERT INTO logins(id, team, code, token_hash, name, labels, capacity, caps, created, expires, state)
-			VALUES(?,?,?,?,?,?,0,?,?,?,?)`, l.ID, team, code, tokenHash, name, string(lb), cb,
-			nanos(now), nanos(l.Expires), LoginPending); err != nil {
-			return fmt.Errorf("queue: keep sign-in: %w", err)
-		}
-		return nil
+		return keepLoginTx(tx, l, tokenHash, code, nil)
 	})
 	if err == nil {
 		q.tell()
 	}
 	return l, err
+}
+
+// newLogin is a machine's sign-in that waits, asked at now.
+func newLogin(team, name string, labels []string, caps *Capabilities, now time.Time) Login {
+	if labels == nil {
+		labels = []string{}
+	}
+	return Login{ID: NewID("lgn_"), Team: team, Name: name, Labels: labels, Caps: caps,
+		Created: now, Expires: now.Add(LoginTTL), State: LoginPending}
+}
+
+// keepLoginTx writes l's row. actor is who made the code it joins with, as the
+// record's by; none for one that waits for the person.
+func keepLoginTx(tx *sql.Tx, l Login, tokenHash, code string, actor json.RawMessage) error {
+	lb, _ := json.Marshal(l.Labels)
+	var cb any
+	if l.Caps != nil {
+		b, _ := json.Marshal(l.Caps)
+		cb = string(b)
+	}
+	if _, err := tx.Exec(`INSERT INTO logins(id, team, code, token_hash, name, labels, capacity, caps, created, expires, state, actor)
+		VALUES(?,?,?,?,?,?,0,?,?,?,?,?)`, l.ID, l.Team, code, tokenHash, l.Name, string(lb), cb,
+		nanos(l.Created), nanos(l.Expires), l.State, string(actor)); err != nil {
+		return fmt.Errorf("queue: keep sign-in: %w", err)
+	}
+	return nil
+}
+
+// JoinLogin lets a machine in at once, by a code that by made ahead: its
+// sign-in and its approval, in one transaction, so nothing of it ever waits.
+// by must be live and may approve a machine now (mayApproveTx). only is the
+// machine the code was made for: the request must name it (ErrOtherMachine).
+// With no only, a machine control has known is refused (ErrMachineKnown): the
+// machine is what caps names, nobody sees it before it is in, and the row and
+// the sessions of the one it names would be its own. actor is by, as the
+// record's by.
+func (q *Queue) JoinLogin(team, name string, labels []string, tokenHash string, caps Capabilities, by *By, only string, actor json.RawMessage) (Login, Runner, error) {
+	now := q.now().UTC()
+	l := newLogin(team, name, labels, &caps, now)
+	var rn Runner
+	err := q.tx(func(tx *sql.Tx) error {
+		key, err := q.mayApproveTx(tx, team, by)
+		if err != nil {
+			return err
+		}
+		if only != "" && only != caps.Machine {
+			return ErrOtherMachine
+		}
+		if only == "" {
+			known, err := machineKnown(tx, team, caps.Machine)
+			if err != nil {
+				return err
+			}
+			if known {
+				return ErrMachineKnown
+			}
+		}
+		if err := keepLoginTx(tx, l, tokenHash, "", actor); err != nil {
+			return err
+		}
+		rn, err = letInTx(tx, team, l.ID, l, tokenHash, key, now)
+		return err
+	})
+	if err != nil {
+		return Login{}, Runner{}, err
+	}
+	l.State, l.Runner = LoginApproved, rn.ID
+	q.tell()
+	return l, rn, nil
+}
+
+// mayApproveTx is the key by acts with, which may approve a machine as it is now: ErrMakerRevoked
+// when the key, or one above it, has ended, and ErrMayNotApprove when a line of
+// one refuses it.
+func (q *Queue) mayApproveTx(tx *sql.Tx, team string, by *By) (string, error) {
+	key, err := q.makerOf(tx, team, by)
+	if err != nil {
+		return "", err
+	}
+	chain, err := chainOf(tx, team, key)
+	if err != nil {
+		return "", err
+	}
+	if !policy.Decide(chain, policy.Ask{Action: "approveMachine"}).Allow {
+		return "", ErrMayNotApprove
+	}
+	return key, nil
+}
+
+// MachineKnown says control has a runner's row of machine, a removed one
+// included: its sessions are the machine's still.
+func (q *Queue) MachineKnown(team, machine string) (bool, error) {
+	return machineKnown(q.rd, team, machine)
+}
+
+func machineKnown(db rowReader, team, machine string) (bool, error) {
+	var known bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM runners WHERE team = ? AND `+machineCol+` = ?)`, team, machine).Scan(&known); err != nil {
+		return false, fmt.Errorf("queue: read runners: %w", err)
+	}
+	return known, nil
 }
 
 // WithdrawLogin ends the waiting sign-in of the token a machine was given:
@@ -227,16 +322,16 @@ func (q *Queue) PendingLogins(team string) ([]Login, error) {
 // its machine shows. It answers ErrNotFound for no such sign-in of team,
 // ErrBadState for one decided or expired, and ErrWrongCode.
 func (q *Queue) ApproveLogin(team, id, code string) (Runner, error) {
-	return q.ApproveLoginBy(team, id, code, "")
+	return q.ApproveLoginBy(team, id, code, nil)
 }
 
-// ApproveLoginBy is ApproveLogin asked by by, a key id (key_...) or turn id:
-// checked in the same transaction as the approval, so a caller whose chain
+// ApproveLoginBy is ApproveLogin asked by by:
+// checked in the same transaction as the approval, so a caller of whom a key
 // was revoked first gets ErrTreeRevoked and approves nothing.
-func (q *Queue) ApproveLoginBy(team, id, code, by string) (Runner, error) {
+func (q *Queue) ApproveLoginBy(team, id, code string, by *By) (Runner, error) {
 	var rn Runner
 	err := q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, team, []string{by}); err != nil {
+		if err := q.askerLive(tx, team, by); err != nil {
 			return err
 		}
 		l, want, hash, err := q.pendingLogin(tx, team, id)
@@ -246,36 +341,12 @@ func (q *Queue) ApproveLoginBy(team, id, code, by string) (Runner, error) {
 		if subtle.ConstantTimeCompare([]byte(want), []byte(code)) != 1 {
 			return ErrWrongCode
 		}
-		now := q.now().UTC()
-		// Its turns at once is its machine's default until someone sets it.
-		rn = Runner{ID: NewID("run_"), Team: team, Name: l.Name, Labels: l.Labels, Capacity: turnsAtOnce(sql.NullInt64{}, l.Caps), Created: now, Seen: now, Caps: l.Caps}
-		lb, _ := json.Marshal(l.Labels)
-		var cb any
-		if l.Caps != nil {
-			b, _ := json.Marshal(l.Caps)
-			cb = string(b)
-		}
-		if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps) VALUES(?,?,?,?,0,?,?,?,?)`,
-			rn.ID, team, l.Name, string(lb), hash, nanos(now), nanos(now), cb); err != nil {
-			return fmt.Errorf("queue: register runner: %w", err)
-		}
-		if _, err := tx.Exec(`UPDATE logins SET state = ?, runner = ?, decided = ? WHERE id = ?`, LoginApproved, rn.ID, nanos(now), id); err != nil {
-			return fmt.Errorf("queue: write sign-in: %w", err)
-		}
-		// The person approved this sign-in as its machine (the pending list
-		// names it): a machine that had a sign-in moves to this one.
-		stranded := 0
-		if l.Caps != nil {
-			if stranded, err = adoptMachineTx(tx, team, rn.ID, l.Caps.Machine, nanos(now)); err != nil {
-				return err
-			}
-		}
-		rn, err = scanRunner(tx.QueryRow(`SELECT `+runnerCols+` FROM runners WHERE id = ?`, rn.ID))
+		key, err := actingKey(tx, team, by.ref())
 		if err != nil {
-			return fmt.Errorf("queue: read runner: %w", err)
+			return err
 		}
-		rn.Stranded = stranded
-		return nil
+		rn, err = letInTx(tx, team, id, l, hash, key, q.now().UTC())
+		return err
 	})
 	if err == nil {
 		q.tell()
@@ -283,17 +354,52 @@ func (q *Queue) ApproveLoginBy(team, id, code, by string) (Runner, error) {
 	return rn, err
 }
 
-// RefuseLogin refuses a waiting sign-in: its token never becomes a runner's.
-func (q *Queue) RefuseLogin(team, id string) error {
-	return q.RefuseLoginBy(team, id, "")
+// letInTx makes the runner of sign-in id, l, whose token's hash is hash, and
+// marks the sign-in approved. key is the one it is born with (Runner.Key).
+func letInTx(tx *sql.Tx, team, id string, l Login, hash, key string, now time.Time) (Runner, error) {
+	// Its turns at once is its machine's default until someone sets it.
+	rn := Runner{ID: NewID("run_"), Team: team, Name: l.Name, Labels: l.Labels, Capacity: turnsAtOnce(sql.NullInt64{}, l.Caps), Created: now, Seen: now, Caps: l.Caps}
+	lb, _ := json.Marshal(l.Labels)
+	var cb any
+	if l.Caps != nil {
+		b, _ := json.Marshal(l.Caps)
+		cb = string(b)
+	}
+	if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps, key) VALUES(?,?,?,?,0,?,?,?,?,?)`,
+		rn.ID, team, l.Name, string(lb), hash, nanos(now), nanos(now), cb, key); err != nil {
+		return Runner{}, fmt.Errorf("queue: register runner: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE logins SET state = ?, runner = ?, decided = ? WHERE id = ?`, LoginApproved, rn.ID, nanos(now), id); err != nil {
+		return Runner{}, fmt.Errorf("queue: write sign-in: %w", err)
+	}
+	// The person approved this sign-in as its machine (the pending list
+	// names it): a machine that had a sign-in moves to this one.
+	stranded := 0
+	if l.Caps != nil {
+		var err error
+		if stranded, err = adoptMachineTx(tx, team, rn.ID, l.Caps.Machine, nanos(now)); err != nil {
+			return Runner{}, err
+		}
+	}
+	rn, err := scanRunner(tx.QueryRow(`SELECT `+runnerCols+` FROM runners WHERE id = ?`, rn.ID))
+	if err != nil {
+		return Runner{}, fmt.Errorf("queue: read runner: %w", err)
+	}
+	rn.Stranded = stranded
+	return rn, nil
 }
 
-// RefuseLoginBy is RefuseLogin asked by by, a key id (key_...) or turn id:
-// checked in the same transaction as the refusal, so a caller whose chain was
+// RefuseLogin refuses a waiting sign-in: its token never becomes a runner's.
+func (q *Queue) RefuseLogin(team, id string) error {
+	return q.RefuseLoginBy(team, id, nil)
+}
+
+// RefuseLoginBy is RefuseLogin asked by by:
+// checked in the same transaction as the refusal, so a caller of whom a key was
 // revoked first gets ErrTreeRevoked and refuses nothing.
-func (q *Queue) RefuseLoginBy(team, id, by string) error {
+func (q *Queue) RefuseLoginBy(team, id string, by *By) error {
 	err := q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, team, []string{by}); err != nil {
+		if err := q.askerLive(tx, team, by); err != nil {
 			return err
 		}
 		if _, _, _, err := q.pendingLogin(tx, team, id); err != nil {
@@ -347,15 +453,15 @@ func (q *Queue) pendingLogin(tx *sql.Tx, team, id string) (Login, string, string
 // removed already, or any other shape of id, a runner row's own id among them)
 // and ErrRunnerOnline when a row of it was seen within RunnerFresh.
 func (q *Queue) RemoveRunner(team, machine string) error {
-	return q.RemoveRunnerBy(team, machine, "")
+	return q.RemoveRunnerBy(team, machine, nil)
 }
 
-// RemoveRunnerBy is RemoveRunner asked by by, a key id (key_...) or turn id:
-// checked in the same transaction as the removal, so a caller whose chain was
+// RemoveRunnerBy is RemoveRunner asked by by:
+// checked in the same transaction as the removal, so a caller of whom a key was
 // revoked first gets ErrTreeRevoked and removes nothing.
-func (q *Queue) RemoveRunnerBy(team, machine, by string) error {
+func (q *Queue) RemoveRunnerBy(team, machine string, by *By) error {
 	return q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, team, []string{by}); err != nil {
+		if err := q.askerLive(tx, team, by); err != nil {
 			return err
 		}
 		if _, err := machineRowTx(tx, team, machine); err != nil {

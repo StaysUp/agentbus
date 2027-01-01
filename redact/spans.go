@@ -7,8 +7,7 @@ import (
 )
 
 // spans are the parts of one text to hide, found on the text as it is, so no
-// rule sees another's Marker: a known value that is the start of a longer key
-// leaves that key's prefix for its shape to find.
+// value hides less because another went first.
 type spans [][2]int
 
 func (sp *spans) add(i, j int) {

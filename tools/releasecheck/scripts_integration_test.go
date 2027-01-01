@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -110,33 +111,31 @@ func sum(s string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// fakeRelease makes a dist and a tools-source as goreleaser and pack-tools.sh
-// leave them, and returns the two folders and the notes file.
-func fakeRelease(t *testing.T, lines func(map[string]string) string) (dist, src, notes string) {
+// fakeRelease makes a dist as goreleaser leaves it, and returns it and the
+// notes file.
+func fakeRelease(t *testing.T, lines func(map[string]string) string) (dist, notes string) {
 	t.Helper()
 	root := t.TempDir()
 	dist = filepath.Join(root, "dist")
-	src = filepath.Join(root, "tools-source")
 	notes = filepath.Join(root, "notes.md")
 	files := map[string]string{
 		"agentbus_0.6.11_darwin_arm64.tar.gz": "archive",
-		"agentbus_0.6.11_tools-build.tar.gz":  "scripts",
-		"git-2.56.1.tar.xz":                   "git source",
+		"agentbus_0.6.11_linux_amd64.tar.gz":  "linux archive",
 	}
-	write(t, filepath.Join(dist, "agentbus_0.6.11_darwin_arm64.tar.gz"), files["agentbus_0.6.11_darwin_arm64.tar.gz"])
-	write(t, filepath.Join(src, "agentbus-tools-build.tar.gz"), files["agentbus_0.6.11_tools-build.tar.gz"])
-	write(t, filepath.Join(src, "upstream", "git-2.56.1.tar.xz"), files["git-2.56.1.tar.xz"])
+	for n, body := range files {
+		write(t, filepath.Join(dist, n), body)
+	}
 	// In dist, but not named by checksums.txt: never published.
 	write(t, filepath.Join(dist, "config.yaml"), "goreleaser's own")
 	write(t, filepath.Join(dist, "homebrew", "Formula", "agentbus.rb"), "class Agentbus < Formula\nend\n")
 	write(t, notes, "The notes.\n")
 	write(t, filepath.Join(dist, "checksums.txt"), lines(files))
-	return dist, src, notes
+	return dist, notes
 }
 
 func checksums(files map[string]string) string {
 	var b strings.Builder
-	for _, n := range []string{"agentbus_0.6.11_darwin_arm64.tar.gz", "agentbus_0.6.11_tools-build.tar.gz", "git-2.56.1.tar.xz"} {
+	for _, n := range []string{"agentbus_0.6.11_darwin_arm64.tar.gz", "agentbus_0.6.11_linux_amd64.tar.gz"} {
 		fmt.Fprintf(&b, "%s  %s\n", sum(files[n]), n)
 	}
 	return b.String()
@@ -148,9 +147,9 @@ func TestReleaseFiles(t *testing.T) {
 	gather := script(t, "release-files.sh")
 
 	t.Run("gathers what checksums.txt names", func(t *testing.T) {
-		dist, src, notes := fakeRelease(t, checksums)
+		dist, notes := fakeRelease(t, checksums)
 		out := filepath.Join(t.TempDir(), "out")
-		if o, err := run(t, ".", gather, dist, src, notes, out); err != nil {
+		if o, err := run(t, ".", gather, dist, notes, out); err != nil {
 			t.Fatalf("%v\n%s", err, o)
 		}
 		entries, err := os.ReadDir(filepath.Join(out, "release"))
@@ -161,7 +160,7 @@ func TestReleaseFiles(t *testing.T) {
 		for _, e := range entries {
 			names = append(names, e.Name())
 		}
-		want := "agentbus_0.6.11_darwin_arm64.tar.gz agentbus_0.6.11_tools-build.tar.gz checksums.txt git-2.56.1.tar.xz"
+		want := "agentbus_0.6.11_darwin_arm64.tar.gz agentbus_0.6.11_linux_amd64.tar.gz checksums.txt"
 		if got := strings.Join(names, " "); got != want {
 			t.Errorf("release holds %s, want %s", got, want)
 		}
@@ -174,7 +173,7 @@ func TestReleaseFiles(t *testing.T) {
 
 	for name, lines := range map[string]func(map[string]string) string{
 		"a file that does not match its sum": func(f map[string]string) string {
-			return strings.Replace(checksums(f), sum(f["git-2.56.1.tar.xz"]), sum("other"), 1)
+			return strings.Replace(checksums(f), sum(f["agentbus_0.6.11_linux_amd64.tar.gz"]), sum("other"), 1)
 		},
 		"a name with a folder": func(f map[string]string) string {
 			return checksums(f) + sum("x") + "  ../x\n"
@@ -183,28 +182,28 @@ func TestReleaseFiles(t *testing.T) {
 			return checksums(f) + sum("x") + "  missing.tar.gz\n"
 		},
 		"a name given twice": func(f map[string]string) string {
-			return checksums(f) + sum(f["git-2.56.1.tar.xz"]) + "  git-2.56.1.tar.xz\n"
+			return checksums(f) + sum(f["agentbus_0.6.11_linux_amd64.tar.gz"]) + "  agentbus_0.6.11_linux_amd64.tar.gz\n"
 		},
 		"a sum that is not a sha256 beside good lines": func(f map[string]string) string {
-			return strings.Replace(checksums(f), sum(f["git-2.56.1.tar.xz"]), "invalid", 1)
+			return strings.Replace(checksums(f), sum(f["agentbus_0.6.11_linux_amd64.tar.gz"]), "invalid", 1)
 		},
 		"a line that is not SUM NAME": func(f map[string]string) string {
 			return checksums(f) + "only\n"
 		},
 	} {
 		t.Run("refuses "+name, func(t *testing.T) {
-			dist, src, notes := fakeRelease(t, lines)
+			dist, notes := fakeRelease(t, lines)
 			out := filepath.Join(t.TempDir(), "out")
-			if o, err := run(t, ".", gather, dist, src, notes, out); err == nil {
+			if o, err := run(t, ".", gather, dist, notes, out); err == nil {
 				t.Errorf("it passed\n%s", o)
 			}
 		})
 	}
 
 	t.Run("refuses empty notes", func(t *testing.T) {
-		dist, src, notes := fakeRelease(t, checksums)
+		dist, notes := fakeRelease(t, checksums)
 		write(t, notes, "")
-		if o, err := run(t, ".", gather, dist, src, notes, filepath.Join(t.TempDir(), "out")); err == nil {
+		if o, err := run(t, ".", gather, dist, notes, filepath.Join(t.TempDir(), "out")); err == nil {
 			t.Errorf("it passed\n%s", o)
 		}
 	})
@@ -419,4 +418,36 @@ func TestChangelogJoin(t *testing.T) {
 			t.Errorf("join: %v\n%s", err, out)
 		}
 	})
+}
+
+// RELEASING.md's live check installs what a dry run built: its command names the
+// folder of the run's artifact that holds the tarballs, and the checkout's own
+// install.sh, never main's.
+func TestReleasingsLiveCheckNamesTheDryRunsFiles(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "RELEASING.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(b)
+	m := regexp.MustCompile(`gh run download RUN_ID \S+ \S+ -n release -D (\S+)\n\s*(.*launch-check\.sh --remote-runner)\n`).FindStringSubmatch(doc)
+	if m == nil {
+		t.Fatal("RELEASING.md has no download of the release artifact followed by the live check")
+	}
+	artifact, check := m[1], m[2]
+	url := regexp.MustCompile(`AGENTBUS_RELEASE_URL=file://(\S+)`).FindStringSubmatch(check)
+	if url == nil {
+		t.Fatalf("no AGENTBUS_RELEASE_URL in %q", check)
+	}
+	// The artifact is the folder release-files.sh makes.
+	dist, notes := fakeRelease(t, checksums)
+	out := filepath.Join(t.TempDir(), "out")
+	if o, err := run(t, ".", script(t, "release-files.sh"), dist, notes, out); err != nil {
+		t.Fatalf("%v\n%s", err, o)
+	}
+	if _, err := os.Stat(filepath.Join(strings.Replace(url[1], artifact, out, 1), "checksums.txt")); err != nil {
+		t.Errorf("the live check installs from %s, where the artifact has no checksums.txt", url[1])
+	}
+	if !strings.Contains(check, "AGENTBUS_INSTALL_SH=install.sh ") {
+		t.Errorf("the live check runs main's install.sh: %q", check)
+	}
 }

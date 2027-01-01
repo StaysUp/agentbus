@@ -4,7 +4,10 @@
 // the vendor unchanged, headers included, so the agent's own sign-in is used.
 // Two exceptions: Accept-Encoding is dropped so the vendor replies in a form
 // the gateway can read, and a Rewriter, when set, may change the body of a
-// run's model request (own replay: the earlier turn's history in front). Every reply comes back unchanged and streams
+// run's model request (own replay: the earlier turn's history in front). What
+// else differs on the wire (header names' case, their order, Host, hop-by-hop
+// headers), each with its reason, is wireDiffs in wire_test.go, which fails
+// on any other difference for every harness. Every reply comes back unchanged and streams
 // as it arrives. A copy of each
 // model call is read by the vendor's adapter and turned into events, after the
 // reply has been handed on, so events never slow the agent down.
@@ -32,6 +35,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -73,7 +77,8 @@ type Gateway struct {
 	// that carries it fixes the turn's line (offLine). Nil: no line is known,
 	// so no call is off it.
 	prompts func(session, turn string) (prompt string, found bool)
-	prefix  string // cut from the vendor path before anything reads it (SetPrefix)
+	files   func(session, turn string) FileCalls // nil unless SetFiles was called
+	prefix  string                               // cut from the vendor path before anything reads it (SetPrefix)
 	// upWait: how long a call whose next hop refuses the connection is held
 	// and tried again (SetUpstreamWait, waitUp); zero sends the error on.
 	upWait time.Duration
@@ -186,6 +191,23 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 	// decompresses the reply, so the agent would get different bytes.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
+	// HTTP/1.1, the version every harness speaks to the gateway: Go's
+	// transport would speak HTTP/2 to an https vendor, so the vendor got
+	// another protocol than the harness sent (wire_test.go). Claude Code
+	// speaks HTTP/1.1 to api.anthropic.com itself.
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetHTTP1(true)
+	// The clone brings the default transport's TLS offer of h2 along, and
+	// Protocols does not take it back: a vendor that picks h2 would then get
+	// HTTP/1.1 on an HTTP/2 connection, and every call would fail (Go 1.27.5,
+	// 2026-12-28; found in review).
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = new(tls.Config)
+	}
+	transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	// Each call has a connection to itself while it runs, so as many idle ones
+	// are kept to a host as in all, in place of Go's two.
+	transport.MaxIdleConnsPerHost = transport.MaxIdleConns
 
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
@@ -403,6 +425,8 @@ type exchange struct {
 	// replaced: the run turn's replaced tools (Guard.Replaced), refused in
 	// the reply.
 	replaced []harness.Replacement
+	// files: the run turn's file tools, for the mark on their calls (SetFiles).
+	files FileCalls
 	// edited: what AgentBus changed in the harness's request (Rewrite's
 	// Edited, or a relayed call's EditedHeader), put on model.responded.
 	edited []string
@@ -815,7 +839,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 	// reply could not be guarded (guard.go). err is decode's own fixed wording.
 	if plain, err := decode(r.Header.Get("Content-Encoding"), body, "request", false); err != nil {
 		g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: err.Error()},
-			{Kind: event.ModelResponded, Error: unreadableRequest}})
+			{Kind: event.ModelResponded, Status: http.StatusBadRequest, Error: unreadableRequest}})
 		g.flushed(ex.done)
 		writeError(w, http.StatusBadRequest, unreadableRequest)
 		return
@@ -867,6 +891,9 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		}
 		if g.guard != nil && runTurn != "" && rl == nil {
 			ex.replaced = g.guard.Replaced(session, runTurn)
+		}
+		if g.files != nil && runTurn != "" && rl == nil {
+			ex.files = g.files(session, runTurn)
 		}
 		var replayed int
 		// A call off the turn's line still goes to the rewriter, whose own
@@ -1207,6 +1234,7 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 		}
 	}
 	out := evs[:0]
+	var marks []event.Event // the calls that name a path outside the turn's folders
 	for _, e := range evs {
 		// A reply cut off claims no tool call and no turn end. What it showed
 		// of the vendor's shapes is still true, so schema.unexpected stays.
@@ -1227,13 +1255,20 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 		}
 		if e.Kind == event.ModelResponded {
 			e.LatencyMS = &latency
+			// A refusal's words are the vendor's, but for one of control's relay.
+			if status != http.StatusOK && e.Error != "" && header.Get(ReplyHeader) != ReplyControl {
+				e.ErrorOf = &event.ErrorOf{Author: event.ErrorService}
+			}
 			if cut {
 				e.Error = strings.TrimPrefix(e.Error+"; the reply was cut off", "; ")
 			}
 		}
 		out = append(out, e)
+		if e.Kind == event.ToolRequested && ex.files.outside(e.ToolName, e.ToolInput, ex.side) {
+			marks = append(marks, event.Event{Kind: event.ToolOutside, ToolID: e.ToolID, ToolName: e.ToolName})
+		}
 	}
-	g.emit(ex, out)
+	g.emit(ex, append(out, marks...))
 }
 
 // maxDecoded bounds a decompressed copy, the adapter's and nothing else: a

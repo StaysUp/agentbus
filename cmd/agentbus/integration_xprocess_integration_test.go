@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -231,8 +232,14 @@ type edgeFixture struct {
 // service at base.
 func registryAt(t *testing.T, base string) string {
 	t.Helper()
+	return registryOf(t, "../../packages/testdata/registry", base)
+}
+
+// registryOf is registryAt for the registry in from.
+func registryOf(t *testing.T, from, base string) string {
+	t.Helper()
 	reg := t.TempDir()
-	if err := os.CopyFS(reg, os.DirFS("../../packages/testdata/registry")); err != nil {
+	if err := os.CopyFS(reg, os.DirFS(from)); err != nil {
 		t.Fatal(err)
 	}
 	file := filepath.Join(reg, "integrations", "github.yaml")
@@ -294,6 +301,13 @@ func (x *xproc) saveSecret(t *testing.T, name, value string) (out savedSecret) {
 // addedEdgeFixture is an edgeFixture whose integration has no secret yet.
 func addedEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 	t.Helper()
+	return edgeFixtureVia(t, nil, nil, agentEnv...)
+}
+
+// edgeFixtureVia is addedEdgeFixture whose control has serverEnv too, and whose
+// runner reaches control at the address via gives for control's own, when set.
+func edgeFixtureVia(t *testing.T, serverEnv []string, via func(base string) string, agentEnv ...string) *edgeFixture {
+	t.Helper()
 	f := &edgeFixture{gh: newFakeGitHub(t)}
 	seed := t.TempDir()
 	mustEdgeGit(t, seed, "init", "-q", "-b", "main")
@@ -307,12 +321,16 @@ func addedEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 
 	reg := registryAt(t, f.gh.srv.URL)
 	folder := t.TempDir()
-	f.x = startServerEnv(t, []string{"AGENTBUS_TEST_PACKAGES=" + reg, "AGENTBUS_TEST_INTEGRATION_ROOTS=" + certFile(t, f.gh.srv)}, "claude")
+	f.x = startServerEnv(t, append([]string{"AGENTBUS_TEST_PACKAGES=" + reg, "AGENTBUS_TEST_INTEGRATION_ROOTS=" + certFile(t, f.gh.srv)}, serverEnv...), "claude")
 	f.report = filepath.Join(t.TempDir(), "report")
 	f.release = filepath.Join(t.TempDir(), "go")
 	f.x.setAgentEnv("ABTEST_FAKE_OUT="+f.report, "ABTEST_FAKE_WAIT="+f.release, "ABTEST_FAKE_STDOUT=done")
 	f.x.setAgentEnv(agentEnv...)
-	f.x.addRunner("far", folder)
+	at := f.x.base
+	if via != nil {
+		at = via(at)
+	}
+	f.x.addRunnerVia(at, "far", folder)
 
 	if code, raw := f.x.post("/api/v0/integrations", map[string]any{"from": map[string]any{"package": "github"}}); code != 201 {
 		t.Fatalf("add the integration: %d %s", code, raw)
@@ -355,7 +373,8 @@ func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 // its id.
 func (f *edgeFixture) agent(t *testing.T, name, mode string, spec map[string]any) string {
 	t.Helper()
-	code, raw := f.x.post("/api/v0/agents", map[string]any{"name": name, "mode": mode, "harness": "claude", "access": "subscription", "policy": spec})
+	agentBody := map[string]any{"home": "person", "name": name, "mode": mode, "harness": "claude", "access": "subscription", "policy": spec}
+	code, raw := f.x.post("/api/v0/agents", packagestest.Fields(agentBody))
 	var a struct{ ID string }
 	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
 		t.Fatalf("save agent %s: %d %s", name, code, raw)
@@ -387,9 +406,15 @@ func (f *edgeFixture) turn(t *testing.T, mode string) (turnStart, fakeReport) {
 // turnOf is turn, of a saved agent.
 func (f *edgeFixture) turnOf(t *testing.T, agent, mode string) (turnStart, fakeReport) {
 	t.Helper()
+	return f.started(t, map[string]any{"agent": agent, "folder_ref": f.fs[0].Ref, "machine": f.fs[0].Machine, "prompt": "work", "mode": mode})
+}
+
+// started starts the turn of body and waits until its agent runs.
+func (f *edgeFixture) started(t *testing.T, body map[string]any) (turnStart, fakeReport) {
+	t.Helper()
 	os.Remove(f.report)
 	os.Remove(f.release)
-	code, st := f.x.startTurnX(map[string]any{"agent": agent, "folder_ref": f.fs[0].Ref, "machine": f.fs[0].Machine, "prompt": "work", "mode": mode})
+	code, st := f.x.startTurnX(body)
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
@@ -426,7 +451,7 @@ func hasName(list []string, n string) bool {
 func TestXProcAnIntegrationAddedThenConfigured(t *testing.T) {
 	t.Parallel()
 	f := addedEdgeFixture(t)
-	st, rep := f.turnOf(t, saveAgentOf(t, f.x, "Copier", "copy"), "copy")
+	st, rep := f.turnOf(t, saveAgentOf(t, f.x, "Copier", "narrow"), "direct")
 	call := func() (string, bool) {
 		return callText(mcpCall(t, rep.ToolsBase, rep.ToolsToken, "tools/call", map[string]any{"name": "github_get_me", "arguments": map[string]any{}}))
 	}
@@ -474,8 +499,8 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	added := struct{ Remote string }{f.remote}
 	release := f.release
 
-	copier := saveAgentOf(t, x, "Copier", "copy")
-	turn := func() (turnStart, fakeReport) { return f.turnOf(t, copier, "copy") }
+	copier := saveAgentOf(t, x, "Copier", "narrow")
+	turn := func() (turnStart, fakeReport) { return f.turnOf(t, copier, "direct") }
 	has := hasName
 	st, rep := turn()
 	tok := rep.ToolsToken
@@ -606,8 +631,8 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 
 	// Set again, a turn whose agent's key may not use it lists none of its tools.
 	x.saveSecret(t, "integration/github", ghMarked)
-	no := f.agent(t, "Nothing there", "copy", forbids([2]string{"use", "Integration::github"}))
-	st2, rep2 := f.turnOf(t, no, "copy")
+	no := f.agent(t, "Nothing there", "direct", forbids([2]string{"use", "Integration::github"}))
+	st2, rep2 := f.turnOf(t, no, "direct")
 	if listed := listedTools(t, rep2.ToolsBase, rep2.ToolsToken); has(listed, "github_create_pull_request") || has(listed, "github_get_me") {
 		t.Fatalf("a turn whose key forbids it lists %v", listed)
 	}
@@ -663,8 +688,8 @@ func TestXProcAnAgentsKeyDecidesItsIntegrations(t *testing.T) {
 		spec        map[string]any
 		read, write string // the line that refuses it; "" when it goes
 	}{
-		{"Packaged", "copy", packaged, "", ""},
-		{"Reads there", "copy", forbids([2]string{"write", gh}), "", "forbid write on " + gh},
+		{"Packaged", "direct", packaged, "", ""},
+		{"Reads there", "direct", forbids([2]string{"write", gh}), "", "forbid write on " + gh},
 		{"Direct reader", "direct", forbids([2]string{"write", gh}), "", "forbid write on " + gh},
 		{"Not there", "direct", forbids([2]string{"use", gh}), "forbid use on " + gh, "forbid use on " + gh},
 	} {
@@ -739,7 +764,7 @@ func TestXProcTurnPushesByItsURL(t *testing.T) {
 	if f.remote != remote {
 		t.Fatalf("the add's remote: %q, want the path %q", f.remote, remote)
 	}
-	st, rep := f.turnOf(t, saveAgentOf(t, f.x, "Copier", "copy"), "copy")
+	st, rep := f.turnOf(t, saveAgentOf(t, f.x, "Copier", "narrow"), "direct")
 	var url string
 	for _, kv := range rep.Env {
 		if k, v, _ := strings.Cut(kv, "="); k == "AGENTBUS_URL" {

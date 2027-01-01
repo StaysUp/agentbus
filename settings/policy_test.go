@@ -3,7 +3,6 @@ package settings
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,10 +18,9 @@ func load(path string) (Policy, error) {
 	return p, nil
 }
 
-// samePolicy says p and q have the same history budget and put-away minutes.
+// samePolicy says p and q have the same history budget.
 func samePolicy(p, q Policy) bool {
-	return p.HistoryBudget() == q.HistoryBudget() &&
-		*p.Workspaces.PutAwayAfterMinutes == *q.Workspaces.PutAwayAfterMinutes
+	return p.HistoryBudget() == q.HistoryBudget()
 }
 
 func writePerm(t *testing.T, path, s string) {
@@ -41,12 +39,12 @@ func TestReadPolicy(t *testing.T) {
 	if p, err := load(path); err != nil || !samePolicy(p, def) {
 		t.Fatalf("missing file: %+v %v", p, err)
 	}
-	if *def.Workspaces.PutAwayAfterMinutes != 30 || def.HistoryBudget() != 0.4 {
+	if def.HistoryBudget() != 0.4 {
 		t.Fatalf("defaults: %+v", def)
 	}
 	// A file may set any one value alone, with comments.
 	writePerm(t, path, "[context]\nhistory_budget = 0.25 # a comment\n")
-	if p, err := load(path); err != nil || p.HistoryBudget() != 0.25 || *p.Workspaces.PutAwayAfterMinutes != 30 {
+	if p, err := load(path); err != nil || p.HistoryBudget() != 0.25 {
 		t.Fatalf("set values: %+v %v", p, err)
 	}
 
@@ -58,7 +56,7 @@ func TestReadPolicy(t *testing.T) {
 		{"a retired list", "forbid = [\"git push\"]\n", `unknown key "forbid"`},
 		{"history budget out of range", "[context]\nhistory_budget = 2.0\n", "history_budget must be above 0"},
 		{"a cost cap", "[limits]\nmax_cost_usd_per_tree = 1.0\n", `unknown key "limits`},
-		{"idle days", "[workspaces]\narchive_idle_days = 7\n", `unknown key "workspaces.archive_idle_days"`},
+		{"idle days", "[workspaces]\narchive_idle_days = 7\nput_away_after_minutes = 20\n", `unknown key "workspaces`},
 		{"a retired switch", "[agent_api]\napply = true\n", `unknown key "agent_api`},
 	} {
 		writePerm(t, path, tc.file)
@@ -122,18 +120,5 @@ func TestHomeFilesSignInRefused(t *testing.T) {
 		if _, err := ParsePolicy([]byte("home_files = [" + strconv.Quote(f) + "]\n")); err != nil {
 			t.Errorf("%s: %v", f, err)
 		}
-	}
-}
-
-// TestA12PutAwaySaysCopy: the put-away doc line says "copy", not the old
-// "sandbox workspace": it covers Copy sessions too.
-func TestA12PutAwaySaysCopy(t *testing.T) {
-	f, ok := reflect.TypeOf(Workspaces{}).FieldByName("PutAwayAfterMinutes")
-	if !ok {
-		t.Fatal("no PutAwayAfterMinutes")
-	}
-	doc := f.Tag.Get("doc")
-	if strings.Contains(doc, "sandbox workspace") || !strings.Contains(doc, "copy") {
-		t.Errorf("put_away_after_minutes doc = %q", doc)
 	}
 }

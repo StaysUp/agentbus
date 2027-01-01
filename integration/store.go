@@ -46,14 +46,13 @@ type Backend interface {
 	Integrations() ([]json.RawMessage, error)
 	// ChangeIntegration runs fn and writes the change it answers in one
 	// transaction, with its event due, and refuses a caller whose key has ended.
-	ChangeIntegration(ref string, fn func() (*integrationrow.Change, error)) error
+	ChangeIntegration(asker integrationrow.Asker, fn func() (*integrationrow.Change, error)) error
 }
 
 // Caller is who asks for a change.
 type Caller struct {
-	// Ref is the key (key_...) or the turn (t_...) that asks; "" is the person
-	// with none.
-	Ref string
+	// Asker is who asks, as the queue knows them; nil is the person with no key.
+	Asker integrationrow.Asker
 	// By is the same as the record's event.By in JSON.
 	By json.RawMessage
 }
@@ -170,7 +169,7 @@ func (s *Store) change(c Caller, edit func(kept []Row) (*integrationrow.Change, 
 	defer s.one.Unlock()
 	var next []Row
 	wrote := false
-	err := s.b.ChangeIntegration(c.Ref, func() (*integrationrow.Change, error) {
+	err := s.b.ChangeIntegration(c.Asker, func() (*integrationrow.Change, error) {
 		kept := s.rows()
 		row, now, err := edit(kept)
 		if err != nil || row == nil {

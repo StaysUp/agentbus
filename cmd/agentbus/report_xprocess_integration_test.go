@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/runner"
 )
 
 // xRunner is one runner in GET /api/v0/runners, as far as these tests read.
@@ -29,6 +31,7 @@ type xRunner struct {
 	ReportedAt    *time.Time `json:"reported_at"`
 	Traits        []string   `json:"traits"`
 	OlderProtocol int        `json:"older_protocol"`
+	Version       *string    `json:"version"`
 	Copies        *struct {
 		Overlay    bool   `json:"overlay"`
 		OverlayWhy string `json:"overlay_why"`
@@ -200,6 +203,52 @@ func TestXProcRunnerReport(t *testing.T) {
 // 2026-12-07, descriptions cut.
 const agyUsageJSON = `{"conversation_id":"","status":"SUCCESS","response":"","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.9496623873710632,"reset_time":"2026-12-13T22:51:26Z"}]}]}}}`
 
+// Each machine's row says which AgentBus its runner runs (#24), with control and a
+// runner a process each. A runner of 0.7.8, which this process plays, reports none:
+// it is given work as before, and its row has no version.
+func TestXProcARunnersRowSaysItsVersion(t *testing.T) {
+	t.Parallel()
+	x := startServer(t)
+	x.addRunner("new")
+	code, b := x.get("/api/v0/version")
+	var control struct{ Version string }
+	if code != 200 || json.Unmarshal(b, &control) != nil || control.Version == "" {
+		t.Fatalf("control's version: %d %s", code, b)
+	}
+	waitFor(t, "the runner's report", func() bool { r, ok := x.runnerNamed("new"); return ok && r.ReportedAt != nil })
+	if r, _ := x.runnerNamed("new"); r.Version == nil || *r.Version != control.Version {
+		t.Errorf("the runner's version: %v, want %s, the same program as control", r.Version, control.Version)
+	}
+
+	home := t.TempDir()
+	signInRunner(t, x.base, x.tok, home, "old")
+	_, tok, ok := runner.SavedIdentity(filepath.Join(stateOf(home), runnerState))
+	if !ok {
+		t.Fatal("the older runner has no sign-in")
+	}
+	send := func(path, body string) int {
+		t.Helper()
+		req, _ := http.NewRequest("POST", x.base+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := send("/api/v0/runner/heartbeat", `{"protocol":27,"generation":1,"probed":true,"capabilities":{"os":"linux","arch":"amd64"}}`); code != 200 {
+		t.Fatalf("the older runner's report: %d", code)
+	}
+	if code := send("/api/v0/runner/take", `{"wait_ms":0,"protocol":27,"lane":"interactive"}`); code != http.StatusNoContent {
+		t.Fatalf("the older runner's take: %d, want 204", code)
+	}
+	if r, ok := x.runnerNamed("old"); !ok || r.Version != nil || r.ReportedAt == nil || r.OlderProtocol != 0 {
+		t.Errorf("the older runner's row: %+v, listed %v; want it reported, with no version", r, ok)
+	}
+}
+
 // A runner of an older protocol is refused with a plain sentence at sign-in
 // and at take, while its heartbeat keeps it online; control keeps the
 // refusal on its row, and its logins read unknown (older_agentbus). The test
@@ -228,7 +277,7 @@ func TestXProcOlderRunnerRefused(t *testing.T) {
 		t.Fatalf("login of protocol 8: %d %s", code, body)
 	}
 	// A machine that joined under this release, then ran an older one.
-	code, body = post("/api/v0/runner/login", "", `{"name":"old","capacity":1,"protocol":13,"capabilities":{"machine":"con_00000000000000ab"}}`)
+	code, body = post("/api/v0/runner/login", "", `{"name":"old","capacity":1,"protocol":26,"capabilities":{"machine":"con_00000000000000ab"}}`)
 	var started jobs.LoginStarted
 	if code != 201 || json.Unmarshal([]byte(body), &started) != nil {
 		t.Fatalf("login: %d %s", code, body)

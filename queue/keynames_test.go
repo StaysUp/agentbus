@@ -13,7 +13,7 @@ func TestKeyNamesHoldEndedKeys(t *testing.T) {
 	q := keysQueue(t)
 	now := time.Unix(1_800_000_000, 0)
 	mk := func(name, madeBy string) string {
-		k, _, err := q.CreateKey(DefaultTeam, name, false, policy.Spec{}, madeBy, "h-"+name, now)
+		k, err := q.CreateKey(DefaultTeam, name, policy.Spec{}, byRef(madeBy), "h-"+name, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -21,7 +21,7 @@ func TestKeyNamesHoldEndedKeys(t *testing.T) {
 	}
 	top, other := mk("top", ""), mk("other", "")
 	below := mk("below", top)
-	if _, err := q.RevokeKey(DefaultTeam, top, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, top); err != nil {
 		t.Fatal(err)
 	}
 	names, err := q.KeyNames(DefaultTeam)

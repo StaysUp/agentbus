@@ -78,7 +78,7 @@ func TestDBPolicyReadsWhatIsStored(t *testing.T) {
 		t.Helper()
 		s, err := Read(d)
 		if err != nil || !slices.Equal(s.Policy.HomeFiles, []string{"~/.gitconfig"}) || s.Policy.HistoryBudget() != 0.3 ||
-			*s.Policy.Workspaces.PutAwayAfterMinutes != DefaultPutAwayAfterMinutes || s.Revision != 2 || s.PolicyVersion == v0 {
+			s.Revision != 2 || s.PolicyVersion == v0 {
 			t.Fatalf("%s: %+v %v", when, s, err)
 		}
 		return s.PolicyVersion

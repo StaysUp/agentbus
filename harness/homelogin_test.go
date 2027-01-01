@@ -197,7 +197,19 @@ func TestHomeLoginLine(t *testing.T) {
 			" -u GOOGLE_API_KEY -u GOOGLE_APPLICATION_CREDENTIALS -u GOOGLE_GENAI_USE_VERTEXAI -u GOOGLE_CLOUD_PROJECT -u GOOGLE_CLOUD_LOCATION" +
 			" -u XDG_CACHE_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME HOME=/r/homes/a_1 DBUS_SESSION_BUS_ADDRESS=disabled: agy"},
 	} {
-		got := HomeLoginLine(c.info, c.home)
+		got := HomeLoginLine(c.info, c.home, nil, "")
+		// Found, it is named by its path, after the PATH it runs with, and nothing else
+		// changes. A PATH that cannot be in a line is left out.
+		at := HomeLoginLine(c.info, c.home, func(name string) (string, error) { return "/my tools/" + name, nil }, "/my tools:/bin")
+		if most := HomeLoginLine(c.info, c.home, nil, strings.Repeat("/x:", 1700)); !strings.Contains(most, " PATH=/x:/x:") || len(most) > MaxLoginLine {
+			t.Errorf("%s: a PATH of 5,100 bytes fits, and the line of %d bytes lacks it or is too long", c.info.Name, len(most))
+		}
+		if long := HomeLoginLine(c.info, c.home, nil, strings.Repeat("/x:", 3000)); long != got {
+			t.Errorf("%s: a long PATH is in the line, %d bytes", c.info.Name, len(long))
+		}
+		if want := strings.Replace(got, " "+c.info.Name, " PATH='/my tools:/bin' '/my tools/"+c.info.Name+"'", 1); at != want {
+			t.Errorf("%s: %s, want %s", c.info.Name, at, want)
+		}
 		if c.info.Name == "claude" {
 			if !strings.HasPrefix(got, c.want) || !strings.HasSuffix(got, "}}' auth login") {
 				t.Errorf("claude: %s, want it to start %s and end with its sign-in", got, c.want)
@@ -210,28 +222,15 @@ func TestHomeLoginLine(t *testing.T) {
 	}
 }
 
-// Round 4, P1 and P2 (2026-12-21): the agent's home of a tool that can keep
-// a login there holds nothing of the person's login. Held as data: such a
-// harness has a switch, so HOME never moves to the agent's home and no
-// HomeLinks go there, and each of its LocalLoginLinks is in its config
-// folder, which a turn on the person's login gets as a folder of its own.
+// The agent's home holds nothing of the person's login, and a turn there runs
+// on the home's own login or not at all (#852). Held as data: every harness
+// that offers its own login can keep one in an agent's home, and one with a
+// switch of its own has no HomeLinks, since HOME never moves there.
 func TestHomeLoginHarnessLinksNothingIntoTheHome(t *testing.T) {
 	for _, h := range registry {
 		i := h.Info()
-		if len(i.LocalLoginLinks) > 0 && i.ConfigEnv == "" {
-			t.Errorf("%s: LocalLoginLinks need a ConfigEnv, so they go in a folder of the turn's own", i.Name)
-		}
-		for _, l := range i.LocalLoginLinks {
-			if !strings.HasPrefix(l, i.ConfigDir+"/") {
-				t.Errorf("%s: local login link %s is not in its config folder %s", i.Name, l, i.ConfigDir)
-			}
-		}
-		// A harness whose switch is HOME keeps its HomeLinks for session
-		// homes; run's inAgentHome never makes them in an agent's home
-		// (TestInAgentHomeUsesEachHarnessSwitch), so its agent home has no
-		// local login at all.
-		if i.HomeLogin != nil && LocalLoginInHome(i) != (i.ConfigEnv != "") {
-			t.Errorf("%s: LocalLoginInHome %v with ConfigEnv %q", i.Name, LocalLoginInHome(i), i.ConfigEnv)
+		if Offers(i, Subscription) && i.HomeLogin == nil {
+			t.Errorf("%s offers its own login but keeps none in an agent's home: an agent with home agent could never run on it", i.Name)
 		}
 		if i.HomeLogin != nil && i.ConfigEnv != "" && len(i.HomeLinks) > 0 {
 			t.Errorf("%s keeps a login in an agent's home but would link the person's files there", i.Name)

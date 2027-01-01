@@ -164,28 +164,17 @@ func TestNestedAndOf(t *testing.T) {
 	}
 }
 
-// Through makes List read the processes with its reader, in place of the
-// kernel: a runner in a user namespace reads them through its parent. List
-// still leaves out its own process and pid 1, and passes the reader's error
-// on; Through(nil) puts the kernel's read back.
-func TestListReadsThrough(t *testing.T) {
-	t.Cleanup(func() { Through(nil) })
+// List leaves out its own process and pid 1, and passes the kernel read's
+// error on.
+func TestListLeavesOutItselfAndInit(t *testing.T) {
 	self := syscall.Getpid()
-	Through(func() ([]Proc, error) {
-		return []Proc{{PID: 1, Turn: "t_1"}, {PID: self, Turn: "t_1"}, {PID: self + 100000, Start: 7, Turn: "t_2"}}, nil
-	})
-	ps, err := List()
+	ps, err := others([]Proc{{PID: 1, Turn: "t_1"}, {PID: self, Turn: "t_1"}, {PID: self + 100000, Start: 7, Turn: "t_2"}}, nil)
 	if err != nil || len(ps) != 1 || ps[0].PID != self+100000 || ps[0].Start != 7 || ps[0].Turn != "t_2" {
-		t.Fatalf("List through = %+v, %v; want the one other process", ps, err)
+		t.Fatalf("List = %+v, %v; want the one other process", ps, err)
 	}
 	unread := fmt.Errorf("unread")
-	Through(func() ([]Proc, error) { return nil, unread })
-	if _, err := List(); err != unread {
-		t.Fatalf("List through a reader that failed: %v, want its error", err)
-	}
-	Through(nil)
-	if through.Load() != nil {
-		t.Fatal("Through(nil) left a reader")
+	if _, err := others(nil, unread); err != unread {
+		t.Fatalf("List of a read that failed: %v, want its error", err)
 	}
 }
 

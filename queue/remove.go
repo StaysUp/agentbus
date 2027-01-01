@@ -38,7 +38,7 @@ import (
 )
 
 // KindRemove removes an archived session's home and its workspace's copy, or
-// a removed agent's home, from one machine (Spec.Remove). It starts no turn. A
+// a removed agent's home and cache, from one machine (Spec.Remove). It starts no turn. A
 // runner of a build before it refuses it, as any kind it does not run.
 const KindRemove = "remove"
 
@@ -50,22 +50,21 @@ type Removal struct {
 	Seq   int64  `json:"seq"`
 	Why   string `json:"why"`
 	// Session is the archived session, whose home goes, and Workspace the
-	// workspace it ran in, which names the copy's lock. Copy: the copy goes
-	// too; with it false, another open session still uses it, or the
-	// workspace has none.
+	// workspace it ran in, which names its line.
 	Session   string          `json:"session,omitempty"`
 	Workspace ids.WorkspaceID `json:"workspace,omitempty"`
-	Copy      bool            `json:"copy,omitempty"`
 	// Scratch, for a session with no working folder, is the session whose
 	// scratch it ran in: its own or its asker's. The scratch goes too, unless
 	// Shared, which is decided as the job is handed out (decideShared). Only
 	// the job in the scratch's line names it.
 	Scratch ids.SessionID `json:"scratch,omitempty"`
-	// Shared: the copy stays because another session of the workspace is open,
-	// or the scratch because one that works in it is.
+	// Shared: the scratch stays because a session that works in it is open.
 	Shared bool `json:"shared,omitempty"`
-	// Agent, in place of Session, is the removed agent, whose home goes.
+	// Agent, in place of Session, is the removed agent, whose home goes. Key is
+	// the key it acted with, which names its cache on a machine
+	// (Spec.AgentKey): the cache goes too. QueueRemoval fills it.
 	Agent ids.AgentID `json:"agent,omitempty"`
+	Key   string      `json:"key,omitempty"`
 }
 
 // RemovedFiles is what a remove job's runner removed (Result.Removed).
@@ -141,16 +140,29 @@ func (q *Queue) QueueRemoval(team string, r Removal, machine string) (n int, gon
 			return 0, nil, err
 		}
 	}
+	if r.Agent != "" {
+		// The row stays once the agent is removed (agents.go).
+		if r.Key, err = keyOfAgent(q.db, Spec{AgentID: r.Agent}); err != nil && !errors.Is(err, ErrNoAgentKey) {
+			return 0, nil, err
+		}
+	}
 	machines, err := q.ranOn(team, r)
 	if err != nil {
 		return 0, nil, err
+	}
+	if r.Agent != "" {
+		signedIn, err := q.signedInMachines(team)
+		if err != nil {
+			return 0, nil, err
+		}
+		machines = append(machines, signedIn...)
 	}
 	// A session with no folder is on no machine until its first turn starts.
 	// Its removal waits in the line behind that turn, and goes where it goes
 	// (scratchMachine).
 	placing := false
 	if r.Scratch != "" && copyOn == "" {
-		if _, _, _, placing, err = q.QueuedPlace(team, r.Session); err != nil {
+		if _, _, placing, err = q.QueuedPlace(team, r.Session); err != nil {
 			return 0, nil, err
 		}
 	}
@@ -194,8 +206,6 @@ func (q *Queue) QueueRemoval(team string, r Removal, machine string) (n int, gon
 			// and with none named, any its turns ran on.
 			if m == copyOn || copyOn == "" && (m == machine || machine == "") {
 				spec.Workspace = CopyKey(r.Workspace, r.Session)
-			} else {
-				here.Copy, here.Shared = false, false
 			}
 		}
 		spec.Remove = &here
@@ -216,24 +226,21 @@ func (q *Queue) QueueRemoval(team string, r Removal, machine string) (n int, gon
 }
 
 // QueuedPlace is where session's newest turn that has not ended will run: its
-// workspace, its machine, and whether in a copy. The record does not hold the
+// workspace and its machine. The record does not hold the
 // workspace yet while its folder is being checked (awaits.go). ok is false when
 // the session has no such turn.
-func (q *Queue) QueuedPlace(team, session string) (ws ids.WorkspaceID, machine string, isolate, ok bool, err error) {
+func (q *Queue) QueuedPlace(team, session string) (ws ids.WorkspaceID, machine string, ok bool, err error) {
 	var raw string
 	err = q.db.QueryRow(`SELECT spec FROM jobs WHERE team = ? AND kind = 'turn' AND ended IS NULL
 		AND COALESCE(session, json_extract(spec, '$.session')) = ? ORDER BY rowid DESC LIMIT 1`, team, session).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", false, false, nil
+		return "", "", false, nil
 	}
 	if err != nil {
-		return "", "", false, false, fmt.Errorf("queue: read session work: %w", err)
+		return "", "", false, fmt.Errorf("queue: read session work: %w", err)
 	}
-	var s Spec
-	if err := json.Unmarshal([]byte(raw), &s); err != nil {
-		return "", "", false, false, fmt.Errorf("queue: read session work: %w", err)
-	}
-	return s.Workspace, s.Machine, s.Isolate, true, nil
+	s := readSpec(raw)
+	return s.Workspace, s.Machine, true, nil
 }
 
 // machineOfCopy is the machine the copy ws is on, or "".
@@ -246,15 +253,18 @@ func (q *Queue) machineOfCopy(team string, ws ids.WorkspaceID) (string, error) {
 	return m, nil
 }
 
-// ranOn are the machines a turn of r's session was taken on, or a turn in the
-// own home of r's agent.
+// ranOn are the machines a turn of r's session was taken on, or one that may
+// hold something of r's agent: a turn in its own home, or a turn in the box,
+// before 0.8, that acted with its key, a command it handed over too, which
+// used its cache.
 func (q *Queue) ranOn(team string, r Removal) ([]string, error) {
-	where, arg := `j.session = ?`, r.Session
+	where, args := `j.session = ?`, []any{team, r.Session}
 	if r.Agent != "" {
-		where, arg = `json_extract(j.spec, '$.agent_id') = ? AND json_extract(j.spec, '$.agent_home') = '`+HomeAgent+`'`, string(r.Agent)
+		where, args = `(json_extract(j.spec, '$.agent_id') = ? AND json_extract(j.spec, '$.agent_home') = '`+HomeAgent+`'
+			OR json_extract(j.spec, '$.agent_key') = ? AND COALESCE(json_extract(j.spec, '$.wall'), '') <> '')`, []any{team, string(r.Agent), r.Key}
 	}
 	rows, err := q.db.Query(`SELECT DISTINCT `+machineColOf("r")+` FROM jobs j JOIN attempts a ON a.job = j.id JOIN runners r ON r.id = a.runner
-		WHERE j.team = ? AND j.kind = 'turn' AND `+where+` ORDER BY 1`, team, arg)
+		WHERE j.team = ? AND j.kind = 'turn' AND `+where+` ORDER BY 1`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("queue: read machines: %w", err)
 	}
@@ -270,6 +280,21 @@ func (q *Queue) ranOn(team string, r Removal) ([]string, error) {
 	return out, rows.Err()
 }
 
+// signedInMachines are the machines that may hold something of a removed agent
+// though no turn of it ran there: every one signed in. A runner makes a home before
+// the first turn (WantedHomes), and the agent's tool, home and access may each have
+// changed since, so what the agent is now does not say where a home was made. A
+// machine that holds none has nothing to do.
+func (q *Queue) signedInMachines(team string) (out []string, err error) {
+	rns, err := q.Runners(team)
+	for _, rn := range rns {
+		if rn.Caps != nil && rn.Caps.Role == "" {
+			out = append(out, rn.MachineID())
+		}
+	}
+	return out, err
+}
+
 // machineLive says whether a sign-in holds machine: seen or not, it may come
 // back.
 func (q *Queue) machineLive(team, machine string) (bool, error) {
@@ -282,54 +307,46 @@ func (q *Queue) machineLive(team, machine string) (bool, error) {
 	return live, nil
 }
 
-// copyGone is, in SQL, that the ended job of alias a left its workspace with no
-// copy: a close or put-away that finished and did not keep it, or a removal
-// of the copy that says so (Result.CopyGone), however the rest of it ended.
-// Control's own spec says whether a removal takes the copy, so a runner's
-// answer closes no workspace it was not asked to.
-func copyGone(a string) string {
-	return `(` + a + `.kind IN ('close', 'put_away') AND ` + a + `.state = 'finished' AND COALESCE(json_extract(` + a + `.result, '$.kept'), '') = ''
-		OR ` + a + `.kind = '` + KindRemove + `' AND json_extract(` + a + `.spec, '$.remove.copy') = 1
-			AND json_extract(` + a + `.result, '$.copy_gone') = 1)`
+// ArchivedBeforeStart is why a turn ends that a full disk held while the
+// archive of its session went first (heldForDisk, endClosedTx): it is older
+// than the decision, so it never makes that again. One held while its agent's
+// removal went first ends with AgentRemovedWhy.
+const ArchivedBeforeStart = "its session was archived before this turn started; send the turn again to bring the session back"
+
+// AgentRemovedWhy is why a session whose own agent was removed takes no more
+// turns, and the way on (#410): the session's why, and what a turn sent there
+// is refused with (package api), and what a turn of it ends with that a full
+// disk held while the removal went first (endClosedTx). No other agent runs in
+// a session.
+func AgentRemovedWhy(session ids.SessionID) string {
+	return agentRemovedHead + string(session) + agentRemovedEnd
 }
 
-// Why a turn ends that a full disk held while the removal of what it would run
-// in went first (heldForDisk, endClosedTx): it is older than the decision, so
-// it never makes that again.
+// AgentRemovedWhy's words around the session's id.
 const (
-	ArchivedBeforeStart     = "its session was archived before this turn started; send the turn again to bring the session back"
-	AgentRemovedBeforeStart = "its agent was removed before this turn started; send it to another agent"
+	agentRemovedHead = "This session's agent was removed, so the session takes no more turns. To go on, start a new session and ask its agent to continue from session "
+	agentRemovedEnd  = "."
 )
 
 // removeTake is, in SQL, what a remove job j waits for besides its lane:
 //
 //   - an agent's home: every turn of the agent that has not ended, in any
 //     workspace, unless a full disk holds it. A removed agent gets no new
-//     ones, and a held one ends with the removal (endClosedTx);
-//   - a copy: a turn that makes its own workspace from this copy (Spec.Fork)
-//     and has not made it yet, unless a full disk holds that turn, which the
-//     removal may free.
+//     ones, and a held one ends with the removal (endClosedTx).
 //
 // And a turn waits while its agent's home is being removed: only one that was
 // held can be left then, and it ends with the removal.
 var removeTake = `(j.kind = 'turn' AND NOT EXISTS (SELECT 1 FROM jobs rr WHERE rr.team = j.team AND rr.kind = '` + KindRemove + `' AND rr.state IN ('taken','running')
 		AND json_extract(rr.spec, '$.remove.agent') = json_extract(j.spec, '$.agent_id'))) OR j.kind NOT IN ('turn', '` + KindRemove + `') OR (j.kind = '` + KindRemove + `' AND
 	NOT EXISTS (SELECT 1 FROM jobs ra WHERE ra.team = j.team AND ra.kind = 'turn' AND ra.ended IS NULL
-		AND json_extract(ra.spec, '$.agent_id') = json_extract(j.spec, '$.remove.agent') AND NOT ` + heldForDisk("ra") + `)
-	AND NOT EXISTS (SELECT 1 FROM jobs rf WHERE rf.team = j.team AND rf.kind = 'turn' AND rf.ended IS NULL
-		AND json_extract(j.spec, '$.remove.copy') = 1 AND json_extract(rf.spec, '$.fork.workspace') = ` + jobCopyKey("j") + `
-		AND NOT EXISTS (SELECT 1 FROM copies rc WHERE rc.id = ` + jobCopyKey("rf") + ` AND rc.team = rf.team)
-		AND NOT ` + heldForDisk("rf") + `))`
+		AND json_extract(ra.spec, '$.agent_id') = json_extract(j.spec, '$.remove.agent') AND NOT ` + heldForDisk("ra") + `))`
 
 // endRemovalsTx ends every queued remove job of a machine that was removed: no
 // runner will take it. Its outcome is due, so the record says so.
 func endRemovalsTx(tx *sql.Tx, now time.Time) error {
 	res, _ := json.Marshal(Result{Refused: MachineRemovedWhy, Status: 409, OutcomeDue: true})
 	if _, err := tx.Exec(`UPDATE jobs SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
-		WHERE state = 'queued' AND kind = '`+KindRemove+`' AND (CASE WHEN json_extract(spec, '$.remove.scratch') IS NOT NULL
-			THEN EXISTS (SELECT 1 FROM copies s WHERE s.id = `+jobCopyKey("jobs")+` AND s.team = jobs.team AND `+copyMachineGone("s")+`)
-			ELSE NOT EXISTS (SELECT 1 FROM runners r WHERE r.team = jobs.team
-				AND r.removed IS NULL AND `+roleColOf("r")+` = '' AND `+machineColOf("r")+` = json_extract(jobs.spec, '$.machine')) END)`,
+		WHERE state = 'queued' AND kind = '`+KindRemove+`' AND `+machineGone("jobs.team", jobMachine("jobs")),
 		Failed, ReasonSetup, string(res), nanos(now), nanos(now)); err != nil {
 		return fmt.Errorf("queue: write job: %w", err)
 	}

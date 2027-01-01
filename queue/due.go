@@ -2,7 +2,8 @@ package queue
 
 // The facts the queue owes the record: a turn appeared in the turn views
 // (turn.asked), a runner started on it (turn.taken), an on was registered
-// (on.registered) or ended (on.removed). The queue and the record are two
+// (on.registered) or ended (on.removed), a timer skipped a due time
+// (on.skipped, timer.go). The queue and the record are two
 // files, so each fact is marked due on its own row in the transaction that
 // makes it true, as an outcome with no finish is (lost.go): control writes
 // the event under an id fixed by the row, and then clears the mark
@@ -29,8 +30,8 @@ package queue
 // the record can never hold is set aside: its mark is made negative, so it is
 // due no more (isDue) and its row still says which it was.
 //
-// An on over the record (recordon.go) is control's own and GET /api/v0/ons
-// does not list it, so it marks nothing.
+// A put-away on a release before 0.7.7 made for itself is one GET /api/v0/ons
+// does not list, so it marks nothing.
 //
 // The machines' facts are marked the same way (gone.go): a machine asked to
 // join (runner.asked) and that request ended (join.ended: runner.enrolled
@@ -44,8 +45,12 @@ package queue
 // A change of a saved agent (settings.changed), the making of a
 // key (key.created), a change of its policy (key.updated) and the end of any key
 // (key.revoked) are marked by the write that makes them (agents.go, keys.go),
-// with who did it. The add and the removal of an integration (integration.added,
-// integration.removed) are marked the same way (integrations.go).
+// with who did it, and so are the making and the end of a sign-in
+// (signin.created, signin.ended; signins.go) and a key's new secret
+// (key.secret_replaced, due as the end of the old one). The add and the removal of an integration (integration.added,
+// integration.removed) are marked the same way (integrations.go), and so
+// are a label set on a machine through the API and its removal
+// (runner.label_set, runner.label_removed; labels.go).
 
 import (
 	"database/sql"
@@ -62,6 +67,10 @@ import (
 const (
 	OnFired     = "fired"
 	OnWithdrawn = "withdrawn"
+	// OnKeyEnded: a timer's key was revoked, or a key above it.
+	OnKeyEnded = "key_ended"
+	// OnRunStopped: a run of an automation it was below was stopped (StopRun).
+	OnRunStopped = "run_stopped"
 )
 
 // What a due fact says.
@@ -70,6 +79,7 @@ const (
 	DueTurnTaken    = "turn.taken"
 	DueOnRegistered = "on.registered"
 	DueOnRemoved    = "on.removed"
+	DueOnSkipped    = "on.skipped"
 
 	DueRunnerAsked = "runner.asked"
 	DueJoinEnded   = "join.ended"
@@ -81,8 +91,13 @@ const (
 	DueKeyMade      = "key.made"
 	DueKeyUpdated   = "key.updated"
 	DueKeyRevoked   = "key.revoked"
+	DueSignInMade   = "signin.made"
+	DueSignInEnded  = "signin.ended"
 
 	DueIntegrationChanged = "integration.changed"
+
+	DueLabelSet     = "label.set"
+	DueLabelRemoved = "label.removed"
 )
 
 // Due is one fact the record does not hold yet: Job for a turn.asked and a
@@ -109,17 +124,26 @@ type Due struct {
 	// Machine is the machine id of a runner.gone's or runner.back's row (ID
 	// is the row's own, run_...), or of an approved join.ended's runner.
 	Machine string
+	// RunnerKey is the key that machine was born with (Runner.Key), when it enrolled.
+	RunnerKey string
 	// APIKey is the key of a key.made, a key.updated or a key.revoked, with
 	// when (At) and who (Actor, the record's by in JSON). Its Policy and
 	// Version are what the fact set: as made, or as that one change left them. Change is an agent.changed's, with
 	// when (At).
 	APIKey Key
+	// SignIn is a signin.made's or a signin.ended's, with when (At) and who
+	// (Actor).
+	SignIn SignIn
+	// Actor is also who made the code of a join.ended, if it joined with one.
 	Actor  json.RawMessage
 	Change agentrow.Change
 	// Integration is an integration.changed's: an add or a removal, with
 	// when (At). It has no Data.
 	Integration integrationrow.Change
-	Unread      error
+	// Label is a label.set's or a label.removed's, set on Machine or removed
+	// from it, with when (At) and who (Actor).
+	Label  string
+	Unread error
 
 	mark int64
 }
@@ -134,6 +158,7 @@ var dueKinds = []struct{ what, table, column string }{
 	{DueTurnTaken, "jobs", "taken_due"},
 	{DueOnRegistered, "ons", "made_due"},
 	{DueOnRemoved, "ons", "off_due"},
+	{DueOnSkipped, "ons", "skip_due"},
 	{DueRunnerAsked, "logins", "asked_due"},
 	{DueJoinEnded, "logins", "over_due"},
 	{DueRunnerGone, "runners", "gone_due"},
@@ -143,7 +168,11 @@ var dueKinds = []struct{ what, table, column string }{
 	{DueKeyMade, "api_keys", "made_due"},
 	{DueKeyUpdated, "key_changes", "due"},
 	{DueKeyRevoked, "api_keys", "revoked_due"},
+	{DueSignInMade, "signins", "made_due"},
+	{DueSignInEnded, "signins", "ended_due"},
 	{DueIntegrationChanged, "integration_changes", "due"},
+	{DueLabelSet, "machine_labels", "set_due"},
+	{DueLabelRemoved, "machine_labels", "removed_due"},
 }
 
 // isDue is the one test of a mark that is due, as SQL: above 0. No mark is
@@ -159,28 +188,6 @@ var nextDue = func() string {
 	}
 	return `(SELECT MAX(` + strings.Join(highest, ", ") + `) + 1)`
 }()
-
-// HighestDue is the highest mark still due in db, 0 with none. It reads a file
-// from before too, one that has not every mark's column: the one-time upgrade
-// (tools/upgrade074) numbers its own marks after it.
-func HighestDue(db *sql.Tx) (int, error) {
-	highest := 0
-	for _, k := range dueKinds {
-		var has bool
-		if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name = ?)`, k.table, k.column).Scan(&has); err != nil {
-			return 0, fmt.Errorf("queue: read tables: %w", err)
-		}
-		if !has {
-			continue
-		}
-		var n int
-		if err := db.QueryRow(`SELECT COALESCE(MAX(` + k.column + `), 0) FROM ` + k.table + ` WHERE ` + isDue(k.column)).Scan(&n); err != nil {
-			return 0, fmt.Errorf("queue: read what is due: %w", err)
-		}
-		highest = max(highest, n)
-	}
-	return highest, nil
-}
 
 // dueSQL reads the due marks in order, each through its own index.
 var dueSQL = func() string {
@@ -199,7 +206,7 @@ func dueMarks(db *sql.DB) error {
 		return fmt.Errorf("queue: make the due marks: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	delivers := ` NEW.event IN ('` + OnTurnCompleted + `', '` + OnCommandEnded + `') `
+	listed := ` NEW.event IN ('` + OnTurnCompleted + `', '` + OnCommandEnded + `', '` + OnTimer + `') ` // Listed
 	var stmts []string
 	for _, k := range dueKinds {
 		stmts = append(stmts, `CREATE INDEX IF NOT EXISTS `+k.table+`_`+k.column+` ON `+k.table+`(`+k.column+`) WHERE `+isDue(k.column))
@@ -225,9 +232,9 @@ func dueMarks(db *sql.DB) error {
 			BEGIN UPDATE jobs SET asked_due = `+nextDue+` WHERE id = NEW.id; END`,
 		`CREATE TRIGGER jobs_running AFTER UPDATE OF state ON jobs WHEN NEW.kind = '`+KindTurn+`' AND NEW.state = '`+Running+`' AND OLD.state != '`+Running+`'
 			BEGIN UPDATE jobs SET taken_due = `+nextDue+` WHERE id = NEW.id; END`,
-		`CREATE TRIGGER ons_made AFTER INSERT ON ons WHEN`+delivers+`
+		`CREATE TRIGGER ons_made AFTER INSERT ON ons WHEN`+listed+`
 			BEGIN UPDATE ons SET made_due = `+nextDue+` WHERE id = NEW.id; END`,
-		`CREATE TRIGGER ons_ended AFTER UPDATE OF off ON ons WHEN OLD.off IS NULL AND NEW.off IS NOT NULL AND`+delivers+`
+		`CREATE TRIGGER ons_ended AFTER UPDATE OF off ON ons WHEN OLD.off IS NULL AND NEW.off IS NOT NULL AND`+listed+`
 			BEGIN UPDATE ons SET off_due = `+nextDue+` WHERE id = NEW.id; END`,
 		`CREATE TRIGGER logins_asked AFTER INSERT ON logins WHEN NEW.state = '`+LoginPending+`'
 			BEGIN UPDATE logins SET asked_due = `+nextDue+`, asked = 1 WHERE id = NEW.id; END`,
@@ -311,8 +318,12 @@ func (q *Queue) DueFacts(limit int) ([]Due, error) {
 			err = q.dueAgent(d)
 		case DueKeyMade, DueKeyUpdated, DueKeyRevoked:
 			err = q.dueKey(d)
+		case DueSignInMade, DueSignInEnded:
+			err = q.dueSignIn(d)
 		case DueIntegrationChanged:
 			err = q.dueIntegration(d)
+		case DueLabelSet, DueLabelRemoved:
+			err = q.dueLabel(d)
 		default:
 			err = q.dueOn(d)
 		}
@@ -363,14 +374,8 @@ func (q *Queue) dueTurn(d *Due) error {
 
 // dueOn fills d's on, with who made it, when it ended and why.
 func (q *Queue) dueOn(d *Due) error {
-	d.On.ID = d.ID
-	var mk, act, filter, report string
-	if err := q.rd.QueryRow(`SELECT team, event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, ''), COALESCE(report, ''),
-		COALESCE(off, 0), COALESCE(off_why, '') FROM ons WHERE id = ?`, d.ID).Scan(&d.On.Team, &d.On.Event, &d.On.Subject, &d.On.Session, &mk,
-		&d.On.Created, &act, &filter, &report, &d.Off, &d.Why); err != nil {
-		return err
-	}
-	if err := readOn(&d.On, mk, act, filter, report); err != nil {
+	var err error
+	if d.On, err = scanOn(q.rd.QueryRow(`SELECT `+onCols+`, COALESCE(off, 0), COALESCE(off_why, '') FROM ons WHERE id = ?`, d.ID), &d.Off, &d.Why); err != nil {
 		return err
 	}
 	return q.rd.QueryRow(`SELECT COALESCE((SELECT json_extract(spec, '$.agent_id') FROM jobs WHERE turn = ? AND team = ?), ''),
@@ -390,14 +395,19 @@ func (q *Queue) dueLogin(d *Due) error {
 	if d.Login.State == LoginApproved && d.Login.Caps != nil {
 		d.Machine = d.Login.Caps.Machine
 	}
-	return q.rd.QueryRow(`SELECT COALESCE(decided, 0) FROM logins WHERE id = ?`, d.ID).Scan(&d.At)
+	var by string
+	if err := q.rd.QueryRow(`SELECT COALESCE(l.decided, 0), l.actor, COALESCE(r.key, '') FROM logins l LEFT JOIN runners r ON r.id = l.runner WHERE l.id = ?`, d.ID).Scan(&d.At, &by, &d.RunnerKey); err != nil {
+		return err
+	}
+	d.Actor = json.RawMessage(by)
+	return nil
 }
 
 // dueRunner fills d's machine, when control found it gone, and when it
 // asked again, or, for a runner.named, when it named its machine.
 func (q *Queue) dueRunner(d *Due) error {
-	return q.rd.QueryRow(`SELECT `+machineCol+`, COALESCE(went, 0), CASE WHEN ? THEN COALESCE(named, 0) ELSE COALESCE(back, 0) END
-		FROM runners WHERE id = ?`, d.What == DueRunnerNamed, d.ID).Scan(&d.Machine, &d.Off, &d.At)
+	return q.rd.QueryRow(`SELECT `+machineCol+`, key, COALESCE(went, 0), CASE WHEN ? THEN COALESCE(named, 0) ELSE COALESCE(back, 0) END
+		FROM runners WHERE id = ?`, d.What == DueRunnerNamed, d.ID).Scan(&d.Machine, &d.RunnerKey, &d.Off, &d.At)
 }
 
 // dueAgent fills d's change of a saved agent.

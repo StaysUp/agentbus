@@ -15,6 +15,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // outboxWorld is a runner's store, outbox and finishes on disk, which a
@@ -233,9 +234,7 @@ func TestOutboxOpenFailsWithoutDisk(t *testing.T) {
 func (w *outboxWorld) awayRunner(t *testing.T) *Runner {
 	t.Helper()
 	r := w.runner(t, http.NotFoundHandler(), nil)
-	srv := httptest.NewServer(http.NotFoundHandler())
-	srv.Close()
-	r.cfg.Queue = srv.URL
+	r.cfg.Queue = testwait.NoServer
 	return r
 }
 
@@ -271,6 +270,22 @@ func TestOutboxGivesUpAfterRepeated5xx(t *testing.T) {
 		if n := w.entries(t); n != want {
 			t.Fatalf("after %d passes with a 5xx: %d attempts in the outbox, want %d", pass, n, want)
 		}
+	}
+}
+
+// A batch cut off on its way (408: control, or a proxy before it, did not get
+// it whole) was never read, so nothing decided it: no count, the attempt
+// stays, as while control is away. The outbox's age gives it up in the end
+// (OutboxMaxAge), never a count of 408s.
+func TestOutboxKeepsABatchCutOff(t *testing.T) {
+	w := newOutboxWorld(t)
+	w.stopped(t)
+	cut := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { controlFails(w, http.StatusRequestTimeout) })
+	for range recordTries + 1 {
+		w.runner(t, cut, nil).drainOutbox(context.Background())
+	}
+	if n := w.entries(t); n != 1 {
+		t.Fatalf("%d attempts in the outbox after batches cut off, want 1", n)
 	}
 }
 

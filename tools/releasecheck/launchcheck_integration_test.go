@@ -79,8 +79,61 @@ func TestLaunchCheckReviewFailsOnBadReplies(t *testing.T) {
 			cmd.Stdin = strings.NewReader("Review the changes of turn t_0123456789abcdef")
 			cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, proctag.From(os.Environ())...)
 			out, err := cmd.CombinedOutput()
-			if got := err == nil && strings.Contains(string(out), "safe to apply"); got != c.ok {
+			if got := err == nil && strings.Contains(string(out), "safe to keep"); got != c.ok {
 				t.Errorf("review passed = %v, want %v: %v\n%s", got, c.ok, err, out)
+			}
+		})
+	}
+}
+
+// --brew ends with the tap's newest agentbus: Homebrew is updated, the formula is
+// trusted where Homebrew has brew trust (7 and later), and one already installed is
+// upgraded, not left as it is.
+func TestLaunchCheckBrewInstallsOrUpgrades(t *testing.T) {
+	fn := launchCheckFuncs(t, "brew_install", "step_install")
+	for _, c := range []struct {
+		name, trust, installed, fails string
+		calls, why                    string
+	}{
+		{name: "a new install", trust: "yes", calls: "update|trust --formula F|install F|"},
+		{name: "one already installed", trust: "yes", installed: "yes", calls: "update|trust --formula F|upgrade F|"},
+		{name: "a Homebrew with no brew trust", installed: "yes", calls: "update|upgrade F|"},
+		{name: "a trust that fails", trust: "yes", fails: "trust", calls: "update|trust --formula F|", why: "brew trust failed"},
+		{name: "an upgrade that fails", trust: "yes", installed: "yes", fails: "upgrade", calls: "update|trust --formula F|upgrade F|", why: "brew upgrade failed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			// brew, its bin folder and what it installs are all in dir.
+			for name, body := range map[string]string{
+				"brew": `#!/bin/sh
+case "$1" in
+  --prefix) echo "$DIR"; exit ;;
+  help) [ "$2" = trust ] && [ -n "$TRUST" ]; exit ;;
+  list) [ -n "$INSTALLED" ]; exit ;;
+esac
+printf '%s|' "$*" >> "$DIR/calls"
+[ "$1" != "$FAILS" ]
+`,
+				"agentbus":   "#!/bin/sh\necho 'agentbus 0.8.0 (x)'\n",
+				"upgrade080": "#!/bin/sh\necho 'it holds no record'\nexit 1\n",
+			} {
+				write(t, filepath.Join(bin, name), body)
+				if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, _ := runSh(t, dir, bin+":"+os.Getenv("PATH"), "DIR="+dir+" TRUST="+c.trust+" INSTALLED="+c.installed+" FAILS="+c.fails+`
+export DIR TRUST INSTALLED FAILS
+say() { printf '%s\n' "$*"; }
+install=brew tmp=$DIR why= brew_step= AGENTBUS_VERSION=0.8.0
+`+fn+`if step_install; then echo installed; else echo "not installed: $why"; fi`)
+			b, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			if got := strings.ReplaceAll(string(b), "staysup/tap/agentbus", "F"); got != c.calls {
+				t.Errorf("brew was called %q, want %q", got, c.calls)
+			}
+			if c.why == "" && !strings.Contains(out, "\ninstalled\n") || c.why != "" && !strings.Contains(out, "not installed: "+c.why) {
+				t.Errorf("want %q:\n%s", c.why, out)
 			}
 		})
 	}

@@ -3,8 +3,10 @@ package folders
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A folder keeps its reference: the same path, cleaned, gives the same one,
@@ -55,55 +57,40 @@ func TestRegistry(t *testing.T) {
 	}
 }
 
-// A session copy is never listed as a folder: one inside the data folder's
-// copies, and a 0.2 copy (worktrees/job_...) that 0.3.0's migration
-// registered from a data folder since moved. Each stays registered, so a
-// job that names it still finds it, and nothing on disk is touched.
-func TestListLeavesOutCopies(t *testing.T) {
+// A folder in what an earlier release left of a copy is a folder as any other: listed
+// while it is used, and left out, still registered, once it is not.
+func TestListHoldsAFolderInAnOldCopy(t *testing.T) {
 	home := t.TempDir()
-	p := filepath.Join(home, "folders.json")
-	r, err := Open(p)
+	r, err := Open(filepath.Join(home, "folders.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.CopiesIn(filepath.Join(home, "sessions"), filepath.Join(home, "worktrees"))
-	mine := t.TempDir()
-	keep := []string{mine, "/work/worktrees", "/work/worktrees/job_2f2e608012a9ca1", "/work/worktrees/job_2F2E608012A9CA19",
-		filepath.Join(home, "sessions"), home + "-other/sessions/ses_1"}
-	hide := []string{filepath.Join(home, "sessions", "ses_0123456789abcdef"), filepath.Join(home, "sessions", "ses_0123456789abcdef", "sub"),
-		filepath.Join(home, "worktrees", "job_0123456789abcdef"), "/old/home/worktrees/job_2f2e608012a9ca19",
-		"/old/home/worktrees/job_2f2e608012a9ca19/sub"}
-	refs := map[string]string{}
-	for _, f := range append(append([]string{}, keep...), hide...) {
-		ref, err := r.Register(f)
-		if err != nil {
+	now := time.Now()
+	r.SetClock(func() time.Time { return now })
+	old := []string{filepath.Join(home, "work", "copies", "ws_0123456789abcdef"), "/old/home/worktrees/job_2f2e608012a9ca19/sub"}
+	for _, f := range old {
+		if _, err := r.Register(f); err != nil {
 			t.Fatal(err)
 		}
-		refs[ref] = f
 	}
-	listed := map[string]bool{}
-	for _, f := range r.List(100) {
-		listed[refs[f.Ref]] = true
-	}
-	for _, f := range keep {
-		if !listed[f] {
-			t.Errorf("%s is not listed", f)
+	listed := func() (out []string) {
+		for _, f := range r.List(100) {
+			path, _ := r.Path(f.Ref)
+			out = append(out, path)
 		}
+		slices.Sort(out)
+		return out
 	}
-	for _, f := range hide {
-		if listed[f] {
-			t.Errorf("the copy %s is listed", f)
-		}
-		if got, ok := r.Path(Ref(f)); !ok || got != f {
-			t.Errorf("the copy %s is no longer registered: %q %v", f, got, ok)
-		}
+	slices.Sort(old)
+	if got := listed(); !slices.Equal(got, old) {
+		t.Errorf("listed %q, want %q", got, old)
 	}
-	// max counts listed folders only.
-	if got := r.List(len(keep)); len(got) != len(keep) {
-		t.Fatalf("List(%d) gave %d", len(keep), len(got))
+	now = now.Add(IdleAfter)
+	if got := listed(); len(got) != 0 {
+		t.Errorf("not used for %s, and listed: %q", IdleAfter, got)
 	}
-	if _, err := os.Stat(mine); err != nil {
-		t.Fatal(err)
+	if got, err := r.Paths(); err != nil || !slices.Equal(got, old) {
+		t.Errorf("registered %q %v, want %q", got, err, old)
 	}
 }
 
@@ -262,73 +249,6 @@ func TestPathsFailsOnAnUnreadableFile(t *testing.T) {
 	got, err := b.Paths()
 	if err != nil || len(got) != 2 {
 		t.Fatalf("after the file was readable again: %q %v, want both folders", got, err)
-	}
-}
-
-// Paths leaves out only what is inside this machine's own copy folders,
-// never a folder by its name: a project under a folder named like a 0.2
-// copy is the person's, and a wall must deny it (found in review 2026-11-29,
-// t_e8a630f24993fbbf). List still leaves the 0.2 shape out of what is shown.
-func TestPathsKeepsAProjectNamedLikeAnOldCopy(t *testing.T) {
-	root := t.TempDir()
-	r, err := Open(filepath.Join(root, "folders.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	copies := filepath.Join(root, "copies")
-	project := filepath.Join(root, "projects", "worktrees", "job_0123456789abcdef", "app")
-	inCopies := filepath.Join(copies, "ws_a")
-	for _, d := range []string{project, inCopies} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := r.Register(d); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r.CopiesIn(copies)
-	got, err := r.Paths()
-	if err != nil || len(got) != 1 || filepath.Base(got[0]) != "app" {
-		t.Fatalf("paths %q %v, want the project alone", got, err)
-	}
-}
-
-// Paths leaves a folder out by its real path, never by how it is spelled: a
-// registered path inside a copy folder that is a link to a project elsewhere
-// is that project, and stays on the list; a path spelled elsewhere that
-// leads into a copy folder is left out (found in review 2026-11-29,
-// t_8e7ced2f1ed6cddd).
-func TestPathsComparesRealPaths(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := Open(filepath.Join(root, "folders.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	copies, project := filepath.Join(root, "copies"), filepath.Join(root, "project")
-	for _, d := range []string{filepath.Join(copies, "ws_a"), filepath.Join(copies, "ws_b"), project} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	linked, into := filepath.Join(copies, "ws_a", "source"), filepath.Join(root, "into")
-	if err := os.Symlink(project, linked); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(copies, "ws_b"), into); err != nil {
-		t.Fatal(err)
-	}
-	// As the file holds them, however they came to be registered.
-	r.mu.Lock()
-	r.folders[Ref(linked)] = entry{Path: linked}
-	r.folders[Ref(into)] = entry{Path: into}
-	r.mu.Unlock()
-	r.CopiesIn(copies)
-	got, err := r.Paths()
-	if err != nil || len(got) != 1 || got[0] != linked {
-		t.Fatalf("paths %q %v, want the link to the project alone", got, err)
 	}
 }
 

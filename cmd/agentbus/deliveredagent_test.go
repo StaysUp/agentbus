@@ -2,13 +2,15 @@ package main
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/agents/agentstest"
+	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/settings"
@@ -36,14 +38,16 @@ func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chief, err := saved.Create(agents.Fields{Name: "Chief", Harness: "claude", Access: agents.Subscription, Model: "m-new", Mode: settings.ModeCopy})
+	chief, err := saved.Create(agents.Fields{Name: "Chief", Harness: "claude", Access: agents.Subscription, Model: "m-new", Mode: settings.ModeDirect})
 	if err != nil {
 		t.Fatal(err)
 	}
-	gone, err := saved.Create(agents.Fields{Mode: settings.ModeCopy, Name: "Gone", Harness: "codex", Access: agents.Subscription})
+	chief, saved = agentstest.SavedCopy(t, q, saved, chief.ID) // saved in Copy mode before 0.7.7
+	gone, err := saved.Create(agents.Fields{Mode: settings.ModeDirect, Name: "Gone", Harness: "codex", Access: agents.Subscription})
 	if err != nil {
 		t.Fatal(err)
 	}
+	gone, saved = agentstest.SavedCopy(t, q, saved, gone.ID) // saved in Copy mode before 0.7.7
 	now := time.Now()
 	if _, err := st.SetSessionAgent("s_chief", chief.ID, chief.Harness, now); err != nil {
 		t.Fatal(err)
@@ -62,8 +66,8 @@ func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
 		sp.AgentMode != settings.ModeCopy {
 		t.Fatalf("into the chief's session: %+v %q %v", sp, why, err)
 	}
-	// The default codex is copy, so this one is delivered into a copy.
-	if sp, why, err = s.deliveredAgent("s_none", queue.Spec{Harness: "codex", Isolate: true}); err != nil || why != "" || sp.Harness != "codex" {
+	// One that asked by its harness, in a scratch.
+	if sp, why, err = s.deliveredAgent("s_none", queue.Spec{Harness: "codex", AgentID: "codex", AgentBox: "asker", Scratch: "s_none"}); err != nil || why != "" || sp.Harness != "codex" {
 		t.Fatalf("into a session with no agent: %+v %q %v", sp, why, err)
 	}
 	if _, why, err = s.deliveredAgent("s_gone", asking); err != nil || why == "" {
@@ -93,12 +97,13 @@ func TestDeliveredResultBindsAnUnboundSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	asker, err := saved.Create(agents.Fields{Mode: settings.ModeCopy, Name: "Asker", Harness: "claude", Access: agents.Subscription})
+	asker, err := saved.Create(agents.Fields{Mode: settings.ModeDirect, Name: "Asker", Harness: "claude", Access: agents.Subscription})
 	if err != nil {
 		t.Fatal(err)
 	}
+	asker, saved = agentstest.SavedCopy(t, q, saved, asker.ID) // saved in Copy mode before 0.7.7
 	s := &service{store: st, saved: saved}
-	sp, why, err := s.deliveredAgent("s_new", queue.Spec{Harness: "claude", AgentID: asker.ID, Folder: "/x", Isolate: true})
+	sp, why, err := s.deliveredAgent("s_new", queue.Spec{Harness: "claude", AgentID: asker.ID, Scratch: "s_new"})
 	if err != nil || why != "" || sp.AgentID != asker.ID {
 		t.Fatalf("delivered: %+v %q %v", sp, why, err)
 	}
@@ -134,10 +139,11 @@ func TestDeliveredResultRefusedByModeLeavesTheSessionFree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker, err := saved.Create(agents.Fields{Name: "Worker", Harness: "claude", Access: agents.Subscription, Mode: settings.ModeCopy})
+	worker, err := saved.Create(agents.Fields{Name: "Worker", Harness: "claude", Access: agents.Subscription, Mode: settings.ModeDirect})
 	if err != nil {
 		t.Fatal(err)
 	}
+	worker, saved = agentstest.SavedCopy(t, q, saved, worker.ID) // saved in Copy mode before 0.7.7
 	s := &service{store: st, saved: saved}
 	_, why, err := s.deliveredAgent("s_direct", queue.Spec{Harness: "claude", AgentID: worker.ID, Folder: "/x"})
 	if err != nil || why == "" {
@@ -148,10 +154,10 @@ func TestDeliveredResultRefusedByModeLeavesTheSessionFree(t *testing.T) {
 	}
 }
 
-// A turn AgentBus queues itself, a result or the go-on turn of a retry, does not
-// run an agent with no box in scratch below a copy, though the agent was in the
-// box when the copy's turn asked for it. Below the person, or in the box, it does.
-func TestNoUnboxedResultInScratchBelowACopy(t *testing.T) {
+// A turn AgentBus queues itself, a result or the go-on turn of a retry, runs on the
+// session's agent as it is now, with no box, in every scratch: one below an old
+// copy too, whose agent's key decides as any other's.
+func TestAResultInAScratchRunsAsItsAgentIs(t *testing.T) {
 	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
@@ -167,21 +173,22 @@ func TestNoUnboxedResultInScratchBelowACopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	none := policy.BoxNone
-	unboxed, err := saved.Create(agents.Fields{Name: "Open", Harness: "claude", Access: agents.Subscription, Mode: settings.ModeDirect, Box: &none})
+	unboxed, err := saved.Create(agents.Fields{Name: "Open", Harness: "claude", Access: agents.Subscription, Mode: settings.ModeDirect})
 	if err != nil {
 		t.Fatal(err)
 	}
-	boxed, err := saved.Create(agents.Fields{Name: "Writer", Harness: "claude", Access: agents.Subscription, Mode: settings.ModeCopy})
+	boxed, err := saved.Create(agents.Fields{Name: "Writer", Harness: "claude", Access: agents.Subscription, Mode: settings.ModeDirect})
 	if err != nil {
 		t.Fatal(err)
 	}
+	boxed, saved = agentstest.SavedCopy(t, q, saved, boxed.ID) // saved in Copy mode before 0.7.7
 	yes := true
 	for _, e := range []event.Event{
 		{ID: "wc", Kind: event.WorkspaceCreated, Workspace: "ws_copy", Sandbox: &yes},
 		{ID: "sc1", Kind: event.SessionCreated, Session: "s_copy", Workspace: "ws_copy"},
 		{ID: "sc2", Kind: event.SessionCreated, Session: "s_mid", Workspace: "s_mid", Origin: &event.Origin{Kind: "asked", Session: "s_copy"}},
 		{ID: "sc3", Kind: event.SessionCreated, Session: "s_low", Workspace: "s_mid", Origin: &event.Origin{Kind: "asked", Session: "s_mid"}},
+		{ID: "sc5", Kind: event.SessionCreated, Session: "s_boxed", Workspace: "s_mid", Origin: &event.Origin{Kind: "asked", Session: "s_mid"}},
 		{ID: "sc4", Kind: event.SessionCreated, Session: "s_person", Workspace: "s_person"},
 	} {
 		e.Time = time.Now()
@@ -193,16 +200,64 @@ func TestNoUnboxedResultInScratchBelowACopy(t *testing.T) {
 	for _, tc := range []struct {
 		session, scratch string
 		agent            ids.AgentID
-		refused          bool
+		box              string
 	}{
-		{"s_mid", "s_mid", unboxed.ID, true},
-		{"s_low", "s_mid", unboxed.ID, true},
-		{"s_mid", "s_mid", boxed.ID, false},
-		{"s_person", "s_person", unboxed.ID, false},
+		{"s_mid", "s_mid", unboxed.ID, "none"},
+		{"s_low", "s_mid", unboxed.ID, "none"},
+		{"s_boxed", "s_mid", boxed.ID, "none"},
+		{"s_person", "s_person", unboxed.ID, "none"},
 	} {
-		_, why, err := s.deliveredAgent(ids.SessionID(tc.session), queue.Spec{Harness: "claude", AgentID: tc.agent, Scratch: ids.SessionID(tc.scratch)})
-		if err != nil || (why == unboxedUnderCopy) != tc.refused || !tc.refused && why != "" {
-			t.Errorf("%+v: %q %v", tc, why, err)
+		sp, why, err := s.deliveredAgent(ids.SessionID(tc.session), queue.Spec{Harness: "claude", AgentID: tc.agent, Scratch: ids.SessionID(tc.scratch)})
+		if err != nil || why != "" || sp.AgentID != tc.agent {
+			t.Errorf("%+v: %+v %q %v", tc, sp, why, err)
+			continue
+		}
+		// The queue decides the box, as it stores the turn in its session's scratch.
+		sp.Prompt, sp.Scratch = "hi", ids.SessionID(tc.scratch)
+		j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", sp, queue.Links{})
+		if err != nil || j.Spec.AgentBox != tc.box {
+			t.Errorf("%+v: queued as %+v, %v", tc, j.Spec, err)
+		}
+	}
+}
+
+// A turn AgentBus queues itself runs on its agent as one a caller asks for does: a
+// new agent's login goes with it, which says that its home is built for it, and that
+// its tool's own limits are off with no box.
+func TestADeliveredTurnIsTheNewAgents(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	q, err := queuetest.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	saved, err := agents.Open(q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &service{store: st, saved: saved}
+	for _, f := range []agents.Fields{
+		{Name: "New Claude", Harness: "claude", Access: agents.Subscription},
+		{Name: "New Codex", Harness: "codex", Access: agents.Subscription},
+		{Name: "New Agy", Harness: "agy", Access: agents.Subscription},
+		{Name: "New OpenCode", Harness: "opencode", Access: "openrouter", Model: "z-ai/glm-5.2"},
+	} {
+		f.Mode = settings.ModeDirect
+		ag, err := saved.Create(f)
+		if err != nil || ag.Login == "" || ag.Home != "agent" {
+			t.Fatalf("%s: %+v %v", f.Name, ag, err)
+		}
+		// Into a session of nobody's yet, and then again into the one it now is.
+		for range 2 {
+			sp, why, err := s.deliveredAgent(ids.SessionID("s_"+f.Name), queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Folder: "/x"})
+			if want := api.AgentSpec(ag); err != nil || why != "" || !reflect.DeepEqual(sp, want) || sp.AgentLogin != ag.Login {
+				t.Errorf("%s: %+v %q %v, want %+v", f.Name, sp, why, err, want)
+			}
 		}
 	}
 }

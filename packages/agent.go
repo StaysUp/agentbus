@@ -12,11 +12,44 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
+	"github.com/staysup/agentbus/settings"
 )
 
 // agentFields are what an agent package's spec may set. key_env is left to
 // the caller: it names where a key is, which is the person's to say.
-var agentFields = []string{"name", "description", "harness", "access", "model", "mode"}
+// memory is the one that is no string: its memory files, path to text, as
+// they are (memoryOf).
+var agentFields = []string{"name", "description", "harness", "access", "model", "mode", "memory"}
+
+// memoryOf is an agent spec's memory: a map of path to text, with no
+// expression, checked as agents' memory is (homefiles.CheckTexts). Absent:
+// nil.
+func memoryOf(p Package) (map[string]string, *Refusal) {
+	v, ok := p.Spec["memory"]
+	if !ok {
+		return nil, nil
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, refuse("spec.memory", "must be a map of each memory file's path to its text")
+	}
+	out := make(map[string]string, len(m))
+	for k, t := range m {
+		text, ok := t.(string)
+		if !ok {
+			return nil, refuse("spec.memory."+k, "must be text")
+		}
+		if strings.Contains(text, "$inputs") {
+			return nil, refuse("spec.memory."+k, "takes no $inputs: a memory file's text is the package's")
+		}
+		out[k] = text
+	}
+	if why := homefiles.CheckTexts(out); why != "" {
+		return nil, refuse("spec.memory", "%s", why)
+	}
+	return out, nil
+}
 
 // agentRequired are the spec fields an agent package must set, as a string
 // or an input: an agent cannot be made without them.
@@ -58,6 +91,12 @@ func checkAgent(p Package) *Refusal {
 		if !contains(agentFields, k) {
 			return refuse(field, "is not a field of an agent (%s)", strings.Join(agentFields, ", "))
 		}
+		if k == "memory" {
+			if _, r := memoryOf(p); r != nil {
+				return r
+			}
+			continue
+		}
 		s, ok := p.Spec[k].(string)
 		if !ok {
 			return refuse(field, "must be a string, or $inputs.<name>")
@@ -83,6 +122,7 @@ func checkAgent(p Package) *Refusal {
 		}
 	}
 	f := sample(p, bound)
+	f.Memory, _ = memoryOf(p)
 	if field, why := agents.CheckField(&f); why != "" {
 		if in, ok := bound[field]; ok {
 			return refuse("spec."+field, "from $inputs.%s: %s", in, why)
@@ -108,7 +148,7 @@ func sample(p Package, bound map[string]string) agents.Fields {
 		i := p.Inputs.Properties[in]
 		switch {
 		case i.Default != nil:
-			vals[k] = *i.Default
+			vals[k] = i.Default.(string)
 		case len(i.Enum) > 0:
 			vals[k] = i.Enum[0]
 		default:
@@ -122,7 +162,10 @@ func sample(p Package, bound map[string]string) agents.Fields {
 	}
 	fill("name", "Example")
 	fill("description", "Example.")
-	fill("mode", agents.DefaultMode)
+	// Direct, a mode a create saves: a package's mode input with no default
+	// is filled by the caller, or the create is refused with the words
+	// (agents.PackageNoMode).
+	fill("mode", settings.ModeDirect)
 	fill("model", "example-model")
 	// A harness that offers the access, and an access the harness offers.
 	// None offers a literal access that names no access: the first harness
@@ -212,13 +255,16 @@ func FillAgent(p Package, with map[string]json.RawMessage) (Filled, *Refusal) {
 		}
 		for name, i := range p.Inputs.Properties {
 			if _, given := vals[name]; !given && i.Default != nil {
-				vals[name] = *i.Default
+				vals[name] = i.Default.(string)
 			}
 		}
 	}
 	out := Filled{Inputs: map[string]string{}}
 	spec := map[string]string{}
 	for k, v := range p.Spec {
+		if k == "memory" {
+			continue
+		}
 		s, _ := v.(string)
 		m := exprShape.FindStringSubmatch(s)
 		if m == nil {
@@ -231,7 +277,17 @@ func FillAgent(p Package, with map[string]json.RawMessage) (Filled, *Refusal) {
 		}
 	}
 	out.Fields = fieldsOf(spec)
+	out.Fields.Memory, _ = memoryOf(p)
 	return out, nil
+}
+
+// InputOf is the input that gives p's spec field, sent or not, "" for none.
+func (p Package) InputOf(field string) string {
+	s, _ := p.Spec[field].(string)
+	if m := exprShape.FindStringSubmatch(s); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 func inputNames(in *Inputs) string {
@@ -250,7 +306,17 @@ func sortedKeysOf(m map[string]PackageInput) []string {
 	return sortedKeys(tmp)
 }
 
-// Ref is what a thing made from p keeps as its from.
+// Ref is what a thing made from p keeps as its from. An agent keeps what p
+// needs of a machine too, since a later version may need another thing and
+// only the current one is in the set. It says so when p came as a file: a name
+// alone would read as the package of that name in the set (Set.MadeFrom).
 func (p Package) Ref() *event.PackageRef {
-	return &event.PackageRef{Package: p.Package, Version: p.Version}
+	ref := &event.PackageRef{Package: p.Package, Version: p.Version}
+	if p.Needs != nil {
+		ref.Needs = p.Needs.Runner
+	}
+	if p.Source == SourceFile {
+		ref.Source = p.Source
+	}
+	return ref
 }

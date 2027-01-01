@@ -60,7 +60,7 @@ func newReportRig(t *testing.T, report string) *reportRig {
 func (x *reportRig) keep(session string) {
 	x.t.Helper()
 	if _, err := x.q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created) VALUES(?,?,?,?,?,0)`,
-		session, DefaultTeam, x.r.ID, "overlay", "/x"); err != nil {
+		session, DefaultTeam, x.r.ID, WorkspaceFolder, "/x"); err != nil {
 		x.t.Fatal(err)
 	}
 }
@@ -88,8 +88,7 @@ func (x *reportRig) end(a Attempt, j Job, status string) {
 }
 
 // ask has turn by (running in its session) ask for work in a new session,
-// watched by an on into by's session, as ask_agent, review_turn and
-// run_command do.
+// watched by an on into by's session, as ask_agent and run_command do.
 func (x *reportRig) ask(by Job, depth int) Job {
 	x.t.Helper()
 	j, err := askTurn(x.q, asked(string(by.Session), by.Turn, x.coord.Session, depth), "")
@@ -214,7 +213,7 @@ func TestEveryReportsEachTurn(t *testing.T) {
 func TestDoneWaitsForACommand(t *testing.T) {
 	x := newReportRig(t, "")
 	b1 := x.start(x.builder)
-	cmd, _, err := x.q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(x.builder.Session), Workspace: ids.WorkspaceID(x.builder.Session), Command: "make gate"},
+	cmd, _, err := x.q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(x.builder.Session), Workspace: ids.WorkspaceID(x.builder.Session), Command: "make gate"},
 		asked(string(x.builder.Session), x.builder.Turn, x.coord.Session, 2),
 		&Delivery{Session: string(x.builder.Session), Maker: Maker{Session: string(x.builder.Session), Turn: x.builder.Turn}})
 	if err != nil {
@@ -335,7 +334,7 @@ func TestDoneIgnoresTurnsEndedBeforeTheOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	x.keep(x.coord.Session)
-	next, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.coord.Session), Prompt: "again"}, Links{}, nil)
+	next, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: ids.SessionID(x.coord.Session), Prompt: "again"}, Links{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +421,7 @@ func TestDoneDeliversTheLatestTurnWhateverTheRecordOrder(t *testing.T) {
 func deliversTheLatestTurn(t *testing.T, tick bool) {
 	x, m := manualRig(t)
 	x.watch()
-	next, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
+	next, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
 		asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -451,7 +450,7 @@ func TestDoneIgnoresAFiredOneShotOnLeftLive(t *testing.T) {
 	x, m := manualRig(t)
 	x.watch()
 	b := x.start(x.builder)
-	cmd, _, err := x.q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(x.builder.Session), Workspace: ids.WorkspaceID(x.builder.Session), Command: "make gate"},
+	cmd, _, err := x.q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(x.builder.Session), Workspace: ids.WorkspaceID(x.builder.Session), Command: "make gate"},
 		asked(string(x.builder.Session), x.builder.Turn, x.coord.Session, 2),
 		&Delivery{Session: string(x.builder.Session), Maker: Maker{Session: string(x.builder.Session), Turn: x.builder.Turn}})
 	if err != nil {
@@ -495,7 +494,7 @@ func TestDoneWaitsForATurnQueuedAsItReleases(t *testing.T) {
 			return
 		}
 		var err error
-		next, _, err = x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
+		next, _, err = x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
 			asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -550,7 +549,6 @@ func (x *reportRig) reopen(change ...string) {
 		x.t.Fatal(err)
 	}
 	x.t.Cleanup(func() { q.Close() })
-	withRecord(x.t, q)
 	q.ReadReplyWith(reply)
 	x.q = q
 	x.read = func(kind string, after int64, limit int) ([]RecordEvent, error) {
@@ -623,7 +621,7 @@ func (x *reportRig) asOld() {
 func TestDoneNeverSendsATurnFromBeforeTheOn(t *testing.T) {
 	x, m := manualRig(t)
 	a := x.start(x.builder)
-	stopped, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
+	stopped, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
 		asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -664,7 +662,7 @@ func TestDoneWaitsForWorkQueuedBelowAsItReleases(t *testing.T) {
 			return
 		}
 		var err error
-		follow, _, err = x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(review.Session), Prompt: "more"},
+		follow, _, err = x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: ids.SessionID(review.Session), Prompt: "more"},
 			asked(string(x.builder.Session), x.builder.Turn, x.coord.Session, 2), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -791,11 +789,11 @@ func TestDoneIsNotHeldByAMessageDeliveredAsANote(t *testing.T) {
 	x.end(b1, x.builder, Finished)
 	x.fire()
 	ra := x.start(review)
-	msg := message(t, x.q, review.Session, Spec{Harness: "claude", Folder: "/x", Prompt: "and the docs"}, Links{})
+	msg := message(t, x.q, review.Session, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "and the docs"}, Links{})
 	if msg.Links.Steer != SteerOffered {
 		t.Fatalf("the message went in as %q, want a note", msg.Links.Steer)
 	}
-	notes, err := x.q.AttemptNotes(x.r.ID, ra.ID, ra.Number, true)
+	notes, err := x.q.AttemptNotes(x.r.ID, ra.ID, ra.Number)
 	if err != nil || len(notes) != 1 {
 		t.Fatalf("notes %+v %v", notes, err)
 	}

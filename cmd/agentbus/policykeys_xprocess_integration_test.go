@@ -19,8 +19,7 @@ import (
 )
 
 // A key made with allow read reads and starts no turn there, naming the line.
-// A Copy turn on the runner makes no key though its agent's key may: its
-// mode takes permissions away. Control records the refusal with the turn as
+// A turn on the runner makes no key: its agent's key forbids permissions. Control records the refusal with the turn as
 // who asked.
 func TestXProcPolicyDecidesKeysAndTurns(t *testing.T) {
 	t.Parallel()
@@ -33,9 +32,9 @@ func TestXProcPolicyDecidesKeysAndTurns(t *testing.T) {
 	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(steps), `ABTEST_FAKE_STDOUT={"type":"result","session_id":"keys","result":"done"}`)
 	x.addRunner("far", t.TempDir())
 	f := x.folders()[0]
-	session, _ := sessionIn(t, x, f, "copy")
-	agent := saveAgentOf(t, x, "Builder", "copy")
-	key := keyOfAgent(t, x, agent) // made with the lines of a copy agent
+	session, _ := sessionIn(t, x, f)
+	agent := saveAgentOf(t, x, "Builder", "narrow")
+	key := keyOfAgent(t, x, agent)
 
 	code, raw := x.post("/api/v0/keys", map[string]any{"name": "reader", "policy": map[string]any{"allow": []any{map[string]any{"action": "read"}}}})
 	var reader struct{ ID, Key string }
@@ -92,6 +91,7 @@ func TestXProcTheAgentsKeyDecidesFromItsNextTurn(t *testing.T) {
 	}
 	steps, _ := json.Marshal(map[string]any{"first": step("first", true), "second": step("second", false)})
 	x := startServerEnv(t, nil, "claude")
+	x.sharesAll()
 	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(steps), `ABTEST_FAKE_STDOUT={"type":"result","session_id":"narrow","result":"done"}`)
 	x.addRunner("far", t.TempDir())
 	f := x.folders()[0]
@@ -106,7 +106,7 @@ func TestXProcTheAgentsKeyDecidesFromItsNextTurn(t *testing.T) {
 		s, _ := readOut(t, out(name))
 		return s
 	}
-	session, _ := sessionIn(t, x, f, "direct")
+	session, _ := sessionIn(t, x, f)
 	if code, raw := doAs(t, x, asker.Key, "POST", "/api/v0/turns", map[string]any{"session": session, "agent": other, "prompt": "first"}); code != 403 || !strings.Contains(string(raw), asker.ID+": no allow matches") {
 		t.Errorf("the asker starts another agent: %d %s, want 403", code, raw)
 	}
@@ -118,7 +118,7 @@ func TestXProcTheAgentsKeyDecidesFromItsNextTurn(t *testing.T) {
 		t.Errorf("the asker makes a key itself: %d %s, want 403", code, raw)
 	}
 	own := agentKeyOf(t, x, lead)
-	if code, raw := x.do("PATCH", "/api/v0/keys/"+own, map[string]any{"version": 1, "policy": map[string]any{"forbid": []any{map[string]any{"action": "permissions", "except": []string{"box"}}}}}); code != 200 {
+	if code, raw := x.do("PATCH", "/api/v0/keys/"+own, map[string]any{"version": 1, "policy": map[string]any{"forbid": []any{map[string]any{"action": "permissions"}}}}); code != 200 {
 		t.Fatalf("narrow Lead's key: %d %s", code, raw)
 	}
 	if err := os.WriteFile(out("gate"), []byte("go"), 0o600); err != nil {

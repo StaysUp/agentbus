@@ -34,6 +34,9 @@ type LocalCall struct {
 	Headers     map[string]string `json:"headers,omitempty" doc:"The package's fixed headers. Never a credential."`
 	Tool        string            `json:"tool,omitempty" doc:"The tool to call, by its name at the server. Absent: read the server's tools."`
 	Args        map[string]any    `json:"args,omitempty" doc:"The tool's arguments."`
+	// Live is asked at each read of the call from control, and the runner reads it
+	// again before each request (RunLocal).
+	Live Live `json:"-"`
 }
 
 // LocalAnswer is what came of a LocalCall, as the runner sends it back.
@@ -98,7 +101,10 @@ func (e *Edge) callLocal(ctx context.Context, rec Record, tool string, args map[
 	if e.Local == nil {
 		return LocalAnswer{}, &Refused{Why: noTurn, NotSent: true}
 	}
-	ans, runner, err := e.Local(ctx, LocalCall{Integration: rec.Name, Endpoint: rec.MCP.Endpoint, Headers: rec.MCP.Headers, Tool: tool, Args: args})
+	if why := e.Live.Refusal(false); why != "" {
+		return LocalAnswer{}, &Refused{Why: why, NotSent: true, Ended: true}
+	}
+	ans, runner, err := e.Local(ctx, LocalCall{Integration: rec.Name, Endpoint: rec.MCP.Endpoint, Headers: rec.MCP.Headers, Tool: tool, Args: args, Live: e.Live})
 	if err != nil {
 		return LocalAnswer{}, err
 	}
@@ -140,12 +146,12 @@ func (e *Edge) localTools(ctx context.Context, rec Record) (Listed, error) {
 // listed: of each, only what control reads (fill). Control does not know this
 // machine's credentials, so the check a remote server's tools get on control
 // (heldIn) is made here: a tool that holds one goes with its name and hints
-// alone, and refused names it. One whose name holds one, or looks like one, is
+// alone, and refused names it. One whose name holds one is
 // left out, as control leaves it out of the record (unoffered).
 func localList(listed []*mcp.Tool) (tools []*mcp.Tool, refused []string) {
 	tools = []*mcp.Tool{}
 	for _, t := range listed {
-		if redact.String(t.Name) != t.Name { // Known too
+		if redact.String(t.Name) != t.Name {
 			continue
 		}
 		out := &mcp.Tool{Name: t.Name}
@@ -164,7 +170,8 @@ func localList(listed []*mcp.Tool) (tools []*mcp.Tool, refused []string) {
 
 // RunLocal makes call on this machine's loopback: a runner's part. version names
 // AgentBus in the User-Agent. ctx's end is the end of all of the call, its
-// session's end with it (carrier.ends): nothing is sent after it.
+// session's end with it (carrier.ends): nothing is sent after it. call.Live is how
+// the runner asks control before each request.
 func RunLocal(ctx context.Context, version string, call LocalCall) LocalAnswer {
 	u, err := url.Parse(call.Endpoint)
 	if err != nil || !localAddress(call.Endpoint) {
@@ -172,7 +179,7 @@ func RunLocal(ctx context.Context, version string, call LocalCall) LocalAnswer {
 	}
 	via := &localVia{url: *u, t: &http.Transport{DialContext: dialLoopback}}
 	defer via.t.CloseIdleConnections()
-	c := &carrier{edge: &Edge{Version: version}, open: true, local: via, host: u.Host, headers: call.Headers, limit: MaxMCPAnswer, ends: ctx}
+	c := &carrier{edge: &Edge{Version: version, Live: call.Live}, open: true, local: via, host: u.Host, headers: call.Headers, limit: MaxMCPAnswer, ends: ctx}
 	ended := func(a LocalAnswer, err error) LocalAnswer {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -216,6 +223,8 @@ func RunLocal(ctx context.Context, version string, call LocalCall) LocalAnswer {
 // localFailure is why a local call failed, from what the carrier saw. c.mu is held.
 func (c *carrier) localFailure(ctx context.Context, err error) string {
 	switch {
+	case c.why != "":
+		return LocalNotDelivered // control did not say that it may go on
 	case refusedBy(c.answered) != "":
 		return LocalRefused
 	case errors.Is(err, errTooLarge) || c.bytes > c.limit:

@@ -59,11 +59,35 @@ const (
 // a Sender: no round tripper of the edge's holds it. Local hands a call of a
 // local server to the runner of the turn that asks (local.go), and names that
 // runner; nil when no turn asks, and the call is refused.
+//
+// Live is asked before each request that leaves (carrier.RoundTrip), whatever
+// form it is of.
 type Edge struct {
 	Secrets credentials.Store
 	Via     *credentials.Sender
 	Version string
 	Local   func(ctx context.Context, call LocalCall) (ans LocalAnswer, runner string, err error)
+	Live    Live
+}
+
+// Live says why a call's caller may send nothing more, or "": the caller's own
+// answer, the same question for each. nil: nothing can end it.
+type Live func() (why string)
+
+// Refusal is Live's answer for a call of which something has left (sent) or
+// nothing has, or "".
+func (l Live) Refusal(sent bool) string {
+	if l == nil {
+		return ""
+	}
+	why := l()
+	switch {
+	case why == "":
+		return ""
+	case sent:
+		return why + ", so nothing more was sent to the integration's service; what was sent before may have been done"
+	}
+	return why + ", so nothing was sent to the integration's service"
 }
 
 // defaultVia sends the integrations' calls: Go's default settings
@@ -79,6 +103,8 @@ type Refused struct {
 	// NoSecret: the integration has no secret it can use until a person sets
 	// one: none is set, or the one kept cannot be used or was never taken.
 	NoSecret bool
+	// Ended: Live refused it, so it says nothing of the service.
+	Ended bool
 	// Status, on a pass-through answered but not passed on: the status the
 	// turn's answer takes, with Why as its words.
 	Status int
@@ -174,8 +200,9 @@ func (e *Edge) Usable(rec Record) error {
 }
 
 // errNotSent is the carrier's error for a request that never left: the
-// store refused its secret before the round trip (carrier.why says why).
-var errNotSent = errors.New("integration: secret refused, nothing sent")
+// store refused its secret, or Live the request, before the round trip
+// (carrier.why says why).
+var errNotSent = errors.New("integration: refused, nothing sent")
 
 // errOver is the carrier's error for a request of a read that is over.
 var errOver = errors.New("integration: the read is over, nothing sent")
@@ -210,7 +237,8 @@ type carrier struct {
 	// that says why.
 	answered int
 	bytes    int64
-	why      string // a refusal of the secret, in fixed words
+	why      string // a refusal of the secret, or Live's, in fixed words
+	over     bool   // why is Live's
 }
 
 func (c *carrier) via() *credentials.Sender {
@@ -223,6 +251,10 @@ func (c *carrier) via() *credentials.Sender {
 	return defaultVia
 }
 
+// RoundTrip is the one place a request leaves for a service: of an MCP server's
+// tool, an HTTP form or a git form, on control, and of a local server, on the
+// runner. Each request asks Live here first, so a call of several requests ends
+// at the first after its caller was stopped, or its key revoked.
 func (c *carrier) RoundTrip(r *http.Request) (*http.Response, error) {
 	ctx := r.Context()
 	if c.ends != nil {
@@ -243,6 +275,17 @@ func (c *carrier) RoundTrip(r *http.Request) (*http.Response, error) {
 		c.mu.Lock()
 		c.answered = 0
 		c.mu.Unlock()
+	}
+	c.mu.Lock()
+	sent := c.sent
+	c.mu.Unlock()
+	if why := c.edge.Live.Refusal(sent); why != "" {
+		if counts {
+			c.mu.Lock()
+			c.why, c.over = why, true
+			c.mu.Unlock()
+		}
+		return nil, errNotSent
 	}
 	// The store sends the call (credentials.Call), and says whether it
 	// left: an error that wraps credentials.ErrNotSent was refused before
@@ -345,7 +388,7 @@ func (c *carrier) refusal(ctx context.Context, err error) *Refused {
 	defer c.mu.Unlock()
 	switch {
 	case c.why != "":
-		return &Refused{Why: c.why, NotSent: !c.sent}
+		return &Refused{Why: c.why, NotSent: !c.sent, Ended: c.over}
 	case refusedBy(c.answered) != "":
 		return &Refused{Why: refusedBy(c.answered)}
 	case errors.Is(err, errTooLarge) || (c.limit > 0 && c.bytes > c.limit):
@@ -427,13 +470,12 @@ type Hints struct {
 var unofferedShape = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 // unoffered are the tools of listed that rec does not name, by name, at most
-// MaxTools. A name that holds a credential AgentBus knows, or looks like one, is
-// left out.
+// MaxTools. A name that holds a credential AgentBus knows is left out.
 func unoffered(rec Record, listed map[string]*mcp.Tool) []Unoffered {
 	var out []Unoffered
 	for name, t := range listed {
 		if slices.ContainsFunc(rec.MCP.Tools, func(s ServerTool) bool { return s.Name == name }) ||
-			!unofferedShape.MatchString(name) || redact.Known.Hide(name) != name || redact.String(name) != name {
+			!unofferedShape.MatchString(name) || redact.Known.Hide(name) != name {
 			continue
 		}
 		u := Unoffered{Name: name}

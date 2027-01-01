@@ -16,8 +16,8 @@ func TestFailedStartKeepsAHomeAlreadyThere(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a folder of mode 000")
 	}
-	var got Wall
-	e, _, homes := wallHomeEngine(t, &got, nil)
+	// A compute runner, which makes a home for a first turn on a key.
+	e, _, homes := homeEngine(t, false)
 	const sess = "s_0123456789abcdef"
 	conv := filepath.Join(homes, sess, ".gemini", "conversations", "c1.json")
 	if err := os.MkdirAll(filepath.Dir(conv), 0o700); err != nil {
@@ -37,13 +37,13 @@ func TestFailedStartKeepsAHomeAlreadyThere(t *testing.T) {
 	if err := os.Chmod(made, 0); err != nil {
 		t.Fatal(err)
 	}
-	_, err := e.Start(Request{Harness: "agy", NewSession: sess, Folder: realTemp(t), Copy: true, Temp: realTemp(t), Prompt: "hi"})
+	_, err := e.Start(Request{Harness: "agy", NewSession: sess, Folder: realTemp(t), Prompt: "hi"})
 	if err := os.Chmod(made, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	var rf *Refusal
-	if !errors.As(err, &rf) || got.Level != "" {
-		t.Fatalf("the turn: %v (wall %q), want refused before it ran", err, got.Level)
+	if !errors.As(err, &rf) {
+		t.Fatalf("the turn: %v, want refused before it ran", err)
 	}
 	if _, err := os.Stat(conv); err != nil {
 		t.Errorf("the conversation in the home already there: %v, want it kept", err)

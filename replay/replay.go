@@ -149,9 +149,6 @@ type format interface {
 	// layout inside the turn) moves on to the next place that does
 	// (withNotes).
 	fits(msgs []json.RawMessage, i int) bool
-	// fromModel says the model wrote m: what comes after the last such
-	// message is what the agent read since it last spoke (refusals.go).
-	fromModel(m json.RawMessage) bool
 	// mend is the order to read a stored request's messages in when a
 	// history is built from it: an earlier build's note moved to where place
 	// puts it now (order.go). It returns the messages' indexes.

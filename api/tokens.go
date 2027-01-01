@@ -11,12 +11,11 @@ package api
 // No turn's token archives a session: an archive removes files, and only the
 // person makes one (rename.go).
 //
-// Two things about a turn are no action a line could name. Where it sends work:
-// down its own branch of its request tree (inBranch). And where its edits land,
-// by its workspace's mode, which its job names (jobs.TurnGrant): one that works
-// in a copy puts work only in its own workspace and those its session made
-// (worksIn), and makes workspaces only of its own folders (workspaceAuthority,
-// workspaces.go). A turn that works in the folder as it is puts work anywhere,
+// Two things about a turn are no action a line could name. Where it sends work: its
+// own session and those that belong to its agent's key (sendRefusal). And where its edits land,
+// which its job says (jobs.TurnGrant): one that works in no folder puts work only
+// in its own scratch and the workspaces its session made (worksIn), and makes no
+// workspace (workspaceAuthority, workspaces.go). A turn that works in the folder as it is puts work anywhere,
 // as the person does.
 //
 // A request tree is the person's session (its root) and every session work
@@ -28,9 +27,9 @@ package api
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/staysup/agentbus/ids"
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -38,15 +37,28 @@ import (
 
 // Refusals a turn token gets. Fixed wording: they never quote the request.
 const (
-	// turnEditsRefused, turnDeliverRefused: a copy that is not the turn's own
+	// turnDeliverRefused: a place that is not the turn's own
 	// (worksIn).
-	turnEditsRefused   = "a turn that works in a copy changes only its own copy and the copies its session made: this workspace is neither"
-	turnDeliverRefused = "a turn that works in a copy has replies delivered only to sessions of its own workspace and of the workspaces its session made: each reply starts a turn there"
+	turnDeliverRefused = "a turn that works in no folder has replies delivered only to sessions of its own scratch and of the workspaces its session made: each reply starts a turn there"
 	turnSessionTwice   = "send session once: it names the one session the turn is read in"
-	// turnBranchRefused: a turn sent to a session outside the asker's
-	// branch (inBranch).
-	turnBranchRefused = "a turn token sends work only to its own session and the sessions in its branch: those its session opened, and those below them. " +
+	// The refusals of a turn sent to a session that is not the asker's to send
+	// to (sendRefusal): each says the one rule that refused it.
+	//
+	// turnSendRefused: no session is named, the turn has none of its own, or it
+	// may not read the one it names (toldRefusal).
+	turnSendRefused = "a turn token sends work only to its own session and the sessions that belong to its agent's key: those its agent's turns opened, and those opened by the work they asked for. " +
 		"To ask another agent, open a new session with ask_agent"
+	// turnSendNotKeys: the session belongs to keys, none of them the agent's.
+	turnSendNotKeys = "this session belongs to other keys: a turn token sends work only to its own session and the sessions that belong to its agent's key, those its agent's turns opened and those opened by the work they asked for. " +
+		"To ask another agent, open a new session with ask_agent"
+	// turnSendNoOwner: the session belongs to no key, as one opened before
+	// session.created recorded its owners (0.7.6).
+	turnSendNoOwner = "this session was opened before AgentBus recorded who owns a session, so it has no owner and no agent may send it work. Open a new session instead: ask_agent with no session opens one"
+	// turnSendFolder: a turn that works in no folder, to a session that works
+	// in one (withinMode).
+	turnSendFolder = "a turn that works in no folder sends no work to a session that works in a folder. To ask another agent, open a new session with ask_agent"
+	// turnSendNoSession: no workspace the record knows holds the session.
+	turnSendNoSession = "no such session to send work to: send a session id from GET /api/v0/sessions, or ask_agent with no session to open one"
 )
 
 // ownWorkspace says workspace id is g's own: the workspace of g's session, or
@@ -88,7 +100,10 @@ func (a *API) worksInSession(g run.Grant, session string) (bool, error) {
 	if session == "" {
 		return false, nil
 	}
-	if g.Direct() || session == g.Session {
+	if session == g.Session {
+		return true, nil
+	}
+	if g.InFolder {
 		return true, nil
 	}
 	ws, found, err := a.workspaceOf(session)
@@ -98,15 +113,13 @@ func (a *API) worksInSession(g run.Grant, session string) (bool, error) {
 	return a.worksIn(g, ws)
 }
 
-// worksIn says g's edits may land in workspace ws: open a session there, take
-// its files into a new copy, or update, discard or close it. It decides no read,
-// and nothing about a session itself. A turn that works in the folder as it is,
-// and an API key, work anywhere. One that works in a copy works in its own
-// workspace and those its session made (ownWorkspace): that its edits land
-// there is what its mode says, and no line says "my own"
-// (DESIGN_one_permission_system.md, section 9). It goes with the modes, in 0.7.9.
+// worksIn says g may put work in workspace ws: open a session there. It decides no
+// read, and nothing about a session itself. A turn that works in a folder, and an
+// API key, work anywhere. One that works in none, in scratch, works in its own
+// place and the workspaces its session made (ownWorkspace): no line says "my own"
+// (DESIGN_one_permission_system.md, section 9).
 func (a *API) worksIn(g run.Grant, ws ids.WorkspaceID) (bool, error) {
-	if g.Direct() {
+	if g.InFolder {
 		return true, nil
 	}
 	return a.ownWorkspace(g, string(ws))
@@ -133,7 +146,7 @@ func (a *API) machineOf(ws store.Workspace) string {
 }
 
 // askChecks checks a turn token's POST /api/v0/turns body: the turn runs in
-// a session in the asker's branch (inBranch), a new one or one that already
+// a session the asker may send to (sendRefusal), a new one or one that already
 // ran, its own too. A turn that names no session opens one (firstTurn), and
 // never gets here. A message to a session whose turn is running steers into
 // it, as the person's do; to an idle one, it is that session's next turn, in
@@ -143,49 +156,80 @@ func (a *API) askChecks(w http.ResponseWriter, g run.Grant, body *TurnRequest) (
 		writeError(w, http.StatusForbidden, msg)
 		return queue.Links{}, false
 	}
-	in, err := a.inBranch(g, body.Session)
+	why, err := a.toldRefusal(a.callerFor(g), g, body.Session)
 	if err != nil {
 		a.internal(w)
 		return queue.Links{}, false
 	}
-	if !in {
-		return refuse(turnBranchRefused)
+	if why != "" {
+		return refuse(why)
 	}
 	return askedLinks(g), true
 }
 
-// inBranch is the tree rule for which sessions a turn may send work to (his
-// call, 2026-12-10): its own session, a session its session opened, or one
-// that sits below those, at any depth, and only one whose policy is within
-// the turn's: a turn in a copy sends no work to a session in the folder as it
-// is (policy.Policy.Within, the one check of two modes). A sibling's
-// session, the asker's own asker, and another root's sessions are outside
-// it, whatever the turn may read.
-func (a *API) inBranch(g run.Grant, session string) (bool, error) {
+// toldRefusal is sendRefusal in the words reader may hear: the one rule for g's
+// own session or one reader may read (getSession), and turnSendRefused for any
+// other, whether that session is there or not, so a refusal tells nobody of a
+// session their key hides. reader is who asks, with its chain: the turn itself,
+// or, for a timer a turn made, the timer's key.
+// Every refusal of a send goes through here.
+func (a *API) toldRefusal(reader *caller, g run.Grant, session string) (string, error) {
+	why, err := a.sendRefusal(g, session)
+	if err != nil || why == "" || session == g.Session {
+		return why, err
+	}
+	if !reader.keepsIn("getSession", session) {
+		return turnSendRefused, nil
+	}
+	return why, nil
+}
+
+// sendRefusal is the one rule for which sessions a turn may send work to: its own, and
+// one that belongs to the key it acts with, its agent's (event.Owners): what a turn of
+// that agent opened, in whichever session, and what work it asked for opened. The keys
+// above its agent's give it nothing, so two agents of one person never reach each
+// other's. And a turn that works in no folder sends no work to a
+// session that works in one (withinMode). It decides no read. It answers "" when g may send to session, else why not: the one rule
+// that refused it, in fixed words. A session that belongs to no key, as one
+// opened before 0.7.6, takes work from no agent.
+func (a *API) sendRefusal(g run.Grant, session string) (string, error) {
 	if session == "" || g.Session == "" {
-		return false, nil
-	}
-	// Up the openers to the top, at any depth: a session seen twice is a
-	// loop no record should hold, and ends the walk outside the branch.
-	below, seen := session == g.Session, map[string]bool{session: true}
-	for s := session; !below; {
-		opener, found, err := a.cfg.Store.SessionAsker(s)
-		if err != nil || !found || opener == "" || seen[opener] {
-			return false, err
-		}
-		seen[opener] = true
-		below, s = opener == g.Session, opener
-	}
-	if !below {
-		return false, nil
+		return turnSendRefused, nil
 	}
 	ws, found, err := a.workspaceOf(session)
-	if err != nil || !found {
-		return false, err
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return turnSendNoSession, nil
+	}
+	if session != g.Session {
+		_, owners, err := a.cfg.Store.SessionOpening(session)
+		switch {
+		case err != nil:
+			return "", err
+		case len(owners) == 0:
+			return turnSendNoOwner, nil
+		case g.Acts == "" || !slices.Contains(owners, g.Acts):
+			return turnSendNotKeys, nil
+		}
 	}
 	w, _, _, _, found, err := a.place(ws)
-	if err != nil || !found {
-		return false, err
+	if err != nil {
+		return "", err
 	}
-	return policy.Of(w.Mode).Within(g.Policy), nil
+	if !found {
+		return turnSendNoSession, nil
+	}
+	if !withinMode(g, w) {
+		return turnSendFolder, nil
+	}
+	return "", nil
+}
+
+// withinMode says work g sends may run in place w: a turn that works in no folder
+// sends none to a session that works in one. It is asked of a session that is there (sendRefusal) and
+// of one a first turn opens (firstTurn).
+func withinMode(g run.Grant, w store.Workspace) bool {
+	return g.InFolder || w.Mode != store.ModeDirect
 }

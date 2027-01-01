@@ -24,10 +24,6 @@ type fakeNotes struct {
 	waiting  []event.Added
 	returned int
 	gave     int
-	// hint is the note Refused keeps at the first refusal; refused counts
-	// the calls of Refused.
-	hint    string
-	refused int
 }
 
 func (f *fakeNotes) TakeNotes(_, _ string) []event.Added {
@@ -37,17 +33,6 @@ func (f *fakeNotes) TakeNotes(_, _ string) []event.Added {
 }
 
 func (f *fakeNotes) GaveNotes(_, _ string, notes []event.Added) { f.gave += len(notes) }
-
-// Refused counts the refusals the turn's agent read, and keeps hint as a
-// waiting note at the first, as a runner keeps its wall's hint once a turn.
-func (f *fakeNotes) Refused(_, _ string) bool {
-	f.refused++
-	if f.hint == "" || f.refused > 1 {
-		return false
-	}
-	f.waiting = append(f.waiting, event.Added{Kind: event.AddedNote, Bytes: len(f.hint), Text: f.hint, Note: -1})
-	return true
-}
 
 func (f *fakeNotes) ReturnNotes(_, _ string, notes []event.Added) {
 	f.returned += len(notes)

@@ -2,35 +2,51 @@
 
 The basic direction. Not a dated plan. Each issue sits in a milestone, so you can see what comes first.
 
-## Done: one developer, many agents (up to 0.7.5)
+## Done: one developer, many agents (up to 0.7.8)
 
 - **Any agent, any model.** Claude Code, Codex, Antigravity and OpenCode, and any model through OpenRouter.
 - **Agents work together.** One agent asks another, from any vendor, to answer, build or check its work.
-- **Each agent has a mode.** Direct works in your folder; Copy works in its own copy, and your code changes only when
-  you Apply.
-- **Start with an agent and a prompt.** No folder is needed, and archiving a session takes all it started with it.
+- **Work in your folder, or away from it.** On a folder of yours, an agent's edits land there at once. With no folder it
+  works in a scratch of the session's own.
+- **Start with an agent and a prompt.** Archiving a session takes all it started with it.
 - **Talk to a busy agent.** A message reaches it while it works.
 - **See everything.** Every model call, a live map of who asked whom, and what each agent, key, session and turn cost.
 - **One permission system.** Each agent has its own key, and the key's lines say what it may do, with integrations too.
 - **GitHub without handing out your token.** AgentBus adds it to each call; no agent holds it.
 - **Ready-made agents and integrations,** each saying what it needs.
-
-## Now: simpler, one release at a time
-
 - **0.7.6, tools and automations:** a tool is one action an agent can take, such as asking another agent, and you can add
   your own. An automation runs several in order: on a timer, after an event or when asked.
-- **0.7.7, notes and research:** two more integrations, so any agent can search a folder of markdown notes, or a
-  collection of research papers grouped by topic.
-- **0.7.8, agents work in your folders directly:** Copy and Apply are retired.
-- **0.7.9, work runs anywhere:** agents in containers, each turn sent to a machine that has what it needs, and sessions
-  that move to another machine.
-- **0.7.10, folders by rule:** choose which folders each agent may read, write or not see at all.
+- **0.7.7, agents work without copies:** an agent that needs a place of its own works in an empty scratch and opens a
+  pull request. This took the place of Copy and Apply, which are gone.
+- **0.7.8, agents from packages:** every new agent starts from a package, has a home of its own, and runs only on a
+  machine that has what it needs.
+
+## Now: 0.8, the structure right
+
+One release, when it is solid. There is no 0.7.9: what was planned for it ships in 0.8.
+
+- **The box goes:** no agent runs in it any more. What limits an agent is the machine it runs on, and
+  what its key may do.
+- **Attach a machine:** one command and a code made ahead, so nobody has to approve it while it waits.
+  It is attached while its runner runs: stop the runner and nothing is left running there.
+- **The guide covers machines:** how to join one, approve it and label it, so your assistant can do it.
+- **Each key sees only its own work** and that of the keys below it, unless a policy line shares more.
+  So two people can work on one control without mixing.
+
+Smaller releases follow when they are needed, with fixes and polish. One is planned:
+
+- **0.8.2, a spend limit on a key,** checked when a turn starts.
 
 ## Then
 
-- **0.8, connections:** other services your agents work with, their credentials kept by AgentBus, never by an agent.
-- **0.9, hosted control:** one shared place to run and watch agents, while the work runs on your own machines.
-- **1.0, teams:** more than one person, each with their own agents, sharing the ones they choose.
+- **0.9, the polishing release:** almost ready for production, from what people report on 0.8.
+- **1.0, stable:** you can build on it, with a promise on upgrades.
+
+Your own assistant can do each of these with a key, the guide and the API.
+
+## Later
+
+Searching a folder of markdown notes, events from other services, and a ready-made runner image.
 
 ## Where help is welcome
 

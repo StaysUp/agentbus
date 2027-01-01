@@ -42,3 +42,19 @@ func TestErrorLine(t *testing.T) {
 		t.Fatalf("a cut kept part of a word: %q", got)
 	}
 }
+
+// A sentence with a name says it whole, or in plain words when the name makes it
+// too long. It is never cut.
+func TestNamed(t *testing.T) {
+	say := func(name string) string { return "it stopped on " + name + "; send it again" }
+	room := ErrorLineMax - len(say(""))
+	for _, c := range []struct{ name, want string }{
+		{"build-box", "it stopped on build-box; send it again"},
+		{strings.Repeat("a", room), "it stopped on " + strings.Repeat("a", room) + "; send it again"},
+		{strings.Repeat("a", room+1), "it stopped on the machine; send it again"},
+	} {
+		if got := Named(c.name, "the machine", say); got != c.want {
+			t.Errorf("Named(%d bytes) = %q, want %q", len(c.name), got, c.want)
+		}
+	}
+}

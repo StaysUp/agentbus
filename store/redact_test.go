@@ -90,16 +90,6 @@ func TestKnownNotForgottenByCount(t *testing.T) {
 	}
 }
 
-// r2#10: the exact value is hidden before a shape rule could cut it in two.
-func TestKnownBeforeShapes(t *testing.T) {
-	redact.Known.Remember("sk-FAKEabcdef01234567.FAKEsuffix4567")
-	got := appendOne(t, event.Event{Kind: event.ModelResponded, Session: "s1",
-		Error: "refused sk-FAKEabcdef01234567.FAKEsuffix4567"})
-	if strings.Contains(got, "FAKEsuffix") || !strings.Contains(got, `"error":"refused [hidden]"`) {
-		t.Fatalf("stored %s", got)
-	}
-}
-
 // r2#12: a value is never matched across a JSON escape, which would leave
 // invalid JSON and refuse the event.
 func TestKnownNotAcrossEscapes(t *testing.T) {

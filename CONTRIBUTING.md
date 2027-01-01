@@ -4,8 +4,8 @@ This guide is for people who change AgentBus's code. Using it? Read `README.md`.
 read `AGENTS.md`.
 
 AgentBus runs the coding agents you already have and tracks every step. It sits between your
-agents and the model vendors, keeps a record of each turn and its cost, and runs each session in
-its own copy of your folder.
+agents and the model vendors, and keeps a record of each turn and its cost. A session works in a
+folder of yours, or in a scratch of its own.
 
 Read `DESIGN_PRINCIPLES.md` before you design a change. Reviews check against it.
 
@@ -57,8 +57,9 @@ used by two goroutines. CI's Linux gate runs the full check, which catches those
 ## Launch check
 
 `tools/launch-check.sh` installs AgentBus as a person would, starts `agentbus up`, and drives a
-first session through the public API: a Copy turn, a review of the Copy turn by a second agent, and an Apply. It prints one PASS or FAIL line
-per step and exits 0 only when every step passed.
+first session through the public API: a turn that writes in the project folder, and a review of it
+by a second agent. It also checks that a workspace of the retired mode copy is refused. It prints
+one PASS or FAIL line per step and exits 0 only when every step passed.
 
 ```sh
 sh tools/launch-check.sh            # install.sh, from the latest GitHub release
@@ -76,14 +77,14 @@ project and the logs. Your data folder is never read. It stops what it started a
 with `--keep`); after a FAIL it keeps it and prints where. Homebrew's install stays installed.
 
 Without `--real`, a fake `claude` stands in. It runs no model and needs no sign-in: it writes the
-file its prompt names only when the flags AgentBus gave it let Claude Code edit. So the Copy
+file its prompt names only when the flags AgentBus gave it let Claude Code edit. So the `write`
 step checks what AgentBus tells the agent, and `--real` checks what Claude Code then does. With
 `--real` the check uses Claude Code's own login on this machine: run `claude auth login` first.
 
 A run that ends early stops the turn it was waiting on before it stops `agentbus up`.
 
-CI runs the check on every change, in its wall job. To run the same thing on your checkout, with
-srt on your PATH or this platform's tools bundle built (`tools/pack-tools.sh darwin_arm64`, say):
+CI runs the check on every change, in its wall job (named for what it ran up to 0.7.8). To run the
+same thing on your checkout:
 
 ```sh
 make launch-check
@@ -98,9 +99,6 @@ folder and point install.sh at it:
 AGENTBUS_INSTALL_SH=$PWD/install.sh AGENTBUS_RELEASE_URL=file:///tmp/dist \
   AGENTBUS_VERSION=0.6.10-local sh tools/launch-check.sh
 ```
-
-Copy needs srt's wall, which cannot start inside another wall: run the check from your
-own terminal, not from an agent's turn in the box.
 
 ## Releases
 

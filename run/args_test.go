@@ -8,7 +8,6 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
-	"github.com/staysup/agentbus/settings"
 )
 
 func TestIDScanner(t *testing.T) {
@@ -53,7 +52,7 @@ func TestIDScanner(t *testing.T) {
 // It names the session and where the turn works, and points to the tools and
 // the guide for the rest.
 func TestTurnText(t *testing.T) {
-	place := placeText(settings.ModeCopy, "/copies/ws_1", "mac")
+	place := placeText("/w/site", "mac")
 	got := turnText("abc", place, true)
 	want := "You run in AgentBus, in session abc. " + place + "\n" + toolsText
 	if got != want {
@@ -83,20 +82,18 @@ func TestTurnText(t *testing.T) {
 // offers applying or says the turn cannot.
 func TestTurnTextSaysWhereItWorks(t *testing.T) {
 	for _, tc := range []struct {
-		name, mode, folder, runner string
-		say, deny                  []string
+		name, folder, runner string
+		say, deny            []string
 	}{
-		{"a folder", settings.ModeDirect, "/w/site", "mac", []string{"Your working folder is /w/site on the runner mac.", "your edits land there at once"},
+		{"a folder", "/w/site", "mac", []string{"Your working folder is /w/site on the runner mac.", "your edits land there at once"},
 			[]string{"copy", "Copy", "applied", "no working folder", "Your mode"}},
-		{"a runner with no name", settings.ModeDirect, "/w/site", "", []string{"Your working folder is /w/site. "},
+		{"a runner with no name", "/w/site", "", []string{"Your working folder is /w/site. "},
 			[]string{"runner", "copy", "Copy"}},
-		{"no folder", settings.ModeDirect, "", "vm", []string{"You have no working folder of the person's.", "the session's scratch folder on the runner vm, your current folder"},
+		{"no folder", "", "vm", []string{"You have no working folder of the person's.", "the session's scratch folder on the runner vm, your current folder"},
 			[]string{"copy", "Copy", "the person's own", "land there"}},
-		{"a copy", settings.ModeCopy, "/copies/ws_1", "mac", []string{"Your mode is Copy", "your own copy of the person's folder", "only when applied"},
-			[]string{"Direct", "at once", "/copies"}},
 	} {
 		for _, tools := range []bool{true, false} {
-			got := turnText("abc", placeText(tc.mode, tc.folder, tc.runner), tools)
+			got := turnText("abc", placeText(tc.folder, tc.runner), tools)
 			for _, s := range tc.say {
 				if !strings.Contains(got, s) {
 					t.Errorf("%s, tools %v: lacks %q:\n%s", tc.name, tools, s, got)
@@ -104,7 +101,7 @@ func TestTurnTextSaysWhereItWorks(t *testing.T) {
 			}
 			// Never untrue for the turn, and never a fact the guide or a
 			// tool owns: no route, no app, no apply rule.
-			for _, s := range append(tc.deny, "/apply", "you cannot", "may apply", "/api/v0/", "run_command", "ask_agent", "review_turn", "{mode}", "{tools}") {
+			for _, s := range append(tc.deny, "/apply", "you cannot", "may apply", "/api/v0/", "run_command", "ask_agent", "start_agent", "{mode}", "{tools}") {
 				if strings.Contains(got, s) {
 					t.Errorf("%s, tools %v: says %q:\n%s", tc.name, tools, s, got)
 				}
@@ -158,39 +155,44 @@ func TestTurnEnv(t *testing.T) {
 	}
 }
 
-// The line names who asked, and with tools the asking turn's diff and its
-// session's turns through read_api; nothing for a turn nobody asked for. A
-// turn token may always read its own request tree, so there is no setting
-// that leaves it out. It names no variable and no program.
+// The line names who asked, and with tools the asking turn's work through
+// read_api; nothing for a turn nobody asked for. A turn may always read the turn
+// that asked it, so there is no setting that leaves it out. It names no variable and no program.
 func TestAskedLine(t *testing.T) {
 	o := &event.Origin{Kind: event.OriginAsked, Session: "s1", Turn: "t_1"}
 	line := askedLine(askedBy(o), true, false, false)
-	for _, want := range []string{"session s1, turn t_1", `read_api "/api/v0/turns/t_1/changes?session=s1"`, `read_api "/api/v0/turns?session=s1"`} {
+	for _, want := range []string{"session s1, turn t_1", `read_api "/api/v0/turns/t_1/tools?session=s1"`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("line lacks %q: %s", want, line)
 		}
 	}
+	// It may read the turn that asked, and no other of that session.
+	if strings.Contains(line, "/api/v0/turns?session=") {
+		t.Errorf("it names the asker's other turns: %s", line)
+	}
 	if line := askedLine(askedBy(o), false, false, false); line != "Another agent asked for this work, from session s1, turn t_1." {
 		t.Errorf("no tools: %s", line)
 	}
-	// Apart, in a workspace made for the ask: what its folder holds, and no
-	// read of the asker's session, which its token does not reach.
-	apart := askedLine(askedBy(o), true, true, false)
-	if !strings.Contains(apart, "holds that agent's work as it was when it asked") || strings.Contains(apart, "read_api") {
-		t.Errorf("apart: %s", apart)
-	}
 	// In its asker's scratch: the files are there, and no change is recorded to read.
-	shared := askedLine(askedBy(o), true, false, true)
+	shared := askedLine(askedBy(o), true, true, false)
 	if !strings.Contains(shared, "same scratch folder as that agent") || strings.Contains(shared, "read_api") {
 		t.Errorf("in the asker's scratch: %s", shared)
 	}
-	for _, line := range []string{line, askedLine(askedBy(o), false, false, false), apart} {
+	// In a scratch of its own: none of the asker's files, no read of changes it
+	// does not hold, and the three ways the work can reach it.
+	own := askedLine(askedBy(o), true, false, true)
+	for _, want := range []string{"scratch folder of your own", "none of that agent's files", "push a branch", "folder named", "scratch asker"} {
+		if !strings.Contains(own, want) || strings.Contains(own, "read_api") {
+			t.Errorf("in a scratch of its own, want %q and no read_api: %s", want, own)
+		}
+	}
+	for _, line := range []string{line, askedLine(askedBy(o), false, false, false), shared, own} {
 		if strings.Contains(line, "AGENTBUS_") || strings.Contains(line, "agentbus-api") || strings.Contains(line, "curl") {
 			t.Errorf("the line names the shell path: %s", line)
 		}
 	}
 	for _, o := range []*event.Origin{nil, {Kind: event.OriginResult, Session: "s1", Turn: "t_1"}, {Kind: event.OriginAsked, Session: "s1"}} {
-		if line := askedLine(askedBy(o), true, true, false); line != "" {
+		if line := askedLine(askedBy(o), true, false, false); line != "" {
 			t.Errorf("%v: %s", o, line)
 		}
 	}

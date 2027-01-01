@@ -2,9 +2,7 @@ package queue
 
 import (
 	"errors"
-	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -35,25 +33,25 @@ func TestKeysKeepOnlyHashesAndAnyIsRevoked(t *testing.T) {
 	if has, err := q.HasKeys(DefaultTeam); err != nil || has {
 		t.Fatalf("a new queue has keys: %v %v", has, err)
 	}
-	root, _, err := q.CreateKey(DefaultTeam, "first key", false, policy.Spec{}, "", "hash-root", now)
+	root, err := q.CreateKey(DefaultTeam, "first key", policy.Spec{}, nil, "hash-root", now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	one, _, err := q.CreateKey(DefaultTeam, "one", false, policy.Spec{}, "", "hash-one", now.Add(time.Second))
+	one, err := q.CreateKey(DefaultTeam, "one", policy.Spec{}, nil, "hash-one", now.Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := q.CreateKey(DefaultTeam, "bad\nname", false, policy.Spec{}, "", "hash-x", now); !errors.Is(err, ErrKeyName) {
+	if _, err := q.CreateKey(DefaultTeam, "bad\nname", policy.Spec{}, nil, "hash-x", now); !errors.Is(err, ErrKeyName) {
 		t.Errorf("a name with a line break: %v", err)
 	}
 	if k, err := q.KeyByHash("hash-one"); err != nil || k.ID != one.ID {
 		t.Fatalf("the key by its hash: %v", err)
 	}
-	two, _, err := q.CreateKey(DefaultTeam, "two", false, policy.Spec{}, "", "hash-two", now.Add(2*time.Second))
+	two, err := q.CreateKey(DefaultTeam, "two", policy.Spec{}, nil, "hash-two", now.Add(2*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, one.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, one.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := q.KeyByHash("hash-one"); !errors.Is(err, ErrNotFound) {
@@ -67,7 +65,7 @@ func TestKeysKeepOnlyHashesAndAnyIsRevoked(t *testing.T) {
 		t.Fatalf("list %+v", ks)
 	}
 	// The root goes too, and with it every key, the agents' among them.
-	if _, err := q.RevokeKey(DefaultTeam, root.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, root.ID); err != nil {
 		t.Fatalf("revoke the root: %v", err)
 	}
 	if _, err := q.KeyByHash("hash-two"); !errors.Is(err, ErrNotFound) {
@@ -81,53 +79,6 @@ func TestKeysKeepOnlyHashesAndAnyIsRevoked(t *testing.T) {
 	}
 }
 
-// Sign-ins never pile up: past MaxSignInKeys the one used longest ago goes,
-// and a key the person made is never revoked by a sign-in.
-func TestSignInKeysArePruned(t *testing.T) {
-	q := keysQueue(t)
-	now := time.Unix(1_800_000_000, 0)
-	mine, _, err := q.CreateKey(DefaultTeam, "mine", false, policy.Spec{}, "", "hash-mine", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var first Key
-	for i := 0; i < MaxSignInKeys; i++ {
-		k, revoked, err := q.CreateKey(DefaultTeam, "cockpit", true, policy.Spec{}, "", fmt.Sprintf("hash-%d", i), now.Add(time.Duration(i)*time.Second))
-		if err != nil || revoked != nil {
-			t.Fatalf("sign-in %d: revoked %v err %v", i, revoked, err)
-		}
-		if i == 0 {
-			first = k
-		}
-	}
-	_, revoked, err := q.CreateKey(DefaultTeam, "cockpit", true, policy.Spec{}, "", "hash-more", now.Add(time.Hour))
-	if err != nil || revoked == nil || revoked.ID != first.ID {
-		t.Fatalf("one sign-in past the bound revoked %+v, want the oldest; err %v", revoked, err)
-	}
-	if _, err := q.KeyByHash("hash-mine"); err != nil {
-		t.Errorf("the person's own key was revoked: %v (%s)", err, mine.ID)
-	}
-}
-
-// With MaxKeys keys of the person's own, one more is refused, but a sign-in
-// still gets its key: agentbus open is the way back in whatever else there
-// is (found in review, 2026-12-09).
-func TestSignInPassesTheKeyLimit(t *testing.T) {
-	q := keysQueue(t)
-	now := time.Unix(1_800_000_000, 0)
-	for i := 1; i < MaxKeys; i++ { // the root is one
-		if _, _, err := q.CreateKey(DefaultTeam, "tool", false, policy.Spec{}, "", fmt.Sprintf("hash-tool-%d", i), now); err != nil {
-			t.Fatalf("key %d: %v", i, err)
-		}
-	}
-	if _, _, err := q.CreateKey(DefaultTeam, "tool", false, policy.Spec{}, "", "hash-tool-more", now); !errors.Is(err, ErrTooManyKeys) {
-		t.Fatalf("one key past MaxKeys: %v, want ErrTooManyKeys", err)
-	}
-	if _, _, err := q.CreateKey(DefaultTeam, "cockpit", true, policy.Spec{}, "", "hash-signin", now); err != nil {
-		t.Fatalf("a sign-in with MaxKeys keys: %v", err)
-	}
-}
-
 // A key is made through a maker key only while that key is not revoked: the
 // check is in the insert's transaction, so a revoke in flight wins. No
 // maker (up, agentbus open's socket, a Direct turn) is never refused for
@@ -135,14 +86,14 @@ func TestSignInPassesTheKeyLimit(t *testing.T) {
 func TestCreateKeyNeedsALiveMaker(t *testing.T) {
 	q := keysQueue(t)
 	now := time.Unix(1_800_000_000, 0)
-	maker, _, err := q.CreateKey(DefaultTeam, "maker", false, policy.Spec{}, "", "h-maker", now)
+	maker, err := q.CreateKey(DefaultTeam, "maker", policy.Spec{}, nil, "h-maker", now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := q.CreateKey(DefaultTeam, "child", false, policy.Spec{}, maker.ID, "h-child", now); err != nil {
+	if _, err := q.CreateKey(DefaultTeam, "child", policy.Spec{}, byRef(maker.ID), "h-child", now); err != nil {
 		t.Fatalf("through a live maker: %v", err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, maker.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, maker.ID); err != nil {
 		t.Fatal(err)
 	}
 	for _, signIn := range []bool{false, true} {
@@ -150,14 +101,20 @@ func TestCreateKeyNeedsALiveMaker(t *testing.T) {
 		if signIn {
 			name = "cockpit, Dec 9"
 		}
-		if _, _, err := q.CreateKey(DefaultTeam, name, signIn, policy.Spec{}, maker.ID, fmt.Sprintf("h-late-%v", signIn), now); !errors.Is(err, ErrMakerRevoked) {
+		var err error
+		if signIn {
+			_, _, err = q.CreateSignIn(DefaultTeam, name, byRef(maker.ID), "h-late-signin", nil, now)
+		} else {
+			_, err = q.CreateKey(DefaultTeam, name, policy.Spec{}, byRef(maker.ID), "h-late", now)
+		}
+		if !errors.Is(err, ErrMakerRevoked) {
 			t.Errorf("sign-in %v through a revoked maker: %v, want ErrMakerRevoked", signIn, err)
 		}
 	}
-	if _, _, err := q.CreateKey(DefaultTeam, "ghost", false, policy.Spec{}, "key_0000000000000000", "h-ghost", now); !errors.Is(err, ErrMakerRevoked) {
+	if _, err := q.CreateKey(DefaultTeam, "ghost", policy.Spec{}, byRef("key_0000000000000000"), "h-ghost", now); !errors.Is(err, ErrMakerRevoked) {
 		t.Errorf("through no such key: %v, want ErrMakerRevoked", err)
 	}
-	if _, _, err := q.CreateKey(DefaultTeam, "nobody", false, policy.Spec{}, "", "h-nobody", now); err != nil {
+	if _, err := q.CreateKey(DefaultTeam, "nobody", policy.Spec{}, nil, "h-nobody", now); err != nil {
 		t.Errorf("with no maker: %v", err)
 	}
 	ks, err := q.Keys(DefaultTeam)
@@ -165,34 +122,9 @@ func TestCreateKeyNeedsALiveMaker(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, k := range ks {
-		if k.Name == "late" || k.Name == "ghost" || strings.HasPrefix(k.Name, "cockpit") {
+		if k.Name == "late" || k.Name == "ghost" {
 			t.Errorf("a key made through a revoked or unknown maker: %+v", k)
 		}
-	}
-}
-
-// A name that starts with the word cockpit is for the cockpit's sign-in keys
-// only: a key made another way cannot pass for a browser's sign-in, in any
-// case. Other words that start the same are fine (found in review,
-// 2026-12-09).
-func TestSignInNamesAreReserved(t *testing.T) {
-	q := keysQueue(t)
-	now := time.Unix(1_800_000_000, 0)
-	for i, name := range []string{"cockpit", "cockpit, Chrome, Dec 9", "Cockpit, Dec 9", "COCKPIT x"} {
-		if _, _, err := q.CreateKey(DefaultTeam, name, false, policy.Spec{}, "", fmt.Sprintf("h-r%d", i), now); !errors.Is(err, ErrKeyNameReserved) {
-			t.Errorf("%q made another way: %v, want ErrKeyNameReserved", name, err)
-		}
-	}
-	for i, name := range []string{"cockpits", "cockpit-ops", "my cockpit", "deploy"} {
-		if _, _, err := q.CreateKey(DefaultTeam, name, false, policy.Spec{}, "", fmt.Sprintf("h-o%d", i), now); err != nil {
-			t.Errorf("%q: %v", name, err)
-		}
-	}
-	if _, _, err := q.CreateKey(DefaultTeam, "cockpit, Safari, Dec 9", true, policy.Spec{}, "", "h-s", now); err != nil {
-		t.Errorf("a sign-in's own name: %v", err)
-	}
-	if _, _, err := q.CreateKey(DefaultTeam, "deploy", true, policy.Spec{}, "", "h-s2", now); !errors.Is(err, ErrKeyName) {
-		t.Errorf("a sign-in key not named for the cockpit: %v", err)
 	}
 }
 
@@ -200,11 +132,11 @@ func TestSignInNamesAreReserved(t *testing.T) {
 func TestKeyHashesIncludeRevoked(t *testing.T) {
 	q := keysQueue(t)
 	now := time.Unix(1_800_000_000, 0)
-	k, _, err := q.CreateKey(DefaultTeam, "one", false, policy.Spec{}, "", "hash-one", now)
+	k, err := q.CreateKey(DefaultTeam, "one", policy.Spec{}, nil, "hash-one", now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, k.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	got, err := q.KeyHashes(DefaultTeam)

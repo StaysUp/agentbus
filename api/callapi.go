@@ -265,7 +265,7 @@ func callReplyCut(text string, from int, again bool) string {
 	if end < len(text) && !again {
 		note += " This was a write: it is not called again for the rest. Read what it changed with a GET."
 	} else if end < len(text) {
-		note += " Call again with from " + strconv.Itoa(end) + " for the next part, or read less: page a list with ?limit= and ?before=, or read a turn's files one by one at GET /api/v0/turns/{id}/changes."
+		note += " Call again with from " + strconv.Itoa(end) + " for the next part, or read less: page a list with ?limit= and ?before=, or read a turn's tool calls a page at a time at GET /api/v0/turns/{id}/tools."
 	}
 	return text[from:end] + note + "]"
 }

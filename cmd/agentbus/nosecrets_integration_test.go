@@ -27,6 +27,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -256,8 +257,8 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if code, out := putSecret(t, ns.server, ns.tok, "model/openrouter", nsORKey); code != http.StatusOK {
 		t.Fatalf("set the key: %d %v", code, out)
 	}
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
-		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": "DeepSeek", "harness": "claude",
+		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"}))
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
 	}
@@ -266,7 +267,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	var turn, exchange, failMsg string
 	waitFor(t, "the running turn in the server's record", func() bool {
 		jj := waitState(t, ns.server, ns.tok, j.ID)
-		if jj.State == queue.Failed || jj.State == queue.Cancelled {
+		if jj.State == queue.Finished || jj.State == queue.Failed || jj.State == queue.Cancelled {
 			failMsg = fmt.Sprintf("job %s %s %s", jj.State, jj.Reason, jj.Result)
 			return true
 		}
@@ -754,8 +755,8 @@ func TestRunnerHomePerSession(t *testing.T) {
 	if code, out := putSecret(t, ns.server, ns.tok, "model/openrouter", nsORKey); code != http.StatusOK {
 		t.Fatalf("set the key: %d %v", code, out)
 	}
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
-		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": "DeepSeek", "harness": "claude",
+		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"}))
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
 	}
@@ -780,7 +781,7 @@ func TestRunnerHomePerSession(t *testing.T) {
 		}
 		return ""
 	}
-	first := map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "machine": ns.connector, "isolate": true}
+	first := map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "machine": ns.connector}
 	first["prompt"] = "first of A"
 	a, repA := turn(first)
 	homeA := homeOf(repA)

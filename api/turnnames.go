@@ -40,43 +40,58 @@ const (
 	turnFolderBoth       = "send folder or folder_ref, not both"
 	turnFolderNoAgent    = "a turn that names its folder needs agent: its mode picks the workspace"
 	turnNoAgent          = "a first turn needs agent: send agent and prompt to start a session, or session to continue one"
+	turnReportAlone      = "report is for a first turn, which opens its session: a session reports as it was opened to, and POST /api/v0/ons adds another report"
 	turnOnAlone          = "on goes with folder or folder_ref"
+	turnOnNoScratch      = "on goes with folder or folder_ref, or with scratch own"
 	badTurnFolder        = "folder must be a folder's name as GET /api/v0/folders lists it, 1 to 255 bytes with no / in it; a path goes to POST /api/v0/sessions"
 	badTurnOn            = "on must be a machine's name or id as GET /api/v0/runners lists it, 1 to 255 bytes"
 	badAgentName         = "agent must be a saved agent's id or name, at most 100 bytes; GET /api/v0/agents lists them"
 )
 
-// namedAgentID is the id of the saved agent v names on POST /api/v0/turns.
+// agentOf is the id of the saved agent v names, wherever a request or a file names one:
+// the one place that reads an agent's name as an id.
 // An id is used as it is, so ids keep working: an id always wins over another
 // agent's name, and a removed agent's id stays that id (resolveAgent then
 // says it was removed), never another agent's name. Else v is a saved
 // agent's name, ignoring case. A value that names neither and has no id's
 // shape is refused here, in the turn's own words (msg); one of an id's shape
 // goes on to resolveAgent, which says it is not a saved agent, as for every
-// route that takes an agent's id.
-func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
+// route that takes an agent's id. The name of one c does not see names none.
+func (a *API) agentOf(c *caller, v ids.AgentText) (id ids.AgentID, msg string) {
+	id = ids.AgentID(v)
 	if v == "" || a.cfg.Agents == nil {
-		return v, ""
+		return id, ""
 	}
 	if len(v) > agents.MaxName {
-		return v, badAgentName
+		return id, badAgentName
 	}
-	if _, err := a.cfg.Agents.Resolve(v); err == nil || errors.Is(err, agents.ErrRemoved) {
-		return v, ""
+	if a.isAgentID(id) {
+		return id, ""
 	}
-	if ag, ok := a.cfg.Agents.Named(string(v)); ok {
+	if ag, ok := a.cfg.Agents.Named(string(v)); ok && c.sees(c.agent(ag.ID)) {
 		return ag.ID, ""
 	}
 	if !sessionID.MatchString(string(v)) {
-		return v, "agent " + strconv.Quote(string(v)) + " is not a saved agent's id or name; GET /api/v0/agents lists them"
+		return id, "agent " + strconv.Quote(string(v)) + " is not a saved agent's id or name; GET /api/v0/agents lists them"
 	}
-	return v, ""
+	return id, ""
 }
 
-// firstTurn serves POST /api/v0/turns for a turn that names its folder
-// (folder by name, or folder_ref) in place of a session: it opens the session
-// as POST /api/v0/sessions with agent and folder_ref would (the agent's mode
-// picks the workspace) and queues its first turn, in one write.
+// isAgentID says v is a saved agent's id, a removed one's too, and no name.
+func (a *API) isAgentID(v ids.AgentID) bool {
+	if a.cfg.Agents == nil {
+		return true
+	}
+	_, err := a.cfg.Agents.Resolve(v)
+	return err == nil || errors.Is(err, agents.ErrRemoved)
+}
+
+// firstTurn serves POST /api/v0/turns for a turn that names no session: it
+// opens the session as POST /api/v0/sessions would, and queues its first turn,
+// in one write. With a folder (folder by name, or folder_ref) the agent's mode
+// picks the workspace. With none, a turn token's session opens where the asking
+// turn works, or, for an agent that may do less, in a workspace of its own
+// (askedWorkspace); an API key's runs in a scratch of its own (openSession).
 //
 // A key that already made a turn got that turn before this (run: the
 // queue's own key lookup, queue.TurnOfKey, on what the request sent), so
@@ -84,7 +99,7 @@ func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
 //
 // Nothing is made unless the turn is queued. Every check is a read and runs
 // first: the body, the agent, the folder, the session's plan (openSession
-// with a plan writes nothing), the turn token's tree rule, the shell checks.
+// with a plan writes nothing), the mode a turn token's work is held to, the shell checks.
 // Then one job write (queue.CreateOpeningTurn) checks the queue's refusals
 // (the key, a removed machine, a revoked key, a full queue) and
 // only then, in its transaction, writes the opener's on and the plan
@@ -93,12 +108,15 @@ func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
 // '/'), and its
 // agent. A retry with the same key plans the same session and the queue
 // answers with the job the key made.
-//
-// With no folder there is no workspace to plan: the session runs in scratch
-// (planScratch).
 func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnRequest, k queue.Asked) {
 	named := body.Folder != "" || body.FolderRef != ""
 	switch {
+	case body.Scratch != "" && (body.Session != "" || named):
+		writeError(w, http.StatusBadRequest, scratchBeside)
+		return
+	case body.On != "" && !named && body.Scratch != ScratchOwn:
+		writeError(w, http.StatusBadRequest, turnOnNoScratch)
+		return
 	case body.Session != "":
 		writeError(w, http.StatusBadRequest, turnFolderAndSession)
 		return
@@ -125,36 +143,46 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	if msg := checkReport(body.Report); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
 	if m := body.TimeoutMinutes; m != 0 && (m < 1 || m > MaxCommandMinutes) {
 		writeError(w, http.StatusBadRequest, commandBadTimeout)
 		return
 	}
-	var msg string
-	if body.Agent, msg = a.namedAgentID(body.Agent); msg != "" {
+	who := callerOf(r)
+	agent, msg := a.agentOf(who, body.Agent)
+	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	// Who asks: a turn token's turn asks for work in its tree (askedLinks).
-	who := callerOf(r)
 	var links queue.Links
-	if l, ok := who.limits.(agentLimits); ok {
-		links = askedLinks(l.g)
+	asker, asked := who.limits.(agentLimits)
+	if asked {
+		links = askedLinks(asker.g)
 	}
-	links.KeyID, links.KeyName = who.KeyID, who.KeyName
-	ag, ok := a.turnAgent(w, body.Agent, k)
+	links.KeyID, links.KeyName, links.SignIn = who.KeyID, who.KeyName, who.SignIn
+	ag, ok := a.turnAgent(w, who, agent, "", k)
 	if !ok {
 		return
 	}
 	// The agent is decided here, before the session is made.
-	if !who.decideTurn(a, w, "", ag) {
+	if !who.decideTurn(a, w, "", agent) {
 		return
 	}
-	req := SessionRequest{Agent: body.Agent}
+	// A turn that opens a session where it works needs what POST
+	// /api/v0/sessions asks of its key. One that names a folder has needed
+	// startTurn alone since 0.7.1, and goes on so.
+	if asked && !named && !who.decide(a, w, "createSession", fresh(policy.Session)) {
+		return
+	}
+	req := SessionRequest{Agent: ids.AgentText(agent), Report: body.Report, Scratch: body.Scratch}
 	if k.Key != "" {
 		req.IdempotencyKey = "turn/" + k.Scoped()
 	}
 	plan := &sessionPlan{}
-	opened := func(s CreateSessionResponse) { body.Session = s.Session }
 	if named {
 		ref, machine, status, msg, err := a.namedFolder(r, body.Folder, body.FolderRef, body.On)
 		if err != nil {
@@ -166,30 +194,41 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 			return
 		}
 		req.FolderRef, req.Machine = ref, machine
-		a.openSession(w, r, req, plan, opened)
-	} else {
-		a.planScratch(w, who, req, ag, plan, opened)
 	}
-	if body.Session == "" {
+	if body.Scratch == ScratchOwn && body.On != "" {
+		machine, status, msg, err := a.namedMachine(r, body.On)
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		if msg != "" {
+			writeError(w, status, msg)
+			return
+		}
+		req.Machine = machine
+	}
+	if !a.openSession(w, r, req, plan) {
 		return
 	}
+	body.Session = plan.session
 	wsp := plan.workspace
-	// A turn token's tree rule (askChecks), read on the plan: its own
-	// session opens this one, so only the mode is left to hold it to.
-	if l, ok := who.limits.(agentLimits); ok && !policy.Of(wsp.Mode).Within(l.g.Policy) {
-		writeError(w, http.StatusForbidden, turnBranchRefused)
+	if wsp.ID == "" {
+		a.internal(w) // the session its key made is in no place the record knows
+		return
+	}
+	// What askChecks asks of a session that is there, read on the plan: this
+	// turn opens this one, so only the mode is left to hold it to.
+	if asked && !withinMode(asker.g, wsp) {
+		writeError(w, http.StatusForbidden, turnSendFolder)
 		return
 	}
 	timeLimit := int64(body.TimeoutMinutes) * 60
 	h, isH := harness.Get(ag.Harness)
 	shell := isH && h.Info().NoModel
 	if shell {
-		if timeLimit, ok = a.shellTurn(w, who, body, k); !ok {
+		if timeLimit, ok = a.shellTurn(w, who, body); !ok {
 			return
 		}
-	}
-	if !a.mayAskUnboxed(w, who, plan.scratch, ag) {
-		return
 	}
 	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session)}
 	placeOn(&spec, wsp, plan.scratch)
@@ -201,21 +240,15 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 	if spec.Model == "" {
 		spec.AgentModel = ag.Model
 	}
-	job, created, err := a.cfg.Queue.CreateOpeningTurn(queue.DefaultTeam, k, spec, links,
-		queue.Opening{Ons: plan.ons, Record: func() error {
-			if err := a.recordPlan(plan); err != nil || a.afterRecord == nil {
-				return err
-			}
-			return a.afterRecord()
-		}})
+	job, created, err := a.cfg.Queue.CreateOpeningTurn(queue.DefaultTeam, k, spec, links, a.opening(plan))
 	a.answerQueued(w, r, job, created, err)
 }
 
-// sessionPlan is the session a one-call first turn opens, planned and not
-// yet written (openSession with a plan): what recordPlan writes in the turn's
-// job write, and only there.
+// sessionPlan is a session to open, planned and not yet written (openSession):
+// what recordPlan writes in the one write that opens it, alone or with its first
+// turn, and only there.
 type sessionPlan struct {
-	// workspace is the workspace the turn runs in, as planned: read from the
+	// workspace is the workspace its turns run in, as planned: read from the
 	// record when it is there, else as wsEvent will make it.
 	workspace store.Workspace
 	// scratch, for a session with no folder, is the session whose scratch it
@@ -226,77 +259,45 @@ type sessionPlan struct {
 	// created is the session.created to write, with its key and hash; nil
 	// when the key already made the session.
 	created *event.Event
-	// session is the session's id; agent and harness its agent, to bind.
+	// session is the session's id; agent its agent, to bind, and own that agent as
+	// it is, empty for a session that has it already.
 	session string
 	agent   ids.AgentID
-	harness string
-	// ons are the ons over the session, written in the job's transaction.
+	own     agents.Agent
+	// ons are the ons over the session, written in the same transaction.
 	ons []queue.WatchOnRequest
 }
 
-// planWorkspace takes e, a workspace.created of one folder by its
-// reference, as the plan's new workspace.
+// planWorkspace takes e, a workspace.created, as the plan's new workspace, as
+// store.Workspace will read it.
 func (p *sessionPlan) planWorkspace(e event.Event) {
 	p.wsEvent = &e
-	sb := e.Sandbox != nil && *e.Sandbox
-	mode := e.Mode
-	if mode == "" && !sb {
-		mode = store.ModeDirect
+	mode := store.ModeDirect
+	if e.Sandbox != nil && *e.Sandbox {
+		mode = store.ModeCopy
 	}
-	p.workspace = store.Workspace{ID: e.Workspace, FolderRef: e.FolderRef, Machine: e.Machine, Sandbox: sb, Mode: mode, Created: e.Time,
-		Folders: []store.WorkspaceFolder{{FolderRef: e.FolderRef}}}
+	p.workspace = store.Workspace{ID: e.Workspace, Folder: e.Folder, FolderRef: e.FolderRef, Machine: e.Machine, Mode: mode, Created: e.Time}
+	for _, f := range e.Folders {
+		p.workspace.Folders = append(p.workspace.Folders, store.WorkspaceFolder{Name: ids.FolderName(f.Name), Folder: f.Folder, FolderRef: f.FolderRef})
+	}
+	if len(e.Folders) == 0 {
+		p.workspace.Folders = []store.WorkspaceFolder{{Folder: e.Folder, FolderRef: e.FolderRef}}
+	}
 }
 
-// planSession is openSession's last step with a plan: the session its key
-// already made (its earlier write was kept though its job was not: the
-// fault CreateOpeningTurn names), or the one resolve makes, put in plan with
-// its agent and its opener's on, and handed to done. Nothing is written.
-func (a *API) planSession(w http.ResponseWriter, c *caller, body SessionRequest, own *agents.Agent, asker *event.Origin, hash, id string, plan *sessionPlan,
-	resolve func() (event.Event, bool), done func(CreateSessionResponse)) {
-	sID := ""
-	if body.IdempotencyKey != "" {
-		made, hitHash, found, err := a.cfg.Store.CreatedByKey(event.SessionCreated, "$.session", body.IdempotencyKey)
-		if err != nil {
-			a.internal(w)
-			return
+// opening is p as the queue writes it, whole or not at all.
+func (a *API) opening(p *sessionPlan) queue.Opening {
+	return queue.Opening{Ons: p.ons, Record: func() error {
+		if err := a.recordPlan(p); err != nil || a.afterRecord == nil {
+			return err
 		}
-		if found && hitHash != hash {
-			writeError(w, http.StatusConflict, sessionConflict)
-			return
-		}
-		if found {
-			sID = made
-			wsID, found, err := a.cfg.Store.WorkspaceOf(ids.SessionID(made))
-			if err == nil && found {
-				plan.workspace, plan.scratch, _, _, found, err = a.place(wsID)
-			}
-			if err != nil || !found {
-				a.internal(w)
-				return
-			}
-		}
-	}
-	if sID == "" {
-		e, ok := resolve()
-		if !ok {
-			return
-		}
-		e.IdempotencyKey, e.RequestHash = body.IdempotencyKey, hash
-		plan.created, sID = &e, id
-	}
-	plan.session = sID
-	if body.Agent != "" {
-		plan.agent, plan.harness = body.Agent, own.Harness
-	}
-	if asker != nil && body.Report != ReportNone {
-		plan.ons = append(plan.ons, a.reportBackOn(sID, body.Report, "session/"+sID, c, asker))
-	}
-	done(CreateSessionResponse{Session: sID, Workspace: plan.workspace.ID})
+		return a.afterRecord()
+	}}
 }
 
-// recordPlan writes plan to control's record: called by the turn's job write
-// in its transaction (queue.Opening.Record), so it never calls the queue.
-// Each write is idempotent, so a retry after a write whose job was not kept
+// recordPlan writes plan to control's record: called in the queue's transaction
+// (queue.Opening.Record), so it never calls the queue.
+// Each write is idempotent, so a retry after a write the queue did not keep
 // writes nothing twice.
 func (a *API) recordPlan(p *sessionPlan) error {
 	if p.wsEvent != nil {
@@ -314,7 +315,7 @@ func (a *API) recordPlan(p *sessionPlan) error {
 		}
 	}
 	if p.agent != "" {
-		bound, err := a.cfg.Store.SetSessionAgent(ids.SessionID(p.session), p.agent, p.harness, a.cfg.Now())
+		bound, err := a.cfg.Store.SetSessionAgent(ids.SessionID(p.session), p.agent, p.own.Harness, a.cfg.Now())
 		if err != nil {
 			return err
 		}
@@ -340,7 +341,10 @@ func turnFingerprint(b TurnRequest) string {
 		"timeout_minutes="+strconv.Itoa(b.TimeoutMinutes),
 		"folder="+strconv.Quote(b.Folder),
 		"folder_ref="+strconv.Quote(b.FolderRef),
-		"on="+strconv.Quote(b.On))
+		"on="+strconv.Quote(b.On),
+		"report="+strconv.Quote(b.Report),
+		"command="+strconv.Quote(b.Command),
+		"scratch="+strconv.Quote(b.Scratch))
 }
 
 // turnScope is the scope of a turn request's idempotency key: a key belongs
@@ -352,8 +356,12 @@ func turnFingerprint(b TurnRequest) string {
 // keys sends it (TestTurnRetryThroughAnotherKeyFindsTheTurn: from 0.6.17 a
 // retry through another of the person's keys finds its turn, since a 409
 // there ran turns twice). The queue keeps the key as sent and indexes it in
-// its scope (queue.Asked), so every reader is shown the key as sent.
+// its scope (queue.Asked), so every reader is shown the key as sent. A step of a
+// run has the run's scope, which no other caller reaches.
 func turnScope(c *caller) string {
+	if c != nil && c.step != nil {
+		return queue.StepScope(c.step.Run)
+	}
 	if c == nil || c.Turn == "" {
 		return ""
 	}
@@ -361,8 +369,35 @@ func turnScope(c *caller) string {
 }
 
 // errPlanTaken: the record already holds another session for the plan's key,
-// or another agent for its session. Answered 500, as no request can make it.
+// or another agent for its session. No first turn can make it, which answers 500.
 var errPlanTaken = errors.New("api: the planned session is taken")
+
+// namedMachine is the id of the machine on names, by its id or its name, as GET
+// /api/v0/runners lists it: an id first, as namedFolder reads on. No such
+// machine is 400, and a name two machines share 409, naming both.
+func (a *API) namedMachine(r *http.Request, on string) (machine string, status int, msg string, err error) {
+	reports, _, err := a.runnerReports(r)
+	if err != nil {
+		return "", 0, "", err
+	}
+	var byName []string
+	for _, m := range reports {
+		switch {
+		case m.ID == on:
+			return m.ID, 0, "", nil
+		case m.Name == on && !slices.Contains(byName, m.ID):
+			byName = append(byName, m.ID)
+		}
+	}
+	switch len(byName) {
+	case 0:
+		return "", http.StatusBadRequest, "no machine has the name or id " + strconv.Quote(on) + "; GET /api/v0/runners lists them", nil
+	case 1:
+		return byName[0], 0, "", nil
+	}
+	slices.Sort(byName)
+	return "", http.StatusConflict, "machines " + strings.Join(byName, " and ") + " are both named " + strconv.Quote(on) + ": send on with the machine's id", nil
+}
 
 // namedFolder is the folder a turn names, by its name or its reference, and
 // its machine, read from the machines' reports (runnerReports, the rows GET

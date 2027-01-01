@@ -251,13 +251,18 @@ func (s *Store) indexBatch(calls, replies int64) (more bool, err error) {
 		}
 		seen[hash] = true
 		var id int64
+		var f form
+		var n int64
 		var b []byte
-		err := s.r.QueryRow(`SELECT p.rowid, p.bytes FROM pieces p WHERE p.hash = ?
-			AND NOT EXISTS (SELECT 1 FROM search_indexed i WHERE i.piece = p.rowid)`, hash).Scan(&id, &b)
+		err := s.r.QueryRow(`SELECT p.rowid, p.held, p.size, p.bytes FROM pieces p WHERE p.hash = ?
+			AND NOT EXISTS (SELECT 1 FROM search_indexed i WHERE i.piece = p.rowid)`, hash).Scan(&id, &f, &n, &b)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		if b, err = unpack(f, n, b); err != nil {
 			return err
 		}
 		size += len(b)
@@ -270,25 +275,21 @@ func (s *Store) indexBatch(calls, replies int64) (more bool, err error) {
 		}
 		return 1<<63 - 1
 	}
-	rows, err := s.r.Query(`SELECT rowid, pieces FROM calls WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?`,
+	rows, err := s.r.Query(`SELECT rowid, list FROM calls WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?`,
 		mark.call, upTo(calls), searchIndexBatch)
 	if err != nil {
 		return false, fmt.Errorf("store: search index: %w", err)
 	}
 	type call struct {
 		id   int64
-		refs []pieceRef
+		list []byte
 	}
 	var cs []call
 	for rows.Next() {
 		var c call
-		var list string
-		if err := rows.Scan(&c.id, &list); err != nil {
+		if err := rows.Scan(&c.id, &c.list); err != nil {
 			rows.Close()
 			return false, fmt.Errorf("store: search index: %w", err)
-		}
-		if json.Unmarshal([]byte(list), &c.refs) != nil {
-			c.refs = nil // a list this build cannot read: Search reads none of it either
 		}
 		cs = append(cs, c)
 	}
@@ -297,11 +298,16 @@ func (s *Store) indexBatch(calls, replies int64) (more bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("store: search index: %w", err)
 	}
+	ls := newLists(s.r)
 	for _, c := range cs {
 		if size >= searchIndexBatchBytes {
 			break
 		}
-		for _, r := range c.refs {
+		refs, err := ls.pieces(c.list)
+		if err != nil && !unreadable(err) {
+			return false, fmt.Errorf("store: search index: %w", err)
+		}
+		for _, r := range refs { // none of a list that cannot be read: Search reads none of it either
 			if !searchedRef(r) {
 				continue
 			}

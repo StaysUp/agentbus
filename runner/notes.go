@@ -25,6 +25,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"time"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
@@ -217,14 +218,14 @@ func (at *attempt) claimNotes(ids []int64) ([]int64, error) {
 // errClaim: control did not hold or refuse the claim; the notes wait.
 var errClaim = errors.New("runner: control did not answer the notes claim")
 
+// askTimeout bounds the one call to control a main-thread model call may wait for.
+const askTimeout = 2 * time.Second
+
 // TakeNotes gives the running turn of session with this id the notes it
 // keeps, for its next main-thread model call (replay.Notes). A turn this
 // runner does not run, or one of another session, has none.
 func (r *Runner) TakeNotes(session, turn string) []event.Added {
 	if at := r.sessionAttempt(session, turn); at != nil {
-		// The agent waits for this call: the moment the copy may take in
-		// the folder, when it asked (turnupdate.go).
-		at.updateIfAsked()
 		return at.takeNotes(at.claimNotes)
 	}
 	return nil
@@ -238,22 +239,14 @@ func (r *Runner) ReturnNotes(session, turn string, notes []event.Added) {
 	}
 }
 
-// Refused says the turn's agent read a refusal of the system (replay.Notes):
-// the turn gets its wall's note for it (run.Engine.WallNote) as a note of the
-// runner's own, for the call being made: the refusal the wall's report holds
-// and the one way round it, each kind once a turn, or the general note once.
-// A turn with no wall gets nothing. It answers whether it kept a note now.
-func (r *Runner) Refused(session, turn string) bool {
-	at := r.sessionAttempt(session, turn)
-	if at == nil || r.cfg.Engine == nil {
-		return false
-	}
-	text := r.cfg.Engine.WallNote(session, turn)
-	if text == "" {
-		return false
-	}
-	at.localNote(text)
-	return true
+// localNote keeps a note the runner itself gives the turn, such as who asked, to
+// go with its next main-thread call. Its id is below zero: it is no note of
+// control's, and the record holds it as given.
+func (at *attempt) localNote(text string) {
+	at.mu.Lock()
+	defer at.mu.Unlock()
+	at.local--
+	at.notes = append(at.notes, queue.Note{ID: at.local, Text: text})
 }
 
 // GaveNotes marks the notes a call of the turn carried that the vendor

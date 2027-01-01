@@ -5,7 +5,7 @@ A release is made by GitHub Actions when a `v*` tag is pushed
 
 The workflow has four jobs. `tag` checks the tag. `gate` checks that CI passed on `main` for the
 tag's exact commit; it runs no test again. `build`
-builds everything the release publishes: the cockpit, the tools bundles, and goreleaser with
+builds everything the release publishes: the cockpit, the registry check, and goreleaser with
 publishing skipped. It holds no secret. `publish` holds the two tokens and has no checkout. It
 uploads the build's files with `gh` and runs nothing from them.
 
@@ -17,9 +17,14 @@ release, though it never sees a token.
 
 1. **Tag the cockpit first.** The release packs the cockpit at the tag of the same name
    (`tools/pack-cockpit.sh`), so `StaysUp/agentbus-cockpit` needs `vX.Y.Z` before this repo does.
-   **Tag the registry too.** The release packs the registry's packages at the tag of the same
-   name (`tools/pack-registry.sh`), so `StaysUp/agentbus-registry` needs `vX.Y.Z` as well. A dry
-   run packs the registry's `main`. In both, the build stops before anything is published when:
+   **Pack the registry, and tag it too.** The registry's packages are committed here, in
+   `packages/dist`, with the registry commit they came from. When the registry's `main` has moved,
+   run `sh tools/pack-registry.sh main` and land the change. Then tag that same registry commit:
+   `StaysUp/agentbus-registry` needs `vX.Y.Z` as well. The release compares `packages/dist` with
+   the registry at that tag (`tools/pack-registry.sh --check`), and a dry run compares it with the
+   registry's `main`. In both, the build stops before anything is published when:
+   - `packages/dist` differs from the registry, in a file or in the commit;
+   - the registry lacks a tool that `packages/default-tools.txt` names;
    - the registry lacks a package that `tools/release-packages.txt` names;
    - this version's `agentbus packages check` refuses a package;
    - a package copied into `packages/testdata/registry` for the tests is not the registry's file.
@@ -37,10 +42,12 @@ release, though it never sees a token.
    Lima VM `agentbus-dev` as the other machine. It installs the build of a dry run of `main`
    (see Dry run below), so nothing is built on a laptop. Download the run's `release` artifact,
    and set `AGENTBUS_VERSION` to the version its tarballs name (`agentbus_VERSION_linux_arm64.tar.gz`).
-   Not beside a gate on this machine:
+   The tarballs are in the artifact's own `release` folder. Run it in a checkout of the commit the
+   dry run built, so the `install.sh` it checks is that commit's too: without `AGENTBUS_INSTALL_SH`
+   it takes the one on GitHub's `main`. Not beside a gate on this machine:
    ```sh
    gh run download RUN_ID -R staysup/agentbus -n release -D /tmp/agentbus-dry
-   AGENTBUS_RELEASE_URL=file:///tmp/agentbus-dry AGENTBUS_VERSION=VERSION sh tools/launch-check.sh --remote-runner
+   AGENTBUS_INSTALL_SH=install.sh AGENTBUS_RELEASE_URL=file:///tmp/agentbus-dry/release AGENTBUS_VERSION=VERSION sh tools/launch-check.sh --remote-runner
    ```
 4. **Push `main`, then tag it and push the tag.** The tag must be on `main`, and a plain
    `vX.Y.Z`. The workflow refuses a prerelease such as `v0.7.0-rc.1`, because the newest release
@@ -56,8 +63,7 @@ release, though it never sees a token.
    run on `main` has already passed, or the gate stops. Then the gate and
    the build run side by side. When both pass, `publish` waits for you: approve the `release`
    deployment, and it publishes the GitHub release, then the Homebrew formula.
-6. **Check the release.** The release page lists four tarballs, `checksums.txt` and the tool
-   sources. Add a demo video by hand if there is one (`gh release upload vX.Y.Z FILE`). Then check
+6. **Check the release.** The release page lists four tarballs and `checksums.txt`. Add a demo video by hand if there is one (`gh release upload vX.Y.Z FILE`). Then check
    both install paths:
    ```sh
    AGENTBUS_VERSION=X.Y.Z sh tools/launch-check.sh --remote-runner
@@ -65,6 +71,8 @@ release, though it never sees a token.
    ```
    `--remote-runner` also joins the VM to the check's control and runs a turn there, with the
    release installed in the VM too. It starts the VM only if it is stopped, and then stops it.
+   `--brew` updates your Homebrew, trusts the formula (`brew trust`, which Homebrew 7 asks for) and
+   installs it, or upgrades the one you have. Both stay.
 
 The notes live in a file, not in the tag's message, because a file is reviewed with the code,
 and git drops tag-message lines that start with `#`, which Markdown headings need.
@@ -72,8 +80,8 @@ and git drops tag-message lines that start with `#`, which Markdown headings nee
 ## Dry run
 
 Actions → Release → Run workflow, on any branch. `build` makes a snapshot named after the last
-tag, published or not, with the cockpit's `main` and the registry's `main`, checks the registry's packages as a
-release does, and gathers what a release would publish. The files are kept as the
+tag, published or not, with the cockpit's `main` and the registry's `main`, or the branch both have that
+you name in `with` (such as `next/080`). It checks the registry's packages as a release does, and gathers what a release would publish. The files are kept as the
 run's `release` artifact for 7 days. Nothing is published and no secret is read.
 
 ## One-time setup: the Homebrew tap token
@@ -167,8 +175,7 @@ goreleaser has deprecated `brews` (formulas) for `homebrew_casks`. We keep `brew
 
 A cask does not fit yet. Homebrew marks a cask's download as quarantined, and macOS then refuses
 to run a binary that is not signed with a Developer ID and notarized. Today the `agentbus` binary
-is unsigned, and the bundled `git` is only ad-hoc signed (`codesign -dv` says `Signature=adhoc`).
-Node.js is already signed by its publisher. goreleaser's docs offer a post-install hook that
+is unsigned. goreleaser's docs offer a post-install hook that
 removes the quarantine mark instead; that skips Apple's check for everyone who installs, and
 Apple may stop it working, so we do not use it.
 
@@ -185,8 +192,5 @@ What a signed cask needs:
 5. **Code work, ours:**
    - A `notarize.macos` block in `.goreleaser.yaml`, enabled when `MACOS_SIGN_P12` is set. It
      signs and notarizes the darwin `agentbus` binaries, and runs on the Linux runner.
-   - The bundle's `git` signed too. goreleaser signs only what it builds, so `tools/pack-tools.sh`
-     needs a signing step for the darwin bundles. Signing changes the file, so `wall/tools.lock`
-     must hold the signed bundle's sum, and the bundle number goes up.
    - Then swap `brews` for `homebrew_casks` (same tap, `directory: Casks`, and `conflicts` with
      the old formula), and add a note that moves formula users over.

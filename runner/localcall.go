@@ -48,23 +48,34 @@ func (l localRuns) end() {
 	}
 }
 
-// localCall reads the call id from control, makes it, and sends the answer. A
+// localCall reads the call id from control, makes it, and sends the answer. It
+// reads it again before each request to the server, so one whose turn was stopped
+// goes no further. A
 // step that does not get through while control answers the runner's other calls
 // (await) ends the call with that, so the agent never waits for nothing.
 func (at *attempt) localCall(ctx context.Context, id string) {
 	var call integration.LocalCall
 	op := "calls/" + id
-	status := 0
-	end := at.await(ctx, forSetup, func(try context.Context) verdict {
-		var err error
-		status, err = callErr(try, at.r.client(), at.path(op)+"?number="+strconv.Itoa(at.a.Number), at.r.token, nil, &call, nil)
-		return verdictOf(status, err)
-	})
+	read := func(into *integration.LocalCall) (end awaitEnd, status int) {
+		end = at.await(ctx, forSetup, func(try context.Context) verdict {
+			var err error
+			status, err = callErr(try, at.r.client(), at.path(op)+"?number="+strconv.Itoa(at.a.Number), at.r.token, nil, into, nil)
+			return verdictOf(status, err)
+		})
+		return end, status
+	}
+	end, status := read(&call)
 	if end == awaitHeard && status != http.StatusOK {
 		return // nobody waits for it any more
 	}
 	ans := integration.LocalAnswer{Failed: integration.LocalNotDelivered}
 	if end == awaitHeard {
+		call.Live = func() string {
+			if end, status := read(&integration.LocalCall{}); end != awaitHeard || status != http.StatusOK {
+				return "control did not say that this call may go on"
+			}
+			return ""
+		}
 		ans = integration.RunLocal(ctx, at.r.cfg.Version, call)
 		at.r.cfg.Logf("integration.local_call name=%s tool=%s status=%d bytes=%d failed=%s job=%s", call.Integration, call.Tool, ans.Status, ans.Bytes, ans.Failed, at.job.ID)
 	}

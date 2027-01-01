@@ -3,6 +3,7 @@ package jobs
 import (
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/staysup/agentbus/agents"
@@ -28,7 +29,7 @@ func TestTurnStartNamesItsAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	desc := "Reviews Go changes."
-	ag, err := saved.Create(agents.Fields{Mode: settings.ModeCopy, Name: "Reviewer", Description: &desc, Harness: "claude", Access: agents.Subscription})
+	ag, err := saved.Create(agents.Fields{Mode: settings.ModeDirect, Name: "Reviewer", Description: &desc, Harness: "claude", Access: agents.Subscription})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +54,7 @@ func TestTurnStartNamesItsAgent(t *testing.T) {
 		return st
 	}
 	first := start(queue.Spec{Harness: "claude", AgentID: ag.ID, AgentBox: "none", Folder: "/x", Prompt: "one"})
-	if first.Agent == nil || *first.Agent != (TurnAgent{Name: "Reviewer", Description: desc}) {
+	if first.Agent == nil || !reflect.DeepEqual(*first.Agent, TurnAgent{Name: "Reviewer", Description: desc}) {
 		t.Fatalf("first turn's agent: %+v", first.Agent)
 	}
 	edited := "Reviews Go and SQL changes."
@@ -61,10 +62,10 @@ func TestTurnStartNamesItsAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := start(queue.Spec{Harness: "claude", AgentID: ag.ID, AgentBox: "none", Folder: "/x", Prompt: "two"})
-	if next.Agent == nil || *next.Agent != (TurnAgent{Name: "Reviewer", Description: edited}) {
+	if next.Agent == nil || !reflect.DeepEqual(*next.Agent, TurnAgent{Name: "Reviewer", Description: edited}) {
 		t.Fatalf("next turn's agent after the edit: %+v", next.Agent)
 	}
-	if none := start(queue.Spec{Harness: "claude", Folder: "/x", Prompt: "three"}); none.Agent != nil {
-		t.Errorf("a turn with no saved agent got one: %+v", none.Agent)
+	if none := start(queue.Spec{Harness: "shell", Folder: "/x", Prompt: "ls"}); none.Agent != nil {
+		t.Errorf("a command got an agent: %+v", none.Agent)
 	}
 }

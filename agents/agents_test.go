@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -35,9 +36,9 @@ func (n *noted) AddAgent(id string, data json.RawMessage, lines policy.Spec, c a
 	return n.Queue.AddAgent(id, data, lines, c)
 }
 
-func (n *noted) SetAgent(id string, data json.RawMessage, lose []policy.Rule, c agentrow.Change) error {
+func (n *noted) SetAgent(id string, data json.RawMessage, c agentrow.Change) error {
 	n.changes = append(n.changes, c)
-	return n.Queue.SetAgent(id, data, lose, c)
+	return n.Queue.SetAgent(id, data, c)
 }
 
 func (n *noted) RemoveAgent(id string, c agentrow.Change) error {
@@ -56,7 +57,7 @@ func openAt(t *testing.T, dir string) (*Store, *noted) {
 	if has, err := q.HasKeys(queue.DefaultTeam); err != nil {
 		t.Fatal(err)
 	} else if !has {
-		if _, _, err := q.CreateKey(queue.DefaultTeam, "root", false, policy.Spec{}, "", "hash-of-the-test-root", fixed()); err != nil {
+		if _, err := q.CreateKey(queue.DefaultTeam, "root", policy.Spec{}, nil, "hash-of-the-test-root", fixed()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -71,7 +72,7 @@ func openAt(t *testing.T, dir string) (*Store, *noted) {
 func TestCreateUpdateRemove(t *testing.T) {
 	dir := t.TempDir()
 	s, db := openAt(t, dir)
-	a, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "  DeepSeek ", Harness: Claude, Access: OpenRouter, Model: "deepseek/deepseek-v4.1-flash"})
+	a, err := s.Create(Fields{Mode: settings.ModeDirect, Name: "  DeepSeek ", Harness: Claude, Access: OpenRouter, Model: "deepseek/deepseek-v4.1-flash"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestCreateUpdateRemove(t *testing.T) {
 		t.Fatalf("created %+v", a)
 	}
 	var bad *Invalid
-	if _, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "deepseek", Harness: Codex, Access: Subscription}); !errors.As(err, &bad) {
+	if _, err := s.Create(Fields{Mode: settings.ModeDirect, Name: "deepseek", Harness: Codex, Access: Subscription}); !errors.As(err, &bad) {
 		t.Fatalf("a taken name, ignoring case: %v", err)
 	}
 	u, err := s.Update(a.ID, Fields{Name: "DeepSeek", Harness: Codex, Access: OpenRouter, Model: "deepseek/deepseek-v4.1-flash", KeyEnv: "MY_OR_KEY"})
@@ -167,7 +168,7 @@ func TestCheckRefuses(t *testing.T) {
 func TestResolveRemoved(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := openAt(t, dir)
-	a, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "Gone", Harness: Codex, Access: Subscription})
+	a, err := s.Create(Fields{Mode: settings.ModeDirect, Name: "Gone", Harness: Codex, Access: Subscription})
 	if err != nil || a.KeyID == "" {
 		t.Fatalf("created %+v %v, want it with a key", a, err)
 	}
@@ -186,21 +187,54 @@ func TestResolveRemoved(t *testing.T) {
 	}
 }
 
-// A new data folder starts with no agents; a turn that names a harness by
-// itself runs it on its own subscription, and is no saved agent.
-func TestBuiltInHarnesses(t *testing.T) {
-	s, _ := openAt(t, t.TempDir())
+// A new data folder starts with no agents, and a harness's name is none: only
+// one somebody saved runs. A command is there with nothing saved, and is no
+// agent: none is saved on it or called by its name.
+func TestAHarnessNameIsNoAgent(t *testing.T) {
+	s, n := openAt(t, t.TempDir())
 	if got := s.List(); len(got) != 0 {
 		t.Fatalf("agents of a new folder: %+v, want none", got)
 	}
-	for _, h := range []string{Claude, Codex, "agy"} {
-		if a, err := s.Resolve(ids.AgentID(h)); err != nil || a.ID != "" || a.Harness != h || a.Access != Subscription {
-			t.Fatalf("a turn naming %s: %+v %v", h, a, err)
+	for _, h := range []string{Claude, Codex, "agy", "opencode"} {
+		if a, err := s.Resolve(ids.AgentID(h)); !errors.Is(err, ErrNotFound) {
+			t.Errorf("a turn naming %s: %+v %v, want ErrNotFound", h, a, err)
 		}
 	}
-	// opencode offers no subscription, so its name alone runs nothing.
-	if a, err := s.Resolve("opencode"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("a turn naming opencode: %+v %v", a, err)
+	if a, err := s.Resolve("shell"); err != nil || !reflect.DeepEqual(a, Agent{Harness: "shell", Access: "none"}) {
+		t.Errorf("a turn naming shell: %+v %v, want a command", a, err)
+	}
+	var bad *Invalid
+	for _, access := range []string{Subscription, "none"} {
+		if _, err := s.Create(Fields{Name: "Runs", Harness: "shell", Access: access, Mode: "direct"}); !errors.As(err, &bad) || !strings.Contains(bad.Why, "runs commands") {
+			t.Errorf("an agent on the shell with access %s: %v, want it refused", access, err)
+		}
+	}
+	for _, name := range []string{"shell", " Shell "} {
+		if _, err := s.Create(Fields{Name: name, Harness: Claude, Access: Subscription, Mode: "direct"}); !errors.As(err, &bad) || !strings.Contains(bad.Why, "is a command's") {
+			t.Errorf("an agent called %q: %v, want it refused", name, err)
+		}
+	}
+	a, err := s.Create(Fields{Name: "Mine", Harness: Claude, Access: Subscription, Mode: "direct"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(a.ID, Fields{Name: "shell", Harness: Claude, Access: Subscription}); !errors.As(err, &bad) {
+		t.Errorf("an agent renamed shell: %v, want it refused", err)
+	}
+	// A row that was never an agent, which the upgrade left as it ended: its
+	// word is no agent that was removed.
+	if _, err := n.AddAgent(Claude, nil, policy.Spec{}, agentrow.Change{Keys: []string{Claude}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.RemoveAgent(Claude, agentrow.Change{Keys: []string{Claude}}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(n, event.Owner{Kind: event.OwnerPerson, ID: "own_0123456789abcdef"}, fixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := again.Resolve(Claude); !errors.Is(err, ErrNotFound) || errors.Is(err, ErrRemoved) {
+		t.Errorf("a row that was no agent: %v, want ErrNotFound", err)
 	}
 }
 
@@ -217,19 +251,19 @@ func TestLookup(t *testing.T) {
 	broken := errors.New("store")
 	fails := func() (bool, error) { return false, broken }
 
-	if ag, why, err := Lookup("a1", resolve, fails); ag != saved || why != nil || err != nil {
+	if ag, why, err := Lookup("a1", resolve, fails); !reflect.DeepEqual(ag, saved) || why != nil || err != nil {
 		t.Fatalf("saved agent: %+v %v %v", ag, why, err)
 	}
-	if ag, why, err := Lookup("gone", resolve, nil); ag != (Agent{}) || why != ErrNotFound || err != nil {
+	if ag, why, err := Lookup("gone", resolve, nil); !reflect.DeepEqual(ag, Agent{}) || why != ErrNotFound || err != nil {
 		t.Fatalf("no retry: %+v %v %v", ag, why, err)
 	}
-	if ag, why, err := Lookup("gone", resolve, no); ag != (Agent{}) || why != ErrNotFound || err != nil {
+	if ag, why, err := Lookup("gone", resolve, no); !reflect.DeepEqual(ag, Agent{}) || why != ErrNotFound || err != nil {
 		t.Fatalf("new key: %+v %v %v", ag, why, err)
 	}
-	if ag, why, err := Lookup("gone", resolve, yes); ag != (Agent{ID: "gone", Harness: "gone"}) || why != nil || err != nil {
+	if ag, why, err := Lookup("gone", resolve, yes); !reflect.DeepEqual(ag, Agent{ID: "gone", Harness: "gone"}) || why != nil || err != nil {
 		t.Fatalf("retry: %+v %v %v", ag, why, err)
 	}
-	if ag, why, err := Lookup("gone", resolve, fails); ag != (Agent{}) || why != nil || err != broken {
+	if ag, why, err := Lookup("gone", resolve, fails); !reflect.DeepEqual(ag, Agent{}) || why != nil || err != broken {
 		t.Fatalf("key check fails: %+v %v %v", ag, why, err)
 	}
 }
@@ -243,7 +277,7 @@ func TestOwnerAndDescription(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := openAt(t, dir)
 	what := "Reviews Go changes"
-	a, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "Reviewer", Harness: Codex, Access: Subscription, Description: &what})
+	a, err := s.Create(Fields{Mode: settings.ModeDirect, Name: "Reviewer", Harness: Codex, Access: Subscription, Description: &what})
 	if err != nil || a.Owner != testOwner || a.Description != what {
 		t.Fatalf("created %+v %v", a, err)
 	}
@@ -257,7 +291,7 @@ func TestOwnerAndDescription(t *testing.T) {
 	}
 	long := strings.Repeat("x", MaxDescription+1)
 	var bad *Invalid
-	if _, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "Long", Harness: Codex, Access: Subscription, Description: &long}); !errors.As(err, &bad) {
+	if _, err := s.Create(Fields{Mode: settings.ModeDirect, Name: "Long", Harness: Codex, Access: Subscription, Description: &long}); !errors.As(err, &bad) {
 		t.Fatalf("a description over %d bytes: %v", MaxDescription, err)
 	}
 	again, _ := openAt(t, dir)
@@ -273,7 +307,7 @@ func TestOwnerAndDescription(t *testing.T) {
 func TestStoredSandboxAgentIsCopy(t *testing.T) {
 	dir := t.TempDir()
 	s, n := openAt(t, dir)
-	a, err := s.Create(Fields{Name: "Boxed", Harness: Claude, Access: "subscription", Mode: policy.Copy})
+	a, err := s.Create(Fields{Name: "Boxed", Harness: Claude, Access: "subscription", Mode: policy.Direct})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +316,7 @@ func TestStoredSandboxAgentIsCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := n.Queue.SetAgent(string(a.ID), row, nil, agentrow.Change{}); err != nil {
+	if err := n.Queue.SetAgent(string(a.ID), row, agentrow.Change{}); err != nil {
 		t.Fatal(err)
 	}
 	n.Close()

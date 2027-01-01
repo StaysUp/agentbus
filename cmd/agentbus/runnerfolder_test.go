@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/staysup/agentbus/wall"
 )
 
 // The runner's folder is AGENTBUS_RUNNER_HOME, else XDG_DATA_HOME's
@@ -53,10 +51,14 @@ func TestMakeWork(t *testing.T) {
 	if homes != filepath.Join(root, "work", "homes", "sessions") {
 		t.Fatalf("session homes at %s", homes)
 	}
-	for _, d := range []string{"work/copies", "work/homes/sessions", "work/homes/agents"} {
+	for _, d := range []string{"work/caches", "work/homes/sessions", "work/homes/agents"} {
 		if fi, err := os.Stat(filepath.Join(root, d)); err != nil || !fi.IsDir() {
 			t.Errorf("%s: %v", d, err)
 		}
+	}
+	// No folder for copies: only those of an earlier release may stand there.
+	if _, err := os.Lstat(newCopies(root)); !os.IsNotExist(err) {
+		t.Errorf("work/copies was made: %v", err)
 	}
 	if stateOf(root) != filepath.Join(root, "state") {
 		t.Fatalf("state at %s", stateOf(root))
@@ -71,18 +73,6 @@ func TestMakeWork(t *testing.T) {
 	}
 	if _, err := makeWork(workOf(other)); err == nil {
 		t.Fatal("a file at homes/sessions was taken for the folder")
-	}
-}
-
-// A wall refused for a folder in one the wall hides says what to do, in
-// fixed words; any other refusal keeps its own.
-func TestWallErrorNamesAFolderInAHiddenOne(t *testing.T) {
-	t.Parallel()
-	if got := wallError(fmt.Errorf("built: %w", wall.ErrInData)).Error(); !strings.Contains(got, "set AGENTBUS_RUNNER_HOME to a folder outside AGENTBUS_HOME") {
-		t.Errorf("a folder in a hidden one: %q", got)
-	}
-	if got := wallError(errors.New("anything")).Error(); got != "its settings could not be written" {
-		t.Errorf("another refusal: %q", got)
 	}
 }
 

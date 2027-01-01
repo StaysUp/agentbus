@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/jobs"
-	"github.com/staysup/agentbus/workspace"
 )
 
 func write(t *testing.T, path, body string) {
@@ -29,14 +28,6 @@ func mustGit(t *testing.T, dir string, args ...string) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v: %s", args, err, out)
 	}
-}
-
-func byPath(c workspace.Changes) map[string]workspace.Change {
-	m := map[string]workspace.Change{}
-	for _, f := range c.Files {
-		m[f.Path] = f
-	}
-	return m
 }
 
 // markControl marks a fake control's reply as control's own

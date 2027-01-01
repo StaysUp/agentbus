@@ -5,7 +5,7 @@ package jobs
 // each session below it, all in one write (store.SetArchived). The end of an agent's key, its own
 // or one above it, ends the agent's work: that is a key.revoked, and removing an
 // agent ends its key, so it is one too. Each is a decision: every machine that may hold the
-// session's home, its workspace's copy or the agent's home then removes it,
+// session's home, its scratch or the agent's home then removes it,
 // and the record says what went (files.removed). Control touches no folder: it
 // queues a job for each machine (queue/remove.go).
 //
@@ -172,11 +172,10 @@ func (l *Lifecycle) decided(k event.Kind, e store.KindEvent) error {
 	return nil
 }
 
-// archived queues what archive e removes: the session's home, and its
-// workspace's copy unless another session of the workspace is open, or its
-// scratch. Sessions archived together are all archived by now, so what only they
+// archived queues what archive e removes: the session's home, and its scratch.
+// Sessions archived together are all archived by now, so what only they
 // share goes. What was opened since is read as the removal is handed out
-// (queue/scratch.go, decideShared).
+// (queue/scratch.go, decideShared). A folder it worked in is never touched.
 func (l *Lifecycle) archived(e store.KindEvent) error {
 	r := queue.Removal{Event: e.ID, Seq: e.Seq, Why: e.Why, Session: e.Session}
 	machine := ""
@@ -198,25 +197,18 @@ func (l *Lifecycle) archived(e store.KindEvent) error {
 			return err
 		}
 		r.Workspace = ws
-		sandbox := w.Sandbox
 		if ok {
 			machine = w.Machine
-		} else if qws, qm, isolate, queued, err := l.Queue.QueuedPlace(queue.DefaultTeam, e.Session); err != nil {
+		} else if qws, qm, queued, err := l.Queue.QueuedPlace(queue.DefaultTeam, e.Session); err != nil {
 			return err
 		} else if queued {
 			// Its folder is still being checked, so the record has no
 			// workspace yet. Its waiting turn names where it will run, and
 			// the removal waits behind that turn.
-			machine, sandbox = qm, isolate
+			machine = qm
 			if qws != "" {
 				r.Workspace = qws
 			}
-		}
-		if sandbox {
-			if r.Shared, err = l.Record.OpenSessionsIn(r.Workspace, e.Session, 0); err != nil {
-				return err
-			}
-			r.Copy = !r.Shared
 		}
 	}
 	return l.queue(r, machine)
@@ -245,20 +237,16 @@ func (l *Lifecycle) queue(r queue.Removal, machine string) error {
 	return nil
 }
 
-// sharedWhy is why an archive left its workspace's copy.
-const sharedWhy = "the copy stays: another session of its workspace is open and may still use it"
-
 // sharedScratchWhy is why an archive left the scratch its session ran in.
 const sharedScratchWhy = "the scratch folder stays: a session that works in it is open"
 
 // removedEvent is the files.removed of what machine did for r.
 func removedEvent(id string, r queue.Removal, machine string, did queue.RemovedFiles, failed string, at time.Time) event.Event {
 	kept, ws := did.Kept, string(r.Workspace)
-	if kept == "" && r.Shared {
-		kept = sharedWhy
-		if r.Scratch != "" {
-			kept = sharedScratchWhy
-		}
+	switch {
+	case kept != "":
+	case r.Scratch != "" && r.Shared:
+		kept = sharedScratchWhy
 	}
 	if r.Scratch != "" {
 		ws = "" // a session with no folder has no workspace

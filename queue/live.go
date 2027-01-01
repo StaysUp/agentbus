@@ -8,22 +8,17 @@ package queue
 // a revoke marks one key, and that key and every key below it are refused from
 // their next use.
 //
-// A turn acts with one key: its agent's (Spec.AgentKey). The key that asked for
-// it is checked once, as the ask is made (createAt). After that it is a name in
-// the record (Links.KeyID), and nothing decides by it.
+// What a key makes belongs to it. So work belongs to the key it acts with, its agent's
+// (Spec.AgentKey), or, for a command, its caller's (callerKey), and to every key that who
+// asked for it belongs to, all the way up: each is written with the work as it is made
+// (carries.go), and nothing walks up the chain later. A cockpit sign-in is a credential of
+// its key, so what is asked through one is asked by that key (signins.go).
 //
-// So what uses a key is: a request with it (KeyByHash); an ask made with it, or
-// by a turn of the agent that acts with it, and the turn that ask makes, for its
-// own agent's key (createAt); a runner taking a turn, a note offered and a turn
-// continued, for the agent's key only (jobLive, retry.go); and a delivery, for
-// the key of whoever made the on. A folder job, such as an apply, acts with no
-// agent. An API key that asked for it is checked again when it is taken; a turn's
-// agent's key is checked as the turn asks, as for all it asks (askLive).
-//
-// A turn that runs has used its key already. It finishes, and its own calls
-// keep working until it ends: its token ends with it (jobs/tokens.go). So a
-// turn as a caller is not walked here. What it makes that outlives it is
-// another use: a turn it asks for, a command, a folder job, a key or an agent.
+// Once one of them has ended, the work sends nothing more out through AgentBus (Live),
+// makes, changes and ends nothing (runsFor, askerLive), and does not start when it waits
+// (jobLive). That is all the end of a key means for it: a turn that runs is not told to
+// stop. It may finish: it reads, writes events and takes its folder's changes into its
+// files until it ends (jobs/tokens.go), and its runner hands in what it did.
 //
 // What it may do is its agent's key's lines and those of every key above it
 // (Chain). Start pins them on the attempt, so a turn keeps the lines it started
@@ -39,40 +34,38 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 )
 
 // ErrTreeRevoked: the key, or one above it, is revoked. The error that says
-// so names the key: KeyEnded.
-var ErrTreeRevoked = errors.New("queue: a key this work needs has ended")
+// so holds the key: KeyEnded.
+var ErrTreeRevoked = errors.New("queue: " + keyEnded)
+
+// keyEnded is why work was refused, in words fit for the person. It names no key:
+// it is stored, with a job or a delivery, for readers nobody checked.
+const keyEnded = "a key this needs has ended"
 
 // KeyEnded is ErrTreeRevoked with the key that ended: the revoked one, which
-// may be above the key that was used.
+// may be above the key that was used, and of several the first that ended.
 type KeyEnded struct {
 	ID, Name string
+	at       int64
 }
 
-func (e *KeyEnded) Error() string { return "queue: " + e.Why() }
+func (e *KeyEnded) Error() string { return ErrTreeRevoked.Error() }
 
-// Why says it in words fit for the person.
+// Why names the key: only for an answer to a caller that may read it (the API's
+// endedWhy), never for a text that is kept.
 func (e *KeyEnded) Why() string {
 	if e.Name == "" {
 		return "the key " + e.ID + " has ended"
 	}
 	return "the key " + e.ID + " (" + e.Name + ") has ended"
-}
-
-// endedWhy is why err, an ErrTreeRevoked, refused work, in words fit for the
-// person: it names the key that ended.
-func endedWhy(err error) string {
-	var e *KeyEnded
-	if errors.As(err, &e) {
-		return e.Why()
-	}
-	return "the key this work acts with has ended"
 }
 
 // Is says a KeyEnded is ErrTreeRevoked.
@@ -83,41 +76,89 @@ type rowReader interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
-// Live says ErrTreeRevoked (a KeyEnded) when key ref, or one above it, is
-// revoked. It reads through the readers (readsOffTheWriter): a revoke is seen
-// once it commits, and the check never waits in the writer's line.
-func (q *Queue) Live(team, ref string) error { return live(q.rd, team, []string{ref}) }
+// ErrTurnStopped: the turn was asked to stop. Its runner may not have heard yet.
+var ErrTurnStopped = errors.New("queue: the turn was stopped")
 
-// WithLive runs fn while holding the queue's write transaction, only if key ref
-// is live (empty, or a turn's id, always passes). Because the queue's
+// Live says whether caller ref may still send something out through AgentBus:
+// ErrTreeRevoked (a KeyEnded) when key ref, or one turn ref belongs to, or one above
+// it, is revoked, and ErrTurnStopped when turn ref was stopped, whoever started it and
+// whoever stopped it, from the moment its job is marked. It is asked just before each
+// request to an outside service (integration.Edge.Live) and each model call
+// control relays (gateway.Relayed.Live). Such a turn still ends: its runner
+// hands in its record and its changes with the runner's own token, and nothing
+// asks this for them.
+//
+// It reads through the readers (readsOffTheWriter): a revoke or a stop is seen
+// once it commits, and the check never waits in the writer's line.
+func (q *Queue) Live(team, ref string) error {
+	if ref == "" || isKey(ref) {
+		return live(q.rd, team, []string{ref})
+	}
+	keys, stopped, err := jobKeys(q.rd, team, "turn", ref)
+	switch {
+	case err != nil:
+		return err
+	case stopped:
+		return ErrTurnStopped
+	}
+	return live(q.rd, team, keys)
+}
+
+// KeysLive says a KeyEnded when one of keys, or one above it, has ended: of several,
+// the first that did. It may be asked in a hold of the queue's lock (WithLive, Stop),
+// where no key ends.
+func (q *Queue) KeysLive(team string, keys []string) error { return live(q.rd, team, keys) }
+
+// WithLive runs fn while holding the queue's write transaction, only if by may
+// still act (askerLive); nil is AgentBus itself, which always may. Because the queue's
 // transactions take the immediate write lock on its one connection, no revoke
 // can commit between the check and fn returning, so a write to another store
 // inside fn is atomic against revocation. Keep fn short (it shares the queue's
 // single writer connection with other calls) and never call back into the
 // queue from fn.
-func (q *Queue) WithLive(team, ref string, fn func() error) error {
-	if ref == "" {
-		return fn()
-	}
+func (q *Queue) WithLive(team string, by *By, fn func() error) error {
 	return q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, team, []string{ref}); err != nil {
+		if err := q.askerLive(tx, team, by); err != nil {
 			return err
 		}
 		return fn()
 	})
 }
 
-// live walks up from the keys in refs, and says KeyEnded at the first revoked
-// one. A key no row holds has ended too. A ref that is no key, a running
-// turn's id, is passed over.
+// askerLive is runsFor of what by asks for, when only whether it may is asked: a
+// KeyEnded when a key it belongs to has ended, and ErrRunEnded when a run it is below
+// was stopped. Such a caller makes, changes and ends nothing. Every write a caller asks
+// for asks this in its own transaction, or runsFor itself, of a By or a Maker and never
+// of an id: an id is one key of the several a caller may belong to
+// (TestNoWriteTakesItsCallerAsAnID).
+func (q *Queue) askerLive(db reader, team string, by *By) error {
+	_, err := q.runsFor(db, team, by.cause())
+	return err
+}
+
+// live walks up from the keys in refs, and says KeyEnded when one is revoked: of
+// several, the one that ended first, which is the cause. A key no row holds has
+// ended too. A ref that is no key, a running turn's id, is passed over: what asks for
+// the keys it belongs to asks keysOf first.
 func live(db rowReader, team string, refs []string) error {
-	seen := map[string]bool{}
+	seen, first := map[string]bool{}, error(nil)
 	for _, ref := range refs {
-		if _, err := walkUp(db, team, ref, seen); err != nil {
+		_, err := walkUp(db, team, ref, seen)
+		if err != nil && !errors.Is(err, ErrTreeRevoked) {
 			return err
 		}
+		first = endedFirst(first, err)
 	}
-	return nil
+	return first
+}
+
+// endedFirst is which of a and b, a KeyEnded or nil, ended first.
+func endedFirst(a, b error) error {
+	var x, y *KeyEnded
+	if !errors.As(a, &x) || errors.As(b, &y) && y.at < x.at {
+		return b
+	}
+	return a
 }
 
 // isKey says ref is a key's id, and not a turn's.
@@ -125,30 +166,34 @@ func isKey(ref string) bool { return strings.HasPrefix(ref, "key_") }
 
 // walkUp is the one walk up a key's makers: live asks it, and chainOf reads
 // each key's lines from it, so what says a key works and what says what it may
-// do are the same read. It gives the links it read, key's own first, and stops
-// at one in seen.
+// do are the same read. It gives the links it read, key's own first, or the
+// KeyEnded of the one that ended first, and stops at one in seen.
 func walkUp(db rowReader, team, key string, seen map[string]bool) (up []policy.Link, err error) {
+	var ended error
 	for isKey(key) && !seen[key] {
 		seen[key] = true
-		var revoked bool
+		var revoked sql.NullInt64
 		var name, col string
 		var madeBy sql.NullString
 		err := db.QueryRow(liveKeySQL, team, key).Scan(&revoked, &name, &madeBy, &col)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			return nil, &KeyEnded{ID: key}
+			return nil, endedFirst(ended, &KeyEnded{ID: key, at: math.MaxInt64})
 		case err != nil:
 			return nil, fmt.Errorf("queue: read key: %w", err)
-		case revoked:
-			return nil, &KeyEnded{ID: key, Name: name}
+		case revoked.Valid:
+			ended = endedFirst(ended, &KeyEnded{ID: key, Name: name, at: revoked.Int64})
 		}
 		up = append(up, policy.Link{Key: key, Spec: specOfColumn(col)})
 		key = madeBy.String
 	}
+	if ended != nil {
+		return nil, ended
+	}
 	return up, nil
 }
 
-const liveKeySQL = `SELECT revoked IS NOT NULL, name, made_by, policy FROM api_keys WHERE team = ? AND id = ?`
+const liveKeySQL = `SELECT revoked, name, made_by, policy FROM api_keys WHERE team = ? AND id = ?`
 
 // chainOf is key's policy chain as it is now, the root first; a KeyEnded when
 // it, or a key above it, is revoked. No key is no chain, which policy.Decide
@@ -202,25 +247,20 @@ func pinned(db rowReader, team, turn string) ([]policy.Link, error) {
 const pinnedSQL = `SELECT a.lines FROM jobs j JOIN attempts a ON a.id = j.attempt WHERE j.team = ? AND j.turn = ? AND a.state = 'running'`
 
 // pinLines pins on attempt the lines the turn of job j starts with, in the
-// transaction that starts it, and answers them. live is false when the key it
-// acts with ended since it was taken: nothing is pinned, and the turn must not
-// run.
-func pinLines(tx *sql.Tx, j Job, attempt string) (chain []policy.Link, live bool, err error) {
-	chain, err = chainOf(tx, j.Team, j.Spec.AgentKey)
-	if errors.Is(err, ErrTreeRevoked) {
-		return nil, false, nil
-	}
+// transaction that starts it and found its keys live, and answers them.
+func pinLines(tx *sql.Tx, j Job, attempt string) ([]policy.Link, error) {
+	chain, err := chainOf(tx, j.Team, j.Spec.AgentKey)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	b, err := json.Marshal(chain)
 	if err != nil {
-		return nil, false, fmt.Errorf("queue: write attempt: %w", err)
+		return nil, fmt.Errorf("queue: write attempt: %w", err)
 	}
 	if _, err := tx.Exec(`UPDATE attempts SET lines = ? WHERE id = ?`, string(b), attempt); err != nil {
-		return nil, false, fmt.Errorf("queue: write attempt: %w", err)
+		return nil, fmt.Errorf("queue: write attempt: %w", err)
 	}
-	return chain, true, nil
+	return chain, nil
 }
 
 // onMayStart is why an on of maker may not start a turn on spec's agent, or
@@ -237,42 +277,59 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 	}
 	chain, err := chainOf(q.rd, team, key)
 	if errors.Is(err, ErrTreeRevoked) {
-		return endedWhy(err) + ", so the result was not delivered", nil
+		return keyEnded + ", so the result was not delivered", nil
 	}
 	if err != nil {
 		return "", err
 	}
 	name := spec.AgentName
 	if name == "" {
-		name = agentOfSpec(spec)
+		name = string(spec.AgentID)
 	}
-	if d := policy.Decide(chain, policy.Ask{Action: "startTurn", On: policy.Named(policy.Agent, name)}); !d.Allow {
-		return "the policy refuses startTurn: " + d.Rule, nil
+	made, err := q.agentMade(team, string(spec.AgentID))
+	if err != nil {
+		return "", err
+	}
+	if d := policy.Decide(chain, policy.Ask{Action: "startTurn", On: policy.Named(policy.Agent, name), Made: made}); !d.Allow {
+		return "the policy refuses startTurn: " + d.Line(key), nil
+	}
+	if q.runs.Sends != nil {
+		return q.runs.Sends(maker, key, string(spec.Session))
 	}
 	return "", nil
+}
+
+// agentMade is who made agent id: the key that made its own, which sees it and shares
+// it, as do its own key and those above. The other agents of that maker see it too. nil for one that has no row.
+func (q *Queue) agentMade(team, id string) (*policy.Made, error) {
+	key, err := keyOfAgent(q.rd, Spec{AgentID: ids.AgentID(id)})
+	if errors.Is(err, ErrNoAgentKey) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	t, err := q.KeyTree(team)
+	if err != nil {
+		return nil, err
+	}
+	by := t.By(key)
+	return &policy.Made{By: by, Of: t.Up(key), Agents: t.Agents(by)}, nil
 }
 
 // specOfColumn is a key's own lines as its policy column holds them, written
 // by SpecColumn. Text that is no policy is nil: lines that cannot be read,
 // which allow nothing.
 func specOfColumn(col string) *policy.Spec {
-	s, err := ColumnSpec(col)
-	if err != nil {
+	var s policy.Spec
+	if err := json.Unmarshal([]byte(col), &s); err != nil {
 		return nil
 	}
 	return &s
 }
 
-// ColumnSpec reads what SpecColumn wrote; the one-time upgrade reads the keys'
-// lines with it.
-func ColumnSpec(col string) (policy.Spec, error) {
-	var s policy.Spec
-	err := json.Unmarshal([]byte(col), &s)
-	return s, err
-}
-
 // SpecColumn is spec as a key's policy column holds it, the one way a policy is
-// kept. The one-time upgrade writes a key's with it.
+// kept.
 func SpecColumn(spec policy.Spec) (string, error) {
 	b, err := json.Marshal(spec)
 	if err != nil {
@@ -281,39 +338,8 @@ func SpecColumn(spec policy.Spec) (string, error) {
 	return string(b), nil
 }
 
-// linkKeys are the keys that ask for work with links l: the API key the person
-// asked with, the key that made the on that delivers it, and the key that asked
-// for a folder job. A turn that asks is askerKey's.
-func linkKeys(l Links) []string {
-	up := []string{l.KeyID, l.MadeBy}
-	if l.ApplyBy != nil {
-		up = append(up, l.ApplyBy.KeyID)
-	}
-	return up
-}
-
-// askLive is the one check of who asks for the work with links l, made as it is
-// asked: the keys that ask (linkKeys), and the key of the agent whose turn does
-// (askerKey), which it answers. It says KeyEnded when one has ended.
-func askLive(db rowReader, team string, l Links) (asker string, err error) {
-	if asker, err = askerKey(db, team, l); err != nil {
-		return "", err
-	}
-	return asker, live(db, team, append(linkKeys(l), asker))
-}
-
-// askerKey is the key of the agent whose turn asks for the work with links l,
-// a folder job too, or made the on that delivers it; "" when no turn does. A
-// retry is asked by no turn.
-func askerKey(db rowReader, team string, l Links) (string, error) {
-	turn := askerTurn(l)
-	if turn == "" {
-		return "", nil
-	}
-	return keyOfTurn(db, team, turn)
-}
-
-// askerTurn is that turn; "" when no turn asks.
+// askerTurn is the turn that asks for the work with links l, a folder job too, or
+// made the on that delivers it; "" when none does. A retry is asked by no turn.
 func askerTurn(l Links) string {
 	turn := ""
 	switch {
@@ -335,30 +361,74 @@ func askerTurn(l Links) string {
 // command a turn handed over.
 func actsForAgent(kind string) bool { return kind == KindTurn || kind == KindExec }
 
-// jobLive says why job id of team may not run now: a KeyEnded when the key it
-// acts with has ended, or nil. That is its agent's key, or, for a folder job,
-// the key that asked for it.
+// jobKeys are the keys the job of team whose column by, its id or its turn, is ref
+// belongs to, none for no job, and whether it was stopped: one read by its index. It
+// carries them all (carries.go). One made before jobs did carries none, or those of its
+// run alone, so the two its job names always count: the key it acts with and the one it
+// was asked with.
+func jobKeys(db rowReader, team, by, ref string) (keys []string, stopped bool, err error) {
+	var own, asked, carried string
+	err = db.QueryRow(jobKeysSQL+by+` = ? AND team = ?`, ref, team).Scan(&stopped, &own, &asked, &carried)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(carried), &keys)
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("queue: read job: %w", err)
+	}
+	named, err := keysOf(db, team, asked)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, k := range append(named, own) {
+		if k != "" && !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	return keys, stopped, nil
+}
+
+const jobKeysSQL = `SELECT cancel, COALESCE(json_extract(spec, '$.agent_key'), ''), COALESCE(json_extract(links, '$.key_id'), json_extract(links, '$.apply_by.key_id'), ''),
+	(SELECT json_group_array(name) FROM carries WHERE id = jobs.id AND kind = 'key') FROM jobs WHERE `
+
+// keysOf are the keys that what caller ref makes belongs to: a turn's (jobKeys), or a
+// key itself. Work asked through a sign-in from before 0.7.7 names that sign-in's row,
+// which is no key (isKeyRow): it belongs to the key the row was made by, so it goes on
+// whether or not the browser was signed out since.
+func keysOf(db rowReader, team, ref string) (keys []string, err error) {
+	if ref == "" {
+		return nil, nil
+	}
+	if !isKey(ref) {
+		keys, _, err = jobKeys(db, team, "turn", ref)
+		return keys, err
+	}
+	err = db.QueryRow(`SELECT made_by FROM api_keys WHERE team = ? AND id = ? AND made_by IS NOT NULL AND NOT (`+isKeyRow+`)`, team, ref).Scan(&ref)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("queue: read key: %w", err)
+	}
+	return []string{ref}, nil
+}
+
+// TurnKeys are the keys turn belongs to (jobKeys).
+func (q *Queue) TurnKeys(team, turn string) ([]string, error) { return keysOf(q.rd, team, turn) }
+
+// jobLive says why job id of team may not run now: a KeyEnded when a key it belongs
+// to has ended (jobKeys), or nil.
 func jobLive(tx *sql.Tx, team, id string) error {
 	var kind, own string
-	var raw sql.NullString
-	err := tx.QueryRow(`SELECT kind, COALESCE(json_extract(spec, '$.agent_key'), ''), links FROM jobs WHERE id = ? AND team = ?`, id, team).Scan(&kind, &own, &raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrTreeRevoked
+	err := tx.QueryRow(`SELECT kind, COALESCE(json_extract(spec, '$.agent_key'), '') FROM jobs WHERE id = ? AND team = ?`, id, team).Scan(&kind, &own)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && own == "" && actsForAgent(kind) {
+		return ErrTreeRevoked // no key to act with: it never runs
 	}
 	if err != nil {
 		return fmt.Errorf("queue: read job: %w", err)
 	}
-	if actsForAgent(kind) {
-		if own == "" {
-			return ErrTreeRevoked // no key to act with: it never runs
-		}
-		return live(tx, team, []string{own})
+	keys, _, err := jobKeys(tx, team, "id", id)
+	if err != nil {
+		return err
 	}
-	var l Links
-	if raw.Valid && raw.String != "" {
-		if err := json.Unmarshal([]byte(raw.String), &l); err != nil {
-			return fmt.Errorf("queue: read job links: %w", err)
-		}
-	}
-	return live(tx, team, linkKeys(l))
+	return live(tx, team, keys)
 }

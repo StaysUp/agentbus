@@ -7,12 +7,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // Across processes, agentbus up and its built-in runner, each a process of its
@@ -33,7 +37,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	loginFake(t)
 	folder := realTemp(t)
 	env := append(ownEnv(t).Environ(),
-		"AGENTBUS_HOME="+home,
+		usedHome(t, home),
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
@@ -61,7 +65,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	}
 
 	// A made session whose only turn is a shell line.
-	code, line := x.startTurnX(map[string]any{"agent": "shell", "folder": folder, "prompt": "echo line-ran-first", "isolate": false})
+	code, line := x.startTurnX(map[string]any{"agent": "shell", "folder": folder, "prompt": "echo line-ran-first"})
 	if code != http.StatusAccepted {
 		t.Fatalf("the line: %d %+v", code, line)
 	}
@@ -142,5 +146,69 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	}
 	if st, why := ended(own.Turn); st != "failed" || !strings.Contains(why, reason) {
 		t.Fatalf("the terminal session's turn: %s %q, want failed with the reason", st, why)
+	}
+}
+
+// Across processes, control and a runner of its own: a session begun in a
+// terminal, on the person's own Claude Code login, goes on with its vendor's id on
+// an agent stored with the box. In the box it was refused (#877), since Claude Code
+// kept no session there. The session is written to control's record and the
+// runner's, as a real one is in both, with both stopped (each holds its record's
+// lock).
+func TestXProcTerminalSessionGoesOnWithAStoredBoxedAgent(t *testing.T) {
+	t.Parallel()
+	folder := realTemp(t)
+	x := startServerEnv(t, nil, "claude")
+	t.Cleanup(func() {
+		if t.Failed() {
+			b, _ := os.ReadFile(logOf(x.serverHome, "service.log"))
+			t.Logf("control's service.log:\n%s", b)
+		}
+	})
+	report := filepath.Join(t.TempDir(), "report")
+	x.setAgentEnv("ABTEST_FAKE_OUT=" + report)
+	x.addRunner("far", folder)
+	f := x.folders()[0]
+	agent := claudeAgent(t, x, "Stored")
+	x.leaveAsEarlier(&leftByEarlier{boxed: []ids.AgentID{ids.AgentID(agent)}})
+
+	home := x.runnerHomes["far"]
+	_ = x.runnerCmd(t, "far").Process.Signal(syscall.SIGTERM)
+	testwait.Recv2(t, "the runner to stop", x.runnerDone["far"])
+	const resume = "0b5b9a7e-1111-4222-8333-444455556666"
+	no, exit := false, 0
+	now := time.Now().UTC()
+	x.whileStopped(func() {
+		for _, path := range []string{filepath.Join(x.serverHome, "events.db"), filepath.Join(stateOf(home), "events.db")} {
+			st, err := store.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A session from before workspaces had ids of their own is in the
+			// workspace of its own id.
+			evs := []event.Event{
+				{ID: "wc_term", Kind: event.WorkspaceCreated, Time: now, Workspace: "term", Folder: folder, FolderRef: f.Ref, Machine: f.Machine, Sandbox: &no},
+				{ID: "evt_a", Kind: event.RunStarted, Time: now, Session: "term", Hold: "hold_1", Harness: "claude", Folder: folder, FolderRef: f.Ref, OwnLogin: true},
+				{ID: "evt_b", Kind: event.RunEnded, Time: now, Session: "term", Hold: "hold_1", ExitCode: &exit, ResumeID: resume},
+			}
+			for _, ev := range evs {
+				if _, _, err := st.Append(ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st.Close()
+		}
+	})
+	x.runRunnerAt(x.base, "far", home, folder)
+
+	code, st := x.startTurnX(map[string]any{"session": "term", "agent": agent, "prompt": "next"})
+	if code != http.StatusAccepted || st.Turn == "" {
+		t.Fatalf("POST /turns on the terminal session: %d %+v, want 202", code, st)
+	}
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
+		t.Fatalf("a turn of a session begun in a terminal: %s %q, want completed", state, why)
+	}
+	if args := readReport(t, report).Args; !slices.Contains(args, resume) {
+		t.Errorf("claude was started with %q, want the terminal's session %s resumed", args, resume)
 	}
 }

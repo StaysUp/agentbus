@@ -20,10 +20,9 @@ import (
 // separate runner. Control starts, with nothing said, on a data folder 0.7.3
 // left, whose settings ask before every command, forbid git push and hold the
 // Agents may apply switch; a cost cap too. The model then asks to run git push:
-// in the folder as it is and in a copy the agent gets the call as the model wrote
-// it, so its turn ends well, and the record holds the call and no refusal and no
-// approval. A workspace 0.7.3 made as a Sandbox one runs its next turn as Copy,
-// in the Copy wall.
+// a starter and a saved agent each get the call as the model wrote it, so the turn
+// ends well, and the record holds the call and no refusal and no approval. A
+// workspace 0.7.3 made as a Sandbox one reads as Copy.
 func TestXProcNoCommandIsReadAndNoCallWaits(t *testing.T) {
 	t.Parallel()
 	upstream := bashStreamUpstream(t, func() string { return "git push --force origin main" })
@@ -32,32 +31,33 @@ func TestXProcNoCommandIsReadAndNoCallWaits(t *testing.T) {
 	x.setAgentEnv("ABTEST_FAKE_CALL=1") // the agent makes one model call
 	folder := realTemp(t)
 	x.addRunner("far", folder)
-	waitWallReport(t, x, "far")
 	fs := x.folders()
 
-	in := func(mode string) (workspace, session string) {
+	in := func() (workspace, session string) {
 		t.Helper()
-		code, raw := x.post("/api/v0/workspaces", map[string]any{"folder_ref": folders.Ref(folder), "machine": fs[0].Machine, "mode": mode})
-		var ws, sc map[string]any
+		var sc map[string]any
+		code, raw := x.post("/api/v0/workspaces", map[string]any{"folder_ref": folders.Ref(folder), "machine": fs[0].Machine, "mode": "direct"})
+		var ws map[string]any
 		if code != 201 || json.Unmarshal(raw, &ws) != nil {
-			t.Fatalf("a %s workspace: %d %s", mode, code, raw)
+			t.Fatalf("a workspace: %d %s", code, raw)
 		}
 		workspace = ws["workspace"].(string)
-		if code, raw = x.post("/api/v0/sessions", map[string]any{"workspace": workspace}); code != 201 || json.Unmarshal(raw, &sc) != nil {
-			t.Fatalf("a session in the %s workspace: %d %s", mode, code, raw)
+		if code, raw := x.post("/api/v0/sessions", map[string]any{"workspace": workspace}); code != 201 || json.Unmarshal(raw, &sc) != nil {
+			t.Fatalf("a session in the workspace: %d %s", code, raw)
 		}
 		return workspace, sc["session"].(string)
 	}
-	_, direct := in("direct")
-	_, copied := in("copy")
-	boxedWS, boxed := in("copy")
+	_, direct := in()
+	_, saved := in()
+	agent := claudeAgent(t, x, "Saved")
+	sandboxWS := x.copyWorkspaceOf(folders.Ref(folder), fs[0].Machine) // a copy left by a release before 0.7.7
 
 	// What 0.7.3 stored.
 	x.whileStopped(func() {
 		for _, w := range []struct{ file, q, arg string }{
 			{settings.DBFile, `INSERT INTO settings(name, value, updated) VALUES ('permissions', ?, '2026-12-24T00:00:00Z')`,
 				`{"allow":[],"ask":["*","tool:*"],"forbid":["git push","tool:edit"],"agent_api.apply":true,"limits.max_cost_usd_per_tree":2.5}`},
-			{"events.db", `UPDATE events SET data = json_set(data, '$.mode', 'sandbox') WHERE kind = 'workspace.created' AND json_extract(data, '$.workspace') = ?`, boxedWS},
+			{"events.db", `UPDATE events SET data = json_set(data, '$.mode', 'sandbox') WHERE kind = 'workspace.created' AND json_extract(data, '$.workspace') = ?`, sandboxWS},
 		} {
 			db, err := sql.Open("sqlite", filepath.Join(x.serverHome, w.file))
 			if err != nil {
@@ -73,16 +73,15 @@ func TestXProcNoCommandIsReadAndNoCallWaits(t *testing.T) {
 			db.Close()
 		}
 	})
-	if code, raw := x.get("/api/v0/workspaces/" + boxedWS); code != 200 || !strings.Contains(string(raw), `"mode":"copy"`) {
+	if code, raw := x.get("/api/v0/workspaces/" + sandboxWS); code != 200 || !strings.Contains(string(raw), `"mode":"copy"`) {
 		t.Errorf("a workspace made as sandbox: %d %s, want mode copy", code, raw)
 	}
 
-	for _, c := range []struct{ name, session, wall string }{
-		{"direct", direct, `"wall":{"level":"direct"}`},
-		{"copy", copied, `"wall":{"level":"copy","engine":"srt"`},
-		{"made as sandbox", boxed, `"wall":{"level":"copy","engine":"srt"`},
+	for _, c := range []struct{ name, session, agent string }{
+		{"a starter", direct, "claude"},
+		{"a saved agent", saved, agent},
 	} {
-		code, st := x.startTurnX(map[string]any{"session": c.session, "agent": "claude", "prompt": "do a thing"})
+		code, st := x.startTurnX(map[string]any{"session": c.session, "agent": c.agent, "prompt": "do a thing"})
 		if code/100 != 2 || st.Turn == "" {
 			t.Fatalf("%s: a turn: %d %+v", c.name, code, st)
 		}
@@ -97,8 +96,8 @@ func TestXProcNoCommandIsReadAndNoCallWaits(t *testing.T) {
 				t.Errorf("%s: the record holds a %s", c.name, kind)
 			}
 		}
-		if !strings.Contains(events, c.wall) {
-			t.Errorf("%s: the turn's start does not record %s", c.name, c.wall)
+		if !strings.Contains(events, `"wall":{"level":"direct"}`) {
+			t.Errorf("%s: the turn's start does not record that it had no wall", c.name)
 		}
 	}
 }

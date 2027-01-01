@@ -9,11 +9,9 @@ package settings
 import (
 	"errors"
 	"fmt"
-	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -25,9 +23,6 @@ const (
 	// 0.8 halved 0.4. 0.4 leaves a turn the other half of the window before
 	// any harness compacts (his call, 2026-11-26: start at 40%).
 	DefaultHistoryBudget = 0.40
-	// DefaultPutAwayAfterMinutes is how long a settled workspace stays quiet
-	// before its copy is put away (his call, 2026-11-26).
-	DefaultPutAwayAfterMinutes = 30
 )
 
 // Policy is the policy as written: folders as the person wrote them, ~ and
@@ -35,22 +30,14 @@ const (
 // Once read from a store every value is filled: a key left out holds its
 // default, and a list is empty, never null.
 type Policy struct {
-	HomeFiles  []string   `toml:"home_files" json:"home_files" doc:"Files or folders under the home folder, each starting with ~/, copied into each session's own home at the same place at the start of each turn, such as ~/.aws/config."`
-	Context    Context    `toml:"context" json:"context" doc:"What each turn's context holds."`
-	Workspaces Workspaces `toml:"workspaces" json:"workspaces" doc:"How AgentBus looks after the copies sessions run in."`
+	HomeFiles []string `toml:"home_files" json:"home_files" doc:"Files or folders under the home folder, each starting with ~/, copied into each session's own home at the same place at the start of each turn, such as ~/.aws/config."`
+	Context   Context  `toml:"context" json:"context" doc:"What each turn's context holds."`
 }
 
 // Context says what each turn's context holds ([context]). A pointer is a key
 // left out; once read from a store each is set.
 type Context struct {
 	HistoryBudget *float64 `toml:"history_budget" json:"history_budget,omitempty" doc:"AgentBus's own history budget: the share (above 0, at most 1) of the model's window that the history own replay builds for a turn is kept within, by shortening older turns in frozen steps (long tool results and tool inputs to stubs the agent can fetch back, then the oldest turns to AgentBus's summary). On Claude, a step also leaves out the signed thinking after the first message it changed, which Claude checks each block against. Kept well below where every harness compacts, so a harness rarely compacts. 1 turns the budget off in practice."`
-}
-
-// Workspaces says how AgentBus looks after the copies sessions run in
-// ([workspaces]). A pointer is a key left out; once read from a store each is
-// set.
-type Workspaces struct {
-	PutAwayAfterMinutes *int `toml:"put_away_after_minutes" json:"put_away_after_minutes,omitempty" doc:"Minutes a copy whose work is all applied or discarded stays quiet before AgentBus puts it away by itself. A copy with work not applied, including work whose checkpoint or upload failed, is never touched; the next turn makes a fresh copy. 0 is off."`
 }
 
 // HistoryBudget is the share of the model's window own replay keeps a turn's
@@ -60,17 +47,6 @@ func (p Policy) HistoryBudget() float64 {
 		return *v
 	}
 	return DefaultHistoryBudget
-}
-
-// PutAwayAfter is how long a settled workspace stays quiet before its copy is
-// put away; false when putting copies away is off. A larger number than a
-// Duration holds (about 292 years) is that longest wait, not an overflow.
-func (p Policy) PutAwayAfter() (time.Duration, bool) {
-	m := DefaultPutAwayAfterMinutes
-	if v := p.Workspaces.PutAwayAfterMinutes; v != nil {
-		m = *v
-	}
-	return time.Duration(min(int64(m), math.MaxInt64/int64(time.Minute))) * time.Minute, m > 0
 }
 
 // DefaultPolicy is the policy of a missing or empty file.
@@ -85,12 +61,6 @@ func (p *Policy) fill() {
 	if p.HomeFiles == nil {
 		p.HomeFiles = []string{}
 	}
-	setInt := func(v **int, d int) {
-		if *v == nil {
-			*v = &d
-		}
-	}
-	setInt(&p.Workspaces.PutAwayAfterMinutes, DefaultPutAwayAfterMinutes)
 	if p.Context.HistoryBudget == nil {
 		b := DefaultHistoryBudget
 		p.Context.HistoryBudget = &b
@@ -103,9 +73,6 @@ func (p *Policy) fill() {
 func (p *Policy) Check() error {
 	if b := p.Context.HistoryBudget; b != nil && (*b != *b || *b <= 0 || *b > 1) {
 		return errors.New("[context] history_budget must be above 0 and at most 1 (a share of the window, such as 0.4)")
-	}
-	if v := p.Workspaces.PutAwayAfterMinutes; v != nil && *v < 0 {
-		return errors.New("[workspaces] put_away_after_minutes must be 0 (off) or more")
 	}
 	for _, f := range p.HomeFiles {
 		if err := grantShape(f); err != nil {
@@ -134,7 +101,7 @@ func ParsePolicy(b []byte) (Policy, error) {
 		return Policy{}, errors.New(wrongTypeTOML)
 	}
 	if extra := md.Undecoded(); len(extra) > 0 {
-		return Policy{}, fmt.Errorf("unknown key %s; the keys are home_files, [context] and [workspaces]", strconv.Quote(extra[0].String()))
+		return Policy{}, fmt.Errorf("unknown key %s; the keys are home_files and [context]", strconv.Quote(extra[0].String()))
 	}
 	if err := p.Check(); err != nil {
 		return Policy{}, err
@@ -145,7 +112,7 @@ func ParsePolicy(b []byte) (Policy, error) {
 
 // wrongTypeTOML is a permissions.toml's error for a value of the wrong type.
 const wrongTypeTOML = "a value has the wrong type: home_files is a list of strings, such as [\"~/.aws/config\"]; " +
-	"history_budget and put_away_after_minutes are numbers"
+	"history_budget is a number"
 
 // grantShape refuses a home_files entry that is not a path under the
 // home folder: it starts with ~/, names something below it, and never

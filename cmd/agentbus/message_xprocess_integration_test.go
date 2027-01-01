@@ -13,6 +13,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -24,12 +25,13 @@ import (
 func TestXProcAskAndAnswerByMessageID(t *testing.T) {
 	t.Parallel()
 	x := startServer(t, "claude")
+	x.sharesAll()
 	report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_STDOUT=done")
 	x.addRunner("far", t.TempDir())
 	save := func(name string) string {
 		t.Helper()
-		code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": name, "harness": "claude", "access": "subscription"})
+		code, raw := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": name, "harness": "claude", "access": "subscription"}))
 		var a struct{ ID string }
 		if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
 			t.Fatalf("save agent: %d %s", code, raw)
@@ -39,7 +41,7 @@ func TestXProcAskAndAnswerByMessageID(t *testing.T) {
 	chief, builder := save("chief"), save("builder")
 	fs := x.folders()
 	code, root := x.startTurnX(map[string]any{"agent": chief, "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
-		"prompt": "hello", "isolate": true})
+		"prompt": "hello"})
 	if code/100 != 2 || root.Turn == "" || !strings.HasPrefix(root.Message, "m_") {
 		t.Fatalf("start turn: %d %+v", code, root)
 	}

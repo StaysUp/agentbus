@@ -32,7 +32,7 @@ func TestTurnSurvivesControlBeingAway(t *testing.T) {
 			ran, clock := filepath.Join(t.TempDir(), "ran"), filepath.Join(t.TempDir(), "clock")
 			f := newUpFixture(t, "ABTEST_FAKE_MARK="+ran, "AGENTBUS_TEST_CLOCK_SKEW_FILE="+clock)
 			_, x := f.up(t, "up")
-			code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": false})
+			code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello"})
 			if code/100 != 2 || st.Turn == "" {
 				t.Fatalf("start: %d %+v", code, st)
 			}

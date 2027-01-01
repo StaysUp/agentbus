@@ -17,6 +17,9 @@ const (
 	Set = "set"
 )
 
+// Asker is who asks for a change, as agentrow.Asker is.
+type Asker interface{ Asks() }
+
 // Change is one write of an integration, and what the record says of it.
 type Change struct {
 	Kind string

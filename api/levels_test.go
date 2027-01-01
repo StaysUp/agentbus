@@ -22,7 +22,7 @@ func TestEveryOperationNamesItsLevel(t *testing.T) {
 	for _, l := range policy.Levels() {
 		words[l.String()] = true
 	}
-	perCall := []string{"mcp", "startMachineAction", "integrationGet", "integrationPost", "integrationGitGet", "integrationGitPost"}
+	perCall := []string{"mcp", "startMachineAction", "integrationGet", "integrationPost", "integrationGitGet", "integrationGitPost", "addAutomation"}
 	want := map[string]string{"listSecrets": "permissions", "listKeys": "permissions", "createIntegration": "permissions",
 		"startTurn": "write", "discardWorkspace": "delete", "closeWorkspace": "delete", "listModels": "read", "openapi": "read"}
 	n := 0
@@ -65,7 +65,7 @@ func TestTableRefusesARouteWithoutItsLevel(t *testing.T) {
 	if err := checkActions(routes, machineKinds); err != nil {
 		t.Fatalf("today's table: %v", err)
 	}
-	read := route{method: "GET", path: "/x", op: "getVersion", level: policy.Read, in: inNone}
+	read := route{method: "GET", path: "/x", op: "getVersion", level: policy.Read, in: inNone, open: openNothing}
 	for name, rt := range map[string]route{
 		"no level":              {method: "GET", path: "/x", op: "getVersion"},
 		"public, no level":      {method: "GET", path: "/x", op: "openapi", public: true},
@@ -82,6 +82,9 @@ func TestTableRefusesARouteWithoutItsLevel(t *testing.T) {
 		"a turn's, by the body": {method: "GET", path: "/x/{id}", op: "getTurn", level: policy.Read, at: atTurn, in: inBody, res: "Session"},
 		"a session's, no place": {method: "GET", path: "/x", op: "getSession", level: policy.Read, in: inPath, res: "Session"},
 		"a retired type":        {method: "GET", path: "/x", op: "getTurn", level: policy.Read, in: inNone, res: "Turn"},
+		"not said why open":     {method: "GET", path: "/x", op: "getVersion", level: policy.Read, in: inNone},
+		"an agent's, open":      {method: "GET", path: "/x", op: "getAgent", level: policy.Read, in: inNone, res: "Agent", open: openNothing},
+		"a session's, open":     {method: "GET", path: "/x", op: "getSession", level: policy.Read, in: inBody, res: "Session", open: openNothing},
 		"another action's":      {method: "GET", path: "/x", op: "getVersion", action: "createKey", level: policy.Read, in: inNone},
 	} {
 		if checkActions([]route{read, rt}, machineKinds) == nil {
@@ -99,8 +102,8 @@ func TestTableRefusesARouteWithoutItsLevel(t *testing.T) {
 func TestSecretsListRefusesAWalledTurn(t *testing.T) {
 	t.Parallel()
 	grants := map[string]run.Grant{
-		"abr_copy":   {Session: "s_asker", Turn: "t_copy", Root: "s_asker", Policy: policy.Of(policy.Copy)},
-		"abr_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
+		"abr_copy":   {Session: "s_asker", Turn: "t_copy", Root: "s_asker"},
+		"abr_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d", InFolder: true},
 	}
 	e, _ := rulesEnv(t, grants)
 	seedReach(t, e.store)

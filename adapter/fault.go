@@ -47,8 +47,8 @@ func Fault(e *event.Event, b []byte) {
 	}
 }
 
-// firstShaped is the first of raws that is a string of the shape and does not
-// look like a credential, as a copy that keeps no reply in memory.
+// firstShaped is the first of raws that is a string of the shape and holds no
+// credential this process handled, as a copy that keeps no reply in memory.
 func firstShaped(shape *regexp.Regexp, raws ...json.RawMessage) string {
 	for _, raw := range raws {
 		var s string

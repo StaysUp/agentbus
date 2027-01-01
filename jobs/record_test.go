@@ -32,7 +32,7 @@ func TestRecordRoute(t *testing.T) {
 	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
 	startFinisher(t, s)
 	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
-	makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 		t.Fatalf("take: %d", code)
@@ -72,7 +72,7 @@ func TestRecordRoute(t *testing.T) {
 		if e.Folder != "" || e.FolderRef == "" {
 			t.Fatalf("stored %s", r.Data)
 		}
-		if e.To != "" || e.From == nil || e.From.Kind != event.CallerPerson || string(e.From.ID) != st.Owner() || e.For == nil || string(e.For.ID) != st.Owner() {
+		if e.To != "claude" || e.From == nil || e.From.Kind != event.CallerPerson || string(e.From.ID) != st.Owner() || e.For == nil || string(e.For.ID) != st.Owner() {
 			t.Fatalf("sender's identity was kept: from=%+v to=%s for=%+v", e.From, e.To, e.For)
 		}
 	}
@@ -172,11 +172,11 @@ func TestCloseLost(t *testing.T) {
 	var turns, attempts []string
 	var sessions []string
 	for range 2 {
-		j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
+		j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, queue.Links{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, a, ok, _, err := q.Take(rn.ID, 30*time.Second, queue.LaneInteractive)
+		_, a, ok, err := q.Take(rn.ID, 30*time.Second, queue.LaneInteractive)
 		if err != nil || !ok {
 			t.Fatalf("take: %v %v", ok, err)
 		}

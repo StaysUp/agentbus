@@ -46,7 +46,6 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 			ownEnv(t).Setenv("ABTEST_FAKE_WAIT", wait)
 			ownEnv(t).Setenv("AGENTBUS_TEST_UPSTREAM", url)
-			ownEnv(t).Setenv("AGENTBUS_USERNS", "off")
 			ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
 			ownEnv(t).Setenv("HOME", t.TempDir())
 			ownEnv(t).Setenv("CLAUDE_CONFIG_DIR", "")
@@ -58,7 +57,7 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 				return p, waitService(t, p, home)
 			}
 			p, c := start()
-			session := c.newWorkspaceSession(map[string]any{"folder": personFolder(t), "isolate": false})
+			session := c.newWorkspaceSession(map[string]any{"folder": personFolder(t)})
 			turn := func(c *client) string {
 				t.Helper()
 				var s started

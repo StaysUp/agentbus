@@ -7,9 +7,10 @@ package run
 // cannot be used stop the turn.
 //
 // They limit no agent. What a turn may do on AgentBus is its key's lines, which
-// control decides (policy.Decide), and what its commands can touch is its box's
-// (package wall). The harness is started with its own checks off in the box, and
-// with every command and tool allowed outside it (harness.Harness.Args). Each
+// control decides (policy.Decide), and what its commands can touch is what the
+// account they run on can. The harness is started with its own checks off
+// (limitsFor), and where those stay on with every command and tool allowed
+// (harness.Harness.Args). Each
 // turn's flags are in its header line in logs/runs/<session>.log.
 
 import (
@@ -50,6 +51,28 @@ func writesFor(h harness.Harness, folder string, protect []string) (w Writes, wh
 	}
 	w.Edit, why = h.Edit(appendReal(nil, folder), w.Protect)
 	return w, why
+}
+
+// limitsFor is writesFor, and whether a turn runs with its harness's
+// own limits off (harness.Turn.NoLimits). They are off for every agent, one saved
+// before 0.7.8 and one with home person too: no agent is boxed, and each is
+// trusted as the person whose account it runs on. They stay on in two places: in a
+// folder that holds a protected file, which nothing else keeps a tool from editing
+// there, and where the harness refuses to start as root without them
+// (harness.Info.LimitsOnAsRoot).
+//
+// With them off nothing is protected and no rule names a path, so a path a rule
+// could not hold (harness.Harness.Edit) is no reason to leave the folder out.
+func limitsFor(h harness.Harness, folder string, protect []string, root bool) (w Writes, off bool, why string) {
+	w, why = writesFor(h, folder, protect)
+	if root && h.Info().LimitsOnAsRoot {
+		return w, false, why
+	}
+	folders := appendReal(nil, folder)
+	if harness.Holds(folders, w.Protect) {
+		return w, false, why
+	}
+	return Writes{Edit: folders}, true, ""
 }
 
 // appendReal appends p, absolute and clean, and its real path when that

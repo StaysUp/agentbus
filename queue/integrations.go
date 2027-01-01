@@ -60,14 +60,18 @@ func (q *Queue) Integrations() ([]json.RawMessage, error) {
 }
 
 // ChangeIntegration runs fn and writes the change it answers, in one
-// transaction, only if the caller ref, a key's or a turn's id, is live (as
-// WithLive says). The event of an add and of a removal is due with it. An error
+// transaction, only if asker, who asks for it, may still act (as WithLive
+// says). The event of an add and of a removal is due with it. An error
 // of fn, or no change, writes nothing. fn is held to WithLive's rule: it is
 // short, and never calls back into the queue.
-func (q *Queue) ChangeIntegration(ref string, fn func() (*integrationrow.Change, error)) error {
+func (q *Queue) ChangeIntegration(asker integrationrow.Asker, fn func() (*integrationrow.Change, error)) error {
 	now := q.now()
-	err := q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, DefaultTeam, []string{ref}); err != nil {
+	by, err := askerOf(asker)
+	if err != nil {
+		return err
+	}
+	err = q.tx(func(tx *sql.Tx) error {
+		if err := q.askerLive(tx, DefaultTeam, by); err != nil {
 			return err
 		}
 		c, err := fn()

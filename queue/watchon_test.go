@@ -88,7 +88,7 @@ func TestWatchOnDeliversEveryTurnOfASession(t *testing.T) {
 	// The builder's copy is kept (its runner holds it), so its session takes
 	// more turns after its first.
 	if _, err := q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created) VALUES(?,?,?,?,?,0)`,
-		string(builder.Session), DefaultTeam, r.ID, "overlay", "/x"); err != nil {
+		string(builder.Session), DefaultTeam, r.ID, WorkspaceFolder, "/x"); err != nil {
 		t.Fatal(err)
 	}
 	on, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(builder.Session)}, coord.Session, "", "",
@@ -112,7 +112,7 @@ func TestWatchOnDeliversEveryTurnOfASession(t *testing.T) {
 		t.Fatalf("after the builder's turn: %d delivered, want 1", n)
 	}
 	// The builder asks for a review, with its own on over the reviewer's
-	// session (what review_turn registers), and the reviewer ends.
+	// session (what ask_agent registers), and the reviewer ends.
 	review, err := askTurn(q, asked(string(builder.Session), builder.Turn, coord.Session, 2), "")
 	if err != nil {
 		t.Fatal(err)
@@ -259,7 +259,7 @@ func TestOnsDoNotCountAsAskedWork(t *testing.T) {
 		DefaultTeam, p.Session, `{"session":"`+p.Session+`","turn":"`+p.Turn+`"}`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"},
+	if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"},
 		asked(p.Session, p.Turn, p.Session, 1), nil); err != nil {
 		t.Fatalf("an ask by a turn with ons: %v, want it to start", err)
 	}
@@ -267,7 +267,7 @@ func TestOnsDoNotCountAsAskedWork(t *testing.T) {
 
 // Depth counts asking, not hearing back (his call, 2026-11-28). A builder at
 // depth 1 asks for a review (depth 2) and hears its result through an on over
-// the reviewer's session, as review_turn registers it. The turn that carries
+// the reviewer's session, as ask_agent registers it. The turn that carries
 // the result is at the builder's depth, so at the default limits (Depth 2) it
 // may ask for a second review. When a delivery went one level deeper, it
 // arrived at depth 2 and its second review was refused at depth 3.
@@ -283,11 +283,11 @@ func TestBuilderAsksAgainAfterHearingBack(t *testing.T) {
 	}
 	// The builder's copy is kept, so its session takes the delivered turn.
 	if _, err := q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created) VALUES(?,?,?,?,?,0)`,
-		string(builder.Session), DefaultTeam, r.ID, "overlay", "/x"); err != nil {
+		string(builder.Session), DefaultTeam, r.ID, WorkspaceFolder, "/x"); err != nil {
 		t.Fatal(err)
 	}
 	// The builder's turn asks for the review and has its session watched, as
-	// review_turn does.
+	// ask_agent does.
 	review, err := askTurn(q, asked(string(builder.Session), builder.Turn, coord.Session, 2), "")
 	if err != nil {
 		t.Fatalf("the first review: %v", err)

@@ -22,7 +22,7 @@ func scratchPair(l *lifeRig) (r queue.Runner, parent, child string, in func(*que
 	l.append(event.Event{ID: "sc_" + parent, Kind: event.SessionCreated, Session: parent, Workspace: parent})
 	child = l.session(ids.WorkspaceID(parent))
 	in = func(sp *queue.Spec) {
-		sp.FolderRef, sp.Machine, sp.Isolate, sp.Scratch = "", "", false, ids.SessionID(parent)
+		sp.FolderRef, sp.Machine, sp.Scratch = "", "", ids.SessionID(parent)
 	}
 	l.ran(r, ids.WorkspaceID(parent), parent, in)
 	l.ran(r, ids.WorkspaceID(parent), child, in)
@@ -41,7 +41,7 @@ func TestAScratchGoesWithItsLastOpenSession(t *testing.T) {
 		}
 		l.archive(first, true)
 		j, a := l.take(r)
-		if d := j.Spec.Remove; d == nil || d.Session != first || string(d.Scratch) != parent || !d.Shared || d.Copy {
+		if d := j.Spec.Remove; d == nil || d.Session != first || string(d.Scratch) != parent || !d.Shared {
 			t.Fatalf("parent first %v: the first archive removes %+v, want its home only", parentFirst, d)
 		}
 		l.end(r, j, a, queue.Result{Removed: &queue.RemovedFiles{Home: true}})
@@ -110,7 +110,7 @@ func TestArchiveBeforeTheFirstTurnStarts(t *testing.T) {
 			s := queue.NewID("s_")
 			l.append(event.Event{ID: "sc_" + s, Kind: event.SessionCreated, Session: s, Workspace: s})
 			in := func(sp *queue.Spec) {
-				sp.FolderRef, sp.Machine, sp.Isolate, sp.Scratch = "", "", false, ids.SessionID(s)
+				sp.FolderRef, sp.Machine, sp.Scratch = "", "", ids.SessionID(s)
 			}
 			first := l.turn(one, ids.WorkspaceID(s), s, in)
 			if tc == "refused, then runs" {
@@ -162,7 +162,7 @@ func TestAWaitingRemovalOnARemovedMachine(t *testing.T) {
 	s := queue.NewID("s_")
 	l.append(event.Event{ID: "sc_" + s, Kind: event.SessionCreated, Session: s, Workspace: s})
 	l.turn(r, ids.WorkspaceID(s), s, func(sp *queue.Spec) {
-		sp.FolderRef, sp.Machine, sp.Isolate, sp.Scratch = "", "", false, ids.SessionID(s)
+		sp.FolderRef, sp.Machine, sp.Scratch = "", "", ids.SessionID(s)
 	})
 	l.archive(s, true)
 	j, a := l.take(r)
@@ -174,7 +174,7 @@ func TestAWaitingRemovalOnARemovedMachine(t *testing.T) {
 	if _, err := l.q.Sweep(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CloseLostApplies(l.q, l.st); err != nil {
+	if _, err := CloseLostRemovals(l.q, l.st); err != nil {
 		t.Fatal(err)
 	}
 	if got := l.events(event.FilesRemoved); len(got) != 1 || got[0].Machine != r.MachineID() || got[0].Removed.Error != queue.MachineRemovedWhy {
@@ -194,7 +194,7 @@ func TestAWaitingRemovalIsHeldToNoMachine(t *testing.T) {
 		l.append(event.Event{ID: "sc_" + s, Kind: event.SessionCreated, Session: s, Workspace: s})
 		for i := range turns {
 			j := l.turn(one, ids.WorkspaceID(s), s, func(sp *queue.Spec) {
-				sp.FolderRef, sp.Machine, sp.Isolate, sp.Scratch = "", "", false, ids.SessionID(s)
+				sp.FolderRef, sp.Machine, sp.Scratch = "", "", ids.SessionID(s)
 			})
 			if i == 0 {
 				first = j

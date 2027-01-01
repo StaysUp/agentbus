@@ -9,20 +9,24 @@ package policy
 // names next to it (api/routes.go; a test there holds the two equal), the
 // actions a handler decides inside a route: a machine action's kind
 // (checkFolder, makeFolder, listFolder), the vendor call of a models list
-// (refreshModels) and the person's own shell line (runShell); and box, a turn
-// with no box, which the queue decides as the turn starts (BoxAsk). use is not here: it is filed under the
+// (refreshModels) and the person's own shell line (runShell); the read of what an
+// old event says a copy changed (workspaceChanges, api/eventread.go), so a key
+// that forbids it reads no such event. use is not here: it is filed under the
 // level of the call (Use).
 var actions = map[string]Level{
 	"callContext":        Read,
 	"callPiece":          Read,
+	"checkAutomation":    Read,
 	"checkPackage":       Read,
 	"folderHomeFiles":    Read,
 	"getAgent":           Read,
+	"getAutomation":      Read,
 	"getCommand":         Read,
 	"getIntegration":     Read,
 	"getMachineAction":   Read,
 	"getMessage":         Read,
 	"getPackage":         Read,
+	"getRun":             Read,
 	"getRunner":          Read,
 	"getSession":         Read,
 	"getSettings":        Read,
@@ -35,6 +39,7 @@ var actions = map[string]Level{
 	"integrationGitPost": Read,
 	"integrationPost":    Read,
 	"listAgents":         Read,
+	"listAutomations":    Read,
 	"listCosts":          Read,
 	"listFolders":        Read,
 	"listHarnesses":      Read,
@@ -56,17 +61,12 @@ var actions = map[string]Level{
 	"startMachineAction": Read,
 	"streamEvents":       Read,
 	"turnCalls":          Read,
-	"turnChanges":        Read,
 	"turnContext":        Read,
-	"turnDiff":           Read,
 	"turnProcesses":      Read,
 	"turnRecord":         Read,
 	"turnTools":          Read,
 	"workspaceChanges":   Read,
-	"workspaceOutcome":   Read,
 
-	"applyWorkspace":  Write,
-	"askUpdate":       Write,
 	"checkFolder":     Write,
 	"createSession":   Write,
 	"createWorkspace": Write,
@@ -74,21 +74,20 @@ var actions = map[string]Level{
 	"makeFolder":      Write,
 	"refreshModels":   Write,
 	"registerOn":      Write,
+	"runAutomation":   Write,
 	"runCommand":      Write,
 	"startTurn":       Write,
 	"stopCommand":     Write,
+	"stopRun":         Write,
 	"stopTurn":        Write,
 	"updateSession":   Write,
-	"updateWorkspace": Write,
 	"writeEvent":      Write,
 
-	"closeWorkspace":   Delete,
-	"discardWorkspace": Delete,
-	"removeOn":         Delete,
-	"withdrawMessage":  Delete,
+	"removeOn":        Delete,
+	"withdrawMessage": Delete,
 
+	"addAutomation":       Permissions,
 	"addTool":             Permissions,
-	"box":                 Permissions,
 	"approveMachine":      Permissions,
 	"createAgent":         Permissions,
 	"createIntegration":   Permissions,
@@ -98,11 +97,14 @@ var actions = map[string]Level{
 	"listSecrets":         Permissions,
 	"listSubscriptions":   Permissions,
 	"newSignInCode":       Permissions,
+	"refreshIntegration":  Permissions,
 	"refuseMachine":       Permissions,
 	"removeAgent":         Permissions,
 	"removeAnthropicKey":  Permissions,
+	"removeAutomation":    Permissions,
 	"removeGeminiKey":     Permissions,
 	"removeIntegration":   Permissions,
+	"removeMachineLabel":  Permissions,
 	"removeOpenAIKey":     Permissions,
 	"removeOpenRouterKey": Permissions,
 	"removeRunner":        Permissions,
@@ -113,6 +115,7 @@ var actions = map[string]Level{
 	"runShell":            Permissions,
 	"setAnthropicKey":     Permissions,
 	"setGeminiKey":        Permissions,
+	"setMachineLabel":     Permissions,
 	"setOpenAIKey":        Permissions,
 	"setOpenRouterKey":    Permissions,
 	"setSecret":           Permissions,
@@ -122,6 +125,36 @@ var actions = map[string]Level{
 	"updateAgent":         Permissions,
 	"updateKey":           Permissions,
 }
+
+// retired are the actions and the types of object earlier releases knew and this one
+// does not. A line that names one still loads, and matches nothing, as with any word
+// that is not known. The words are listed only so a key that holds one can still be
+// made and edited: what matches nothing hands nothing down (covered). No name here
+// may come back with another meaning.
+var retired = map[string]bool{
+	"addIntegration":   true,
+	"applyWorkspace":   true,
+	"askUpdate":        true,
+	"box":              true,
+	"closeWorkspace":   true,
+	"decideApproval":   true,
+	"discardWorkspace": true,
+	"getInstructions":  true,
+	"getPermissions":   true,
+	"listApprovals":    true,
+	"patchPermissions": true,
+	"putInstructions":  true,
+	"putPermissions":   true,
+	"turnChanges":      true,
+	"turnDiff":         true,
+	"updateWorkspace":  true,
+	"workspaceOutcome": true,
+
+	"Box": true,
+}
+
+// isRetired says word, an action or an object (Type::name), names what is retired.
+func isRetired(word string) bool { return retired[typeOf(word)] }
 
 // Use is the one action of an outside thing: an integration, by its tools, its
 // HTTP paths and its git; later a model. It has no level of its own: each call is
@@ -195,8 +228,8 @@ const (
 	Integration = "Integration"
 	Model       = "Model"
 	Folder      = "Folder"
-	Box         = "Box"
+	Automation  = "Automation"
 )
 
 // ResourceTypes are the types a line's object names.
-var ResourceTypes = []string{Agent, Session, KeyType, Integration, Model, Folder, Box}
+var ResourceTypes = []string{Agent, Session, KeyType, Integration, Model, Folder, Automation}

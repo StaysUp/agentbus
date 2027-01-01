@@ -11,8 +11,8 @@ import (
 )
 
 // openRooted is Open with a first key, the root, when the queue has had none,
-// as control's start makes it: a turn that names a harness then has the
-// built-in agent's key to act with (queuetest.Open, for tests in this package).
+// as control's start makes it, and the agents the tests name
+// (queuetest.Open, for tests in this package).
 func openRooted(path string, now func() time.Time, owner ids.OwnerID) (*Queue, error) {
 	q, err := Open(path, now, owner)
 	if err != nil {
@@ -20,7 +20,7 @@ func openRooted(path string, now func() time.Time, owner ids.OwnerID) (*Queue, e
 	}
 	has, err := q.HasKeys(DefaultTeam)
 	if err == nil && !has {
-		if _, _, err = q.CreateKey(DefaultTeam, "root", false, policy.Spec{}, "", "hash-of-the-test-root", q.now()); err == nil {
+		if _, err = q.CreateKey(DefaultTeam, "root", policy.Spec{}, nil, "hash-of-the-test-root", q.now()); err == nil {
 			err = testAgents(q)
 		}
 	}
@@ -34,7 +34,7 @@ func openRooted(path string, now func() time.Time, owner ids.OwnerID) (*Queue, e
 // testAgents saves the agents this package's tests name, with nothing of it
 // due to the record.
 func testAgents(q *Queue) error {
-	for _, id := range []string{"a_1", "a_builder", "a_coord", "a_copy", "opencode"} {
+	for _, id := range []string{"a_1", "a_builder", "a_coord", "a_copy", "claude", "codex", "agy", "opencode"} {
 		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`"}`), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
 			return err
 		}

@@ -77,7 +77,7 @@ func TestLoginNeedsApproval(t *testing.T) {
 	c := newClock()
 	srv, s, q := loginEnv(t, filepath.Join(t.TempDir(), "jobs.db"), c)
 	l := startLogin(t, srv)
-	makeJob(t, q, queue.Spec{Harness: "claude", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "hi"})
 
 	for _, r := range []struct{ method, path string }{
 		{"POST", "/api/v0/runner/take"}, {"POST", "/api/v0/runner/heartbeat"}, {"GET", "/api/v0/runner/settings"},
@@ -250,7 +250,7 @@ func TestRemoveRunner(t *testing.T) {
 func TestEnrollTokenStillWorks(t *testing.T) {
 	srv, _, q := loginEnv(t, filepath.Join(t.TempDir(), "jobs.db"), newClock())
 	e := enroll(t, srv, 1)
-	makeJob(t, q, queue.Spec{Harness: "claude", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "hi"})
 	var tw TakenWork
 	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &tw); code != 200 || tw.Job == nil {
 		t.Fatalf("take: %d", code)

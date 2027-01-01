@@ -11,8 +11,8 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -21,8 +21,9 @@ func startAgentEnv(t *testing.T) (e *env, dir string, lead, worker SavedAgent) {
 	t.Helper()
 	e, dir = askEnv(t)
 	withAgents(t, e)
-	lead = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
-	worker = saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)
+	// In the person's setup, as askModeEnv's lead is.
+	lead = saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","home":"person"}`))
+	worker = saveWorker(t, e, `{"name":"Worker","harness":"claude","access":"subscription","mode":"direct"}`)
 	return e, dir, lead, worker
 }
 
@@ -72,7 +73,7 @@ func workspacesMade(t *testing.T, e *env) int {
 func TestStartAgentFromADirectTurnReportsOnce(t *testing.T) {
 	t.Parallel()
 	e, dir, lead, _ := startAgentEnv(t)
-	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root", false)
+	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root")
 	tok := tokenOf(t, dir, "root")
 	home := workspaceOf(t, e, root.Session)
 
@@ -81,7 +82,7 @@ func TestStartAgentFromADirectTurnReportsOnce(t *testing.T) {
 		t.Fatalf("start_agent: %s", failed)
 	}
 	w := workspaceOf(t, e, session)
-	if w.ID != ws || w.ID == home.ID || w.Mode != store.ModeDirect || w.FolderRef != home.FolderRef || w.FolderRef == "" || w.From != nil || w.Asked {
+	if w.ID != ws || w.ID == home.ID || w.Mode != store.ModeDirect || w.FolderRef != home.FolderRef || w.FolderRef == "" || w.From != nil {
 		t.Fatalf("the started agent's workspace %+v, want a new direct workspace of %s beside %s", w, home.FolderRef, home.ID)
 	}
 	if again, s2, _, _ := startAgent(t, e, tok, 1, map[string]any{"agent": string(lead.ID), "prompt": "quick"}); again != turn || s2 != session {
@@ -106,66 +107,22 @@ func TestStartAgentFromADirectTurnReportsOnce(t *testing.T) {
 	}
 }
 
-// A Copy turn starts a Direct agent: the new workspace is a copy (the
-// agent's mode narrowed to the asker's), of the person's folder its own copy
-// came from, never a fork of its copy.
-func TestStartAgentFromACopyTurnStartsACopy(t *testing.T) {
+// Copy is retired (0.7.7): start_agent of an agent saved in Copy mode fails at
+// its workspace step with the words, and nothing is made.
+func TestStartAgentOfACopyAgentMakesNothing(t *testing.T) {
 	t.Parallel()
-	e, dir, lead, worker := startAgentEnv(t)
-	root := e.firstTurn(t, gitRepo(t), string(worker.ID), "root", true)
-	tok := tokenOf(t, dir, "root")
-	home := workspaceOf(t, e, root.Session)
-
-	turn, session, _, failed := startAgent(t, e, tok, 1, map[string]any{"agent": string(lead.ID), "prompt": "quick"})
-	if failed != "" {
-		t.Fatalf("start_agent: %s", failed)
-	}
-	w := workspaceOf(t, e, session)
-	if w.ID == home.ID || w.Mode != store.ModeCopy || w.FolderRef != home.FolderRef || w.From != nil || w.Machine != home.Machine {
-		t.Fatalf("the started agent's workspace %+v, want a new copy of %s", w, home.FolderRef)
-	}
-	if agent, mode := jobMode(t, e, turn); agent != settings.ModeDirect || mode != queue.ModeCopy {
-		t.Fatalf("the started turn: agent mode %q in %q, want a direct agent in a copy", agent, mode)
-	}
-	// The person changes the agent's mode; a retry of the same call still
-	// gets the same turn, session and workspace, not a 409.
-	saveAgent(t, e, "PUT", "/api/v0/agents/"+string(lead.ID), `{"name":"Lead","harness":"claude","access":"subscription","mode":"copy"}`)
-	again, s2, w2, failed := startAgent(t, e, tok, 1, map[string]any{"agent": string(lead.ID), "prompt": "quick"})
-	if failed != "" || again != turn || s2 != session || w2 != w.ID {
-		t.Fatalf("a retry after the agent's mode changed: %q, turn %s in %s (%s), want %s in %s (%s)", failed, again, s2, w2, turn, session, w.ID)
-	}
-}
-
-// A Copy turn that asks for a Direct workspace is refused, saying why, and
-// nothing is made: no workspace, no session, no turn. A mode wider than the
-// agent's own is refused the same way.
-func TestStartAgentRefusesAModeWiderThanTheAsker(t *testing.T) {
-	t.Parallel()
-	e, dir, lead, worker := startAgentEnv(t)
-	root := e.firstTurn(t, gitRepo(t), string(worker.ID), "root", true)
+	e, dir, lead, worker := askModeEnv(t)
+	e.firstTurn(t, gitRepo(t), string(lead.ID), "root")
 	tok := tokenOf(t, dir, "root")
 	before := workspacesMade(t, e)
-
-	_, _, _, failed := startAgent(t, e, tok, 1, map[string]any{"agent": string(lead.ID), "prompt": "quick", "mode": "direct"})
-	if !strings.Contains(failed, "403") || !strings.Contains(failed, agentDirectRefused) {
-		t.Fatalf("a Copy turn asking for Direct: %q, want the 403 refusal", failed)
-	}
-	_, _, _, failed = startAgent(t, e, tok, 2, map[string]any{"agent": string(worker.ID), "prompt": "quick", "mode": "direct"})
-	if !strings.Contains(failed, "403") && !strings.Contains(failed, "409") {
-		t.Fatalf("a mode wider than the agent's and the asker's: %q, want it refused", failed)
+	_, _, _, failed := startAgent(t, e, tok, 1, map[string]any{"agent": string(worker.ID), "prompt": "quick"})
+	if want := queue.AgentNotForFolders("Worker"); !strings.Contains(failed, "409") || !strings.Contains(failed, quoted(want)) {
+		t.Fatalf("start_agent of a Copy agent: %q, want 409 with %q", failed, want)
 	}
 	if after := workspacesMade(t, e); after != before {
 		t.Fatalf("a refused start_agent made %d workspaces", after-before)
 	}
-	list, err := e.store.Turns(store.TurnQuery{Limit: 100})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tn := range list.Turns {
-		if tn.Session != root.Session {
-			t.Fatalf("a refused start_agent left turn %s in session %s", tn.ID, tn.Session)
-		}
-	}
+	release(dir, "root")
 }
 
 // A key that a folder check holds, made by a folder.check machine action, made no
@@ -174,7 +131,7 @@ func TestStartAgentRefusesAModeWiderThanTheAsker(t *testing.T) {
 func TestAFolderCheckKeyDoesNotSkipTheModeCheck(t *testing.T) {
 	t.Parallel()
 	e, _, lead, worker := startAgentEnv(t)
-	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root", false)
+	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root")
 	home := workspaceOf(t, e, root.Session)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/machine-actions", strings.NewReader(fmt.Sprintf(`{"kind":"folder.check","input":{"folder":%q},"idempotency_key":"k1"}`, t.TempDir()))))
 	if resp.StatusCode/100 != 2 {
@@ -196,7 +153,7 @@ func TestAFolderCheckKeyDoesNotSkipTheModeCheck(t *testing.T) {
 func TestStartAgentSetsItsTurnsTimeLimit(t *testing.T) {
 	t.Parallel()
 	e, dir, lead, _ := startAgentEnv(t)
-	e.firstTurn(t, t.TempDir(), string(lead.ID), "root", false)
+	e.firstTurn(t, t.TempDir(), string(lead.ID), "root")
 	defer release(dir, "root")
 	tok := tokenOf(t, dir, "root")
 	before := workspacesMade(t, e)

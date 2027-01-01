@@ -28,7 +28,7 @@ func TestFolderBrowseJob(t *testing.T) {
 	if err != nil || list.Spec.FolderOp != FolderList || len(list.Spec.FolderArgs) != 0 {
 		t.Fatalf("list job %+v %v", list.Spec, err)
 	}
-	taken, _, ok, _, err := q.Take(conn.ID, lease, LaneFolders)
+	taken, _, ok, err := q.Take(conn.ID, lease, LaneFolders)
 	if err != nil || !ok || taken.ID != list.ID || !slices.Equal(taken.Spec.FolderArgs, []string{"~"}) || taken.Spec.Folder != "" || taken.Spec.TypedFolders != nil {
 		t.Fatalf("the list's take: %+v %v %v", taken.Spec, ok, err)
 	}
@@ -58,7 +58,7 @@ func TestFolderBrowseJob(t *testing.T) {
 
 	// A make, ended straight away (no finisher).
 	mk, _, _ := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: conA, Paths: []string{home, "new-secret"}, Op: FolderMake})
-	if taken, _, ok, _, _ = q.Take(conn.ID, lease, LaneFolders); !ok || !slices.Equal(taken.Spec.FolderArgs, []string{home, "new-secret"}) {
+	if taken, _, ok, _ = q.Take(conn.ID, lease, LaneFolders); !ok || !slices.Equal(taken.Spec.FolderArgs, []string{home, "new-secret"}) {
 		t.Fatalf("the make's take: %+v %v", taken.Spec, ok)
 	}
 	a = mustAttempt(t, q, mk.ID)

@@ -1,6 +1,8 @@
 package run
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -29,13 +31,24 @@ func TestCommandLimit(t *testing.T) {
 		{"opencode direct, no edit folder", "opencode", harness.Turn{}, "runs read-only"},
 		{"agy direct, may edit", "agy", harness.Turn{Writes: edit}, ""},
 	}
+	// A new agent with no box: codex's sandbox is off, unless its folder is left
+	// out of what it may edit.
+	cases = append(cases, []struct {
+		name string
+		h    string
+		t    harness.Turn
+		want string
+	}{
+		{"codex direct, limits off", "codex", harness.Turn{Writes: edit, NoLimits: true}, ""},
+		{"codex direct, limits off, read-only", "codex", harness.Turn{NoLimits: true}, "runs read-only"},
+	}...)
 	for _, h := range harness.All() {
 		cases = append(cases, struct {
 			name string
 			h    string
 			t    harness.Turn
 			want string
-		}{h.Info().Name + " copy", h.Info().Name, harness.Turn{Writes: edit, InWall: true}, ""})
+		}{h.Info().Name + " limits off", h.Info().Name, harness.Turn{Writes: edit, NoLimits: true}, ""})
 	}
 	for _, c := range cases {
 		h, ok := harness.Get(c.h)
@@ -45,6 +58,58 @@ func TestCommandLimit(t *testing.T) {
 		got := commandLimit(h, c.t)
 		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// Every agent's turns run with their harness's own limits off with no box, one
+// saved before 0.7.8 or with home person too: limitsFor asks nothing of the agent. A
+// folder that holds AgentBus's data keeps them, and so does Claude Code on a runner
+// that runs as root, which it refuses to start with them off.
+func TestNoLimits(t *testing.T) {
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	below := filepath.Join(repo, "sub")
+	odd := filepath.Join(dir, "repo (copy)")
+	for _, d := range []string{filepath.Join(repo, ".git"), below, odd} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := []string{filepath.Join(dir, "data", "policy.json")}
+	for _, c := range []struct {
+		name, h, folder string
+		root            bool
+		off, edits      bool
+	}{
+		{"codex", "codex", repo, false, true, true},
+		{"codex, as root", "codex", repo, true, true, true},
+		{"codex, the folder holds the data folder", "codex", dir, false, false, false},
+		{"claude, on a key", "claude", repo, false, true, true},
+		{"claude, as root", "claude", repo, true, false, true},
+		{"claude, the folder holds the data folder", "claude", dir, false, false, true},
+		{"agy", "agy", repo, false, true, true},
+		{"agy, the folder holds the data folder", "agy", dir, false, false, true},
+		{"opencode", "opencode", repo, false, true, true},
+		{"opencode, below a repository's root", "opencode", below, false, true, true},
+		{"opencode, the folder holds the data folder", "opencode", dir, false, false, false},
+		// No rule names a path with them off, so none is too odd for one.
+		{"claude, a folder no rule can hold", "claude", odd, false, true, true},
+		{"agy, a folder no rule can hold", "agy", odd, false, true, true},
+	} {
+		h, _ := harness.Get(c.h)
+		w, off, why := limitsFor(h, c.folder, data, c.root)
+		turn := harness.Turn{Writes: w, NoLimits: off}
+		if off != c.off || (len(w.Edit) > 0) != c.edits || (why == "") != c.edits {
+			t.Errorf("%s: limits off %v, edits %q (%s); want %v, %v", c.name, off, w.Edit, why, c.off, c.edits)
+		}
+		// Off is off: no file is kept from its edit tools, and no rule names one.
+		if args := strings.Join(h.Args(turn), " "); c.off && (len(w.Protect) > 0 || strings.Contains(args, data[0]) || strings.Contains(args, "("+c.folder) || strings.Contains(args, "(/"+c.folder)) {
+			t.Errorf("%s: protects %q, started with %s", c.name, w.Protect, args)
+		}
+		// What a command of it may do follows how it is started.
+		if c.off && commandLimit(h, turn) != "" {
+			t.Errorf("%s: %q", c.name, commandLimit(h, turn))
 		}
 	}
 }

@@ -7,7 +7,7 @@ import (
 )
 
 // What 0.7.3 stored for a person who had set every value that left the
-// settings in 0.7.4, and those that stayed (read off a store 0.7.3 made).
+// settings since, in 0.7.4 and 0.7.7, and those that stayed (read off a store 0.7.3 made).
 const (
 	policy073 = `{"agent_api.apply":true,"allow":["go test"],"ask":["git push"],"context.history_budget":0.3,"forbid":["git push"],"home_files":["~/.aws/config"],` +
 		`"limits.max_cost_usd_per_tree":2.5,"limits.max_minutes_per_agent_turn":45,"workspaces.archive_idle_days":7,"workspaces.put_away_after_minutes":20}`
@@ -50,7 +50,7 @@ func TestStoreOf073IsRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after, on := s.Policy.PutAwayAfter(); !slices.Equal(s.Policy.HomeFiles, []string{"~/.aws/config"}) || s.Policy.HistoryBudget() != 0.3 || !on || after.Minutes() != 20 {
+	if !slices.Equal(s.Policy.HomeFiles, []string{"~/.aws/config"}) || s.Policy.HistoryBudget() != 0.3 {
 		t.Errorf("the policy: %+v, want the values that stayed", s.Policy)
 	}
 	if s.Revision != 2 {
@@ -65,7 +65,7 @@ func TestStoreOf073IsRead(t *testing.T) {
 	if err := json.Unmarshal([]byte(stored(t, d, SettingPermissions)), &row); err != nil {
 		t.Fatal(err)
 	}
-	if string(row["limits.max_cost_usd_per_tree"]) != "2.5" || string(row["limits.max_minutes_per_agent_turn"]) != "45" || string(row["workspaces.archive_idle_days"]) != "7" ||
+	if string(row["limits.max_cost_usd_per_tree"]) != "2.5" || string(row["limits.max_minutes_per_agent_turn"]) != "45" || string(row["workspaces.archive_idle_days"]) != "7" || string(row["workspaces.put_away_after_minutes"]) != "20" ||
 		string(row["forbid"]) != `["git push"]` || string(row["ask"]) != `["git push"]` || string(row["allow"]) != `["go test"]` || string(row["agent_api.apply"]) != "true" {
 		t.Errorf("a retired value left the store: %v", row)
 	}

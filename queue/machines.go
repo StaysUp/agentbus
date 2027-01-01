@@ -28,6 +28,11 @@ package queue
 // attempt's own lease (attempts.runner). copyrunner_test.go holds every query
 // to it. (2026-12-20: copies.runner = run_ stranded every session of a
 // re-enrolled runner when adopt matched no older row.)
+//
+// Before a session's first turn has made that row, the machine its work names is
+// its machine. Which machine work belongs to is asked in one place, workMachine:
+// for the runner that takes a job, the turns a full disk holds, the machine a
+// waiting turn is shown on, and what ends when a machine is removed.
 
 import (
 	"database/sql"
@@ -58,31 +63,35 @@ func copyHeldBy(a, r string) string {
 	return `(` + machineColOf(r) + ` != '' AND ` + copyMachine(a) + ` = ` + machineColOf(r) + `)`
 }
 
-// copyHeldByID is copyHeldBy for the runner row whose id is the one ? it takes.
-func copyHeldByID(a string) string {
-	return `EXISTS (SELECT 1 FROM runners ch WHERE ch.id = ? AND ` + copyHeldBy(a, "ch") + `)`
+// workMachine is, in SQL, the machine that work of team belongs to: the one its
+// workspace's copies row (of id copyKey) is on, or, with no such row yet, the one
+// the work names (named). NULL is any machine. "" is none: the row's maker named
+// no machine, so no runner takes the work.
+func workMachine(team, copyKey, named string) string {
+	return `COALESCE((SELECT ` + copyMachine("wm") + ` FROM copies wm WHERE wm.id = ` + copyKey + ` AND wm.team = ` + team + `), NULLIF(` + named + `, ''))`
 }
 
-// copyMachineGone is, in SQL, that the copies row named a is on a machine no
-// sign-in holds any more: every runner row of it was removed. A copy whose
-// machine is "" is never gone; no runner takes its turns either.
-func copyMachineGone(a string) string {
-	return `(` + copyMachine(a) + ` != '' AND NOT EXISTS (SELECT 1 FROM runners cg WHERE cg.team = ` + a + `.team
-		AND cg.removed IS NULL AND ` + roleColOf("cg") + ` = '' AND ` + machineColOf("cg") + ` = ` + copyMachine(a) + `))`
+// jobMachine is workMachine of the job of alias a. A folder job has no workspace,
+// so its machine is the one it names.
+func jobMachine(a string) string {
+	return workMachine(a+".team", jobCopyKey(a), `json_extract(`+a+`.spec, '$.machine')`)
 }
 
-// copyMachineName is, in SQL, the name of the copy a's machine: of its live
-// sign-in when it has one, else of its latest. "" for a copy with no machine.
-func copyMachineName(a string) string {
-	return `COALESCE((SELECT cn.name FROM runners cn WHERE cn.team = ` + a + `.team AND ` + copyMachine(a) + ` != ''
-		AND ` + machineColOf("cn") + ` = ` + copyMachine(a) + ` ORDER BY cn.removed IS NOT NULL, cn.seen DESC, cn.id LIMIT 1), '')`
+// machineGone is, in SQL, that machine of team was removed: a sign-in of it was,
+// and none holds it now. NULL and "" are never gone, nor is a machine no sign-in
+// ever named.
+func machineGone(team, machine string) string {
+	return `(` + machine + ` != '' AND EXISTS (SELECT 1 FROM runners cr WHERE cr.team = ` + team + `
+		AND cr.removed IS NOT NULL AND ` + machineColOf("cr") + ` = ` + machine + `)
+		AND NOT EXISTS (SELECT 1 FROM runners cg WHERE cg.team = ` + team + `
+		AND cg.removed IS NULL AND ` + roleColOf("cg") + ` = '' AND ` + machineColOf("cg") + ` = ` + machine + `))`
 }
 
-// copyMachineSeen is, in SQL, when a live sign-in of the copy a's machine
-// was last seen, or NULL when none is live.
-func copyMachineSeen(a string) string {
-	return `(SELECT MAX(cs.seen) FROM runners cs WHERE cs.team = ` + a + `.team AND cs.removed IS NULL AND ` + roleColOf("cs") + ` = ''
-		AND ` + copyMachine(a) + ` != '' AND ` + machineColOf("cs") + ` = ` + copyMachine(a) + `)`
+// machineName is, in SQL, the name of machine of team: of its live sign-in when it
+// has one, else of its latest. "" for no machine.
+func machineName(team, machine string) string {
+	return `COALESCE((SELECT cn.name FROM runners cn WHERE cn.team = ` + team + ` AND ` + machine + ` != ''
+		AND ` + machineColOf("cn") + ` = ` + machine + ` ORDER BY cn.removed IS NOT NULL, cn.seen DESC, cn.id LIMIT 1), '')`
 }
 
 // roleCol is a runner row's role in SQL: empty for a runner, RoleConnector for a

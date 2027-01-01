@@ -31,7 +31,7 @@ func getJSON(t *testing.T, e *env, path string, v any) int {
 func TestQueuedTurnIsKnownAndStops(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
-	sess := e.newSession(t, "/tmp", true)
+	sess := e.newSession(t, "/tmp", false)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"wait for a runner"}`)))
 	var st Started
 	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &st) != nil || st.State != "submitted" || st.Turn == "" || st.Session == "" || st.BaseURL != "" {
@@ -81,7 +81,7 @@ func TestQueuedTurnIsKnownAndStops(t *testing.T) {
 func TestStoppedQueuedTurnIsListed(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
-	sess := e.newSession(t, "/tmp", true)
+	sess := e.newSession(t, "/tmp", false)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"stop me"}`)))
 	var st Started
 	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &st) != nil || st.State != "submitted" {
@@ -89,14 +89,6 @@ func TestStoppedQueuedTurnIsListed(t *testing.T) {
 	}
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/turns/"+st.Turn+"/stop", nil)); resp.StatusCode != 202 {
 		t.Fatalf("stop: %d %s", resp.StatusCode, raw)
-	}
-	// It has no changes to apply, and the refusal says it never started.
-	j, err := e.q.JobByTurn(queue.DefaultTeam, st.Turn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces/"+string(j.Spec.Workspace)+"/apply", strings.NewReader(`{"turn":"`+st.Turn+`"}`))); resp.StatusCode != 400 || !strings.Contains(raw, applyNeverStarted) {
-		t.Errorf("apply of a turn that never started: %d %s", resp.StatusCode, raw)
 	}
 	now := time.Now().UTC()
 	appendAll(t, e.store,
@@ -143,7 +135,7 @@ func TestStoppedQueuedTurnIsListed(t *testing.T) {
 func TestNeverStartedOnOnePageAcrossClocks(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
-	sess := e.newSession(t, "/tmp", true)
+	sess := e.newSession(t, "/tmp", false)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"stop me"}`)))
 	var st Started
 	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &st) != nil {
@@ -191,11 +183,11 @@ func TestQueuedTurnOrigin(t *testing.T) {
 	e := newJobsEnv(t)
 	// The asking turn is the person's turn in s_ask: who asked is stored once,
 	// as that turn, and its session is read from its own job.
-	asker, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "codex", Session: "s_ask", Prompt: "ask"}, queue.Links{})
+	asker, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "codex", AgentID: "codex", AgentBox: "asker", Session: "s_ask", Prompt: "ask"}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	asked, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", Prompt: "asked"},
+	asked, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "asked"},
 		queue.Links{Chain: &queue.Chain{Root: "s_ask", Depth: 1, By: asker.Turn, BySession: "s_ask"}},
 		nil)
 	if err != nil {
@@ -245,8 +237,8 @@ func TestTurnNumber(t *testing.T) {
 	}
 }
 
-// B15: TestReviewRefusals retired with the review route. Its request-validation
-// is now the review_turn app's input schema plus each step's own route checks.
+// B15: TestReviewRefusals retired with the review route; review_turn, which
+// took its place, is gone too (12-28).
 // The runner protocol is described on its own, never in the client API's
 // description, and both pages and both plain files are served without the
 // token.
@@ -259,7 +251,7 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 		}
 	}
 	for _, tg := range doc.Tags {
-		if tg.Name == "Runners" || tg.Name == "Attempts" || tg.Name == "Blobs" {
+		if tg.Name == "Runners" || tg.Name == "Attempts" {
 			t.Errorf("the client API has the tag %s", tg.Name)
 		}
 	}
@@ -291,9 +283,10 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 	// request on Ctrl-C, so the record says so: runner.declined).
 	// 26 with GET and POST attempts/{id}/calls/{call} in protocol 20 (a runner
 	// makes its turn's call of a server on its own machine). 25 without
-	// attempts/{id}/decision (0.7.4): no call waits for a person.
-	if n != 25 {
-		t.Errorf("the runner protocol has %d operations, want 25", n)
+	// attempts/{id}/decision (0.7.4): no call waits for a person. 19 without the
+	// five blob routes and runner/removed (0.7.7): Copy is retired.
+	if n != 19 {
+		t.Errorf("the runner protocol has %d operations, want 19", n)
 	}
 	e := newEnv(t)
 	for p, want := range map[string]string{

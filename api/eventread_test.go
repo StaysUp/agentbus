@@ -11,7 +11,6 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/policy"
-	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -41,16 +40,14 @@ func TestEveryKindSaysWhoReadsIt(t *testing.T) {
 // readsOf says which of evs a caller with lines reads, by their ids.
 func readsOf(t *testing.T, e *env, spec policy.Spec, evs []event.Event) string {
 	t.Helper()
-	root := policy.Root()
-	c := &caller{Grant: run.KeyGrant("own_x", "key_00000000000000aa", "k", []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &spec}}), limits: noLimits{}}
-	r := e.api.eventsFor(c, "streamEvents")
+	r := e.api.eventsFor(readerOf(t, e, spec), "streamEvents")
 	var out []string
 	for _, ev := range evs {
 		b, err := json.Marshal(ev)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r.reads(b) {
+		if _, ok := r.serves(b); ok {
 			out = append(out, ev.ID)
 		}
 	}
@@ -63,8 +60,8 @@ func TestAnEventOfNoSessionIsReadByWhatItHolds(t *testing.T) {
 	t.Parallel()
 	x := newSessionRuleEnv(t)
 	withAgents(t, x.env)
-	secret := saveAgentBody(t, x.env, `{"name":"Secret","harness":"claude","access":"subscription","mode":"copy"}`)
-	gone := saveAgentBody(t, x.env, `{"name":"Gone","harness":"claude","access":"subscription","mode":"copy"}`)
+	secret := saveWorker(t, x.env, `{"name":"Secret","harness":"claude","access":"subscription","mode":"direct"}`).ID
+	gone := saveWorker(t, x.env, `{"name":"Gone","harness":"claude","access":"subscription","mode":"direct"}`).ID
 	if code, raw := with(t, x.env, token, "DELETE", "/api/v0/agents/"+string(gone), ""); code != http.StatusNoContent {
 		t.Fatalf("remove: %d %s", code, raw)
 	}
@@ -110,7 +107,7 @@ func TestAnEventOfNoSessionIsReadByWhatItHolds(t *testing.T) {
 		spec policy.Spec
 		want string
 	}{
-		{"nothing taken away", policy.Spec{}, without()},
+		{"nothing taken away", policy.Spec{}, without("lost", "new")},
 		{"a line that matches nothing here", forbid("removeOn", ""), without("lost", "new")},
 		{"no getKey on that key", forbid("getKey", "Key::"+k.ID), without("made", "refused", "lost", "new")},
 		{"no getKey on it, by its name", forbid("getKey", "Key::narrow one"), without("made", "refused", "lost", "new")},
@@ -126,6 +123,80 @@ func TestAnEventOfNoSessionIsReadByWhatItHolds(t *testing.T) {
 	} {
 		if got := readsOf(t, x.env, c.spec, evs); got != c.want {
 			t.Errorf("%s: reads\n%s\nwant\n%s", c.name, got, c.want)
+		}
+	}
+}
+
+// The keys a session belongs to are left out, each, for who may not read them, and
+// nothing else of its event is.
+func TestASessionsOwnersAreToldAsKeysAre(t *testing.T) {
+	t.Parallel()
+	x := newSessionRuleEnv(t)
+	one, two := keyWith(t, x.env, token, "one", ""), keyWith(t, x.env, token, "two", "")
+	data, err := json.Marshal(event.Event{ID: "sc_x", Kind: event.SessionCreated, Session: x.s1, Workspace: x.ws1, Title: "a <b>",
+		Origin: &event.Origin{Kind: event.OriginAsked, MadeIn: x.s2, Turn: x.t2}, Owners: []string{one.ID, two.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		forbid policy.Rule
+		want   []string
+		unread bool
+	}{
+		"any key":           {forbid: policy.Rule{Action: "removeOn"}, want: []string{one.ID, two.ID}},
+		"one of them":       {forbid: policy.Rule{Action: "getKey", On: "Key::two"}, want: []string{one.ID}},
+		"none":              {forbid: policy.Rule{Action: "getKey"}},
+		"not the session":   {forbid: policy.Rule{Action: "read", On: "Session::" + x.s1}, unread: true},
+		"not who opened it": {forbid: policy.Rule{Action: "read", On: "Session::" + x.s2}, want: []string{one.ID, two.ID}},
+	} {
+		reader := readerOf(t, x.env, policy.Spec{Forbid: []policy.Rule{c.forbid}})
+		out, ok := x.api.eventsFor(reader, "sessionEvents").serves(data)
+		var e event.Event
+		if ok == c.unread || ok && json.Unmarshal(out, &e) != nil {
+			t.Errorf("%s: read %v, %s", name, ok, out)
+			continue
+		}
+		if ok && (!slices.Equal(e.Owners, c.want) || e.Title != "a <b>" || e.Origin.MadeIn != x.s2) {
+			t.Errorf("%s: %s, want owners %v and the rest as it is", name, out, c.want)
+		}
+	}
+}
+
+// Who set or removed a machine's label is left out for who may not read them,
+// and the label is told all the same.
+func TestWhoSetALabelIsToldAsTheyAreRead(t *testing.T) {
+	t.Parallel()
+	x := newSessionRuleEnv(t)
+	k := keyWith(t, x.env, token, "installer", "")
+	person := &event.By{Kind: event.ByPerson, KeyID: k.ID, KeyName: k.Name}
+	turn := &event.By{Kind: event.ByAgent, Session: x.s1, Turn: x.t1}
+	for name, c := range map[string]struct {
+		by     *event.By
+		forbid policy.Rule
+		read   bool
+		told   bool
+	}{
+		"a key it may read":         {person, policy.Rule{Action: "removeOn"}, true, true},
+		"a key it may not read":     {person, policy.Rule{Action: "getKey", On: "Key::installer"}, true, false},
+		"a turn it may read":        {turn, policy.Rule{Action: "removeOn"}, true, true},
+		"a turn it may not read":    {turn, policy.Rule{Action: "read", On: "Session::" + x.s1}, true, false},
+		"no machines, so no labels": {person, policy.Rule{Action: "listRunners"}, false, false},
+	} {
+		for _, kind := range []event.Kind{event.RunnerLabelSet, event.RunnerLabelRemoved} {
+			data, err := json.Marshal(event.Event{ID: "l", Kind: kind, Runner: "con_00000000000000cc", Label: "gpu", By: c.by})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader := readerOf(t, x.env, policy.Spec{Forbid: []policy.Rule{c.forbid}})
+			out, ok := x.api.eventsFor(reader, "streamEvents").serves(data)
+			var e event.Event
+			if ok != c.read || ok && json.Unmarshal(out, &e) != nil {
+				t.Errorf("%s, %s: read %v, %s", name, kind, ok, out)
+				continue
+			}
+			if ok && (e.Label != "gpu" || e.Runner == "" || (e.By != nil) != c.told) {
+				t.Errorf("%s, %s: %s, want who told %v", name, kind, out, c.told)
+			}
 		}
 	}
 }
@@ -164,6 +235,12 @@ func TestTheStreamHidesAKeysPolicy(t *testing.T) {
 // event of kind last.
 func streamUntil(t *testing.T, e *env, who, last string) string {
 	t.Helper()
+	return streamUntilN(t, e, who, last, 1)
+}
+
+// streamUntilN is streamUntil up to the nth.
+func streamUntilN(t *testing.T, e *env, who, last string, n int) string {
+	t.Helper()
 	req := e.req(t, "GET", "/api/v0/events?after=0&store="+e.store.ID(), nil)
 	req.Header.Set("Authorization", "Bearer "+who)
 	resp, err := http.DefaultClient.Do(req)
@@ -177,7 +254,9 @@ func streamUntil(t *testing.T, e *env, who, last string) string {
 	for sc.Scan() {
 		out += sc.Text() + "\n"
 		if sc.Text() == "event: "+last {
-			return out
+			if n--; n == 0 {
+				return out
+			}
 		}
 	}
 	t.Fatalf("the stream ended before %s", last)

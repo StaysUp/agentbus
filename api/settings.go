@@ -1,7 +1,7 @@
 package api
 
 // GET /api/v0/settings: the settings database's state. The values it keeps
-// (home_files, the history budget, the put-away minutes) have no route, and
+// (home_files, the history budget) have no route, and
 // nothing in the service changes them.
 //
 // A change an earlier release stored and had not recorded yet still reaches the
@@ -71,12 +71,12 @@ var (
 )
 
 var settingsRoutes = []route{
-	{method: "GET", path: "/api/v0/settings", op: "getSettings", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/settings", op: "getSettings", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Settings",
 		summary: "Read the settings' state",
 		doc: "The settings database's state: the settings version, when the settings last changed, " +
 			"and what an older release's one-time import of the settings files read.\n\n" +
-			"Control keeps the settings in settings.db in its data folder: home_files, the history budget and the put-away minutes, each its default in the code until changed. No route reads or changes them. " +
+			"Control keeps the settings in settings.db in its data folder: home_files and the history budget, each its default in the code until changed. No route reads or changes them. " +
 			"What an agent may do is no setting: it is its key's policy (GET /api/v0/keys). " +
 			"No release since 0.7.1 copies the data folder, imports the files of 0.4, or writes old defaults: upgrade from a release older than 0.7.0 through 0.7.0 first.\n\nETag and Settings-Version are the settings version.",
 		replies:   []reply{ok(200, SettingsInfo{}, "The settings' state."), noSettings, fail(http.StatusInternalServerError, "The settings could not be read.")},

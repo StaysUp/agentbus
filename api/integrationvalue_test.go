@@ -89,7 +89,7 @@ func TestASecretGoesOnlyWhereABundledPackageSays(t *testing.T) {
 		row := `{"name":"` + name + `","secret":"integration/` + name + `","secret_version":"` + version + `","from":{"package":"` + name + `","version":1},"added":"2026-12-23T10:00:00Z",` +
 			`"mcp":{"endpoint":"` + th.srv.URL + `/mcp","tools":[{"name":"get_me","kind":"tool:read","inputs":{"type":"object"}}]},"git":{"endpoint":"` + th.srv.URL + `/git","user":"x"},` +
 			`"tools":[{"name":"get_me","kind":"tool:read","inputs":{"type":"object"}}]}`
-		if err := q.q.ChangeIntegration("", func() (*integrationrow.Change, error) {
+		if err := q.q.ChangeIntegration(nil, func() (*integrationrow.Change, error) {
 			return &integrationrow.Change{Kind: integrationrow.Added, Name: name, Data: json.RawMessage(row)}, nil
 		}); err != nil {
 			t.Fatal(err)

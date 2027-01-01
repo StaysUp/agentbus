@@ -6,11 +6,19 @@ package api
 //   - The person, with an API key: a "!" line in a session's chat. It is
 //     a turn of that session, in its workspace, queued behind its earlier
 //     turns like any turn, so it sees the agent's edits and what it writes is
-//     the session's work to review and apply. The session's box holds it too.
-//   - An agent's turn: run_command asks for one in a workspace made from the
-//     asking turn's copy (apps.go, workspacefork.go). It is held to its asking
-//     turn here, before anything is queued: it starts a session of its own,
-//     and it never gets more than that turn may do.
+//     the session's work to review and apply.
+//   - An agent's turn, by the tool run_command: it runs in a new session where
+//     the asking turn works, on the same files, and names no place itself
+//     (placesCommand). The workspace's one line
+//     (queue.laneTake) is what orders it there: it starts once the asking turn
+//     has ended, never beside another command, and a turn passes it
+//     (queue.Passes). It is held to its asking turn here, before anything is
+//     queued: it never gets more than that turn may do.
+//
+// A step of an automation is one of the two: its run asks as the key, or as the
+// turn, that called it or added it (reactor.go, stepCaller).
+//
+// Both send command (TurnRequest.Command) in place of agent and prompt.
 //
 // Who may ask for one is its key's to say: runShell for the person's line,
 // runCommand for an agent's (turnpolicy.go). No rule reads the line itself.
@@ -19,8 +27,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/harness"
 )
 
 // A command line's time limits, in minutes.
@@ -34,12 +42,11 @@ const MaxCommandLine = 16 << 10
 
 // Refusals of a shell turn. Fixed wording.
 const (
-	commandBeyondTurn   = "AgentBus runs a command with no wall of its own yet, so it runs one only where it would get no more than your turn may do, and here it would: "
+	commandBeyondTurn   = "AgentBus runs a command only where it would get no more than your turn may do, and here it would: "
 	commandLimitUnknown = "your turn's runner runs an agentbus from before commands, so its record does not say what a command of your turn may do, and the command does not run; run it in your own shell"
 	commandNoStart      = "control's record holds no start of your turn, so it cannot say what a command of your turn may do, and the command does not run"
 	commandBadLine      = "command is required: from 1 byte to 16 KiB, no NUL byte"
 	commandBadTimeout   = "timeout_minutes must be from 1 to 240"
-	commandNoWorkspace  = "your session has no workspace to run a command in"
 )
 
 // refuseLimit refuses a command that would get more than its turn may do.
@@ -47,25 +54,48 @@ func refuseLimit(w http.ResponseWriter, limit string) {
 	writeError(w, http.StatusForbidden, commandBeyondTurn+limit)
 }
 
-// shellNotFirst refuses an agent's shell turn in a session that already has
-// turns.
-const shellNotFirst = "an agent's turn runs agent shell only in a new session: this session already has turns. Call run_command, which makes one in a copy of your workspace"
+// commandElsewhere refuses a turn's command that names a place: it runs where
+// the turn works, on the same files, and nowhere else.
+const commandElsewhere = "a command of an agent's turn runs where your turn works, always: leave out session, folder, folder_ref, on and scratch"
 
-// sessionHasTurns says the session has a turn, queued, running or ended, in
-// the queue or in the record.
-func (a *API) sessionHasTurns(session string) (bool, error) {
-	jobs, err := a.cfg.Queue.List(queue.DefaultTeam, queue.Filter{Session: session, Kind: queue.KindTurn}, 1)
-	if err != nil || len(jobs) > 0 {
-		return len(jobs) > 0, err
+// placesCommand says b, a turn's, is a command that names where to run. It is
+// asked for both forms a command has, command and agent shell.
+func (b *TurnRequest) placesCommand(c *caller, sentSession bool) bool {
+	return c.Turn != "" && agents.IsCommand(string(b.Agent)) && (sentSession || b.Folder != "" || b.FolderRef != "" || b.On != "" || b.Scratch != "")
+}
+
+// commandAlone refuses a command sent with what names an agent's work.
+const commandAlone = "send command, or agent and prompt, not both: a command names no agent and no model"
+
+// commandNoFolder refuses a command that names a folder: it runs where its
+// caller works, and a command on a folder needs a workspace of it.
+const commandNoFolder = "a command runs where its caller works, so it names no folder: send session to run it in that session's"
+
+// badCommandLine says line is none a shell turn runs.
+func badCommandLine(line string) bool {
+	return strings.TrimSpace(line) == "" || len(line) > MaxCommandLine || strings.ContainsRune(line, 0)
+}
+
+// readCommand makes b, which sent command, the turn it stands for: one of the
+// harness with no model, whose prompt is the line. It says why it cannot.
+func (b *TurnRequest) readCommand() string {
+	if b.Agent != "" || b.Prompt != "" || b.Model != "" {
+		return commandAlone
 	}
-	list, err := a.cfg.Store.Turns(store.TurnQuery{Session: session, Limit: 1})
-	return len(list.Turns) > 0, err
+	if b.Folder != "" || b.FolderRef != "" || b.On != "" {
+		return commandNoFolder
+	}
+	if badCommandLine(b.Command) {
+		return commandBadLine
+	}
+	b.Agent, b.Prompt = harness.Shell, b.Command
+	return ""
 }
 
 // shellTurn checks a no-model turn's prompt, its caller and its time limit,
 // and answers the limit in seconds, or false once it has answered why not.
-func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest, key queue.Asked) (int64, bool) {
-	if strings.TrimSpace(body.Prompt) == "" || len(body.Prompt) > MaxCommandLine || strings.ContainsRune(body.Prompt, 0) {
+func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (int64, bool) {
+	if badCommandLine(body.Prompt) {
 		writeError(w, http.StatusBadRequest, commandBadLine)
 		return 0, false
 	}
@@ -85,30 +115,6 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest, key
 	if c.Session == "" {
 		writeError(w, http.StatusForbidden, commandNoStart)
 		return 0, false
-	}
-	// An agent's shell turn starts a session of its own, in a fork of its
-	// copy, so it never writes the copy its asking turn is still writing (one
-	// writer per copy). Earlier its engine was also handed the session's
-	// conversation (review P1, 2026-11-28); a turn with no model now takes
-	// none (run: ByNone).
-	// A retry (its key already made a turn) is not a second turn: the queue
-	// answers it with the first, or 409 when its fields differ (review P2,
-	// 2026-11-28: checked first, a retry was refused by the turn it had made).
-	retry, err := a.cfg.Queue.HasAskedKey(queue.DefaultTeam, key)
-	if err != nil {
-		a.internal(w)
-		return 0, false
-	}
-	if !retry {
-		earlier, err := a.sessionHasTurns(body.Session)
-		if err != nil {
-			a.internal(w)
-			return 0, false
-		}
-		if earlier {
-			writeError(w, http.StatusConflict, shellNotFirst)
-			return 0, false
-		}
 	}
 	// It never gets more than the asking turn itself may do: the one rule is
 	// harness.CommandLimit, which the asking turn's runner decided at its

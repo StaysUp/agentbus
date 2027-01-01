@@ -28,7 +28,7 @@ func TestIdleTakeHoldsNoWriteConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The first take sweeps and writes the runner's seen.
-	if _, _, ok, _, err := q.Take(r.ID, lease, LaneInteractive); err != nil || ok {
+	if _, _, ok, err := q.Take(r.ID, lease, LaneInteractive); err != nil || ok {
 		t.Fatalf("the first take: ok %v, %v", ok, err)
 	}
 	// hold holds the write connection until the returned func lets go.
@@ -56,7 +56,7 @@ func TestIdleTakeHoldsNoWriteConnection(t *testing.T) {
 		release := hold()
 		done := make(chan taken, 1)
 		go func() {
-			_, _, ok, _, err := q.Take(r.ID, lease, lane)
+			_, _, ok, err := q.Take(r.ID, lease, lane)
 			done <- taken{ok, err}
 		}()
 		var early *taken

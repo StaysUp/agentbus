@@ -2,8 +2,10 @@ package runner
 
 import (
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // MaxRetry bounds the wait between takes while control does not answer: the
@@ -60,7 +62,18 @@ func (b *retry) heard() {
 	b.mu.Unlock()
 }
 
-// away is how long control has not answered a take; zero while it answers.
+// unheard notes a call to control other than a take that got no answer. It is
+// asked for a runner that retires only: its take loops ended, so nothing else
+// would say that control went away since.
+func (b *retry) unheard(now time.Time) {
+	b.mu.Lock()
+	if b.since.IsZero() {
+		b.since = now
+	}
+	b.mu.Unlock()
+}
+
+// away is how long control has not answered; zero while it answers.
 func (b *retry) away(now time.Time) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -71,13 +84,44 @@ func (b *retry) away(now time.Time) time.Duration {
 }
 
 // retryLine is the log line for a failed call to control, what (such as "a
-// take" or "a heartbeat"): status 0 is no answer.
-func retryLine(queue, what string, status int, wait time.Duration) string {
+// take" or "a heartbeat"), and why: control's own reason for a refusal, ""
+// when it gave none. status 0 is no answer.
+func retryLine(queue, what string, status int, wait time.Duration, why string) string {
 	in := strconv.Itoa(int(wait.Round(time.Second)/time.Second)) + "s"
 	if status == 0 {
 		return "control at " + queue + " is not reachable; retrying in " + in
 	}
-	return "control at " + queue + " answered " + strconv.Itoa(status) + " to " + what + "; retrying in " + in
+	line := "control at " + queue + " answered " + strconv.Itoa(status) + " to " + what
+	if why != "" {
+		line += ": " + why
+	}
+	return line + "; retrying in " + in
+}
+
+// refusalMax bounds control's reason in a log line, the ellipsis a cut reason
+// ends with included. Control's refusals are fixed wording, but a reply body
+// is control's to choose, and one log line stays one line.
+const refusalMax = 200
+
+// refusalCut is what a reason too long for refusalMax ends with.
+const refusalCut = "\u2026"
+
+// refusalLine is control's reason for a refused call as a log line holds it:
+// one line, trimmed, at most refusalMax bytes, and cut at a character's own
+// edge when it is long. A line break in the reason becomes a space here, since
+// a Logf of another integration writes what it is handed, not as the service
+// log does.
+func refusalLine(why string) string {
+	why = strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(why))
+	if len(why) > refusalMax {
+		// The cut's own bytes are part of the bound.
+		cut := refusalMax - len(refusalCut)
+		for cut > 0 && !utf8.RuneStart(why[cut]) {
+			cut--
+		}
+		why = why[:cut] + refusalCut
+	}
+	return why
 }
 
 // FinishRetry bounds the wait between tries of a turn's end, and of every

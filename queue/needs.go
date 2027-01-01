@@ -1,0 +1,611 @@
+package queue
+
+// Where a turn may run, by what its agent's package needs of a machine (package
+// needs). An agent made from a package keeps the needs of the version it was
+// made from (from.needs in its row); every other agent has none.
+//
+// One rule, Runner.Has read by needs.Unmet, and PlaceTurn over the machines a
+// turn may run on, decides five things, so none can say another thing than the
+// rest: which runner takes the turn, whether the turn is refused as it is asked
+// for, and a session as it is opened (PlaceRefusal), why one that waits does,
+// whether the API shows a need as met (TestOneRulePlacesATurn), and which
+// machines it says an agent cannot run on (MachineRefusals).
+//
+// Prior art: Nomad's version constraint and Kubernetes' node affinity place
+// work by what a node says of itself, and leave it waiting when none fits. We
+// take both, and differ in one thing: what no machine has is refused at once,
+// since here a person asked and can be told.
+
+import (
+	"database/sql/driver"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"modernc.org/sqlite"
+
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/needs"
+)
+
+// agentNeeds is, in SQL, the agent of job j when it has needs, as an, by the
+// index agents_with_needs. The index is named, since SQLite otherwise finds the
+// agent by its id and reads its whole row, role and all, for each queued turn
+// (2026-12-29: 50 us more a take, measured with a role of 15 KB).
+const agentNeeds = `agents an INDEXED BY agents_with_needs WHERE an.id = json_extract(j.spec, '$.agent_id') AND json_extract(an.data, '$.from.needs') IS NOT NULL`
+
+// needsTake: a turn whose agent has needs goes only to a runner whose machine
+// has them all, by the one rule (hasNeeds). A turn with none reads nothing but
+// that its agent is not in the index (BenchmarkTake200).
+var needsTake = `NOT EXISTS (SELECT 1 FROM ` + agentNeeds + ` AND NOT agentbus_needs(json_extract(an.data, '$.from.needs'), json_extract(j.spec, '$.agent'),
+	json_extract(r.caps, '$.os'), json_extract(r.caps, '$.clis'), r.labels,
+	(SELECT json_group_array(ml.label) FROM machine_labels ml WHERE ml.team = r.team AND ml.removed IS NULL AND ml.machine = ` + machineColOf("r") + `),
+	r.reported, r.probe_ms, r.protocol_at, ` + nowParam + `))`
+
+// SQL cannot compare versions, so the take calls the rule in Go. Every
+// connection to SQLite in this program has the function: it is registered
+// before any is opened.
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("agentbus_needs", 10, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		return hasNeeds(args), nil
+	})
+}
+
+// hasNeeds says the runner of needsTake's arguments has what they need. The
+// runner asks for work as it is called, so it is connected. A value that is not
+// as this package wrote it meets nothing: the turn waits.
+func hasNeeds(args []driver.Value) bool {
+	text := func(i int) []byte { s, _ := args[i].(string); return []byte(s) }
+	number := func(i int) int64 { n, _ := args[i].(int64); return n }
+	var list []needs.RunnerNeed
+	now := fromNanos(number(9))
+	r := Runner{Seen: now, ProbeEvery: time.Duration(number(7)) * time.Millisecond, Caps: &Capabilities{OS: string(text(2))}}
+	if json.Unmarshal(text(0), &list) != nil || args[3] != nil && json.Unmarshal(text(3), &r.Caps.CLIs) != nil ||
+		json.Unmarshal(text(4), &r.Labels) != nil || json.Unmarshal(text(5), &r.SetLabels) != nil {
+		return false
+	}
+	if args[6] != nil {
+		r.Reported = fromNanos(number(6))
+	}
+	if args[8] != nil {
+		r.ProtocolAt = fromNanos(number(8))
+	}
+	missing, unknown := needs.Unmet(NeedsOf(list, string(text(1))), r.Has(now))
+	return len(missing)+len(unknown) == 0
+}
+
+func isHarness(name string) bool {
+	_, ok := harness.Get(name)
+	return ok
+}
+
+// NeedsOf is what a turn on the harness named on needs of list, its agent's
+// package's needs: all but another harness, since a person changed the agent's
+// or the package lists each it can take. The harness itself is one of them,
+// listed or not, so an agent with needs is placed by them alone (harnessTake),
+// also once a person changed it from the only harness its package lists.
+// Nothing listed needs nothing.
+func NeedsOf(list []needs.RunnerNeed, on string) []needs.RunnerNeed {
+	var out []needs.RunnerNeed
+	own := false
+	for _, n := range list {
+		if n.Name == on || !isHarness(n.Name) {
+			out = append(out, n)
+			own = own || n.Name == on
+		}
+	}
+	if len(list) > 0 && !own && isHarness(on) {
+		out = append(out, needs.RunnerNeed{Name: on})
+	}
+	return out
+}
+
+// Has is what control knows of r's machine at now: its system and what its
+// runner found, by its last report, and every label. What a connected runner
+// found counts while its report holds (ReportState); until it reports again it
+// is not known. A runner that left can report nothing new, so its last word
+// stands. A machine's system does not change, so its last report always says it.
+func (r Runner) Has(now time.Time) needs.Machine {
+	m := needs.Machine{Labels: slices.Concat(r.Labels, r.SetLabels), Unread: isHarness}
+	if r.Caps == nil {
+		return m
+	}
+	m.OS = r.Caps.OS
+	reason, _ := r.ReportState(now)
+	if len(r.Caps.CLIs) == 0 || r.connected(now) && (reason == ReasonStale || reason == ReasonOlderAgentBus) {
+		return m
+	}
+	m.Unread, m.Found = nil, map[string]string{}
+	for _, row := range r.Caps.CLIs {
+		if row.Installed {
+			m.Found[row.Name] = row.Version
+		}
+	}
+	return m
+}
+
+// connected says r's runner asked control for work within RunnerFresh of now.
+func (r Runner) connected(now time.Time) bool { return now.Sub(r.Seen) <= RunnerFresh }
+
+// Placement is where a turn that needs something may run, of the machines it
+// was placed over.
+type Placement struct {
+	// Run: a connected machine has everything.
+	Run bool
+	// Refuse: there are machines, and none has everything, by what each last
+	// reported. With neither, the turn waits: for one that has everything and is away (away),
+	// or for one that has not said (unsaid).
+	Refuse bool
+
+	list   []needs.RunnerNeed
+	tied   bool
+	on     *Runner            // the one machine it is tied to, nil when that has no row
+	has    needs.Machine      // on's
+	lacks  []needs.RunnerNeed // what on does not have, or no machine by itself has
+	away   []string
+	unsaid []needs.RunnerNeed
+	// other is a connected machine that has everything, beside the one it is
+	// tied to.
+	other string
+
+	// Agent is whose needs they are, and File says they came in a package file of
+	// the person's own (Placements, needsRefusal). No list of packages shows them,
+	// so only who may read the agent is told them.
+	Agent ids.AgentID
+	File  bool
+}
+
+// PlaceTurn places a turn that needs list over all, the team's runner rows. tied is
+// the machine that alone may run it, "" for any.
+func PlaceTurn(list []needs.RunnerNeed, tied string, all []Runner, now time.Time) Placement {
+	p := Placement{list: list, tied: tied != ""}
+	if len(list) == 0 {
+		p.Run = true
+		return p
+	}
+	had := map[int]bool{} // the needs some machine has
+	missed := false       // a machine it may run on lacks something
+	machines := turnMachines(all)
+	for _, r := range machines {
+		has := r.Has(now)
+		missing, unknown := needs.Unmet(list, has)
+		if p.tied && r.MachineID() != tied {
+			if len(missing)+len(unknown) == 0 && r.connected(now) && p.other == "" {
+				p.other = r.Name
+			}
+			continue
+		}
+		if p.tied {
+			p.on, p.has, p.lacks = &r, has, missing
+		}
+		switch {
+		case len(missing) > 0:
+			missed = true
+		case len(unknown) > 0:
+			if p.unsaid == nil {
+				p.unsaid = unknown
+			}
+		case r.connected(now):
+			p.Run = true
+		default:
+			p.away = append(p.away, r.Name)
+		}
+		for i, n := range list {
+			if m, _ := needs.Unmet([]needs.RunnerNeed{n}, has); len(m) == 0 {
+				had[i] = true
+			}
+		}
+	}
+	if p.tied && p.on == nil || len(machines) == 0 {
+		p.unsaid = list // its machine has not reported yet, or none has joined
+	}
+	p.Refuse = missed && !p.Run && len(p.away) == 0 && p.unsaid == nil
+	if !p.tied {
+		for i, n := range list {
+			if !had[i] {
+				p.lacks = append(p.lacks, n)
+			}
+		}
+		if p.lacks == nil {
+			p.lacks = list // each is somewhere, and nowhere together
+		}
+	}
+	return p
+}
+
+// turnMachines are the rows of all whose runner may take a turn: one for each
+// machine, and each that has not named its machine yet.
+func turnMachines(all []Runner) []Runner {
+	out := machineRows(all)
+	for _, r := range all {
+		if r.MachineID() == "" {
+			out = append(out, r)
+		}
+	}
+	return slices.DeleteFunc(out, func(r Runner) bool { return r.Caps != nil && r.Caps.Role != "" })
+}
+
+// Connected are the rows of all whose runner is connected at now: what the API
+// shows as met is met by one of them.
+func Connected(all []Runner, now time.Time) []Runner {
+	return slices.DeleteFunc(slices.Clone(all), func(r Runner) bool { return !r.connected(now) })
+}
+
+// fits is the first of say, each shorter than the one before, that a screen
+// shows whole. The last always is.
+func fits(say ...string) string {
+	for _, s := range say {
+		if len(s) <= event.ErrorLineMax {
+			return s
+		}
+	}
+	return say[len(say)-1]
+}
+
+// thingOf is the first of list that is no operating system, and the system
+// list names, each empty for none.
+func thingOf(list []needs.RunnerNeed) (thing needs.RunnerNeed, goos string) {
+	for _, n := range list {
+		if n.OS != "" {
+			goos = n.OS
+		} else if thing.Name == "" {
+			thing = n
+		}
+	}
+	return thing, goos
+}
+
+// getting is how a person gets thing at a place such as there, in the
+// package's short words, at three lengths: with its page, without, and in plain
+// words. A thing no runner looks for is there once a label says so, as is a
+// version a runner cannot tell (label).
+func getting(thing needs.RunnerNeed, place string, label bool) [3]string {
+	plain := "Install " + thing.Name
+	short := strings.TrimRight(thing.Short, ". ")
+	if short == "" {
+		short = plain
+	}
+	set := ""
+	if label || !isHarness(thing.Name) {
+		set = ", then set the label " + thing.Name
+		if thing.Version != "" {
+			set += "@<version>"
+		}
+		set += " on that machine"
+	}
+	page := ""
+	if thing.URL != "" {
+		page = " (" + thing.URL + ")"
+	}
+	return [3]string{short + " " + place + page + set + ".", short + " " + place + set + ".", plain + " " + place + set + "."}
+}
+
+// NoneWhy says that no machine has what p's turn needs, and how to get it.
+// machine is what it says has none: machine, or connected machine. It names no
+// machine.
+func (p Placement) NoneWhy(machine string) string {
+	return p.none("No "+machine+" has "+needs.What(p.lacks)+". ", "No "+machine+" has all that is needed. ")
+}
+
+// listed ends a sentence with no room for what is needed: a person reads it
+// there in full.
+const listed = "The list of packages says what, and how to get it."
+
+// private ends a sentence for one who may not be told what is needed (Placement.File).
+const private = "What it needs is shown to whoever may read the agent."
+
+func (p Placement) none(head, short string) string {
+	thing, _ := thingOf(p.lacks)
+	_, goos := thingOf(p.list)
+	place := "on a machine"
+	if goos != "" {
+		place = "on a " + needs.OSWord(goos) + " machine"
+	}
+	if thing.Name == "" {
+		return fits(head+"Connect a "+needs.OSWord(goos)+" machine.", short+listed)
+	}
+	if goos != "" {
+		thing = thing.On(goos)
+	}
+	get := getting(thing, place, false)
+	return fits(head+get[0], head+get[1], head+get[2], short+listed)
+}
+
+// lack is what the machine a turn is tied to does not have, as the end of a
+// sentence about its agent or package, and how to get it, at three lengths. It
+// says nothing of the machine but what is missing when it is not named.
+func (p Placement) lack(named bool) (needsWhat string, get [3]string) {
+	name := "that machine"
+	if named {
+		name = p.on.Name
+	}
+	thing, goos := thingOf(p.lacks)
+	if goos != "" {
+		on := "a " + needs.OSWord(goos) + " machine"
+		get = [3]string{"Start a new session on " + on + ".", "Start a new session on " + on + ".", "Start a new session on " + on + "."}
+		if named {
+			if p.other != "" {
+				get[0] = "Start a new session on " + on + ", such as " + p.other + "."
+			}
+			return "needs " + needs.OSWord(goos) + ", and " + name + " runs " + needs.OSWord(p.has.OS) + ". ", get
+		}
+		return "needs " + needs.OSWord(goos) + ", which " + name + " does not run. ", get
+	}
+	if !named {
+		// The words for one system would tell which the machine runs.
+		_, want := thingOf(p.list)
+		return "needs " + thing.What() + ", which " + name + " does not have. ", getting(thing.On(want), "there", false)
+	}
+	versions, there := p.has.Versions(thing.Name)
+	get = getting(thing.On(p.has.OS), "there", there && len(versions) == 0)
+	switch {
+	case len(versions) > 0:
+		return "needs " + thing.What() + ", and " + name + " has " + strings.Join(versions, " and ") + ". ", get
+	case there:
+		return "needs " + thing.What() + ", and " + name + " does not say which version it has. ", get
+	}
+	return "needs " + thing.What() + ", which " + name + " does not have. ", get
+}
+
+// WaitWhy is why a turn placed as p waits for its needs, "" when they do not
+// hold it: a connected machine has them, or the one it is tied to does and is
+// away, as any turn waits for. named says it may name machines and say what is
+// on them, reads that the reader may read the agent.
+func (p Placement) WaitWhy(named, reads bool) string {
+	why := p.waitWhy(named)
+	if why != "" && p.File && !reads {
+		return "Waits: no machine it may run on is known to have all that its agent needs now. " + private
+	}
+	return why
+}
+
+func (p Placement) waitWhy(named bool) string {
+	what := needs.What(p.list)
+	const short = "Waits: no machine it may run on has all that its agent's package needs. "
+	switch {
+	case p.Run:
+		return ""
+	case p.tied && len(p.lacks) > 0:
+		lack, get := p.lack(named)
+		return fits("Waits: its agent "+lack+get[0], "Waits: its agent "+lack+get[1], "Waits: its agent "+lack+get[2], short+listed)
+	case p.tied && p.unsaid != nil:
+		const end = ", and its machine has not said yet whether it has it."
+		return fits("Waits: its agent needs "+needs.What(p.unsaid)+end, "Waits: its machine has not said yet what it has, and its agent's package needs something of it.")
+	case p.tied:
+		return ""
+	case len(p.away) > 0:
+		who, do := "Each machine that has it is", "start the runner of one."
+		if named && len(p.away) == 1 {
+			who, do = p.away[0]+" has it and is", "start its runner."
+		} else if named {
+			who = p.away[0] + " and " + strconv.Itoa(len(p.away)-1) + " more have it and are"
+		}
+		return fits("Waits: its agent needs "+what+". "+who+" offline: "+do, "Waits: each machine that has what its agent's package needs is offline: start the runner of one.")
+	case p.unsaid != nil:
+		return fits("Waits: its agent needs "+needs.What(p.unsaid)+", and no machine has said yet that it has it.", "Waits: no machine has said yet that it has what its agent's package needs.")
+	}
+	return p.none("Waits: no machine has "+needs.What(p.lacks)+", which its agent needs. ", short)
+}
+
+// NeedsError: a turn somebody asks for, or a session they open, that no machine it may run on can run,
+// by what its agent's package needs.
+type NeedsError struct {
+	name    string // the agent's
+	pkg     string
+	implied bool // what is missing is its harness, which its package does not list
+	place   Placement
+}
+
+// Agent is the agent's id, for whether the caller may read it.
+func (e *NeedsError) Agent() ids.AgentID { return e.place.Agent }
+
+// Machine is the id of the one machine it is about, "" when it is about them all.
+func (e *NeedsError) Machine() string {
+	if e.place.on == nil {
+		return ""
+	}
+	return e.place.on.MachineID()
+}
+
+// Error names no agent, no package and no machine, and says nothing of what a
+// machine has but that the need is not met: it is for a caller who may not read
+// them, and for the record, where others read it. It says nothing of what a
+// package file needs either (Placement.File).
+func (e *NeedsError) Error() string {
+	switch {
+	case !e.place.File:
+		return e.Unnamed()
+	case e.place.tied:
+		return "This agent cannot run on its session's machine, which lacks something the agent needs. " + private
+	}
+	return "No machine has all that this agent needs. " + private
+}
+
+// Unnamed is Error for a caller who may read the agent but no machine: with what
+// is needed, wherever the needs came from.
+func (e *NeedsError) Unnamed() string {
+	p := e.place
+	const all = "No machine has all that this agent's package needs. "
+	if !p.tied {
+		return p.none("No machine has "+needs.What(p.lacks)+", which this agent needs. ", all)
+	}
+	lack, get := p.lack(false)
+	head := "This agent cannot run on its session's machine: it " + lack
+	return fits(head+get[0], head+get[1], head+get[2], "This agent cannot run on its session's machine, which lacks something its package needs. "+listed)
+}
+
+// Named is Error with the agent, its package and the machine named, and what
+// the machine has.
+func (e *NeedsError) Named() string {
+	p := e.place
+	of := " (package " + e.pkg + ")"
+	if !p.tied {
+		return p.none("No machine has "+needs.What(p.lacks)+", which "+e.name+" needs"+of+". ", "No machine has all that "+e.name+" needs"+of+". ")
+	}
+	lack, get := p.lack(true)
+	head := e.name + " cannot run on " + p.on.Name + ": its package " + e.pkg + " " + lack
+	if e.implied {
+		head = e.name + " cannot run on " + p.on.Name + ": it " + lack
+	}
+	nameless, _ := p.lack(false)
+	head2 := e.name + " cannot run on its session's machine: it " + nameless
+	return fits(head+get[0], head+get[1], head2+get[2], e.name+" cannot run on its session's machine, which lacks something its package "+e.pkg+" needs. "+listed)
+}
+
+// needy is a turn whose agent has needs: what they are for its harness, and
+// what a sentence calls the agent and its package.
+type needy struct {
+	turn, agent, name, pkg string
+	file                   bool // from a package file (Placement.File)
+	list                   []needs.RunnerNeed
+}
+
+// placed is PlaceTurn of n, with whose needs they are.
+func (n needy) placed(tied string, all []Runner, now time.Time) Placement {
+	p := PlaceTurn(n.list, tied, all, now)
+	p.Agent, p.File = ids.AgentID(n.agent), n.file
+	return p
+}
+
+// needyOf are those of turns whose agent has needs.
+func needyOf(db reader, team string, turns []string) ([]needy, error) {
+	arg, err := json.Marshal(turns)
+	if err != nil {
+		return nil, fmt.Errorf("queue: read needs: %w", err)
+	}
+	rows, err := db.Query(`SELECT j.turn, an.id, COALESCE(json_extract(an.data, '$.name'), an.id), COALESCE(json_extract(an.data, '$.from.package'), ''),
+		COALESCE(json_extract(an.data, '$.from.source') = 'file', 0), json_extract(an.data, '$.from.needs'), COALESCE(json_extract(j.spec, '$.agent'), '')
+		FROM json_each(?) t CROSS JOIN jobs j INDEXED BY jobs_turn ON j.turn = t.value AND j.team = ? CROSS JOIN `+agentNeeds, string(arg), team)
+	if err != nil {
+		return nil, fmt.Errorf("queue: read needs: %w", err)
+	}
+	defer rows.Close()
+	var out []needy
+	for rows.Next() {
+		var n needy
+		var list, on string
+		if err := rows.Scan(&n.turn, &n.agent, &n.name, &n.pkg, &n.file, &list, &on); err != nil {
+			return nil, fmt.Errorf("queue: read needs: %w", err)
+		}
+		var all []needs.RunnerNeed
+		if err := json.Unmarshal([]byte(list), &all); err != nil {
+			return nil, fmt.Errorf("queue: read the needs of agent %s: %w", n.agent, err)
+		}
+		n.list = NeedsOf(all, on)
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("queue: read needs: %w", err)
+	}
+	return out, nil
+}
+
+// needsRefusal is the *NeedsError of turn, whose job is written in tx, when no
+// machine it may run on has what its agent's package needs, nor may have it.
+func (q *Queue) needsRefusal(tx reader, team, turn string) error {
+	of, err := needyOf(tx, team, []string{turn})
+	if err != nil || len(of) == 0 {
+		return err
+	}
+	n := of[0]
+	tied, err := fixedMachines(tx, team, []string{turn})
+	if err != nil {
+		return err
+	}
+	all, err := runnersOf(tx, team)
+	if err != nil {
+		return err
+	}
+	if no := n.refused(tied[turn], all, q.now()); no != nil {
+		return no
+	}
+	return nil
+}
+
+// refused is why n's turn runs on none of the machines it may run on, nil when
+// one can or may yet.
+func (n needy) refused(tied string, all []Runner, now time.Time) *NeedsError {
+	p := n.placed(tied, all, now)
+	if !p.Refuse {
+		return nil
+	}
+	thing, goos := thingOf(p.lacks)
+	return &NeedsError{name: n.name, pkg: n.pkg, implied: goos == "" && thing.How == "", place: p}
+}
+
+// needyAs is a turn that is no job: turn says its agent and its harness, and from
+// what the agent was made from. ok is false when it needs nothing.
+func needyAs(turn Spec, from *event.PackageRef) (n needy, ok bool) {
+	if from == nil || len(from.Needs) == 0 {
+		return needy{}, false
+	}
+	return needy{agent: string(turn.AgentID), name: turn.AgentName, pkg: from.Package, file: from.Source == "file",
+		list: NeedsOf(from.Needs, turn.Harness)}, true
+}
+
+// PlaceRefusal is the *NeedsError that turn, of an agent made from from, would be
+// refused with where it names its place, before there is such a turn. It is nil for
+// a place on no machine yet: the machine that takes its first turn has what it needs.
+func (q *Queue) PlaceRefusal(team string, turn Spec, from *event.PackageRef) error {
+	n, ok := needyAs(turn, from)
+	if !ok {
+		return nil
+	}
+	var tied string
+	if err := q.rd.QueryRow(`SELECT COALESCE(`+workMachine("?1", "?2", "?3")+`, '')`, team, string(turn.Workspace), turn.Machine).Scan(&tied); err != nil {
+		return fmt.Errorf("queue: read a place's machine: %w", err)
+	}
+	if tied == "" {
+		return nil
+	}
+	all, err := runnersOf(q.rd, team)
+	if err != nil {
+		return err
+	}
+	if no := n.refused(tied, all, q.now()); no != nil {
+		return no
+	}
+	return nil
+}
+
+// MachineRefusals is why turn, of an agent made from from, cannot run on each
+// machine of all that it cannot run on: what it would be refused with there.
+func MachineRefusals(turn Spec, from *event.PackageRef, all []Runner, now time.Time) (out []*NeedsError) {
+	n, ok := needyAs(turn, from)
+	if !ok {
+		return nil
+	}
+	for _, r := range machineRows(all) {
+		if no := n.refused(r.MachineID(), all, now); no != nil {
+			out = append(out, no)
+		}
+	}
+	return out
+}
+
+// Placements is where each of turns whose agent has needs may run, by turn id,
+// all placed over one read of the team's machines. The rest are not in it.
+func (q *Queue) Placements(team string, turns []string) (map[string]Placement, error) {
+	of, err := needyOf(q.rd, team, turns)
+	if err != nil || len(of) == 0 {
+		return nil, err
+	}
+	tied, err := fixedMachines(q.rd, team, turns)
+	if err != nil {
+		return nil, err
+	}
+	all, err := runnersOf(q.rd, team)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]Placement{}
+	for _, n := range of {
+		out[n.turn] = n.placed(tied[n.turn], all, q.now())
+	}
+	return out, nil
+}

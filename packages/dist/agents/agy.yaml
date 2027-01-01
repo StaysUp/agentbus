@@ -1,0 +1,28 @@
+package: agy
+kind: agent
+version: 4
+title: Antigravity
+description: |
+  A general agent on the Antigravity CLI, with no special role.
+needs:
+  policy:
+    forbid:
+      - action: permissions
+  runner:
+    - os: linux
+      short: Connect a Linux machine
+      how: >-
+        Antigravity agents run on Linux. On macOS their login waits for a window
+        that no agent can answer. Connect a Linux machine with agentbus join.
+    - name: agy
+      short: Install the Antigravity CLI
+      url: https://antigravity.google/docs/getting-started?tab=cli
+      how: >-
+        Install the Antigravity CLI on the machine that runs your turns:
+        curl -fsSL https://antigravity.google/cli/install.sh | bash. Then log in
+        to it for this agent: the agent's page has the line to run.
+spec:
+  name: agy
+  harness: agy
+  access: subscription
+  mode: direct

@@ -5,7 +5,6 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -349,10 +348,6 @@ type TranscriptTurn struct {
 	// Ran is the turn's run when it ran no model (Ran.NoModel), as TurnRan
 	// reads it.
 	Ran Ran
-	// CopyGone: the copy the turn ran in was removed or reset since
-	// (copyEndsSQL), so files it changed and nobody applied are not in the
-	// session's folder now.
-	CopyGone bool
 }
 
 // TranscriptTextMax bounds each prompt and reply Transcript reads, in bytes.
@@ -368,10 +363,6 @@ const TranscriptTurns = 50
 // the person's own words, never an earlier turn's transcript (context). A
 // turn that ran no model has Ran, and its prompt is the line it ran.
 func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
-	closed, discarded, err := s.copyEnds(session)
-	if err != nil {
-		return nil, err
-	}
 	rows, err := s.r.Query(`WITH t AS (
 			SELECT e.seq, e.session, e.turn,
 				`+lastCall("")+` AS last_call
@@ -413,7 +404,6 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 		if err := rows.Scan(&seq, &t.Turn, &t.Agent, &t.AgentID, &t.Model, &prompt, &promptLen, &reply, &replyLen); err != nil {
 			return nil, fmt.Errorf("store: read a transcript: %w", err)
 		}
-		t.CopyGone = seq < max(closed, discarded)
 		t.Prompt, t.PromptCut = cutText(prompt, promptLen)
 		t.Reply, t.ReplyCut = cutText(reply, replyLen)
 		out = append(out, t)
@@ -523,6 +513,32 @@ func (s *Store) TurnCalls(session, turn string) ([]Call, error) {
 	return out, nil
 }
 
+// LastAnswer is how the vendor answered the last call a turn's agent tried, a
+// model call or another to its vendor (vendor.called, such as agy's
+// loadCodeAssist): its HTTP status, and its words when it gave any. status is 0
+// for no call, one with no answer, and one AgentBus answered in the vendor's
+// place, such as control's relay for a turn that has ended.
+func (s *Store) LastAnswer(session, turn string) (status int, why string, err error) {
+	var author string
+	err = s.r.QueryRow(`WITH last AS (SELECT seq, kind, data FROM events WHERE session = ?1 AND turn = ?2
+			AND kind IN ('model.requested', 'vendor.called') ORDER BY seq DESC LIMIT 1),
+		answer AS (SELECT data FROM last WHERE kind = 'vendor.called'
+			UNION ALL SELECT r.data FROM last JOIN events r ON r.session = ?1 AND r.turn = ?2 AND r.kind = 'model.responded'
+				AND COALESCE(json_extract(r.data, '$.exchange'), '') = COALESCE(json_extract(last.data, '$.exchange'), '')
+			WHERE last.kind = 'model.requested')
+		SELECT COALESCE(json_extract(data, '$.status'), 0), COALESCE(json_extract(data, '$.error'), ''),
+			COALESCE(json_extract(data, '$.error_of.author'), '') FROM answer LIMIT 1`, session, turn).Scan(&status, &why, &author)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, "", nil
+	case err != nil:
+		return 0, "", fmt.Errorf("store: read a turn's last answer: %w", err)
+	case why != "" && author != event.ErrorService:
+		return 0, "", nil // AgentBus's own words
+	}
+	return status, why, nil
+}
+
 // FailedCalls is the model calls of a turn that failed the same way.
 type FailedCalls struct {
 	Error  string `json:"error" doc:"Why, in the vendor's words, or AgentBus's when no vendor answered. Empty when the vendor gave a status and no words."`
@@ -584,7 +600,7 @@ type GivenNote struct {
 // were given: the note pieces of its context.added events that name a call
 // (replay/notes.go).
 func (s *Store) TurnNotes(session, turn string) ([]GivenNote, error) {
-	rows, err := s.r.Query(`SELECT data FROM events WHERE session = ? AND turn = ? AND kind = 'context.added'
+	rows, err := s.r.Query(`SELECT data, beside FROM events WHERE session = ? AND turn = ? AND kind = 'context.added'
 		AND COALESCE(json_extract(data, '$.exchange'), '') <> '' ORDER BY seq`, session, turn)
 	if err != nil {
 		return nil, fmt.Errorf("store: read a turn's notes: %w", err)
@@ -592,12 +608,12 @@ func (s *Store) TurnNotes(session, turn string) ([]GivenNote, error) {
 	defer rows.Close()
 	var out []GivenNote
 	for rows.Next() {
-		var data string
-		if err := rows.Scan(&data); err != nil {
+		var form eventForm
+		if err := rows.Scan(&form.data, &form.beside); err != nil {
 			return nil, fmt.Errorf("store: read a turn's notes: %w", err)
 		}
 		var e event.Event
-		if json.Unmarshal([]byte(data), &e) != nil {
+		if form.decode(&e) != nil {
 			continue
 		}
 		for _, a := range e.Added {

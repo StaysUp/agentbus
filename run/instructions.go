@@ -13,8 +13,6 @@ package run
 
 import (
 	"strings"
-
-	"github.com/staysup/agentbus/settings"
 )
 
 // agentText is what a turn is told of its saved agent: its name, and its
@@ -49,19 +47,12 @@ func turnText(session, place string, tools bool) string {
 // placeText is where the turn works: folder, its working folder, and runner,
 // the name of the runner that holds it ("" when the service has none). A turn
 // with no working folder has "" for folder: it runs in its session's scratch.
-// A turn in a copy is told so, until copies leave (0.7.9): it is the
-// workspace's mode, not the agent's, as a Direct agent asked from a Copy
-// session runs in the asker's copy. Whether the turn may apply is not said
-// here; the guide says it.
-func placeText(mode, folder, runner string) string {
+func placeText(folder, runner string) string {
 	on := ""
 	if runner != "" {
 		on = " on the runner " + runner
 	}
-	switch {
-	case mode == settings.ModeCopy:
-		return "Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied."
-	case folder == "":
+	if folder == "" {
 		return "You have no working folder of the person's. You work in the session's scratch folder" + on + ", your current folder: files there last until the session is archived."
 	}
 	return "Your working folder is " + folder + on + ". It is the person's own: your edits land there at once."
@@ -69,8 +60,7 @@ func placeText(mode, folder, runner string) string {
 
 // toolsText is told to a turn with the agentbus MCP tools. It names no route
 // or rule: each tool describes itself, and the guide holds the rest
-// (run_command for long commands, stopping a turn, reading a diff, who may
-// apply).
+// (run_command for long commands, stopping a turn).
 const toolsText = `AgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).
 Work you hand to others comes back as a later turn: don't wait for it.`
 

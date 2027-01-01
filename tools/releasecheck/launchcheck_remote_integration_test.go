@@ -55,7 +55,7 @@ func runSh(t *testing.T, dir, path, body string) (string, bool) {
 // cmd/agentbus/login.go, with the code BCDF-GHJK.
 const joinOutput = `Note: http://host.lima.internal:8961 is plain http: the runner's token crosses the network unencrypted. Use it only on a network you trust.
 
-To let this machine (launch-check-vm) work for http://host.lima.internal:8961, open its cockpit's Runners page and approve it with this code:
+To let this machine (launch-check-vm) work for http://host.lima.internal:8961, open its cockpit's Machines page and approve it with this code:
 
     BCDF-GHJK
 

@@ -38,7 +38,7 @@ func TestTwoHandlesWriteWithoutLocked(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 100 {
-				n, err := q.AddNote(DefaultTeam, j.Turn, "a note")
+				n, err := plainNote(q, j, "a note")
 				if err != nil {
 					errs <- err
 					return

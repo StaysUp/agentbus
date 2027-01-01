@@ -330,27 +330,31 @@ type SenderOptions struct {
 	// DisableCompression asks the vendor for no compressed reply, so it
 	// reaches the agent as the vendor sent it.
 	DisableCompression bool
-	// OwnConn gives each call a connection of its own, HTTP/1.1 and closed
-	// after it: a call whose side stopped reading then holds up no other, as
-	// it can on an HTTP/2 connection they share. Once that connection has
-	// closed, the call's body is closed too (ownConn).
+	// OwnConn gives each call a connection of its own, closed after it and
+	// never used again. Once that connection has closed, the call's body is
+	// closed too (ownConn).
 	OwnConn bool
 }
 
 // NewSender is a Sender of this package's own transport, built field by
-// field: Go's dialer and TLS, and HTTP/2 unless o says not, with the limits
-// above, and o.
+// field: Go's dialer and TLS, HTTP/1.1 only, with the limits above, and o.
+// HTTP/1.1 is what every harness speaks, and a call goes on as it was sent
+// (gateway/wire_test.go). Each call then has a connection to itself while it
+// runs, so as many idle ones to a host are kept as in all: Go's own two would
+// make a busy relay shake hands again for most calls.
 func NewSender(o SenderOptions) *Sender {
 	dialer := &net.Dialer{Timeout: senderDialTimeout, KeepAlive: senderDialKeepAlive}
 	t := &http.Transport{
 		Proxy:               http.ProxyFromEnvironment,
 		DialContext:         dialer.DialContext,
-		ForceAttemptHTTP2:   true,
+		Protocols:           new(http.Protocols),
 		MaxIdleConns:        senderMaxIdleConns,
+		MaxIdleConnsPerHost: senderMaxIdleConns,
 		IdleConnTimeout:     senderIdleConnTimeout,
 		TLSHandshakeTimeout: handshakeLimit,
 		DisableCompression:  o.DisableCompression,
 	}
+	t.Protocols.SetHTTP1(true)
 	if o.OwnConn {
 		t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			c, err := dialer.DialContext(ctx, network, addr)
@@ -360,9 +364,6 @@ func NewSender(o SenderOptions) *Sender {
 			return &ownConn{Conn: c, gone: make(chan struct{})}, nil
 		}
 		t.DisableKeepAlives = true
-		t.ForceAttemptHTTP2 = false
-		t.Protocols = new(http.Protocols)
-		t.Protocols.SetHTTP1(true)
 	}
 	if len(o.RootsPEM) > 0 {
 		roots := x509.NewCertPool()
