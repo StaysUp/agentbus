@@ -124,6 +124,14 @@ func TestEveryRouteFollowsALineOnATree(t *testing.T) {
 	if reads < 30 || acts < 20 {
 		t.Errorf("%d reads, %d acts: the table changed under this test", reads, acts)
 	}
+	// Search, by the words of the turn costTurn started.
+	search := "/api/v0/sessions/" + x.easels.session + "/search?q=go"
+	if code, raw := with(t, x.env, wide.Key, "GET", search, ""); code != http.StatusOK || !strings.Contains(raw, x.easels.turn) {
+		t.Errorf("search with the line: %d %s", code, raw)
+	}
+	if code, raw := with(t, x.env, blind.Key, "GET", search, ""); code != http.StatusNotFound {
+		t.Errorf("search without it: %d %s", code, raw)
+	}
 	// The names of things in other rows are told too.
 	for path, name := range map[string]string{"/api/v0/costs?by=agent": x.alice.agentName, "/api/v0/automations/runs": x.easels.autoName} {
 		if _, raw := with(t, x.env, wide.Key, "GET", path, ""); !strings.Contains(raw, name) {
