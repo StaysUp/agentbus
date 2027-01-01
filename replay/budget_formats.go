@@ -90,6 +90,8 @@ func (claude) isPrompt(m json.RawMessage, prompt string) bool {
 	return role(m) == "user" && hasPromptBy([]json.RawMessage{m}, prompt, claudePrompt)
 }
 
+func (claude) couldBePrompt(m json.RawMessage) bool { return hasText(m) }
+
 // shorten: a tool_result block's content (in a user message), or a tool_use
 // block's input (in an assistant message), which stays an object.
 func (claude) shorten(m json.RawMessage, inputs bool, over int, stub func(string, int, string) string) (json.RawMessage, int) {
@@ -351,6 +353,8 @@ func (codex) isPrompt(m json.RawMessage, prompt string) bool {
 	return ok && samePrompt(s, prompt)
 }
 
+func (codex) couldBePrompt(m json.RawMessage) bool { return openai.IsPrompt(m) }
+
 // shorten: a function_call_output or custom_tool_call_output's output, or a
 // function_call's arguments (a JSON text, which stays one) or a
 // custom_tool_call's input.
@@ -452,6 +456,8 @@ func (codex) withSummary(_ []json.RawMessage, first json.RawMessage, text string
 func (chatCompletions) isPrompt(m json.RawMessage, prompt string) bool {
 	return role(m) == "user" && hasPrompt([]json.RawMessage{m}, prompt)
 }
+
+func (chatCompletions) couldBePrompt(m json.RawMessage) bool { return hasText(m) }
 
 // shorten: a role-tool message's content, or an assistant tool call's
 // function.arguments (a JSON text, which stays one).

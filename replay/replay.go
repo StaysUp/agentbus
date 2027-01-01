@@ -190,6 +190,7 @@ type format interface {
 	// isPrompt reports whether m is the person's message of a turn whose
 	// prompt is prompt.
 	isPrompt(m json.RawMessage, prompt string) bool
+	couldBePrompt(m json.RawMessage) bool
 	// shorten is m with each tool result (inputs false) or each tool call's
 	// input (inputs true) longer than over bytes made the stub stub writes,
 	// and how many it made. A message it cannot read stays as it is.
@@ -250,9 +251,6 @@ type turnInfo struct {
 	// no earlier history stands behind it (another harness's, perhaps).
 	transcript bool
 	found      bool
-	// budget is the history budget the turn's turn.started records, or 0
-	// when it records none (budgetShare then applies).
-	budget float64
 }
 
 // history is a finished turn's conversation, laid out as an earlier part of a
@@ -404,15 +402,6 @@ func (r *Replayer) turn(session, turn string) (turnInfo, error) {
 		return ti, err
 	}
 	ti = turnInfo{turn: turn, prompt: p, from: from, transcript: transcript, found: found}
-	if found {
-		b, ok, err := r.src.TurnBudget(session, turn)
-		if err != nil {
-			return turnInfo{}, err
-		}
-		if ok {
-			ti.budget = b
-		}
-	}
 	// A turn's turn.started is stored before its child starts and never
 	// changes, so a turn not found yet is not kept: a later read may find it.
 	if found {
@@ -1658,8 +1647,11 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 	stood := full != bare // it was put back
 	// The budget the turn recorded at its start; a turn that recorded none
 	// (one the gateway saw start, or from before 0.6.14) takes the setting.
-	share := ti.budget
-	if share <= 0 {
+	share, recorded, err := r.src.TurnBudget(session, ti.turn)
+	if err != nil {
+		return nil, nil, errors.New("the store could not be read")
+	}
+	if !recorded {
 		share = r.budgetShare()
 	}
 	h, step := r.fit(session, ti.from, full, model, share)
@@ -2508,6 +2500,10 @@ func hasPromptBy(msgs []json.RawMessage, prompt string, is func(text, prompt str
 		}
 	}
 	return false
+}
+
+func hasText(m json.RawMessage) bool {
+	return hasPromptBy([]json.RawMessage{m}, "any", func(text, _ string) bool { return strings.TrimSpace(text) != "" })
 }
 
 // cutMessage cuts a fresh first system message to its hook texts and what its

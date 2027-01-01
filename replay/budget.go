@@ -394,9 +394,16 @@ func (r *Replayer) segments(session, from string, msgs []json.RawMessage) []segm
 	if at < 0 {
 		return nil
 	}
+	oldest := 0
+	for oldest < len(msgs) && !r.mayHoldPrompt(msgs[oldest]) {
+		oldest++
+	}
 	end := len(msgs)
 	var segs []segment
 	for _, t := range turns[at:] {
+		if end <= oldest {
+			break
+		}
 		ti, err := r.turn(session, t)
 		if err != nil || !ti.found {
 			continue
@@ -416,6 +423,13 @@ func (r *Replayer) segments(session, from string, msgs []json.RawMessage) []segm
 		segs[i], segs[j] = segs[j], segs[i]
 	}
 	return segs
+}
+
+func (r *Replayer) mayHoldPrompt(m json.RawMessage) bool {
+	if text, rest, ok := r.f.summaryIn(m); ok && rest == nil && strings.HasPrefix(text, summaryHead) {
+		return false
+	}
+	return r.f.couldBePrompt(m)
 }
 
 // summary is what AgentBus's summary of a history's oldest turns is made
