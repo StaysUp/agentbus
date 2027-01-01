@@ -111,15 +111,24 @@ organisation, or its whole team.
   or the named key is revoked, this one's ends too.
 - It holds for that one key. The keys below it do not get it, and an agent's key
   does not get it from its maker.
-- A name must be that of one live key. When two keys have the name, an allow line
-  gives nothing and a forbid line covers both. Use the key's id.
+- A name can be that of two keys. An allow line goes by the live keys of that name
+  whose tree the giver sees, the key directly above. If that is two, it gives
+  nothing. A key the giver does not see changes nothing, so its name is not
+  given away. A forbid line covers every key that has or had the name. Use the
+  key's id.
 - It gives nobody another's keys, agents, automations or timers to change. Those
   are changed with a key they belong to, or one above it. Machines are the
   exception: see below.
 - A key's own row lists the ids of the keys that were given sight over it
-  (`seen_by`).
-- A turn that runs keeps the lines it started with, these too. To end its sight
-  at once, stop the turn or revoke its key.
+  (`seen_by`) and may still do at least one thing there. It goes by the lines as
+  they are now.
+- A turn that runs keeps the lines it started with, these too, until it ends. So
+  a turn of a key that was just taken off that list may still read. To end its
+  sight at once, stop the turn or revoke its key.
+- Machines follow it. One that a key's own list leaves out is, for that key, not
+  there: no answer names it, counts it, or finds it by its name, its id or a
+  folder. A key that may list no machine at all is told the name of none, and may
+  still use one it can name.
 
 **Whoever may ask an agent reads through it.** An agent with such a line answers
 with what it can see, whoever asks. So do not share it with keys that see less.
@@ -138,6 +147,12 @@ Two answers do say that something is there. An agent's or an automation's name
 is its own on the whole control, so making one with a name that is taken is
 refused. So is an idempotency key that is used. A key's name is not its own: two
 keys may have one, and nothing says so.
+
+**A session you read may hold work you do not see.** The result of an agent's own
+work is delivered into it, or such work asks for a turn there. The row and the
+events say that it was asked for, or is a result. They do not name the session,
+the turn, the agent or the run it came from. What the turn was told in its prompt
+is the session's own content, and you read it with the session.
 
 **A key shares by a line.** An allow line with an `on` that is no tree, on the key that made the
 thing, shows it to every key below that one, for the action it names. A line

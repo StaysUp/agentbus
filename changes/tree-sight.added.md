@@ -5,4 +5,6 @@
   key above sees that tree too, and the keys below do not get it. Nothing
   changes for a key with no such line.
 - **A key's row lists the keys that were given sight over it** (`seen_by`), by
-  their ids alone.
+  their ids alone and by their lines as they are now.
+- **A machine that a key's list leaves out is not there for it.** No answer names
+  it, counts it, or finds it by its name, its id or a folder on it.

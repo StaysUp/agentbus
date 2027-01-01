@@ -438,7 +438,8 @@ change none of it:
 ```
 
 - `Tree::` takes one key's id or its name, with no `*`. An id is safer: a name
-  that two keys have gives nothing.
+  gives nothing when two live keys have it and the key that gives the line sees
+  both trees.
 - It works with every level and action, in `forbid` and in `except` too.
 - Add `{"action": "stopTurn", "on": "Tree::Team A"}` and it may stop a turn there,
   and nothing more.
