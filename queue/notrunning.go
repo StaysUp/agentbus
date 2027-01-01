@@ -12,13 +12,15 @@ package queue
 import (
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/staysup/agentbus/needs"
 )
 
 // serverShape is an address a sentence may hold in a command a person copies
-// to a shell: no quote, space or other character a shell reads.
+// to a shell: no quote, space or other character a shell reads, but the brackets of an
+// IPv6 address, a pattern to zsh, for which NotRunning puts it in quotes.
 var serverShape = regexp.MustCompile(`^https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]*)?$`)
 
 // serverMax bounds it, so a sentence with it fits (fits).
@@ -67,7 +69,11 @@ func (r Runner) NotRunning(now time.Time) string {
 		is, start = r.Name+" has joined, but its runner is not running. ", "Run agentbus runner on it, with -server and control's address."+ownFolder
 	}
 	if r.Server != "" {
-		run := "Run on it: `agentbus runner -server " + r.Server + "`."
+		server := r.Server
+		if strings.Contains(server, "[") {
+			server = "'" + server + "'"
+		}
+		run := "Run on it: `agentbus runner -server " + server + "`."
 		return fits(is+run+ownFolder, r.Name+" is not running. "+run+ownFolder, is+start)
 	}
 	return is + start

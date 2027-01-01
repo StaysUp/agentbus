@@ -143,3 +143,18 @@ func TestTheCommandToRunStandsAloneAndSaysWhatItLeavesOut(t *testing.T) {
 		}
 	}
 }
+
+// The brackets of an IPv6 address are a pattern to zsh, so the command has it in quotes.
+func TestNotRunningQuotesAnIPv6Address(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	for server, want := range map[string]string{
+		"https://[2001:db8::1]:8443": "`agentbus runner -server 'https://[2001:db8::1]:8443'`",
+		"https://ctl.test":           "`agentbus runner -server https://ctl.test`",
+	} {
+		r := Runner{Name: "mac", Server: server, Created: now.Add(-time.Hour)}
+		if got := r.NotRunning(now); !strings.Contains(got, want) {
+			t.Errorf("%s: %q", server, got)
+		}
+	}
+}

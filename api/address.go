@@ -25,11 +25,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/staysup/agentbus/queue"
 )
 
 // URLRule is what is wrong with an address CheckURL refuses, in plain words. It never
 // quotes the address: one pasted by mistake may hold a password or a sign-in code.
-const URLRule = "must be the address people open, such as https://control.example: http or https, the host name in lower case with no dot at its end, or an IP address in its usual short form, a port only when it is not the scheme's own, and nothing after it, not even a /"
+const URLRule = "must be the address people open, such as https://control.example: http or https, the host name in lower case with no dot at its end, or an IP address in its usual short form, a port only when it is not the scheme's own, nothing after it, not even a /, and at most 200 bytes"
 
 // CheckURL says whether raw is a clean origin for Config.URL: http or https,
 // a host a browser sends as it is written (plainHost), a port only when it is
@@ -39,6 +41,10 @@ const URLRule = "must be the address people open, such as https://control.exampl
 func CheckURL(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Scheme+"://"+u.Host != raw {
+		return false
+	}
+	// A machine joins by this address, and sends it back as it joins.
+	if !queue.ServerOK(raw) {
 		return false
 	}
 	port := u.Port()
@@ -58,7 +64,7 @@ func CheckURL(raw string) bool {
 // plainHost says whether a browser sends host as it is written. It rewrites an
 // address that is not in its usual form (127.1, 0x7f.0.0.1, 2001:0db8::1), upper
 // case and letters beyond ASCII, so those are refused, not rewritten here too. A
-// name is letters a to z, digits, - and _ in parts between dots, its last part not
+// name is letters a to z, digits and - in parts between dots, its last part not
 // a number: a browser reads such a name as an IPv4 address.
 func plainHost(host string) bool {
 	if ip, err := netip.ParseAddr(host); err == nil {
@@ -67,7 +73,7 @@ func plainHost(host string) bool {
 	}
 	parts := strings.Split(host, ".")
 	for _, p := range parts {
-		if p == "" || strings.Trim(p, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+		if p == "" || strings.Trim(p, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
 			return false
 		}
 	}

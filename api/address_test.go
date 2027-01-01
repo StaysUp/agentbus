@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -45,7 +46,8 @@ func TestCheckURL(t *testing.T) {
 		"https://ctl.test:99999":     false,
 		"https://ctl.test:123456":    false,
 		"https://[fe80::1%25en0]":    false,
-		"https://ctl-1.my_net.test":  true,
+		"https://ctl-1.my-net.test":  true,
+		"https://ctl-1.my_net.test":  false, // no certificate names it, and the join refuses it
 		"https://localhost:8443":     true,
 		"https://xn--bcher-kva.test": true,
 		// A browser rewrites each of these, so its Host and Origin would never match.
@@ -73,6 +75,16 @@ func TestCheckURL(t *testing.T) {
 		if got := CheckURL(raw); got != ok {
 			t.Errorf("CheckURL(%q) = %v, want %v", raw, got, ok)
 		}
+	}
+	// As long as the join's own limit, and one byte more.
+	part := strings.Repeat("a", 63) + "."
+	longest := "https://" + part + part + part[:60] + ".a"
+	longest += strings.Repeat("a", 200-len(longest))
+	if !CheckURL(longest) || !queue.ServerOK(longest) {
+		t.Errorf("an address of %d bytes is refused", len(longest))
+	}
+	if CheckURL(longest + "a") {
+		t.Error("an address too long to join by is taken")
 	}
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
