@@ -115,8 +115,15 @@ func TestAGeneralPackagesAgentChangesWhatItsMakerMay(t *testing.T) {
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &made) != nil || made.Key == "" {
 		t.Fatalf("it makes a key: %d %s", code, raw)
 	}
+	turn := strings.TrimPrefix(tok, "tok_")
+	if code, raw := with(t, x.env, alice.Key, "POST", "/api/v0/turns/"+turn+"/stop", ""); code >= 300 {
+		t.Fatalf("its turn is stopped: %d %s", code, raw)
+	}
+	if got := endedTurn(t, x.env, turn); got.Ended == nil {
+		t.Fatalf("its turn has not ended: %+v", got)
+	}
 	if code, raw := with(t, x.env, made.Key, "GET", "/api/v0/keys/me", ""); code != http.StatusOK {
-		t.Errorf("the key it made: %d %s", code, raw)
+		t.Errorf("the key it made, after its turn: %d %s", code, raw)
 	}
 	if code, raw := with(t, x.env, made.Key, "DELETE", "/api/v0/agents/"+string(x.alice.agent), ""); code != http.StatusForbidden && code != http.StatusNotFound {
 		t.Errorf("that key may remove alice's agent: %d %s", code, raw)

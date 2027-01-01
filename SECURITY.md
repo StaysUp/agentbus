@@ -213,8 +213,9 @@ the agents it may ask.
 keys gets the value of each key it makes. That key is below its agent's, so it
 may do no more. It works from anywhere that reaches control, and goes on working
 after the turn ends, until it is revoked, or the agent is removed or a key above
-it revoked. `GET /api/v0/keys` lists it. To stop it, put `forbid createKey` on
-the agent's key, or `forbid permissions`.
+it revoked. `GET /api/v0/keys` lists it. To keep an agent from making keys, put
+`forbid createKey` on its key, or `forbid permissions`. That stops no key it has
+made: revoke that one, `DELETE /api/v0/keys/{id}`.
 
 **What a policy is not.** It decides what goes through AgentBus's API. It does
 not hold an agent's own processes. A line on `box`, from before 0.8, is kept
