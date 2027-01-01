@@ -109,11 +109,42 @@ func TestAGeneralPackagesAgentChangesWhatItsMakerMay(t *testing.T) {
 		}
 	}
 
+	// A key it makes is given to it, works after its turn, and ends with the agent.
+	code, raw := with(t, x.env, tok, "POST", "/api/v0/keys", `{"name":"from a turn"}`)
+	var made MadeKey
+	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &made) != nil || made.Key == "" {
+		t.Fatalf("it makes a key: %d %s", code, raw)
+	}
+	if code, raw := with(t, x.env, made.Key, "GET", "/api/v0/keys/me", ""); code != http.StatusOK {
+		t.Errorf("the key it made: %d %s", code, raw)
+	}
+	if code, raw := with(t, x.env, made.Key, "DELETE", "/api/v0/agents/"+string(x.alice.agent), ""); code != http.StatusForbidden && code != http.StatusNotFound {
+		t.Errorf("that key may remove alice's agent: %d %s", code, raw)
+	}
+
 	// A line on its maker's key holds for it too.
 	x.lines(t, alice.ID, policy.Spec{Forbid: []policy.Rule{{Action: "getSession", On: "Session::quokka"}, {Action: "setSecret"}}})
 	tok = "tok_" + x.turnBy(t, alice.Key, `{"agent":"P_claude","prompt":"again"}`).Turn
 	if code, raw := secret(tok, "c"); code != http.StatusForbidden || !strings.Contains(raw, alice.ID) {
 		t.Errorf("its maker may not set a secret, and it: %d %s", code, raw)
+	}
+	if code, raw := secret(made.Key, "c"); code != http.StatusForbidden {
+		t.Errorf("nor may the key it made: %d %s", code, raw)
+	}
+	var list struct{ Agents []struct{ ID, Name string } }
+	_, raw = with(t, x.env, alice.Key, "GET", "/api/v0/agents", "")
+	_ = json.Unmarshal([]byte(raw), &list)
+	id := ""
+	for _, a := range list.Agents {
+		if a.Name == "P_claude" {
+			id = a.ID
+		}
+	}
+	if code, raw := with(t, x.env, alice.Key, "DELETE", "/api/v0/agents/"+id, ""); code >= 300 {
+		t.Fatalf("alice removes the agent: %d %s", code, raw)
+	}
+	if code, _ := with(t, x.env, made.Key, "GET", "/api/v0/keys/me", ""); code != http.StatusUnauthorized {
+		t.Errorf("the agent is removed, and the key it made still works: %d", code)
 	}
 }
 

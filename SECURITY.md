@@ -192,7 +192,8 @@ an agent can change:
 - **Integrations:** add and remove any. Removing one removes its token.
 - **Machines, agents, automations and keys:** none of its maker's. It can make
   its own (a machine's join code, an agent, an automation, a key, a cockpit
-  sign-in code for its own key), and they are below its key.
+  sign-in code for its own key), and they are below its key. A key it makes
+  outlives the turn.
 
 It never does more than its maker: a line on the maker's key holds for it too.
 `api/generalpackages_test.go` holds each of these.
@@ -208,7 +209,12 @@ start one whose key is wide, can have that one do what it may not, such as make 
 key. To stop it, forbid the start: `forbid startTurn on Agent::**`, except
 the agents it may ask.
 
-A turn never gets an API key from AgentBus. It gets a token of its own.
+**A turn is given a token of its own, never an API key.** But one that may make
+keys gets the value of each key it makes. That key is below its agent's, so it
+may do no more. It works from anywhere that reaches control, and goes on working
+after the turn ends, until it is revoked, or the agent is removed or a key above
+it revoked. `GET /api/v0/keys` lists it. To stop it, put `forbid createKey` on
+the agent's key, or `forbid permissions`.
 
 **What a policy is not.** It decides what goes through AgentBus's API. It does
 not hold an agent's own processes. A line on `box`, from before 0.8, is kept
