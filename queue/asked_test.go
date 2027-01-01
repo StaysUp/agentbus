@@ -410,3 +410,35 @@ func TestContinuePromptIsARetryNotice(t *testing.T) {
 		t.Errorf("%q reads as %+v, %v", ContinuePrompt, n, ok)
 	}
 }
+
+// A command says how long it ran even when that was under a second: "300ms",
+// not "0s", which reads as if it took no time. From a second up it stays in
+// whole seconds. Only a duration that is not known (0) is left out.
+func TestCommandPromptOfAShortRun(t *testing.T) {
+	done := Job{Kind: KindTurn, Turn: "t_1", State: Finished, Result: mustResult(Result{ExitCode: ptr(0)})}
+	for _, c := range []struct {
+		ran  time.Duration
+		want string
+	}{
+		{400 * time.Microsecond, "1ms"}, // a turn timed by the record can be under a millisecond
+		{time.Millisecond, "1ms"},
+		{300 * time.Millisecond, "300ms"},
+		{999 * time.Millisecond, "999ms"},
+		{999600 * time.Microsecond, "1s"}, // rounds up to a second, and reads as one
+		{time.Second, "1s"},
+		{1400 * time.Millisecond, "1s"},
+		{61 * time.Second, "1m1s"},
+	} {
+		if p := commandPrompt(done, "true", "/api/v0/turns/", c.ran); !strings.Contains(p, "\nRan for: "+c.want+"\n") {
+			t.Errorf("a run of %v: the prompt lacks %q:\n%s", c.ran, "Ran for: "+c.want, p)
+		}
+	}
+	if p := commandPrompt(done, "true", "/api/v0/turns/", 0); strings.Contains(p, "Ran for:") {
+		t.Errorf("a run whose time is not known says one:\n%s", p)
+	}
+	// A command handed to AgentBus is timed in whole milliseconds by its runner.
+	exec := Job{Kind: KindExec, Turn: "c_1", State: Finished, Result: mustResult(Result{ExitCode: ptr(0), DurationMS: 300})}
+	if p := CommandPrompt(exec); !strings.Contains(p, "\nRan for: 300ms\n") {
+		t.Errorf("a command that ran 300ms: the prompt lacks %q:\n%s", "Ran for: 300ms", p)
+	}
+}

@@ -622,6 +622,17 @@ func ResultPrompt(j Job, reply string, ran time.Duration, name func(id string) s
 	return out
 }
 
+// ranFor is how long a command ran, d > 0, in the prompt's words: whole
+// seconds from a second up ("1m1s"), whole milliseconds under it ("300ms"),
+// and never "0s" for a run that took time. A duration that is not known (0)
+// gets no line at all (commandPrompt).
+func ranFor(d time.Duration) string {
+	if d >= time.Second {
+		return d.Round(time.Second).String()
+	}
+	return max(d.Round(time.Millisecond), time.Millisecond).String()
+}
+
 // short is s on one line, at most MaxResultLine bytes.
 func short(s string) string {
 	s = oneLine(s)
@@ -693,7 +704,7 @@ func commandPrompt(j Job, line, path string, ran time.Duration) string {
 		fmt.Fprintf(&b, "Exit code: %d\n", *r.ExitCode)
 	}
 	if ran > 0 {
-		fmt.Fprintf(&b, "Ran for: %s\n", ran.Round(time.Second))
+		fmt.Fprintf(&b, "Ran for: %s\n", ranFor(ran))
 	}
 	if msg := firstOf(r.Refused, r.Error); msg != "" {
 		fmt.Fprintf(&b, "Error: %s\n", short(msg))
