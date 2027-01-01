@@ -413,64 +413,20 @@ func TestWriteTextsReadOnlyFolders(t *testing.T) {
 	}
 }
 
-// TestWriteTextsRecordedFirst: what a start is about to write is in the record
-// before any file changes. So a file it wrote, whose record could not be saved
-// after, is still known as the runner's: taken out on control it leaves the home,
-// and is not kept as the home's own.
-func TestWriteTextsRecordedFirst(t *testing.T) {
+// TestWriteTextsStoppedHalfway: a start stopped before it has written a file claims
+// nothing. A file that was there with the very text control has is not the runner's
+// then, and stays when control takes the text out.
+func TestWriteTextsStoppedHalfway(t *testing.T) {
 	h := newTextHome(t)
-	h.write(map[string]string{"old.md": "v1"})
-	texts := map[string]string{"old.md": "v2", "new.md": "v1"}
-
-	// The record cannot be saved at all: no file changes.
-	if err := os.Mkdir(h.record+".new", 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(h.record+".new", "x"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	p, err := WriteTexts(h.home, ".claude", h.record, texts, removeAll)
-	if err == nil || len(p.Written) != 0 || h.read("old.md") != "v1" || h.read("new.md") != "<none>" {
-		t.Fatalf("no record: %+v %v, old.md %q, new.md %q", p, err, h.read("old.md"), h.read("new.md"))
-	}
-	if err := os.RemoveAll(h.record + ".new"); err != nil {
-		t.Fatal(err)
-	}
-
-	// It cannot be saved a second time, once the files have changed.
-	saves := 0
-	saveRecord = func(p string, b []byte) error {
-		if saves++; saves > 1 {
-			return errors.New("full")
-		}
-		return writeRecord(p, b)
-	}
-	defer func() { saveRecord = writeRecord }()
-	if _, err := WriteTexts(h.home, ".claude", h.record, texts, removeAll); err == nil || saves != 2 || h.read("old.md") != "v2" {
-		t.Fatalf("%v after %d saves, old.md %q", err, saves, h.read("old.md"))
-	}
-	saveRecord = writeRecord
-	if w := h.write(nil); len(w) != 0 || h.read("old.md") != "<none>" || h.read("new.md") != "<none>" {
-		t.Errorf("taken out on control: written %v, old.md %q, new.md %q", w, h.read("old.md"), h.read("new.md"))
-	}
-}
-
-// TestWriteTextsInstructionFile: a start may write one file more than an agent
-// saves, its tool's instruction file, and as much text again.
-func TestWriteTextsInstructionFile(t *testing.T) {
-	h := newTextHome(t)
-	texts := map[string]string{"AGENTS.md": strings.Repeat("r", MaxTextBytes)}
-	for i := range MaxTexts {
-		texts[strings.Repeat("a", i+1)+".md"] = strings.Repeat("x", MaxTextBytes/MaxTexts)
-	}
-	if CheckTexts(texts) == "" {
-		t.Error("an agent may save as much")
-	}
-	if w := h.write(texts); len(w) != MaxTexts+1 {
-		t.Errorf("written %d files", len(w))
-	}
-	if w := h.write(texts); len(w) != 0 {
-		t.Errorf("written again: %v", w)
+	h.put("a.md", "same")
+	func() {
+		defer func() { swap = swapNames; _ = recover() }()
+		swap = func(int, string, int, string) error { panic("stopped") }
+		_, _ = WriteTexts(h.home, ".claude", h.record, map[string]string{"a.md": "same"}, removeAll)
+		t.Fatal("the start was not stopped")
+	}()
+	if h.write(nil); h.read("a.md") != "same" {
+		t.Errorf("a file the runner never wrote: %q", h.read("a.md"))
 	}
 }
 
@@ -487,7 +443,8 @@ func TestCheckTexts(t *testing.T) {
 		}
 	}
 	for _, two := range [][2]string{{"CLAUDE.md", "claude.md"}, {"a.md", "a.md/b.md"}, {"A.md", "a.md/c/b.md"},
-		{"caf\u00e9.md", "cafe\u0301.md"}, {"CAF\u00c9.md", "cafe\u0301.md"}, {"caf\u00e9.md", "cafe\u0301.md/b.md"}} {
+		{"caf\u00e9.md", "cafe\u0301.md"}, {"CAF\u00c9.md", "cafe\u0301.md"}, {"caf\u00e9.md", "cafe\u0301.md/b.md"},
+		{"\u03c3.md", "\u03c2.md"}, {"S.md", "\u017f.md"}, {"\u03a3.md", "\u03c2.md/b.md"}} {
 		if CheckTexts(map[string]string{two[0]: "x", two[1]: "x"}) == "" {
 			t.Errorf("%v passed together", two)
 		}

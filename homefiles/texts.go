@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -34,14 +35,6 @@ import (
 const (
 	MaxTexts     = 20
 	MaxTextBytes = 64 << 10
-)
-
-// What a start writes may hold one file more than an agent's own memory, its
-// tool's instruction file, with as much text again above the agent's own (run's
-// toldFile).
-const (
-	maxWritten      = MaxTexts + 1
-	maxWrittenBytes = 2*MaxTextBytes + 4<<10
 )
 
 // KeptDir is the folder in an agent's home that holds what was at a memory
@@ -64,10 +57,8 @@ func (e *TextsError) Error() string { return "the agent's memory files could not
 // relative path with forward slashes that ends in .md, holds no "..", "."
 // or empty part and starts no part with a dot, at most 200 bytes. No two may
 // need one place (place), nor may a file be another's folder.
-func CheckTexts(texts map[string]string) string { return checkTexts(texts, MaxTexts, MaxTextBytes) }
-
-func checkTexts(texts map[string]string, most, mostBytes int) string {
-	if len(texts) > most {
+func CheckTexts(texts map[string]string) string {
+	if len(texts) > MaxTexts {
 		return "memory holds at most 20 files"
 	}
 	total := 0
@@ -80,7 +71,7 @@ func checkTexts(texts map[string]string, most, mostBytes int) string {
 		}
 		total += len(t)
 	}
-	if total > mostBytes {
+	if total > MaxTextBytes {
 		return "memory files hold at most 65536 bytes (64 KiB) of text in all"
 	}
 	files := map[string]bool{}
@@ -100,9 +91,13 @@ func checkTexts(texts map[string]string, most, mostBytes int) string {
 	return ""
 }
 
-// place is p as a Mac's disk tells files apart: paths that differ only in the
-// case of their letters, or in an accent kept in its letter or beside it, are one.
-func place(p string) string { return norm.NFC.String(strings.ToLower(norm.NFD.String(p))) }
+// place is what paths that one disk may take for one file have in common: Unicode's
+// full case folding and one form of each accent, so S.md is ſ.md, σ.md is ς.md, and
+// an é is one letter or two. A disk may hold two of them apart; they are refused all
+// the same, so an agent's files are the same on every machine.
+func place(p string) string {
+	return norm.NFC.String(cases.Fold().String(norm.NFD.String(p)))
+}
 
 // textPathWhy says what is wrong with p as a memory file's path, or "".
 func textPathWhy(p string) string {
@@ -149,7 +144,7 @@ type Placed struct{ Written, Kept []string }
 // of it. remove removes a folder in a root with all it holds. Placed is what
 // was done, with an error too.
 func WriteTexts(home, dir, record string, texts map[string]string, remove func(r *os.Root, name string) error) (Placed, error) {
-	if why := checkTexts(texts, maxWritten, maxWrittenBytes); why != "" {
+	if why := CheckTexts(texts); why != "" {
 		return Placed{}, &TextsError{Why: why}
 	}
 	dir = filepath.Clean(dir)
@@ -172,24 +167,13 @@ func WriteTexts(home, dir, record string, texts map[string]string, remove func(r
 	for p, text := range texts {
 		w.want[filepath.Join(dir, p)] = hashOf([]byte(text))
 	}
-	// The record names what is about to be written before any file changes, beside
-	// what was there, so whatever stops this start, a file of the runner's is known
-	// as its own.
-	first := maps.Clone(w.ours)
-	for name, h := range w.want {
-		if !w.isOurs(name, h) {
-			first[name] = append(slices.Clone(first[name]), h)
-		}
-	}
-	if next := formatTextRecord(first); !bytes.Equal(next, b) {
-		if err := saveRecord(record, next); err != nil {
-			return Placed{}, &TextsError{Why: "the record of the files written could not be kept"}
-		}
-		b = next
-	}
+	// The files first, the record after: it names only what was written, so what was
+	// in the home before is never taken for the runner's. Stopped between the two, a
+	// file the runner wrote is not known as its own: taken out on control, it stays
+	// in the home.
 	why := w.all(texts)
 	if now := formatTextRecord(w.ours); !bytes.Equal(now, b) {
-		if err := saveRecord(record, now); err != nil && why == "" {
+		if err := writeRecord(record, now); err != nil && why == "" {
 			why = "the record of the files written could not be kept"
 		}
 	}
@@ -204,13 +188,10 @@ func WriteTexts(home, dir, record string, texts map[string]string, remove func(r
 type textWriter struct {
 	root *os.Root
 	dir  string
-	ours map[string][]string // each file the runner wrote, to the hashes of the texts it may hold
-	want map[string]string   // each file control has now, to its text's hash
+	ours map[string]string // each file the runner wrote, to its text's hash
+	want map[string]string // each file control has now, to its text's hash
 	did  Placed
 }
-
-// isOurs says the runner wrote a text of hash h at name.
-func (w *textWriter) isOurs(name, h string) bool { return slices.Contains(w.ours[name], h) }
 
 // all takes away what control no longer has, then writes what it has. It
 // answers why it stopped, or "".
@@ -258,8 +239,7 @@ func (w *textWriter) put(name, text string) (bool, error) {
 			return false, err
 		}
 	}
-	if w.isOurs(name, w.want[name]) && w.hash(name) == w.want[name] {
-		w.ours[name] = []string{w.want[name]}
+	if w.ours[name] == w.want[name] && w.hash(name) == w.want[name] {
 		return false, nil
 	}
 	if err := w.root.MkdirAll(filepath.Dir(name), 0o700); err != nil {
@@ -284,7 +264,7 @@ func (w *textWriter) put(name, text string) (bool, error) {
 		err = w.root.Link(slot, name)
 		if err == nil {
 			w.drop(slot)
-			w.ours[name] = []string{w.want[name]}
+			w.ours[name] = w.want[name]
 			return true, nil
 		}
 		if !errors.Is(err, fs.ErrExist) {
@@ -293,7 +273,7 @@ func (w *textWriter) put(name, text string) (bool, error) {
 		w.openUp(name)
 		if exchange(w.root, slot, name) == nil {
 			w.settle(slot, name)
-			w.ours[name] = []string{w.want[name]}
+			w.ours[name] = w.want[name]
 			return true, nil
 		}
 		err = w.take(name)
@@ -330,7 +310,7 @@ func (w *textWriter) take(name string) error {
 // settle decides on what slot holds, which was at name: the runner's own text,
 // as it wrote it or as control has it, goes, and anything else is kept.
 func (w *textWriter) settle(slot, name string) {
-	if h := w.hash(slot); h != "" && (h == w.want[name] || w.isOurs(name, h)) {
+	if h := w.hash(slot); h != "" && (h == w.ours[name] || h == w.want[name]) {
 		w.drop(slot)
 		return
 	}
@@ -451,7 +431,7 @@ func (w *textWriter) openUp(name string) {
 // file the runner could have written: a link, a folder, one too big or one it
 // cannot read.
 func (w *textWriter) hash(name string) string {
-	if fi, err := w.root.Lstat(name); err != nil || !fi.Mode().IsRegular() || fi.Size() > maxWrittenBytes {
+	if fi, err := w.root.Lstat(name); err != nil || !fi.Mode().IsRegular() || fi.Size() > MaxTextBytes {
 		return ""
 	}
 	f, err := w.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -459,8 +439,8 @@ func (w *textWriter) hash(name string) string {
 		return ""
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxWrittenBytes+1))
-	if err != nil || len(b) > maxWrittenBytes {
+	b, err := io.ReadAll(io.LimitReader(f, MaxTextBytes+1))
+	if err != nil || len(b) > MaxTextBytes {
 		return ""
 	}
 	return hashOf(b)
@@ -470,9 +450,6 @@ func hashOf(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
-
-// saveRecord is writeRecord; a test puts one that cannot in its place.
-var saveRecord = writeRecord
 
 // swap is swapNames; a test puts one that cannot in its place.
 var swap = swapNames
@@ -493,27 +470,24 @@ func exchange(root *os.Root, a, b string) error {
 }
 
 // parseTextRecord reads the record: a line for each file the runner wrote, its
-// text's hash, a space and its path from the home. A start that did not end well
-// leaves a file two lines: the text it held, and the one it was to get. Any other line proves
+// text's hash, a space and its path from the home. Any other line proves
 // nothing of a file, and is left out.
-func parseTextRecord(b []byte) map[string][]string {
-	out := map[string][]string{}
+func parseTextRecord(b []byte) map[string]string {
+	out := map[string]string{}
 	for line := range strings.Lines(string(b)) {
 		h, name, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
 		if raw, err := hex.DecodeString(h); err != nil || len(raw) != sha256.Size || !underHome(name) || filepath.Clean(name) != name {
 			continue
 		}
-		out[name] = append(out[name], h)
+		out[name] = h
 	}
 	return out
 }
 
-func formatTextRecord(ours map[string][]string) []byte {
+func formatTextRecord(ours map[string]string) []byte {
 	var b bytes.Buffer
 	for _, name := range slices.Sorted(maps.Keys(ours)) {
-		for _, h := range ours[name] {
-			b.WriteString(h + " " + name + "\n")
-		}
+		b.WriteString(ours[name] + " " + name + "\n")
 	}
 	return b.Bytes()
 }
