@@ -507,6 +507,9 @@ func addColumns(db *sql.DB) error {
 		// 0.7.7 and 0.7.8 marked a scratch boxed here. Nothing reads or writes
 		// it since (scratch.go).
 		{"copies", "boxed", "INTEGER NOT NULL DEFAULT 0"},
+		// How often the agent was changed (agentChangedTx). An agent saved
+		// before the column is at 0 until its next one.
+		{"agents", "version", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {

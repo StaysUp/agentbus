@@ -31,14 +31,14 @@ type noted struct {
 	changes []agentrow.Change
 }
 
-func (n *noted) AddAgent(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change) (string, error) {
+func (n *noted) AddAgentAt(id string, data json.RawMessage, lines policy.Spec, c agentrow.Change) (string, int64, error) {
 	n.changes = append(n.changes, c)
-	return n.Queue.AddAgent(id, data, lines, c)
+	return n.Queue.AddAgentAt(id, data, lines, c)
 }
 
-func (n *noted) SetAgent(id string, data json.RawMessage, c agentrow.Change) error {
+func (n *noted) SetAgentAt(id string, data json.RawMessage, c agentrow.Change) (int64, error) {
 	n.changes = append(n.changes, c)
-	return n.Queue.SetAgent(id, data, c)
+	return n.Queue.SetAgentAt(id, data, c)
 }
 
 func (n *noted) RemoveAgent(id string, c agentrow.Change) error {
