@@ -21,8 +21,9 @@ import (
 // machineView is the machines there are for a caller: those its own list holds
 // (readMachine), and the one its turn runs on. Any other is answered as one that is not
 // there. A caller who may list none at all may use any it can name, as it always could
-// (has), and is told the name of none. If a line of its names a tree, it is told of its own
-// turn's machine alone (tells). Who changes a machine is answered with its row (writeRunner).
+// (has), and is told the name of none but the one its turn runs on. If a line of its names a
+// tree, it is told the id of that one alone too (tells). Who changes a machine is answered
+// with its row (writeRunner).
 type machineView struct {
 	c      *caller
 	action string // the read that lists them: listRunners, or listFolders for their folders
@@ -217,7 +218,7 @@ func (r *eventReader) removedTold(text, turn string) string {
 			return text
 		}
 	}
-	return queue.UnnameRemoved(text)
+	return queue.UnnamedRemoved(text)
 }
 
 // hideRemoved is removedTold of e's error.
@@ -233,7 +234,7 @@ func (a *API) whyRefused(c *caller, err error) (why string, status int) {
 	why, status = queue.Refused(err)
 	var removed *queue.RunnerRemovedError
 	if errors.As(err, &removed) && c.namesTree() && !a.seenBy(c).machines().names(removed.ID) {
-		why = queue.UnnameRemoved(why)
+		why = queue.UnnamedRemoved(why)
 	}
 	return why, status
 }

@@ -405,8 +405,8 @@ func (r *eventReader) reason(text string, k kept) string {
 	if k.of != nil && k.of.Author == event.ErrorAgentBus && told[k.of.Kind] != "" {
 		why = k.of.Kind
 	}
-	if r.c.namesTree() && !r.all {
-		text = queue.UnnameRemoved(text) // which machine it was is not kept with a reason
+	if r.c.namesTree() && !r.all && queue.NamesRemoved(text) {
+		text = queue.UnnamedRemoved(text) // which machine it was is not kept with a reason
 	}
 	if text == "" || r.all || k.key != "" && (k.key == ownKey(r.c) || (k.automation == "" || r.c.readsAdded(k.automation)) && r.key(k.key, "")) {
 		return text

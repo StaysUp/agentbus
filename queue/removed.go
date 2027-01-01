@@ -52,14 +52,13 @@ func NamesRemoved(text string) bool {
 	return strings.Contains(text, "was removed") && removedNamed.MatchString(text)
 }
 
-// UnnameRemoved is text without that name, for a reader who may not know the machine.
-func UnnameRemoved(text string) string {
-	return removedNamed.ReplaceAllStringFunc(text, func(s string) string {
-		if strings.HasPrefix(s, "belongs to ") {
-			return "belongs to a machine, which was removed"
-		}
+// UnnamedRemoved is the reason text gives when it names such a machine (NamesRemoved),
+// without the name, for a reader who may not know the machine.
+func UnnamedRemoved(text string) string {
+	if strings.Contains(text, "the asking session's machine ") {
 		return "the asking session's machine was removed"
-	})
+	}
+	return "this session belongs to a machine, which was removed, so the session takes no more turns; start a new session"
 }
 
 // folderKind says a job of kind is a folder job (folderKinds).
