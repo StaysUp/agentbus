@@ -1,6 +1,7 @@
-- **A call the agent leaves while it is prepared stops**: building its
-  history, and the reads of control for it, end when the agent closes its
-  connection, and the call goes to no vendor (#1036). Calls of one turn that
-  need the same history share one build. A turn whose only open calls were
-  never sent ends settled. The service log says `gateway.agent_left` with
-  status 499, where it said 502.
+- **A call the agent leaves while it is prepared goes to no vendor** (#1036).
+  Its history's build, and its reads of control, stop once no call of the
+  turn waits for it, and keep nothing. A turn whose only open calls were never
+  sent ends settled. A read of the history that fails refuses the call, where
+  it could send the history over its budget. The service log says the agent
+  left (`gateway.agent_left`, and status 499 on the request line), where it
+  said 502.

@@ -1,6 +1,7 @@
 package replay
 
 import (
+	gocontext "context"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -258,13 +259,17 @@ func (s *slowSource) TurnCalls(session, turn string) ([]store.Call, error) {
 
 // Two requests at once: one with the beta is still building the history
 // when one without comes. The second waits for that one build (#1036), and
-// what the one without takes out stays out, for a later request with the
-// beta too.
+// once the one without has its answer, no later answer holds the blocks it
+// took out: not the one that was building, which goes on only after it
+// (waited), nor a later one with the beta.
 func TestEarlierToolsStayOutOfARequestAtTheSameTime(t *testing.T) {
 	src := &slowSource{fakeSource: earlierToolsSource(t), reading: make(chan struct{}), release: make(chan struct{})}
 	r := New(src)
 	slow, fast := make(chan string), make(chan string)
-	go func() { slow <- historyOf(t, r, t2Announcing, true) }()
+	answered := make(chan struct{})
+	building := r.reading(gocontext.Background())
+	building.waited = func() { <-answered }
+	go func() { slow <- historyOf(t, building, t2Announcing, true) }()
 	<-src.reading
 	go func() { fast <- historyOf(t, r, t2Loop, false) }()
 	testwait.Until(t, "the request without the beta waits for the build", func() bool {
@@ -275,9 +280,8 @@ func TestEarlierToolsStayOutOfARequestAtTheSameTime(t *testing.T) {
 	})
 	close(src.release)
 	wantHistory(t, "the request without the beta", <-fast, historyWithout)
-	if got := <-slow; got != historyWithout && got != historyWith {
-		t.Errorf("the one that was building carries neither history: %s", got)
-	}
+	close(answered)
+	wantHistory(t, "the one that was building", <-slow, historyWithout)
 	wantHistory(t, "a later one with the beta", historyOf(t, r, t2Announcing, true), historyWithout)
 	if n := src.reads.Load(); n != 1 {
 		t.Errorf("turn 1's calls were read %d times, want once", n)

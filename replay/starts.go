@@ -68,7 +68,10 @@ func (r *Replayer) starts(session string) ([]Start, error) {
 	out := make([]Start, 0, len(turns))
 	for _, t := range turns {
 		ti, err := r.turn(session, t)
-		if err != nil || !ti.found {
+		if err != nil {
+			return nil, err
+		}
+		if !ti.found {
 			continue
 		}
 		out = append(out, Start{Turn: t, Transcript: ti.transcript, Keys: PromptKeys(ti.prompt)})
@@ -88,7 +91,10 @@ func (r *Replayer) prompts(session string, turns []string) (map[string]string, e
 	out := map[string]string{}
 	for _, t := range turns {
 		ti, err := r.turn(session, t)
-		if err != nil || !ti.found {
+		if err != nil {
+			return nil, err
+		}
+		if !ti.found {
 			continue
 		}
 		out[t] = ti.prompt

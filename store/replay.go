@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -454,51 +455,48 @@ func (s *Store) SessionTurns(session string) ([]string, error) {
 	return out, nil
 }
 
-// TurnStartRow is a turn's start as TurnStart and TurnBudget read it, for
-// a session's turns read at once (TurnStarts).
+// TurnStartRow is a turn's start as TurnStarts reads it: its id, whether it
+// got the earlier turns as text, and the keys of its prompt (TurnStarts' keys).
 type TurnStartRow struct {
 	Turn       string
-	Prompt     string // as TurnStart reads it: the context, then the text
-	From       string
 	Transcript bool
-	// Budget is what TurnBudget reads, or 0 where it finds none.
-	Budget float64
+	Keys       []string
 }
 
 // TurnStarts reads every turn of the session at once, in SessionTurns'
-// order, each with what TurnStart and TurnBudget read of it: its first
-// turn.started. One read in place of two for each turn.
-func (s *Store) TurnStarts(session string) ([]TurnStartRow, error) {
-	rows, err := s.r.Query(`SELECT turn, json_extract(data, '$.text'), json_extract(data, '$.replay_from'), json_extract(data, '$.context'),
-		json_extract(data, '$.continuity'), json_extract(data, '$.history_budget')
-		FROM events WHERE session = ? AND kind = 'turn.started' AND turn <> '' ORDER BY seq DESC`, session)
+// order, each from its first turn.started: whether it got the earlier turns
+// as text, and keys of its prompt (as TurnStart reads it: the context, then
+// the text). It holds one prompt at a time, never the session's: keys is
+// called on each as it is read, and only what it returns is kept.
+func (s *Store) TurnStarts(session string, keys func(prompt string) []string) ([]TurnStartRow, error) {
+	// Oldest first, so a turn's first turn.started is the one read first.
+	rows, err := s.r.Query(`SELECT turn, json_extract(data, '$.text'), json_extract(data, '$.context'),
+		json_extract(data, '$.continuity') FROM events WHERE session = ? AND kind = 'turn.started' AND turn <> '' ORDER BY seq`, session)
 	if err != nil {
 		return nil, fmt.Errorf("store: read turns: %w", err)
 	}
 	defer rows.Close()
-	var order []string
+	var out []TurnStartRow
 	first := map[string]TurnStartRow{}
 	for rows.Next() {
 		var t string
-		var p, r, c, k sql.NullString
-		var b sql.NullFloat64
-		if err := rows.Scan(&t, &p, &r, &c, &k, &b); err != nil {
+		var p, c, k sql.NullString
+		if err := rows.Scan(&t, &p, &c, &k); err != nil {
 			return nil, fmt.Errorf("store: read turns: %w", err)
 		}
-		order = append(order, t)
-		row := TurnStartRow{Turn: t, Prompt: c.String + p.String, From: r.String, Transcript: k.String == "transcript"}
-		if b.Valid && b.Float64 > 0 && b.Float64 <= 1 {
-			row.Budget = b.Float64
+		// One row for each turn.started, as SessionTurns lists them, each
+		// with the values of its turn's first.
+		row, ok := first[t]
+		if !ok {
+			row = TurnStartRow{Turn: t, Transcript: k.String == "transcript", Keys: keys(c.String + p.String)}
+			first[t] = row
 		}
-		first[t] = row // newest first, so the oldest row of the turn stays
+		out = append(out, row)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: read turns: %w", err)
 	}
-	out := make([]TurnStartRow, len(order))
-	for i, t := range order {
-		out[i] = first[t]
-	}
+	slices.Reverse(out) // newest first, as SessionTurns
 	return out, nil
 }
 
