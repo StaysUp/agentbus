@@ -298,7 +298,11 @@ const (
 // agent saved before 0.7.8 or with home person (MinProtocol stays 26). A runner of
 // 28 also reports its release (queue.Capabilities.Version). A control of 27 refuses
 // it before it reads that field, and no release spoke 28 without it.
-const ProtocolVersion = 28
+// 29: a report may carry load (queue.LoadReport), the machine's memory and CPU as
+// its runner measured them. A runner sends it only to a control whose answers name
+// 29 or more, so a control of 28 is sent no key it would refuse. Control still takes
+// runners of 26 to 28, which send none.
+const ProtocolVersion = 29
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is
 // refused at its take and its sign-in, and its row says to update AgentBus there

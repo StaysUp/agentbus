@@ -59,6 +59,7 @@ var notNamed = map[string]string{
 	"RunnerProbe":           "the machine's own report of a tool",
 	"CopiesReport":          "the machine's own report",
 	"StorageReport":         "the machine's own report",
+	"LoadReport.Scope":      "a word of a fixed list",
 	"RunnerWall":            "the machine's own report",
 
 	"SavedAgent.ID":          "what the view is of (viewOf)",
