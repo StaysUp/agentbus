@@ -287,10 +287,18 @@ func thingOf(list []needs.RunnerNeed) (thing needs.RunnerNeed, goos string) {
 // getting is how a person gets thing at a place such as there, in the
 // package's short words, at three lengths: with its page, without, and in plain
 // words. A thing no runner looks for is there once a label says so, as is a
-// version a runner cannot tell (label).
+// version a runner cannot tell (label). One with no short words and no version may be no
+// program at all, such as always-on: only its label is spoken of.
 func getting(thing needs.RunnerNeed, place string, label bool) [3]string {
 	plain := "Install " + thing.Name
 	short := strings.TrimRight(thing.Short, ". ")
+	if short == "" && thing.Version == "" && !isHarness(thing.Name) {
+		say := "Set the label " + thing.Name + " " + place + " that should run it."
+		if place == "there" {
+			say = "Set the label " + thing.Name + " on that machine if it should run it."
+		}
+		return [3]string{say, say, say}
+	}
 	if short == "" {
 		short = plain
 	}

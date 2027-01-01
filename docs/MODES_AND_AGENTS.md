@@ -184,8 +184,11 @@ automation's agent on the machine that is always on, label that machine and
 need the label:
 
 ```sh
-curl -X PUT $AGENTBUS/api/v0/runners/<machine id>/labels/always-on
-curl -X PUT $AGENTBUS/api/v0/agents/<agent id> -d '{"name": "Nightly",
+# AGENTBUS is control's address, KEY an API key of yours
+curl -X PUT -H "Authorization: Bearer $KEY" \
+  "$AGENTBUS/api/v0/runners/<machine id>/labels/always-on"
+curl -X PUT -H "Authorization: Bearer $KEY" \
+  "$AGENTBUS/api/v0/agents/<agent id>" -d '{"name": "Nightly",
   "harness": "claude", "access": "subscription",
   "needs": [{"name": "always-on", "how": "Runs on the office server only."}]}'
 ```
@@ -193,11 +196,12 @@ curl -X PUT $AGENTBUS/api/v0/agents/<agent id> -d '{"name": "Nightly",
 A laptop that joins now and then never takes its turns, even when it is free,
 and a step of an automation that asks the agent waits for that machine. The
 name of a need is a label's name, so `always-on` works, and `how` is required,
-as in a package: `why` on the agent shows it. An edit that adds a need a session's machine lacks
-holds that session: its queued turns wait, and say why in `wait_why`, a new
-turn there is refused, and neither goes to another machine. A turn already
-running ends where it is. Remove the need, or give the machine the label, and
-the waiting turns run.
+as in a package: `why` on the agent shows it.
+
+An edit that adds a need a session's machine lacks holds that session: its
+queued turns wait, and say why in `wait_why`, a new turn there is refused, and
+neither goes to another machine. A turn already running ends where it is. Remove
+the need, or give the machine the label, and the waiting turns run.
 
 An agent's description is its role, up to 16 KiB. A Claude Code or
 Codex turn is told the whole role. OpenCode and Antigravity turns get no instructions (see Known

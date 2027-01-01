@@ -26,7 +26,7 @@ func TestAnAgentsOwnNeedsThroughTheAPI(t *testing.T) {
 		t.Fatalf("made: %+v", ag)
 	}
 	for _, no := range ag.CannotRunOn {
-		if no.Machine == box && no.Why != "Nightly cannot run on box: it needs always-on, which box does not have. Install always-on there, then set the label always-on on that machine." ||
+		if no.Machine == box && no.Why != "Nightly cannot run on box: it needs always-on, which box does not have. Set the label always-on on that machine if it should run it." ||
 			no.Machine == mac && !strings.Contains(no.Why, "its package test_role needs Linux") {
 			t.Errorf("cannot run on %s: %s", no.Machine, no.Why)
 		}

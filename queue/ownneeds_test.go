@@ -99,7 +99,7 @@ func TestATurnNoMachineHasTheAgentsOwnNeedForIsRefused(t *testing.T) {
 	if !errors.As(err, &unmet) {
 		t.Fatalf("a turn no machine has always-on for: %v", err)
 	}
-	const want = "No machine has always-on, which Role a_own needs. Install always-on on a Linux machine, then set the label always-on on that machine."
+	const want = "No machine has always-on, which Role a_own needs. Set the label always-on on a Linux machine that should run it."
 	if got := unmet.Named(); got != want {
 		t.Errorf("named:\n got %s\nwant %s", got, want)
 	}
@@ -130,7 +130,7 @@ func TestAnEditThatAddsANeedHoldsTheSessionsTurns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const waits = "Waits: its agent needs always-on, which box does not have. Install always-on there, then set the label always-on on that machine."
+	const waits = "Waits: its agent needs always-on, which box does not have. Set the label always-on on that machine if it should run it."
 	if got := placed[queued.Turn].WaitWhy(true, true); got != waits {
 		t.Errorf("why it waits:\n got %s\nwant %s", got, waits)
 	}
@@ -139,7 +139,7 @@ func TestAnEditThatAddsANeedHoldsTheSessionsTurns(t *testing.T) {
 	if !errors.As(err, &unmet) || unmet.Machine() != boxID {
 		t.Fatalf("a new turn on the box: %v", err)
 	}
-	const refused = "Role a_edit cannot run on box: it needs always-on, which box does not have. Install always-on there, then set the label always-on on that machine."
+	const refused = "Role a_edit cannot run on box: it needs always-on, which box does not have. Set the label always-on on that machine if it should run it."
 	if got := unmet.Named(); got != refused {
 		t.Errorf("refused:\n got %s\nwant %s", got, refused)
 	}
