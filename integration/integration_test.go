@@ -273,6 +273,81 @@ func TestPassGivesNothingOfTheAnswerBack(t *testing.T) {
 	}
 }
 
+// A type not of the list gets no Content-Type at all: net/http must not guess
+// one from the body (issue #679). A recorder hides that guess, so an answer
+// goes through a real server before it is read back.
+func TestPassDoesNotGuessContentType(t *testing.T) {
+	svc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/html":
+			w.Header().Set("Content-Type", "text/html")
+			io.WriteString(w, "<html><body>hi</body></html>")
+		case "/repos/o/png":
+			w.Header().Set("Content-Type", "image/png")
+			w.Write([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"))
+		case "/repos/o/pdf":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			io.WriteString(w, "%PDF-1.4\n")
+		case "/repos/o/csv":
+			w.Header().Set("Content-Type", "text/csv")
+			io.WriteString(w, "a,b\n1,2\n")
+		case "/repos/o/json":
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			io.WriteString(w, `{"ok":true}`)
+		case "/repos/o/plain":
+			w.Header().Set("Content-Type", "text/plain")
+			io.WriteString(w, "hello")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer svc.Close()
+	in := goodInput()
+	in.MCP = nil
+	in.HTTP.Endpoint = svc.URL
+	in.HTTP.Paths = []HTTPPath{{Name: "get_repo", Method: "GET", Match: "repos/*/*", Kind: KindRead}}
+	rec, err := Check(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Edge{Secrets: secrets(t)}
+	rec = bound(t, e, rec)
+	outer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := e.Pass(context.Background(), rec, strings.TrimPrefix(r.URL.Path, "/"), "", httptest.NewRequest("GET", "/x", nil), nil, w)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+		}
+	}))
+	defer outer.Close()
+	for _, c := range []struct{ path, want string }{
+		{"repos/o/html", ""},
+		{"repos/o/png", ""},
+		{"repos/o/pdf", ""},
+		{"repos/o/csv", ""},
+		{"repos/o/json", "application/json"},
+		{"repos/o/plain", "text/plain"},
+	} {
+		resp, err := outer.Client().Get(outer.URL + "/" + c.path)
+		if err != nil {
+			t.Fatalf("%s: %v", c.path, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d", c.path, resp.StatusCode)
+		}
+		if got := resp.Header.Get("Content-Type"); got != c.want {
+			t.Errorf("%s: Content-Type %q, want %q", c.path, got, c.want)
+		}
+		if len(resp.Header.Values("Content-Type")) > 1 {
+			t.Errorf("%s: Content-Type values %v", c.path, resp.Header.Values("Content-Type"))
+		}
+		if got := resp.Header.Get("Cache-Control"); got != "no-cache" {
+			t.Errorf("%s: Cache-Control %q", c.path, got)
+		}
+	}
+}
+
 // fakeMCP is an MCP server that takes calls with any Authorization, keeps
 // each, and answers tools/list with get_me, create_pull_request and odd,
 // whose input schema echoes the token it was sent (review P1 5).

@@ -170,6 +170,10 @@ func (e *Edge) Pass(ctx context.Context, rec Record, rest, query string, in *htt
 func setGiven(w http.ResponseWriter, media string) {
 	if media != "" {
 		w.Header().Set("Content-Type", media)
+	} else {
+		// A nil value tells net/http the type is deliberately absent, so it
+		// does not guess one from the body.
+		w.Header()["Content-Type"] = nil
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 }
