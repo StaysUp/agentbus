@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/needs"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
@@ -87,9 +89,12 @@ type Agent struct {
 	KeyID string `json:"-"`
 	// From is the package the agent was made from, kept as made. Nothing
 	// reads it when a turn runs: the agent's own fields are the whole agent.
-	From    *event.PackageRef `json:"from,omitempty"`
-	Created time.Time         `json:"created"`
-	Updated time.Time         `json:"updated"`
+	From *event.PackageRef `json:"from,omitempty"`
+	// Needs are what the agent's own maker or editor says its machine must
+	// have, beside From.Needs: its turns are placed by both (queue/needs.go).
+	Needs   []needs.RunnerNeed `json:"needs,omitempty"`
+	Created time.Time          `json:"created"`
+	Updated time.Time          `json:"updated"`
 }
 
 // Home values (Agent.Home).
@@ -124,7 +129,9 @@ type Fields struct {
 	Mode        string  `json:"mode,omitempty" doc:"direct: where the agent's edits land on a folder, the folder itself. In a session with no folder it changes nothing. On a create it goes over the package's: absent in both, or another word, is refused with 400 and nothing is saved. An agent's mode is never changed: an update that sends another than the agent's is refused with 400, and absent keeps it."`
 	// Memory: nil keeps the agent's on an update; an empty map clears it.
 	Memory map[string]string `json:"memory,omitempty" doc:"The agent's memory files, for an agent whose home is its own (home agent): each a path below the tool's config folder in that home, ending in .md, such as CLAUDE.md, AGENTS.md or memory/notes.md, to its text. At most 20 files and 64 KiB of text in all. The runner writes them into the agent's home on each machine at the agent's next turn there. Each file is given once to each home, and again only under another tool's config folder when the agent's harness changes, or in a home made anew: from then on it is the agent's, and AgentBus never overwrites it, writes it again or removes it. So an update that changes a file's text reaches only machines that do not have the file yet. What the agent must always be told goes in description, which every turn gets. Optional. On an update, absent keeps them and {} clears them, which removes no file from a home."`
-	Home   string            `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person is the person's own config folder (rules, MCP servers, plugins, skills). agent, the default since 0.7.8, is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which holds nothing of yours: its memory files, and what the agent writes there itself. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. On access subscription Claude Code uses the login already on the machine that runs the turn (login machine); Codex and agy use a login kept in the agent's home there, which you log in with the line GET /api/v0/runners lists under logins, and until then their turns there end failed, naming the machine and the line (login home). On a key no login is used (login none). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
+	// Needs: nil keeps the agent's on an update; an empty list clears them.
+	Needs []needs.RunnerNeed `json:"needs,omitempty" doc:"What a machine must have to run the agent's turns, beside what its package needs (from.needs): a list as a package's needs.runner is, checked by the same rule, such as [{\"name\":\"always-on\",\"how\":\"Runs on the office server only.\"}]. A name no runner looks for is met by a label of that name on a machine (PUT /api/v0/runners/{id}/labels/{label}). Its turns run only on a machine that has all of from.needs and all of these; a turn no machine has them for is refused with 409, and one whose machine may yet have them waits. Optional. On an update, absent keeps them and [] clears them. A session already on a machine that lacks one takes no more turns there: they wait, saying why, until it has it or the need is removed."`
+	Home  string             `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person is the person's own config folder (rules, MCP servers, plugins, skills). agent, the default since 0.7.8, is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which holds nothing of yours: its memory files, and what the agent writes there itself. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. On access subscription Claude Code uses the login already on the machine that runs the turn (login machine); Codex and agy use a login kept in the agent's home there, which you log in with the line GET /api/v0/runners lists under logins, and until then their turns there end failed, naming the machine and the line (login home). On a key no login is used (login none). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
 }
 
 // BadMode is why a mode is refused: absent on a create, or a word that names
@@ -176,7 +183,7 @@ func Check(f *Fields) string {
 }
 
 // CheckField is Check, with the field the refusal is about: name,
-// description, harness, access, model, key_env or mode. Both "" when f is
+// description, harness, access, model, key_env, mode, home, memory or needs. Both "" when f is
 // fine.
 func CheckField(f *Fields) (field, why string) {
 	f.Name = strings.TrimSpace(f.Name)
@@ -204,6 +211,11 @@ func CheckField(f *Fields) (field, why string) {
 	case f.Description != nil && (len(*f.Description) > MaxDescription || !utf8.ValidString(*f.Description) || strings.ContainsRune(*f.Description, 0)):
 		return "description", "description must be at most " + strconv.Itoa(MaxDescription) + " bytes (16 KiB) of text"
 	}
+	if len(f.Needs) > 0 {
+		if r := checkNeeds(f); r != nil {
+			return "needs", r.Error()
+		}
+	}
 	if isProvider(f.Access) && f.Model == "" {
 		return "model", "an agent on a provider needs a model, such as " + firstModel(f.Access)
 	}
@@ -221,6 +233,21 @@ func CheckField(f *Fields) (field, why string) {
 		return "key_env", "key_env is for openrouter agents only"
 	}
 	return "", ""
+}
+
+// checkNeeds holds f's needs to the one check of a need (needs.Parse), as a
+// package's needs.runner is held, and keeps them as it reads them: trimmed.
+func checkNeeds(f *Fields) *needs.Refusal {
+	data, err := json.Marshal(f.Needs)
+	var v any
+	if err != nil || json.Unmarshal(data, &v) != nil {
+		return &needs.Refusal{Field: "needs", Why: "must be a list of needs"}
+	}
+	list, r := needs.Parse(v, "needs")
+	if r == nil {
+		f.Needs = list
+	}
+	return r
 }
 
 // NameWhy says what is wrong with name as a saved agent's name, or "": 1
@@ -635,6 +662,12 @@ func (a *Agent) set(f Fields) {
 	if f.Mode != "" {
 		a.Mode = f.Mode
 	}
+	if f.Needs != nil {
+		a.Needs = nil
+		if len(f.Needs) > 0 {
+			a.Needs = slices.Clone(f.Needs)
+		}
+	}
 	if f.Memory != nil {
 		a.Memory = nil
 		if len(f.Memory) > 0 {
@@ -685,7 +718,7 @@ func changedFields(old, now Agent) []string {
 	}{{"name", old.Name, now.Name}, {"harness", old.Harness, now.Harness}, {"access", old.Access, now.Access},
 		{"model", old.Model, now.Model}, {"key_env", old.KeyEnv, now.KeyEnv}, {"description", old.Description, now.Description},
 		{"mode", old.Mode, now.Mode}, {"login", old.Login, now.Login},
-		{"memory", fmt.Sprint(old.Memory), fmt.Sprint(now.Memory)}} {
+		{"memory", fmt.Sprint(old.Memory), fmt.Sprint(now.Memory)}, {"needs", needsText(old.Needs), needsText(now.Needs)}} {
 		if f.a != f.b {
 			out = append(out, string(now.ID)+"."+f.name)
 		}
@@ -694,6 +727,12 @@ func changedFields(old, now Agent) []string {
 		out = []string{string(now.ID)}
 	}
 	return out
+}
+
+// needsText is list as JSON, to tell a change of it.
+func needsText(list []needs.RunnerNeed) string {
+	data, _ := json.Marshal(list)
+	return string(data)
 }
 
 func randomHex(n int) string {
