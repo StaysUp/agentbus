@@ -100,6 +100,6 @@ func apiSignInLines(link string) (lines string, ok bool) {
 	// The code goes to curl on stdin, from a here-document, not in its
 	// arguments, where another user on this machine could read it while curl
 	// runs. --noproxy keeps a proxy set in the environment from seeing it.
-	return fmt.Sprintf("\nThe cockpit is not packed in this build, so there is no page to open. Sign in with the API instead (the code works once, for %d minutes; run agentbus open for a new one):\n\ncurl --noproxy '*' -X POST %s%s -H 'Content-Type: application/json' --data-binary @- <<'EOF'\n{\"code\":\"%s\"}\nEOF\n\nTo add the cockpit, install the release: %s\n\n",
-		int(api.SignInTTL.Minutes()), u.Scheme+"://"+u.Host, api.SignInPath, code, installCommand), true
+	return fmt.Sprintf("\nThe cockpit is not packed in this build, so there is no page to open. Sign in with the API instead (the code works once, for %d minutes; run agentbus open for a new one):\n\ncurl --noproxy '*' -X POST %s -H 'Content-Type: application/json' --data-binary @- <<'EOF'\n{\"code\":\"%s\"}\nEOF\n\nTo add the cockpit, install the release: %s\n\n",
+		int(api.SignInTTL.Minutes()), shellQuote(u.Scheme+"://"+u.Host+api.SignInPath), code, installCommand), true
 }

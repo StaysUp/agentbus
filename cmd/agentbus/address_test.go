@@ -24,11 +24,15 @@ func TestURLFlag(t *testing.T) {
 	if _, ok := parse([]string{"runner", "-server", "http://127.0.0.1:1", "-url", "https://control.example"}, t.TempDir(), &b); ok || !strings.Contains(b.String(), "not defined: -url") {
 		t.Errorf("runner -url: %v %s", ok, b.String())
 	}
-	for _, bad := range []string{"control.example", "https://control.example/", "https://Control.example", "https://control.example.", "https://control.example:443", "https://control.example/?t=1", "javascript:alert(1)"} {
+	for _, bad := range []string{"control.example", "https://control.example/", "https://Control.example", "https://control.example.", "https://control.example:443", "https://control.example/?t=1", "javascript:alert(1)", "https://me:MARK@control.example", "https://127.1"} {
 		home := t.TempDir() + "/data"
 		_, err := start(config{listen: "127.0.0.1:0", url: bad, home: home, logf: t.Logf})
 		if err == nil || !strings.Contains(err.Error(), "-url ") || !strings.Contains(err.Error(), "such as https://control.example") {
 			t.Errorf("-url %q: %v", bad, err)
+		}
+		// A link pasted by mistake may hold a password or a sign-in code.
+		if err != nil && (strings.Contains(err.Error(), "t=1") || strings.Contains(err.Error(), "MARK")) {
+			t.Errorf("-url %q is quoted back: %v", bad, err)
 		}
 		if _, serr := os.Stat(home); serr == nil {
 			t.Errorf("-url %q: the data folder was made", bad)
@@ -74,6 +78,9 @@ func TestLinksStartWithTheURL(t *testing.T) {
 	lines, ok := apiSignInLines("https://control.example/?t=abc")
 	if !ok || !strings.Contains(lines, " -X POST https://control.example/api/v0/signin ") {
 		t.Errorf("no cockpit: %v %q", ok, lines)
+	}
+	if lines, _ := apiSignInLines("http://[::1]:8787/?t=abc"); !strings.Contains(lines, " -X POST 'http://[::1]:8787/api/v0/signin' ") {
+		t.Errorf("no cockpit, IPv6: %q", lines)
 	}
 	if _, ok := apiSignInLines("ftp://control.example/?t=abc"); ok {
 		t.Error("no cockpit: an ftp link was taken")

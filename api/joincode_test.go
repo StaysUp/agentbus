@@ -278,7 +278,7 @@ func TestMachinesWithOneCodeAtOnce(t *testing.T) {
 // cannot know the address another machine opens it by.
 func TestJoinCodeNamesTheURL(t *testing.T) {
 	t.Parallel()
-	for _, u := range []string{"", "https://ctl.test"} {
+	for _, u := range []string{"", "https://ctl.test", "https://[2001:db8::1]:8443"} {
 		e := newJobsEnv(t)
 		e.api.cfg.URL = u
 		code, raw := with(t, e, token, "POST", "/api/v0/runners/codes", "")
@@ -288,7 +288,10 @@ func TestJoinCodeNamesTheURL(t *testing.T) {
 		}
 		want := ""
 		if u != "" {
-			want = "agentbus join https://ctl.test -code-stdin"
+			want = "agentbus join " + u + " -code-stdin"
+		}
+		if strings.Contains(u, "[") { // zsh reads brackets as a pattern
+			want = "agentbus join '" + u + "' -code-stdin"
 		}
 		if c.Command != want || strings.Contains(c.Command, c.Code) {
 			t.Errorf("-url %q: command %q, want %q", u, c.Command, want)
