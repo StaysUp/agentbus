@@ -189,9 +189,12 @@ curl -X PUT -H "Authorization: Bearer $KEY" \
   "$AGENTBUS/api/v0/runners/<machine id>/labels/always-on"
 curl -X PUT -H "Authorization: Bearer $KEY" \
   "$AGENTBUS/api/v0/agents/<agent id>" -d '{"name": "Nightly",
-  "harness": "claude", "access": "subscription",
+  "harness": "claude", "access": "subscription", "model": "sonnet",
   "needs": [{"name": "always-on", "how": "Runs on the office server only."}]}'
 ```
+
+Send the agent's `name`, `harness`, `access` and `model` as they are now: an edit
+clears a model that is left out.
 
 A laptop that joins now and then never takes its turns, even when it is free,
 and a step of an automation that asks the agent waits for that machine. The

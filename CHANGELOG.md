@@ -9,6 +9,57 @@ Versions 0.2.0, 0.5.3, 0.6.8, 0.6.9 and 0.6.13 were never released. 0.2.0 was
 tagged but shipped as 0.3.0. 0.7.2 was tagged but never published: its work
 ships in 0.7.3.
 
+## 0.8.2 (2027-01-01)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.8.2)
+
+### Security
+
+- **A turn no longer names hidden work it came from.** When the result of work you
+  do not see was delivered into a session you read, the turn's row, the session's
+  row and their events named that work's session, turn and agent. They also named
+  a run that you do not see, of an automation that you do. They now say only what
+  kind of origin it was.
+
+### Added
+
+- **An agent can say what its machine must have**, in its own `needs`, set
+  when it is made and changed by an edit. Its turns run only on a machine that
+  has all of `from.needs` and all of `needs`, so a daily automation's agent can
+  stay on the machine that is always on: label it `always-on` and need that.
+- **A need's name may be any label's name**, such as `always-on`, in a
+  package's `needs.runner` too.
+- **An agent that records demos:** the Demo Recorder package films one real take
+  of a cockpit, cuts it, and adds captions and an end card. Keys, tokens and the
+  filmed address are hidden before the page has them. It needs Chrome, ffmpeg
+  and Node.js on its machine.
+- **The GitHub package reads releases, tags and commits:** `list_releases`,
+  `get_latest_release`, `list_tags` and `list_commits`, each a read.
+- **A key can be given sight of another key's whole tree.** Put
+  `{"action": "read", "on": "Tree::<key id>"}` in its allow list, and it
+  reads all that key and the keys below it made, and will make. It works with
+  every level and action, and in `forbid` and `except`. It counts only while the
+  key above sees that tree too, and the keys below do not get it. Nothing
+  changes for a key with no such line.
+- **A key's row lists the keys that were given sight over it** (`seen_by`), by
+  their ids alone and by their lines as they are now.
+- **A machine that a key's list leaves out is not there for it.** No answer names
+  it, counts it, or finds it by its name, its id or a folder on it. A turn, a
+  session, a workspace or an event that ran there is told without the machine.
+
+### Changed
+
+- **A new agent from a general package can manage AgentBus** as the key that
+  made it can, automations included: Claude, Codex, Antigravity and OpenCode no
+  longer bring `forbid permissions`. It can replace or remove saved secrets and
+  add or remove integrations; its maker's machines, agents, automations and keys
+  it cannot change. Role packages keep their lines, and an agent you already
+  have keeps its own. To take it away, put `forbid permissions` on its key.
+- **How to push through GitHub is in its package,** no longer in the guide,
+  with `-c push.negotiate=true`: after the base branch moved, a push from a
+  shallow clone could send the whole clone. The guide sends an agent to an
+  integration's package for its git.
+
 ## 0.8.1 (2027-01-01)
 
 [Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.8.1)
