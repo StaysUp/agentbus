@@ -2,7 +2,7 @@
 
 package runner
 
-import "time"
+import "github.com/staysup/agentbus/clock"
 
 // readMachine reads nothing here, so the runner reports no load.
-func readMachine() machineReading { return machineReading{at: time.Now()} }
+func readMachine() machineReading { return machineReading{at: clock.Now()} }

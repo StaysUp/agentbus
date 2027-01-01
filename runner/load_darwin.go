@@ -8,11 +8,11 @@ package runner
 
 import (
 	"sync"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -37,7 +37,7 @@ type vmStatistics64 struct {
 
 // readMachine reads this Mac now. It has no stall time to give.
 func readMachine() machineReading {
-	m := machineReading{at: time.Now(), scope: queue.LoadHost}
+	m := machineReading{at: clock.Now(), scope: queue.LoadHost}
 	if n, err := unix.SysctlUint64("hw.memsize"); err == nil {
 		limit := int64(n)
 		m.limit = &limit
