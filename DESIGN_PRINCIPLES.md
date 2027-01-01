@@ -31,8 +31,8 @@ leaves the box: model calls, tools, delivery.
    with its own key; the asker's key decides only whom it may ask. A
    credential is a way to act as a key: a cockpit sign-in, a key's secret, a
    turn's token. It owns nothing and can end or be replaced while its key
-   lives. A tool's sign-in (Claude, Codex) is an outside service's credential,
-   kept in an agent's home. Sessions, turns, automations and runs are work,
+   lives. A tool's sign-in (Claude, Codex) is a vendor secret (principle 34),
+   not a credential of AgentBus. Sessions, turns, automations and runs are work,
    and work gives no authority. It records its keys once, as it is made: the
    key that made it, any key it acts with, and the keys of the work it was
    made in. Ending any of them stops the work. A key is made to narrow, never
