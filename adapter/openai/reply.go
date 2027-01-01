@@ -24,11 +24,11 @@ import (
 // response.completed, each item's bytes exactly as the vendor sent them, so
 // encrypted reasoning goes back byte for byte. A stream also gives each item
 // in response.output_item.done; those are used only when the completed
-// response's output is empty. The stop reason is the response's status,
-// "completed", as on model.responded; or ContinuesStop when the response
-// itself set end_turn to false, a flag that lives outside the output items:
-// codex goes on with the turn after such a reply, so it is not the turn's
-// last.
+// response's output is empty, null or missing. The stop reason is the
+// response's status, "completed", as on model.responded; or ContinuesStop
+// when the response itself set end_turn to false, a flag that lives outside
+// the output items: codex goes on with the turn after such a reply, so it is
+// not the turn's last.
 //
 // Only a whole, completed reply is kept. A stream that ended before
 // response.completed, reported an error, or ended incomplete or failed gives
@@ -103,25 +103,17 @@ type terminal struct {
 
 // completed checks a terminal response and returns its output list.
 func completed(r terminal, done map[int]json.RawMessage) (json.RawMessage, string, error) {
-	output := r.Output
 	if r.Status != "completed" {
 		return nil, "", errors.New("openai reply: the response is not completed")
 	}
-	items, ok := body.Elements(output)
-	if !ok {
+	items, ok := body.Elements(r.Output)
+	noOutput := len(r.Output) == 0 || string(r.Output) == "null"
+	if !ok && !(noOutput && len(done) > 0) {
 		return nil, "", errors.New("openai reply: the response has no output list")
 	}
 	if len(items) == 0 && len(done) > 0 {
-		idx := make([]int, 0, len(done))
-		for i := range done {
-			idx = append(idx, i)
-		}
-		sort.Ints(idx)
-		for n, i := range idx {
-			if i != n {
-				return nil, "", errors.New("openai reply: the stream's output items are not numbered in order")
-			}
-			items = append(items, done[i])
+		if items, ok = inOrder(done); !ok {
+			return nil, "", errors.New("openai reply: the stream's output items are not numbered in order")
 		}
 	}
 	if len(items) == 0 {
@@ -137,6 +129,22 @@ func completed(r terminal, done map[int]json.RawMessage) (json.RawMessage, strin
 		stop = ContinuesStop
 	}
 	return list(items), stop, nil
+}
+
+// inOrder returns a stream's finished items by output index. whole is false
+// when an index below the last has no item.
+func inOrder(done map[int]json.RawMessage) (items []json.RawMessage, whole bool) {
+	idx := make([]int, 0, len(done))
+	for i := range done {
+		idx = append(idx, i)
+	}
+	sort.Ints(idx)
+	whole = true
+	for n, i := range idx {
+		whole = whole && i == n
+		items = append(items, done[i])
+	}
+	return items, whole
 }
 
 // list writes items as one JSON list, each item's bytes unchanged.

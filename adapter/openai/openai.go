@@ -797,7 +797,9 @@ func turnEnd(r response, calls int) (event.Outcome, bool) {
 
 // readStream rebuilds a reply from server-sent events. The terminal event
 // (response.completed, response.incomplete or response.failed) carries the
-// whole response with its output and usage. Usage arrives only there:
+// whole response with its output and usage. When it lists no output items,
+// the ones the stream finished (response.output_item.done) are the output,
+// as in Build. Usage arrives only in the terminal event:
 // response.created carries "usage":null. A stream cut before it has no count
 // at all, so its Usage stays nil, and its text is rebuilt from the deltas.
 // So output_incomplete never applies in this format: no partial count exists.
@@ -807,6 +809,7 @@ func readStream(body []byte) ([]event.Event, error) {
 	var fault []byte // the stream event that carried the vendor's error
 	var u adapter.Unknowns
 	deltas := map[int]*strings.Builder{}
+	done := map[int]json.RawMessage{}
 
 	sc := bufio.NewScanner(bytes.NewReader(body))
 	sc.Buffer(make([]byte, 64*1024), 64*1024*1024)
@@ -828,6 +831,7 @@ func readStream(body []byte) ([]event.Event, error) {
 		var ev struct {
 			Type        string          `json:"type"`
 			Response    *response       `json:"response"`
+			Item        json.RawMessage `json:"item"`
 			OutputIndex int             `json:"output_index"`
 			Delta       json.RawMessage `json:"delta"` // text for text deltas; other events carry objects
 			Message     string          `json:"message"`
@@ -852,6 +856,8 @@ func readStream(body []byte) ([]event.Event, error) {
 			if json.Unmarshal(ev.Delta, &piece) == nil {
 				b.WriteString(piece)
 			}
+		case "response.output_item.done":
+			done[ev.OutputIndex] = ev.Item
 		case "response.completed", "response.incomplete", "response.failed":
 			final = ev.Response
 		case "error":
@@ -866,6 +872,12 @@ func readStream(body []byte) ([]event.Event, error) {
 		return u.Events(), fmt.Errorf("openai stream: %w", err)
 	}
 	if final != nil {
+		if len(final.Output) == 0 && len(done) > 0 {
+			items, _ := inOrder(done) // the record shows what came, a gap or not
+			if err := json.Unmarshal(list(items), &final.Output); err != nil {
+				return u.Events(), fmt.Errorf("openai stream items: %w", err)
+			}
+		}
 		checkResponse(&u, *final)
 		evs := fromResponse(*final, streamErr)
 		if fault != nil {
