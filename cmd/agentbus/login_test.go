@@ -4,15 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/jobs"
@@ -47,24 +46,11 @@ func loginControl(t *testing.T) (*httptest.Server, *jobs.Server, *queue.Queue) {
 }
 
 func testDeps(srv *httptest.Server, ctx context.Context) loginDeps {
-	return loginDeps{http: srv.Client(), self: "/opt/agentbus/agentbus", poll: 20 * time.Millisecond,
+	return loginDeps{http: srv.Client(), self: "/opt/agentbus/agentbus",
 		caps: func() *queue.Capabilities {
 			return &queue.Capabilities{OS: "linux"}
 		},
 		signals: func(context.Context) (context.Context, context.CancelFunc) { return context.WithCancel(ctx) }}
-}
-
-var shownCode = regexp.MustCompile(`\n    ([A-Z]{4}-[A-Z]{4})\n`)
-
-// waitCode waits for agentbus login to show its code.
-func waitCode(t *testing.T, out *syncBuf) string {
-	t.Helper()
-	var m []string
-	waitFor(t, "agentbus login to show its code", func() bool {
-		m = shownCode.FindStringSubmatch(out.String())
-		return m != nil
-	})
-	return m[1]
 }
 
 // What agentbus login refuses before it asks control anything.
@@ -83,13 +69,22 @@ func TestLoginRefusesLines(t *testing.T) {
 		{[]string{srv.URL, "-enroll-token-file", "/x"}, t.TempDir(), "needs none"},
 	} {
 		var b bytes.Buffer
-		if code := runLogin(c.args, c.home, &b, &b, testDeps(srv, context.Background())); code == 0 ||
+		if code := runLogin(c.args, c.home, &b, &b, joinDeps(srv, "abe_x", "")); code == 0 ||
 			!strings.Contains(b.String(), c.want) {
 			t.Errorf("%v: exit %d, %q; want %q", c.args, code, b.String(), c.want)
 		}
 	}
-	if pend, _ := q.PendingLogins(queue.DefaultTeam); len(pend) != 0 {
-		t.Fatalf("asked control: %v", pend)
+	// With no code: where one is made, whatever else is right.
+	home := filepath.Join(t.TempDir(), "r")
+	var b bytes.Buffer
+	if code := runLogin([]string{srv.URL}, home, &b, &b, joinDeps(srv, "", "")); code != 2 || !strings.Contains(b.String(), "Machines page, with Add machine") {
+		t.Errorf("with no code: exit %d, %q", code, b.String())
+	}
+	if _, err := os.Stat(home); err == nil {
+		t.Error("a join with no code made the runner's folder")
+	}
+	if all, _ := q.Runners(queue.DefaultTeam); len(all) != 0 {
+		t.Fatalf("asked control: %v", all)
 	}
 }
 
@@ -108,42 +103,33 @@ func (l *tokenLog) RoundTrip(r *http.Request) (*http.Response, error) {
 	return l.next.RoundTrip(r)
 }
 
-// signInRunner signs a machine with runner folder home in to the control at
-// base, as agentbus login and the person on the Machines page do together:
-// the sign-in, its approval with the main token, and the identity saved in
-// home's state folder.
+// signInRunner joins a machine with runner folder home to the control at base, as
+// agentbus join does: with a code made with the main token, for this machine when
+// control knows it, and the identity saved in home's state folder.
 func signInRunner(t *testing.T, base, mainToken, home, name string) {
 	t.Helper()
-	send := func(method, path, tok string, body, out any) {
+	post := func(path, tok string, body, out any) int {
 		t.Helper()
-		var rd *strings.Reader
-		if body != nil {
-			b, _ := json.Marshal(body)
-			rd = strings.NewReader(string(b))
-		} else {
-			rd = strings.NewReader("")
+		b, _ := json.Marshal(body)
+		req, _ := http.NewRequest("POST", base+path, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
 		}
-		req, _ := http.NewRequest(method, base+path, rd)
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		req.Header.Set("Authorization", "Bearer "+tok)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
-			t.Fatalf("%s %s: %v", method, path, err)
+			t.Fatalf("POST %s: %v", path, err)
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode/100 != 2 {
-			t.Fatalf("%s %s: HTTP %d", method, path, resp.StatusCode)
-		}
-		if out != nil {
+		if resp.StatusCode/100 == 2 {
 			if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-				t.Fatalf("%s %s: %v", method, path, err)
+				t.Fatalf("POST %s: %v", path, err)
 			}
 		}
+		return resp.StatusCode
 	}
-	// As agentbus join does: the request names the machine's id, kept in
-	// the runner's state folder, where the runner reads it.
+	// The join names the machine's id, kept in the runner's state folder,
+	// where the runner reads it.
 	if err := os.MkdirAll(stateOf(home), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -151,16 +137,20 @@ func signInRunner(t *testing.T, base, mainToken, home, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var started jobs.LoginStarted
-	send("POST", "/api/v0/runner/login", "", jobs.EnrollRequest{Name: name, Capacity: 1, Protocol: jobs.ProtocolVersion,
-		Capabilities: &queue.Capabilities{Machine: fr.Machine()}}, &started)
-	send("POST", "/api/v0/runners/pending/"+started.Login+"/approve", mainToken, map[string]string{"code": started.Code}, nil)
-	var st jobs.LoginState
-	send("GET", "/api/v0/runner/login", started.Token, nil, &st)
-	if st.State != queue.LoginApproved || st.Runner == nil {
-		t.Fatalf("sign-in of %s: %+v", name, st)
+	var made struct{ Code string }
+	status := post("/api/v0/runners/codes", mainToken, map[string]string{"machine": fr.Machine()}, &made)
+	if status == http.StatusNotFound {
+		status = post("/api/v0/runners/codes", mainToken, map[string]string{}, &made)
 	}
-	if err := runner.SaveIdentity(filepath.Join(stateOf(home), runnerState), *st.Runner, started.Token, st.Heartbeat, st.Lease); err != nil {
+	if status != http.StatusOK {
+		t.Fatalf("a code for %s: HTTP %d", name, status)
+	}
+	var in jobs.Enrolled
+	if status := post("/api/v0/runner/join", "", jobs.JoinRequest{JoinCode: made.Code, EnrollRequest: jobs.EnrollRequest{Name: name, Capacity: 1, Protocol: jobs.ProtocolVersion,
+		Capabilities: &queue.Capabilities{Machine: fr.Machine()}}}, &in); status != http.StatusCreated {
+		t.Fatalf("the join of %s: HTTP %d", name, status)
+	}
+	if err := runner.SaveIdentity(filepath.Join(stateOf(home), runnerState), in.Runner, in.Token, in.Heartbeat, in.Lease); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -198,47 +188,6 @@ func TestJoinAndLoginAreOne(t *testing.T) {
 		if got[0] != got[1] {
 			t.Errorf("join and login answer differently:\n%s\n%s", got[0], got[1])
 		}
-	}
-}
-
-// onDelete is a transport that calls f before it carries a DELETE.
-type onDelete struct {
-	f    func()
-	next http.RoundTripper
-}
-
-func (o onDelete) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Method == "DELETE" {
-		o.f()
-	}
-	return o.next.RoundTrip(r)
-}
-
-// Ctrl-C while agentbus join waits: it says it stopped waiting at once,
-// before it tells control, and control lists the request no more.
-func TestJoinStoppedWithdrawsItsRequest(t *testing.T) {
-	t.Parallel()
-	srv, _, q := loginControl(t)
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	var out syncBuf
-	said := make(chan bool, 1)
-	d := testDeps(srv, ctx)
-	d.http = &http.Client{Transport: onDelete{f: func() {
-		said <- strings.Contains(out.String(), "stopped waiting")
-	}, next: srv.Client().Transport}}
-	done := make(chan int, 1)
-	go func() { done <- runLogin([]string{srv.URL, "-name", "box"}, t.TempDir(), &out, &out, d) }()
-	waitCode(t, &out)
-	stop()
-	if code := <-done; code == 0 {
-		t.Fatalf("exit 0 after Ctrl-C: %s", out.String())
-	}
-	if !<-said {
-		t.Fatalf("the request was withdrawn before the line was shown: %s", out.String())
-	}
-	if pend, err := q.PendingLogins(queue.DefaultTeam); err != nil || len(pend) != 0 {
-		t.Fatalf("still waiting: %v %v", pend, err)
 	}
 }
 
@@ -287,9 +236,8 @@ func TestJoinCodeSources(t *testing.T) {
 	}
 }
 
-// A machine with a code joins with nobody at the control: it shows no code to
-// type, its saved token is a runner's, and the line that starts the runner holds
-// neither the code nor its flag.
+// A machine joins with a code from either place, and the line that starts the
+// runner holds neither the code nor its flag.
 func TestJoinWithACodeFinishesByItself(t *testing.T) {
 	t.Parallel()
 	for _, from := range []string{"stdin", "environment"} {
@@ -306,7 +254,7 @@ func TestJoinWithACodeFinishesByItself(t *testing.T) {
 		}
 		out := b.String()
 		if !signedIn(stateOf(home)) || !strings.Contains(out, "agentbus runner -server "+srv.URL+" -name box\n") ||
-			strings.Contains(out, code) || strings.Contains(out, "-code") || strings.Contains(out, "approve it with this code") {
+			strings.Contains(out, code) || strings.Contains(out, "-code") {
 			t.Errorf("%s: %s", from, out)
 		}
 	}
@@ -360,4 +308,176 @@ func TestJoinHelp(t *testing.T) {
 			t.Errorf("%s: exit %d\n%s%s", arg, exit, out.String(), errb.String())
 		}
 	}
+}
+
+// joinWith runs agentbus join on home with a code made for only ("" for a new
+// machine), and answers its exit code and what it said.
+func joinWith(t *testing.T, srv *httptest.Server, js *jobs.Server, home, only string, change func(*loginDeps), args ...string) (int, string) {
+	t.Helper()
+	d := joinDeps(srv, js.NewJoinCode(nil, only), "")
+	if change != nil {
+		change(&d)
+	}
+	var b bytes.Buffer
+	exit := runLogin(append([]string{srv.URL, "-name", "box"}, args...), home, &b, &b, d)
+	return exit, b.String()
+}
+
+// agentbus join saves the identity agentbus runner starts with, which only this
+// user reads, and prints the one line that starts it, which names the runner's
+// folder whole. It sets up no service.
+func TestJoinSavesTheIdentity(t *testing.T) {
+	srv, js, q := loginControl(t)
+	dir := realPath(t, t.TempDir())
+	t.Chdir(dir) // not parallel: a relative folder is saved, and shown, whole
+	exit, out := joinWith(t, srv, js, "data", "", nil, "-folder", "/srv/app")
+	home := filepath.Join(dir, "data")
+	if exit != 0 || !signedIn(stateOf(home)) {
+		t.Fatalf("exit %d, signed in %t: %s", exit, signedIn(stateOf(home)), out)
+	}
+	if info, err := os.Stat(filepath.Join(stateOf(home), runnerState)); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("runner.json: %v %v", info, err)
+	}
+	all, err := q.Runners(queue.DefaultTeam)
+	if err != nil || len(all) != 1 || all[0].Name != "box" || all[0].Caps == nil || all[0].Caps.OS != "linux" || all[0].MachineID() != readMachine(t, home) {
+		t.Fatalf("the runner: %+v %v", all, err)
+	}
+	// It names no sign-in id: control lists the machine by its own.
+	if strings.Contains(out, all[0].ID) || !strings.Contains(out, "This machine has joined "+srv.URL) ||
+		!strings.Contains(out, "Start the runner with: AGENTBUS_RUNNER_HOME="+home+" /opt/agentbus/agentbus runner -server "+srv.URL+" -name box -folder /srv/app\n") {
+		t.Fatalf("out: %s", out)
+	}
+	// The saved token is the runner's: control takes its heartbeat.
+	req, _ := http.NewRequest("POST", srv.URL+"/api/v0/runner/heartbeat", strings.NewReader(`{"capacity":1}`))
+	req.Header.Set("Authorization", "Bearer "+savedToken(t, home))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("heartbeat with the saved token: %v %v", err, resp)
+	}
+	resp.Body.Close()
+	if left, _ := filepath.Glob(filepath.Join(stateOf(home), "*.tmp")); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
+	}
+}
+
+// A join that does not get the machine in, or cannot keep what it got, leaves the
+// machine with the identity it had. One that does replaces it, and keeps the old
+// file beside it. The old token is never sent nor shown.
+func TestAJoinThatFailsKeepsTheIdentity(t *testing.T) {
+	t.Parallel()
+	srv, js, _ := loginControl(t)
+	home := filepath.Join(t.TempDir(), "data")
+	if exit, out := joinWith(t, srv, js, home, "", nil); exit != 0 {
+		t.Fatalf("first: %d %s", exit, out)
+	}
+	machine, statePath := readMachine(t, home), filepath.Join(stateOf(home), runnerState)
+	before, _ := os.ReadFile(statePath)
+	oldTok, oldID := savedToken(t, home), runner.SavedID(statePath)
+	log := &tokenLog{next: srv.Client().Transport}
+	logged := func(d *loginDeps) { d.http = &http.Client{Transport: log} }
+
+	for what, c := range map[string]struct {
+		only   string
+		change func(*loginDeps)
+		want   string
+	}{
+		"a plain code":    {"", logged, "Make a code for this machine, " + machine},
+		"another machine": {"con_00000000000000ff", logged, "was made for another machine"},
+		"a wrong code":    {"", func(d *loginDeps) { logged(d); d.getenv = func(string) string { return "abe_wrong" } }, "wrong, used or expired"},
+		"control away": {"", func(d *loginDeps) {
+			d.http = &http.Client{Transport: failing{}}
+		}, "could not be reached"},
+		"a full disk": {machine, func(d *loginDeps) {
+			logged(d)
+			d.save = func(string, queue.Runner, string, int64, int64) error { return errors.New("disk full") }
+		}, "The identity that was there is back in place."},
+	} {
+		exit, out := joinWith(t, srv, js, home, c.only, c.change)
+		if exit != 1 || !strings.Contains(out, c.want) {
+			t.Errorf("%s: exit %d, %s; want %q", what, exit, out, c.want)
+		}
+		if now, err := os.ReadFile(statePath); err != nil || !bytes.Equal(now, before) {
+			t.Errorf("%s changed the identity: %v", what, err)
+		}
+		if kept, _ := filepath.Glob(statePath + ".replaced-*"); len(kept) != 0 {
+			t.Errorf("%s left aside %v", what, kept)
+		}
+		if readMachine(t, home) != machine {
+			t.Errorf("%s changed the machine's id", what)
+		}
+	}
+
+	exit, out := joinWith(t, srv, js, home, machine, logged)
+	newID := runner.SavedID(statePath)
+	if exit != 0 || newID == "" || newID == oldID || !strings.Contains(out, "The machine keeps its row at control.") || strings.Contains(out, oldID) || strings.Contains(out, newID) {
+		t.Fatalf("again: %d %s", exit, out)
+	}
+	kept, _ := filepath.Glob(statePath + ".replaced-*")
+	if len(kept) != 1 {
+		t.Fatalf("kept %v", kept)
+	}
+	if b, _ := os.ReadFile(kept[0]); !bytes.Equal(b, before) {
+		t.Fatal("the old identity was not kept whole")
+	}
+	if strings.Contains(out, oldTok) || len(log.auth) == 0 {
+		t.Fatalf("the old token was shown, or no request was seen (%d)", len(log.auth))
+	}
+	for _, a := range log.auth {
+		if strings.Contains(a, oldTok) {
+			t.Fatal("a request carried the old token")
+		}
+	}
+}
+
+// failing is a transport to an address nothing answers at.
+type failing struct{}
+
+func (failing) RoundTrip(*http.Request) (*http.Response, error) { return nil, errors.New("refused") }
+
+// Two joins on one runner folder at once: the second is refused before it asks
+// control anything, and its code still works.
+func TestOneJoinAtATime(t *testing.T) {
+	t.Parallel()
+	srv, js, q := loginControl(t)
+	home := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(stateOf(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockLogin(stateOf(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := js.NewJoinCode(nil, "")
+	var b bytes.Buffer
+	if exit := runLogin([]string{srv.URL}, home, &b, &b, joinDeps(srv, code, "")); exit != 1 || !strings.Contains(b.String(), "another agentbus join is running here") {
+		t.Fatalf("second: %d %s", exit, b.String())
+	}
+	if all, _ := q.Runners(queue.DefaultTeam); len(all) != 0 {
+		t.Fatalf("joined: %v", all)
+	}
+	unlock()
+	b.Reset()
+	if exit := runLogin([]string{srv.URL}, home, &b, &b, joinDeps(srv, code, "")); exit != 0 {
+		t.Fatalf("once the first ended: %d %s", exit, b.String())
+	}
+}
+
+// savedToken is the runner token saved in the runner folder home.
+func savedToken(t *testing.T, home string) string {
+	t.Helper()
+	var id struct{ Token string }
+	if b, err := os.ReadFile(filepath.Join(stateOf(home), runnerState)); err != nil || json.Unmarshal(b, &id) != nil || id.Token == "" {
+		t.Fatalf("no token is saved: %v", err)
+	}
+	return id.Token
+}
+
+// readMachine is the machine id kept in the data folder home.
+func readMachine(t *testing.T, home string) string {
+	t.Helper()
+	fr, err := folders.Open(filepath.Join(stateOf(home), "folders.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fr.Machine()
 }

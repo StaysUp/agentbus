@@ -462,8 +462,15 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// A machine's request to join takes no token, so it takes no part in
 	// CORS either: no page on another origin may make one or read its reply.
-	if r.URL.Path == RunnerLoginPath || r.URL.Path == RunnerJoinPath {
-		a.runnerLogin(w, r)
+	if r.URL.Path == RunnerJoinPath {
+		a.runnerJoin(w, r)
+		return
+	}
+	// Where a machine joined before 0.8.1. Its own agentbus join reads a 404 as
+	// another release, and says to run the same one on both. The 401 a path that
+	// is no route gets without a token reads there as a wrong join code.
+	if r.URL.Path == "/api/v0/runner/login" {
+		writeError(w, http.StatusNotFound, "no such API path")
 		return
 	}
 	// CORS mainly guards cookies, and this API has none: every request

@@ -1203,7 +1203,7 @@ func openOn(driver, path string, now func() time.Time, owner ids.OwnerID) (*Queu
 			return nil, fmt.Errorf("queue: migrate sessions to copies: %w", err)
 		}
 	}
-	if _, err := db.Exec(schema + loginsSchema + notesSchema + carriesSchema + keysSchema + signInsSchema + agentsSchema + integrationsSchema + labelsSchema); err != nil {
+	if _, err := db.Exec(schema + notesSchema + carriesSchema + keysSchema + signInsSchema + agentsSchema + integrationsSchema + labelsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("queue: create tables: %w", err)
 	}
@@ -1492,8 +1492,8 @@ func (q *Queue) RegisterRunner(team, name string, labels []string, tokenHash str
 		}
 		// The enrollment token is control's own: an enroll that names a
 		// machine with a sign-in moves it to this one (machines.go), but
-		// never from a runner seen within RunnerFresh. Only the person's
-		// approval of a sign-in takes a live machine (ApproveLoginBy).
+		// never from a runner seen within RunnerFresh. Only a join code made
+		// for the machine takes a live one (Join).
 		if caps == nil || caps.Role != "" {
 			return nil // a connector of a build before 0.5 holds no machine
 		}

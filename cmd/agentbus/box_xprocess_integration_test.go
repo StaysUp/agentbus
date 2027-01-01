@@ -405,12 +405,9 @@ func TestXProcAnOlderRunnerIsToldNoBox(t *testing.T) {
 		return resp.StatusCode
 	}
 	caps := &queue.Capabilities{OS: "linux", Machine: machine, Folders: []queue.FolderInfo{{Ref: ref, Name: "code"}}}
-	var in jobs.LoginStarted
-	if code := call("POST", "/api/v0/runner/login", "", jobs.EnrollRequest{Name: "old", Protocol: jobs.ProtocolVersion, Capabilities: &queue.Capabilities{Machine: machine}}, &in); code != 201 {
-		t.Fatalf("the runner's sign-in: %d", code)
-	}
-	if code, raw := x.post("/api/v0/runners/pending/"+in.Login+"/approve", map[string]string{"code": in.Code}); code/100 != 2 {
-		t.Fatalf("approve: %d %s", code, raw)
+	var in jobs.Enrolled
+	if code := call("POST", "/api/v0/runner/join", "", jobs.JoinRequest{JoinCode: joinCodeOf(t, x, ""), EnrollRequest: jobs.EnrollRequest{Name: "old", Protocol: jobs.ProtocolVersion, Capabilities: &queue.Capabilities{Machine: machine}}}, &in); code != 201 {
+		t.Fatalf("the runner's join: %d", code)
 	}
 	var beat jobs.RunnerBeatReply
 	if code := call("POST", "/api/v0/runner/heartbeat", in.Token, jobs.RunnerBeat{Protocol: jobs.ProtocolVersion, Generation: 1, Probed: true, Capabilities: caps}, &beat); code != 200 {

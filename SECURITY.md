@@ -290,7 +290,7 @@ its turns made before that:
 - Keys, agents and automations. They are below the agent's key, not the leaked
   one. The schedule or event that started such an automation ends all the same;
   whoever may run it can still call it.
-- Machines it approved, and what its turns wrote, stay too.
+- Machines it let in, and what its turns wrote, stay too.
 
 To find and stop them:
 
@@ -504,11 +504,12 @@ token, which never goes to the service.
 
 **The network.** AgentBus listens on this machine only, unless you start it with
 another `-listen` address. Then the API key guards the API. The paths that lead
-to vendors still answer callers on the same machine only. A machine that joins
-takes no work until you approve it with the code it shows, or it brings a join
-code made ahead with a key that may approve a machine. Whoever holds a join code
-can add one machine with it, once, for 10 minutes, and nobody sees that machine
-first. So give it only to the machine it is for. It never signs anyone in, and
+to vendors still answer callers on the same machine only. A machine joins only
+with a join code, made ahead with a key that may approve a machine. Making the
+code is the approval: no machine waits for another. Whoever holds the code can
+add one machine with it, once, for 10 minutes, and nobody sees that machine
+first. So give it only to the machine it is for. The machine's row says which key
+made its code. It never signs anyone in, and
 it does not replace a machine control knows unless it was made for that one.
 
 ## What an agent can reach on its machine
@@ -665,8 +666,7 @@ What this does not cover:
   deep.
 - **Forgotten values.** Each process remembers up to 1 MB of values and drops
   the oldest. It keeps AgentBus's own keys, stored keys, and the secrets of
-  turns that are running. The token of a machine you have not approved yet can
-  be dropped.
+  turns that are running.
 - **What only a runner knows.** Control does not learn a key from a runner's
   environment, so a call that reaches control another way can carry it into
   control's record.
@@ -697,8 +697,8 @@ when a fix is out.
   the caller's key.
 - **A key's line that does not hold.** AgentBus doing what a line on the key, or
   on one above it, refuses.
-- **Joining.** A machine that takes work without your approval, or that takes
-  another machine's place.
+- **Joining.** A machine that takes work without a join code, or that takes
+  another machine's place with a code not made for it.
 - **A secret in the record** that the rules above say is hidden.
 
 **Not a vulnerability, and welcome as a public issue or pull request:**

@@ -27,9 +27,9 @@ One release, when it is solid. There is no 0.7.9: what was planned for it ships 
 
 - **The box goes:** no agent runs in it any more. What limits an agent is the machine it runs on, and
   what its key may do.
-- **Attach a machine:** one command and a code made ahead, so nobody has to approve it while it waits.
+- **Attach a machine:** one command with a code made ahead adds it and connects it.
   It is attached while its runner runs: stop the runner and nothing is left running there.
-- **The guide covers machines:** how to join one, approve it and label it, so your assistant can do it.
+- **The guide covers machines:** how to join one and label it, so your assistant can do it.
 - **Each key sees only its own work** and that of the keys below it, unless a policy line shares more.
   So two people can work on one control without mixing.
 

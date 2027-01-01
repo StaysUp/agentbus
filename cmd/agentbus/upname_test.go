@@ -97,8 +97,11 @@ func TestNameFlag(t *testing.T) {
 	} {
 		root := t.TempDir()
 		env := func(k string) string {
-			if k == runnerHomeEnv {
+			switch k {
+			case runnerHomeEnv:
 				return root
+			case joinCodeEnv:
+				return "abe_x"
 			}
 			return ""
 		}

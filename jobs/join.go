@@ -1,0 +1,148 @@
+package jobs
+
+// A machine joins (agentbus join), by POST /api/v0/runner/join, with a join
+// code someone who may approve a machine made ahead (NewJoinCode, POST
+// /api/v0/runners/codes). The code is the approval: the reply holds the
+// runner's token, and nothing ever waits. It is the only way a machine joins.
+// The code is no way to act as its maker: only join takes it, and gives a
+// runner's token for it.
+//
+// The one other runner is agentbus up's own, which the enrollment token
+// (POST /api/v0/runner/register) adds, once.
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+	"unicode/utf8"
+
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/tokenshape"
+)
+
+// JoinRequest is POST /api/v0/runner/join's body.
+type JoinRequest struct {
+	EnrollRequest
+	JoinCode string `json:"join_code" doc:"A join code (POST /api/v0/runners/codes). It is used up by this request, whatever comes of it, once the request itself is well formed."`
+}
+
+// NewJoinCode makes a one-time code by made that lets one machine join: the
+// machine named, or, with "", one control does not know. It is an enrollment
+// token by its shape, which every record hides (redact).
+func (s *Server) NewJoinCode(by *queue.By, machine string) string {
+	code := tokenshape.EnrollTokenPrefix + queue.NewID("") + queue.NewID("") + queue.NewID("") + queue.NewID("")
+	s.JoinCodes.Keep(code, Code{By: by, Machine: machine}, s.cfg.Queue.Now())
+	return code
+}
+
+// MaxRunnerName is the longest machine name control takes, in bytes, on an
+// enroll or a sign-in (checkEnroll).
+const MaxRunnerName = 128
+
+// RunnerNameOK says name passes control's checks of a machine's name: an
+// enroll's 1 to MaxRunnerName bytes (checkEnroll), and a join's no ASCII
+// control character (checkName). It must be UTF-8 too: the runner sends it
+// in JSON, which writes each invalid byte as U+FFFD, three bytes, so control
+// would read another name, or a longer one (found in review on #813: 43
+// bytes of 0xff arrived as 129). up and join check a -name with it before
+// they send it.
+func RunnerNameOK(name string) bool {
+	return name != "" && len(name) <= MaxRunnerName && utf8.ValidString(name) && checkName(name)
+}
+
+// checkName refuses a name with a control character: the Machines page
+// shows it.
+func checkName(name string) bool {
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// join lets in the machine that brings a join code. The code is used up first,
+// whatever comes of it, so of two machines with one code one joins. Its maker is
+// asked again, in the transaction that lets the machine in (queue.Join). A code
+// that is wrong, used or expired, and one whose maker may approve no machine now,
+// get one answer.
+func (s *Server) join(w http.ResponseWriter, r *http.Request) {
+	// No token is read: a machine that joins has none yet.
+	var b JoinRequest
+	if _, ok := decodeRunner(r, &b); !ok {
+		fail(w, http.StatusBadRequest, "the body must be one JSON object with name, protocol, join_code, capabilities and optionally labels")
+		return
+	}
+	if msg := s.checkEnroll(b.EnrollRequest); msg != "" {
+		fail(w, http.StatusBadRequest, msg)
+		return
+	}
+	switch {
+	case !checkName(b.Name):
+		fail(w, http.StatusBadRequest, "name must have no control characters")
+		return
+	case b.Capabilities == nil || b.Capabilities.Machine == "":
+		fail(w, http.StatusBadRequest, "a machine that joins must name itself (capabilities.machine)")
+		return
+	case b.JoinCode == "":
+		fail(w, http.StatusBadRequest, "a machine joins with a join code (join_code): make one in the cockpit, on the Machines page, with Add machine, or with POST /api/v0/runners/codes")
+		return
+	}
+	const noCode = "the join code is wrong, used or expired, or its maker may no longer approve a machine: make a new one"
+	code, ok := s.JoinCodes.Take(b.JoinCode, s.cfg.Queue.Now())
+	if !ok {
+		fail(w, http.StatusUnauthorized, noCode)
+		return
+	}
+	rt := newRunnerToken()
+	actor, _ := json.Marshal(EventBy(code.By))
+	rn, err := s.cfg.Queue.Join(queue.DefaultTeam, queue.Join{Name: b.Name, Labels: b.Labels, TokenHash: queue.HashToken(rt),
+		Caps: *b.Capabilities, By: code.By, Actor: actor, Only: code.Machine})
+	switch {
+	case errors.Is(err, queue.ErrMayNotApprove), errors.Is(err, queue.ErrMakerRevoked), errors.Is(err, queue.ErrTreeRevoked), errors.Is(err, queue.ErrRunEnded):
+		fail(w, http.StatusUnauthorized, noCode)
+	case errors.Is(err, queue.ErrOtherMachine):
+		fail(w, http.StatusForbidden, "the join code was made for another machine")
+	case errors.Is(err, queue.ErrMachineKnown):
+		fail(w, http.StatusConflict, "control knows this machine already, and a plain join code adds a new one only: make a code for this machine")
+	case err != nil:
+		s.internal(w)
+	default:
+		knownToken(rt)
+		s.enrolled(rn, false)
+		s.recordDue()
+		writeJSON(w, http.StatusCreated, s.enrolledAnswer(rn, rt))
+	}
+}
+
+// enrolledAnswer is what a runner just added is told, its token this once.
+func (s *Server) enrolledAnswer(rn queue.Runner, token string) Enrolled {
+	return Enrolled{Runner: rn, Token: token, Heartbeat: s.cfg.Heartbeat.Milliseconds(),
+		Lease: s.cfg.Lease.Milliseconds(), ProbeMS: s.cfg.ProbeEvery.Milliseconds(), ControlVersion: s.cfg.Version, Control: s.cfg.Control, Protocol: ProtocolVersion}
+}
+
+// RemoveRunner removes an offline runner: its token stops working and it is
+// no longer listed; its sessions, jobs and their events stay. Errors are the
+// queue's: ErrNotFound, ErrRunnerOnline.
+func (s *Server) RemoveRunner(id string) error {
+	return s.RemoveRunnerBy(id, nil)
+}
+
+// RemoveRunnerBy is RemoveRunner asked by by, checked in the same
+// transaction (queue.RemoveRunnerBy).
+func (s *Server) RemoveRunnerBy(id string, by *queue.By) error {
+	if err := s.cfg.Queue.RemoveRunnerBy(queue.DefaultTeam, id, by); err != nil {
+		return err
+	}
+	if s.Logf != nil {
+		s.Logf("runner.removed id=%s", id)
+	}
+	if s.cfg.Record != nil {
+		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerRemoved, Time: time.Now().UTC(), Runner: id}); err != nil && s.Logf != nil {
+			s.Logf("store.error what=%s", event.RunnerRemoved)
+		}
+	}
+	return nil
+}

@@ -95,11 +95,9 @@ func askControl(ctx context.Context, c *http.Client, server, machine string) (jo
 	var is jobs.ControlAnswer
 	status, _, err := loginCall(ctx, c, "GET", u, "", nil, &is)
 	switch {
-	case err == nil && status == http.StatusNotFound:
-		return is, errNoControl
-	case err != nil || status != http.StatusOK:
+	case err != nil || status >= 500:
 		return is, errControlAway
-	case !jobs.ControlShape.MatchString(is.Control): // it names a folder
+	case status != http.StatusOK || !jobs.ControlShape.MatchString(is.Control): // it names a folder
 		return is, errNoControl
 	}
 	return is, nil

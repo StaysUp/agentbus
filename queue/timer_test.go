@@ -478,7 +478,7 @@ func TestOnsFrom075ReadAndFire(t *testing.T) {
 		t.Fatal(err)
 	}
 	x.reopen(`DROP TRIGGER ons_made`, `DROP TRIGGER ons_ended`, `DROP TRIGGER jobs_asked`, `DROP TRIGGER jobs_asked_taken`, `DROP TRIGGER jobs_asked_shown`,
-		`DROP TRIGGER jobs_running`, `DROP TRIGGER logins_asked`, `DROP TRIGGER logins_over`, `DROP TRIGGER runners_gone`, `DROP TRIGGER runners_back`,
+		`DROP TRIGGER jobs_running`, `DROP TRIGGER runners_gone`, `DROP TRIGGER runners_back`,
 		`DROP TRIGGER runners_named`, `DROP INDEX ons_timers`, `DROP INDEX ons_skip_due`, `ALTER TABLE ons DROP COLUMN skip_due`,
 		`ALTER TABLE ons DROP COLUMN timer`, `ALTER TABLE ons DROP COLUMN due`, `ALTER TABLE ons DROP COLUMN skipped`)
 	if after, err := x.q.GetOn(DefaultTeam, x.on.ID); err != nil || !reflect.DeepEqual(after, before) {

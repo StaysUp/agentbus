@@ -8,8 +8,8 @@ package queue
 //
 // The one rule: a sign-in's machine is fixed when it is let in, and only that
 // step moves a machine to a new sign-in. agentbus join sends the machine's id
-// with its request, and the person's approval of it is the decision
-// (ApproveLoginBy); an enroll with control's enrollment token is control's
+// with a code made for that machine, and making the code is the decision
+// (Join); an enroll with control's enrollment token is control's
 // own (RegisterRunner), and takes no machine whose runner was seen within
 // RunnerFresh. Then the machine's attempts move to the new sign-in, it keeps
 // the machine's turns at once, and the older sign-ins are retired, their
@@ -178,7 +178,7 @@ func machineRowTx(tx *sql.Tx, team, machine string) (string, error) {
 
 // ErrMachineHeld: a report names another machine than its sign-in's, or a
 // sign-in that named no machine names one another sign-in holds. Only a new
-// sign-in the person approves moves a machine (adoptMachineTx).
+// sign-in with a code made for it moves a machine (adoptMachineTx).
 var ErrMachineHeld = errors.New("queue: the machine belongs to another sign-in")
 
 // reportMachineTx checks the machine a report of runner row id names against
@@ -233,7 +233,7 @@ func liveMachineTx(tx *sql.Tx, team, id, machine string, now time.Time) error {
 // machine's turns at once, and the older rows are retired (removed): their
 // tokens work no more. The machine's copies move nowhere: they are the
 // machine's (copyMachine), so id takes their sessions' turns as it is. It is
-// called only where a sign-in is let in (ApproveLoginBy, RegisterRunner),
+// called only where a sign-in is let in (Join, RegisterRunner),
 // never on a report.
 //
 // It answers how many open copies of the machine's sessions are on no machine
@@ -279,7 +279,7 @@ func strandedTx(tx *sql.Tx, team, machine string) (int, error) {
 // again (runners_gone). Marks of the older rows not yet told stay on them
 // and are told from there, before id's, as their numbers are lower: the
 // machine's gone and back still take turns, its last one its state. The
-// only paths that take over a machine come here: an approved sign-in and an
+// only paths that take over a machine come here: a join and an
 // enroll (adoptMachineTx). A report never takes one over (reportMachineTx).
 func takeOverTx(tx *sql.Tx, team, id, machine string, now int64) error {
 	rows, err := tx.Query(`SELECT id, at_once, gone FROM runners WHERE team = ? AND id != ? AND removed IS NULL

@@ -264,9 +264,8 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 			n++
 			public := op.Security != nil && len(*op.Security) == 0
 			// The protocol's description, which control this is, and a
-			// machine's first ask to sign in (agentbus login), which has no
-			// token yet.
-			if public != (p == "/api/v0/runner/openapi.json" || p == "/api/v0/runner/join" || (p == "/api/v0/runner/login" && m == "POST")) {
+			// machine's join, which brings a code and no token.
+			if public != (p == "/api/v0/runner/openapi.json" || p == "/api/v0/runner/join") {
 				t.Errorf("%s %s: public = %v", m, p, public)
 			}
 		}
@@ -286,9 +285,9 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 	// makes its turn's call of a server on its own machine). 25 without
 	// attempts/{id}/decision (0.7.4): no call waits for a person. 19 without the
 	// five blob routes and runner/removed (0.7.7): Copy is retired.
-	// 20 with GET runner/join in 0.8.1 (which control this is).
-	if n != 20 {
-		t.Errorf("the runner protocol has %d operations, want 20", n)
+	// 18 in 0.8.1: GET and POST runner/join for the three of runner/login.
+	if n != 18 {
+		t.Errorf("the runner protocol has %d operations, want 18", n)
 	}
 	e := newEnv(t)
 	for p, want := range map[string]string{

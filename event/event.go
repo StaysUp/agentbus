@@ -192,11 +192,11 @@ const (
 	// through the API, or one so set was removed (Runner, Label, By).
 	RunnerLabelSet     Kind = "runner.label_set"
 	RunnerLabelRemoved Kind = "runner.label_removed"
-	// RunnerAsked and RunnerDeclined: a machine asked to join (agentbus
-	// join), and that request ended unapproved (Join, with its reason);
-	// approved, it is runner.enrolled. RunnerBack: a runner that was gone
-	// asks for work again (Runner). All three are written by control from
-	// its queue, as turn.asked is (jobs/due.go).
+	// RunnerAsked and RunnerDeclined: a machine asked to join, and that
+	// request ended unapproved (Join, with its reason). Only releases before
+	// 0.8.1 wrote them; they are kept so their record can be read.
+	// RunnerBack: a runner that was gone asks for work again (Runner), written
+	// by control from its queue, as turn.asked is (jobs/due.go).
 	RunnerAsked     Kind = "runner.asked"
 	RunnerDeclined  Kind = "runner.declined"
 	RunnerBack      Kind = "runner.back"
@@ -458,11 +458,11 @@ var Kinds = []KindInfo{
 	{CommandRan, "Retired in 0.5; only in older records. The person ran a shell command in the session's copy, with no model call (the ! of 0.4): command holds its id, the line, exit_code, timed_out, stdout and stderr (each at most 64 KiB, the start kept), output_bytes (all the command wrote) and duration_ms. No turn. Show it as a shell entry in the conversation.", []string{"session", "command"}},
 	{SubscriptionConnected, "Retired in 0.6.11 with Connect; only in older records. Control kept a token from the person's own login for a subscription: agent is the harness. No session. The token is never in the record.", []string{"agent"}},
 	{SubscriptionFailed, "Retired in 0.6.11 with Connect; only in older records. A subscription's connect ended without a token: agent is the harness, error says why, such as a wrong code or the login waiting too long. No session. Show it as an error.", []string{"agent", "error"}},
-	{RunnerEnrolled, "A runner or a connector enrolled with control, by a request to join (agentbus join) the person approved, or as the built-in runner of agentbus up: runner is its machine's id. An approved request's is always after its runner.asked, whether the request named its machine or its runner's first report did. A machine that signs in again, as the same machine, has a runner.enrolled for each sign-in. A request to join that named no machine is recorded once its runner's first report names it, which is when it is listed. by is who made the join code it came with (POST /api/v0/runners/codes); absent when it came with none. No session.", []string{"runner"}},
+	{RunnerEnrolled, "A runner or a connector enrolled with control, by agentbus join with a join code, or as the built-in runner of agentbus up: runner is its machine's id. A machine that joins again, as the same machine, has one for each time. by is who made the join code it came with (POST /api/v0/runners/codes); absent for agentbus up's own, and for a machine a person approved by hand before 0.8.1. No session.", []string{"runner"}},
 	{RunnerGone, "A runner stopped asking control for work for a minute: runner is its machine's id. Control finds it so at most every 10 seconds, and only once it has itself been up a minute, so its own restart is no runner's absence. Stored at most once per absence; runner.back follows when it asks again. A runner's runner.gone and runner.back take turns, the latest last: control writes them as soon as they come true, and should an absence and its return come and go again before it does (as when the record cannot be written), they are told as one. It may come back; a turn it was running whose lease runs out ends as runner_lost. No session. Show it as a warning.", []string{"runner"}},
-	{RunnerBack, "A runner that was gone (runner.gone) asked control for work again: runner is its machine's id. Stored at most once per return, always after a runner.gone of its own, never per report or heartbeat (see runner.gone for returns told as one). A machine told gone that signs in again (agentbus join, approved) is back when its new runner first asks for work. A runner quiet when control is upgraded to this release is told gone once, and back when it asks again. No session.", []string{"runner"}},
-	{RunnerAsked, "A machine asked to join (agentbus join, POST /api/v0/runner/login) and waits for the person to approve it on the Machines page, or joins at once with a join code: join holds the request's id, as the pending list of GET /api/v0/runners names it, the name the machine gave, and when it stops waiting (expires). Never the code the machine shows, nor its token: approving needs the code from the machine's own screen. Approved, it is runner.enrolled; else runner.declined follows. At most 20 requests wait at once, a withdrawn one counting until it would have expired. A request made before this release is not told of, and neither is its end unless it is approved. No session.", []string{"join"}},
-	{RunnerDeclined, "A request to join ended without the machine joining: join holds its id and name, as runner.asked had them, and reason: refused (the person refused it), withdrawn (the machine stopped waiting, as agentbus join does on Ctrl-C) or expired (nobody approved it in 15 minutes; told within about 10 seconds of its expiry). Stored once per request. No session.", []string{"join"}},
+	{RunnerBack, "A runner that was gone (runner.gone) asked control for work again: runner is its machine's id. Stored at most once per return, always after a runner.gone of its own, never per report or heartbeat (see runner.gone for returns told as one). A machine told gone that joins again (agentbus join) is back when its new runner first asks for work. A runner quiet when control is upgraded to this release is told gone once, and back when it asks again. No session.", []string{"runner"}},
+	{RunnerAsked, "Retired in 0.8.1; only in older records. A machine asked to join and waited for a person to approve it: join holds the request's id, the name the machine gave, and when it stopped waiting (expires). Never the code the machine showed, nor its token. Approved, it is runner.enrolled; else runner.declined. No session.", []string{"join"}},
+	{RunnerDeclined, "Retired in 0.8.1; only in older records. A request to join ended without the machine joining: join holds its id and name, as runner.asked had them, and reason: refused (a person refused it), withdrawn (the machine stopped waiting) or expired (nobody approved it in 15 minutes). No session.", []string{"join"}},
 	{RunnerReported, "A runner's report changed what a client reads of its CLIs: its first report since it started, or a CLI found or no longer found, its version, its login or its models. runner is its machine's id; GET /api/v0/runners/{runner} and GET /api/v0/harnesses hold the report. A client that shows sign-in states reads them again on it, rather than waiting for its next poll. No session.", []string{"runner"}},
 	{RunnerRemoved, "The person removed a runner that was offline (POST /api/v0/runners/{id}/remove): runner is its machine's id. Its token works no more and it is no longer listed; its sessions, jobs and their events stay, but its sessions take no more turns or reviews. No session.", []string{"runner"}},
 	{RunnerLabelSet, "A label was set on a machine through the API (PUT /api/v0/runners/{id}/labels/{label}), by whoever installed what it names: runner is the machine's id, label the label (a name, or a name@version such as claude@2.1.358), and by who set it: the person (through a key, named) or an agent's turn. A beat of the machine's runner never removes it; GET /api/v0/runners lists it in labels and labels_set. Setting a label already set is no change and stores nothing. The set and this event are stored together: control's database keeps the event until the record has it. No session.", []string{"runner", "label"}},
@@ -823,7 +823,7 @@ type Event struct {
 	// archive removed.
 	Removed *Removed `json:"removed,omitempty" doc:"On files.removed: what the machine removed, and by which decision. On workspace.closed: the archive that removed the copy; absent on any other close."`
 	// Join, only on runner.asked and runner.declined: the request to join.
-	Join *Join `json:"join,omitempty" doc:"On runner.asked and runner.declined: the machine's request to join, as GET /api/v0/runners lists it under pending. Never its code or its token."`
+	Join *Join `json:"join,omitempty" doc:"On runner.asked and runner.declined, both from before 0.8.1: the machine's request to join. Never its code or its token."`
 	// On, only on on.registered and on.removed: the on.
 	On *On `json:"on,omitempty" doc:"On on.registered and on.removed: the on, as GET /api/v0/ons lists it by id."`
 	// JobSession, on turn.ended, turn.asked, turn.taken and the on.* events: the session control gave the turn's job
@@ -1640,10 +1640,10 @@ type SignInRef struct {
 	Reason string `json:"reason,omitempty" doc:"On signin.ended: ended (asked for) or limit (its key's eleventh sign-in ended it)."`
 }
 
-// Join is a machine's request to join, on runner.asked and runner.declined:
-// what the pending list shows of it, never its code or its token.
+// Join is a machine's request to join, on runner.asked and runner.declined,
+// which only releases before 0.8.1 wrote. Never its code or its token.
 type Join struct {
-	ID      string     `json:"id" doc:"The request's id (lgn_...), as GET /api/v0/runners lists it under pending."`
+	ID      string     `json:"id" doc:"The request's id (lgn_...), the same on both."`
 	Name    string     `json:"name" doc:"The name the machine gave. Anyone who reaches control may ask to join, so it is the asker's own text: show it as text."`
 	Expires *time.Time `json:"expires,omitempty" doc:"On runner.asked: when the request stops waiting."`
 	Reason  string     `json:"reason,omitempty" doc:"On runner.declined: refused, withdrawn or expired."`

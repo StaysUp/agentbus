@@ -90,6 +90,33 @@ func OlderControlAt(ctx context.Context, c *http.Client, url, mine string) *OldC
 	return &OldControl{URL: url, Control: v, Mine: mine}
 }
 
+// OldControlWithout says the control at url is an older one that has no such
+// route as it was asked, as its answer shows (NoRoute), or nil. This AgentBus
+// needs no release of its own for that: a build that names none is newer too.
+func OldControlWithout(ctx context.Context, c *http.Client, url string, status int, why, mine string) *OldControl {
+	if !NoRoute(status, why) {
+		return nil
+	}
+	v := guideVersion(ctx, c, url)
+	if !releaseShape.MatchString(v) {
+		return nil
+	}
+	if _, ok := parseRelease(mine); !ok || !releaseShape.MatchString(mine) {
+		return &OldControl{URL: url, Control: v}
+	}
+	if !controlOlder(v, mine) {
+		return nil
+	}
+	return &OldControl{URL: url, Control: v, Mine: mine}
+}
+
+// NoRoute reports whether control's answer to a call that carries no token is
+// that of a path it does not have: every release asks for a token there first
+// (api, serve), in these words.
+func NoRoute(status int, why string) bool {
+	return status == http.StatusUnauthorized && why == "a valid bearer token is required"
+}
+
 // releaseShape is a release as a line may name it.
 var releaseShape = regexp.MustCompile(`^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(-[0-9A-Za-z.]{1,32})?$`)
 

@@ -1547,14 +1547,6 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 		for _, k := range keys {
 			fmt.Fprintf(&b, "%s,", k.ID)
 		}
-		logins, err := e.q.PendingLogins(queue.DefaultTeam)
-		if err != nil {
-			t.Fatal(err)
-		}
-		fmt.Fprintf(&b, "|logins=%d:", len(logins))
-		for _, l := range logins {
-			fmt.Fprintf(&b, "%s,", l.ID)
-		}
 		runners, err := e.q.Runners(queue.DefaultTeam)
 		if err != nil {
 			t.Fatal(err)
@@ -1613,16 +1605,6 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 		t.Fatal(err)
 	}
 	if _, err := e.q.SetLabelBy(queue.DefaultTeam, onlineRunner.MachineID(), "seeded", nil, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	// Seed pending logins for approve & refuse.
-	loginApprove, err := e.q.StartLogin(queue.DefaultTeam, "new-a", nil, queue.HashToken("tok-lgn-a"), "BCDFGHJK", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loginRefuse, err := e.q.StartLogin(queue.DefaultTeam, "new-b", nil, queue.HashToken("tok-lgn-b"), "JKLMNPQR", nil)
-	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -1816,8 +1798,6 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 		"POST /api/v0/integrations/{id}/http/{path}":      {path: "/api/v0/integrations/routes/http/repos/o/r/labels", body: `{}`},
 		"POST /api/v0/integrations/{id}/git/{path}":       {path: "/api/v0/integrations/routes/git/o/r.git/git-upload-pack", body: `0000`, hdrs: map[string]string{"Content-Type": "application/x-git-upload-pack-request"}},
 		"POST /api/v0/runners/codes":                      {path: "/api/v0/runners/codes"},
-		"POST /api/v0/runners/pending/{id}/approve":       {path: "/api/v0/runners/pending/" + loginApprove.ID + "/approve", body: `{"code":"BCDF-GHJK"}`},
-		"POST /api/v0/runners/pending/{id}/refuse":        {path: "/api/v0/runners/pending/" + loginRefuse.ID + "/refuse"},
 		"POST /api/v0/runners/{id}/remove":                {path: "/api/v0/runners/" + offlineRunner.MachineID() + "/remove"},
 		"PUT /api/v0/runners/{id}/turns-at-once": {
 			path: "/api/v0/runners/" + onlineRunner.MachineID() + "/turns-at-once",

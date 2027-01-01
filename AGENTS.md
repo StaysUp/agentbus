@@ -64,7 +64,7 @@ The principles behind these rules, one line each, are in `DESIGN_PRINCIPLES.md`.
 and every review checks against it. The rules below say how they apply to this code.
 
 - **The record on control is the only source of truth.** Anything one part needs to know about
-  another (machines that wait to join, a turn's state, costs, who decided what) it reads from the events
+  another (which machines joined, a turn's state, costs, who decided what) it reads from the events
   recorded on control. A gateway or runner keeps in memory only its own work in progress, and no
   other part reads that memory. Teams depend on one control while their runners are many machines.
   (2026-11-16: a list kept in one gateway's memory never showed a remote runner's request.)

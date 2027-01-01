@@ -121,8 +121,7 @@ func TestNoReplyNamesARunnersSignInID(t *testing.T) {
 
 // A machine that signs in again with the same data folder (a second agentbus
 // join, which names the machine's id) keeps one row: by its machine id, with
-// its turns at once and its sessions, which the new sign-in takes. The
-// pending list names the machine the person approves; once approved, the old
+// its turns at once and its sessions, which the new sign-in takes, and the old
 // sign-in's token works no more.
 func TestMachineSignedInAgainKeepsItsRow(t *testing.T) {
 	t.Parallel()
@@ -140,31 +139,15 @@ func TestMachineSignedInAgainKeepsItsRow(t *testing.T) {
 			t.Fatalf("report: %d %s", resp.StatusCode, raw)
 		}
 	}
-	join := func() (jobs.LoginStarted, string) {
+	join := func(made string) (jobs.Enrolled, string) {
 		t.Helper()
-		r := e.req(t, "POST", "/api/v0/runner/login", strings.NewReader(`{"name":"vm","protocol":26,"capabilities":{"os":"linux","machine":"`+machine+`"}}`))
-		r.Header.Del("Authorization")
-		r.Header.Set("Content-Type", "application/json") // as agentbus join sends it
-		resp, raw := do(t, r)
-		var l jobs.LoginStarted
-		if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &l) != nil {
-			t.Fatalf("login: %d %s", resp.StatusCode, raw)
+		code, in, raw := joinWith(t, e, joinCodeAs(t, e, token, made), machine)
+		if code != http.StatusCreated {
+			t.Fatalf("join: %d %s", code, raw)
 		}
-		resp, raw = do(t, e.req(t, "GET", "/api/v0/runners", nil))
-		var list RunnerList
-		if json.Unmarshal([]byte(raw), &list) != nil || len(list.Pending) != 1 || list.Pending[0].Machine != machine {
-			t.Fatalf("the pending list, want the request naming %s: %d %s", machine, resp.StatusCode, raw)
-		}
-		if resp, raw := do(t, e.req(t, "POST", "/api/v0/runners/pending/"+l.Login+"/approve", strings.NewReader(`{"code":"`+l.Code+`"}`))); resp.StatusCode/100 != 2 {
-			t.Fatalf("approve: %d %s", resp.StatusCode, raw)
-		}
-		rn, err := e.q.RunnerByToken(queue.HashToken(l.Token))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return l, rn.ID
+		return in, in.Runner.ID
 	}
-	first, firstID := join()
+	first, firstID := join("")
 	beat(first.Token, 1)
 	// The row as the list names it.
 	resp, raw := do(t, e.req(t, "GET", "/api/v0/runners", nil))
@@ -192,8 +175,8 @@ func TestMachineSignedInAgainKeepsItsRow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	second, secondID := join()
-	// Approved, the machine is the new sign-in's at once.
+	second, secondID := join(machine)
+	// Joined, the machine is the new sign-in's at once.
 	r := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"protocol":26,"generation":2}`))
 	r.Header.Set("Authorization", "Bearer "+first.Token)
 	if resp, raw := do(t, r); resp.StatusCode != http.StatusUnauthorized {

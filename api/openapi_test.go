@@ -534,9 +534,9 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// starts a turn. 106 with POST /api/v0/keys/{id}/secret, a key's secret
 	// replaced (0.7.8), which starts no turn. 107 with POST
 	// /api/v0/runners/codes, a code a machine joins with (0.8), which starts no
-	// turn.
-	if len(ops) != 107 {
-		t.Errorf("%d endpoints, want 107: %v", len(ops), ops)
+	// turn. 105 without the approve and refuse of a machine that waits (0.8.1).
+	if len(ops) != 105 {
+		t.Errorf("%d endpoints, want 105: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/calls/{call}", "GET /api/v0/turns/{id}/calls/{call}/pieces/{n}", "GET /api/v0/sessions/{id}/events"} {

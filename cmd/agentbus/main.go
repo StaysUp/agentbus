@@ -790,7 +790,7 @@ func start(c config) (*service, error) {
 	// The enrollment token adds the built-in runner of agentbus up, and no
 	// other: it is made new at each start, kept in memory and never written,
 	// so no other machine can hold it. Every other machine joins by agentbus
-	// login, which the person approves; a runner has no token of this kind.
+	// join, with a code made for it; a runner has no token of this kind.
 	var enrollToken string
 	switch {
 	case c.hasQueue():
@@ -1596,9 +1596,6 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 					}
 					for _, r := range gone {
 						svcLog.Printf("runner.gone id=%s name=%q seen=%s", r.ID, r.Name, r.Seen.Format(time.RFC3339))
-					}
-					if _, err := s.queue.ExpireLogins(); err != nil {
-						svcLog.Printf("queue.logins_failed")
 					}
 				}
 				// Record that each ended turn job ended, AFTER the steps above

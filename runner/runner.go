@@ -531,9 +531,9 @@ func parseRelease(v string) ([3]int, bool) {
 var ErrIdentityThere = errors.New("runner: a runner's identity is already saved there")
 
 // SaveIdentity keeps a runner's identity in path, the runner's StateFile, as
-// Enroll reads it: what agentbus login does once the person approved the
-// machine. It never replaces one already there (ErrIdentityThere), so of two
-// logins on one data folder the first to be approved keeps it. Whole or not
+// Enroll reads it: what agentbus join does once control let the machine in. It
+// never replaces one already there (ErrIdentityThere), so of two joins on one
+// data folder the first to be let in keeps it. Whole or not
 // at all: written aside and flushed, then linked into place (durable).
 func SaveIdentity(path string, rn queue.Runner, token string, heartbeatMS, leaseMS int64) error {
 	return saveIdentity(durable{}, path, rn, token, heartbeatMS, leaseMS)

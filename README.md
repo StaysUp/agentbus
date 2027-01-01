@@ -228,7 +228,8 @@ stays.
 - **The sign-in link.** `agentbus up` prints a one-time link to the cockpit. For a new one, run
   `agentbus open`. It also gets you back in if you revoke every key.
 
-Agents can also run on other machines (early): see `agentbus join --help`.
+Agents can also run on other machines (early): in the cockpit, open Machines and
+press Add machine. It shows one command to run on the other machine.
 
 ### Keep a runner running
 
