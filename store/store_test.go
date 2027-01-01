@@ -394,6 +394,181 @@ func TestOpenCountsHoldsByID(t *testing.T) {
 	}
 }
 
+// A next turn reads its own session's holds (#128), and they are what
+// OpenHolds says of that session: one hold id in two sessions is two holds,
+// each closed by its own session's run.ended, at every seq cutoff. An empty
+// store has none, and a snapshot agrees with OpenHolds.
+func TestSessionHoldsAreOpenHoldsOfTheSession(t *testing.T) {
+	s := newStore(t)
+	if empty, err := s.OpenHolds(s.Last()); err != nil || len(empty) != 0 {
+		t.Fatalf("empty store: OpenHolds %+v err %v, want none", empty, err)
+	}
+	if none, err := s.openHoldsOfSession("none", s.Last()); err != nil || len(none) != 0 {
+		t.Fatalf("empty store: session holds %+v err %v, want none", none, err)
+	}
+	if snap, err := s.Snapshot(); err != nil || len(snap.Sessions) != 0 {
+		t.Fatalf("empty store: snapshot %+v err %v, want no sessions", snap, err)
+	}
+	if c, err := s.Continuation("none"); err != nil || c.Open {
+		t.Fatalf("empty store: continuation %+v err %v, want closed", c, err)
+	}
+	if n, err := s.CloseStaleHolds(t0, func() string { return "unused" }); err != nil || n != 0 {
+		t.Fatalf("empty store: sweep closed %d holds, err %v, want 0", n, err)
+	}
+
+	inTurn := func(kind event.Kind, session, id, turn string) event.Event {
+		e := hold(kind, session, id)
+		e.Turn = turn
+		return e
+	}
+	mustAppend(t, s, inTurn(event.RunStarted, "a", "h", "a1"))
+	mustAppend(t, s, inTurn(event.RunStarted, "b", "h", "b1"))
+	mustAppend(t, s, inTurn(event.RunEnded, "b", "h", "b1"))
+	mustAppend(t, s, ev(event.ModelRequested, "b"))
+	mustAppend(t, s, inTurn(event.RunStarted, "c", "h2", "c1"))
+	mustAppend(t, s, inTurn(event.RunStarted, "a", "h3", "a2"))
+	mustAppend(t, s, inTurn(event.RunEnded, "a", "h3", "a2"))
+	mustAppend(t, s, ev(event.RunStarted, "old")) // an older store's run without a hold
+	mustAppend(t, s, inTurn(event.RunStarted, "d", "h4", "d1"))
+	mustAppend(t, s, inTurn(event.RunEnded, "d", "h4", "d1"))
+	mustAppend(t, s, inTurn(event.RunStarted, "e", "h5", "e1"))
+	mustAppend(t, s, inTurn(event.RunStarted, "e", "h6", "e2"))
+	mustAppend(t, s, inTurn(event.RunEnded, "e", "h5", "e1"))
+
+	for _, id := range []string{"a", "b", "c", "d", "e", "old", "none"} {
+		for hi := int64(0); hi <= s.Last(); hi++ {
+			all, err := s.OpenHolds(hi)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []OpenHold
+			for _, h := range all {
+				if h.Session == id {
+					want = append(want, h)
+				}
+			}
+			got, err := s.openHoldsOfSession(id, hi)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("session %s up to %d: holds %+v, OpenHolds says %+v", id, hi, got, want)
+			}
+		}
+	}
+	snap, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.OpenHolds(s.Last())
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := map[string]bool{}
+	for _, h := range all {
+		open[h.Session] = true
+	}
+	for _, id := range []string{"a", "b", "c", "d", "e", "old", "none"} {
+		c, err := s.Continuation(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Open != open[id] {
+			t.Fatalf("Continuation(%q).Open = %v, want %v (open holds %+v)", id, c.Open, open[id], all)
+		}
+		if id != "none" {
+			if x := session(t, snap, id); x.Open != open[id] {
+				t.Fatalf("snapshot session %q Open = %v, want %v", id, x.Open, open[id])
+			}
+		}
+	}
+	if !open["a"] || open["b"] || !open["c"] || open["d"] || !open["e"] || !open["old"] || open["none"] {
+		t.Fatalf("open sessions %v, want a, c, e and old open; b, d and none closed", open)
+	}
+	// Closing a's h and e's last open hold changes each session alone.
+	mustAppend(t, s, inTurn(event.RunEnded, "a", "h", "a1"))
+	mustAppend(t, s, inTurn(event.RunEnded, "e", "h6", "e2"))
+	for id, want := range map[string]bool{"a": false, "b": false, "c": true, "d": false, "e": false, "old": true, "none": false} {
+		c, err := s.Continuation(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Open != want {
+			t.Fatalf("after closing a and e: Continuation(%q).Open = %v, want %v", id, c.Open, want)
+		}
+	}
+}
+
+// The restart sweep reads every session's open holds and closes each once.
+func TestCloseStaleHoldsClosesEverySessionsOpenHolds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.db")
+	s := open(t, path)
+	mustAppend(t, s, hold(event.RunStarted, "a", "h1"))
+	mustAppend(t, s, hold(event.RunStarted, "b", "h2"))
+	mustAppend(t, s, hold(event.RunEnded, "b", "h2"))
+	mustAppend(t, s, hold(event.RunStarted, "c", "h3"))
+	mustAppend(t, s, hold(event.RunStarted, "c", "h4"))
+	mustAppend(t, s, hold(event.RunEnded, "c", "h4"))
+	mustAppend(t, s, hold(event.RunStarted, "d", "h5"))
+	mustAppend(t, s, hold(event.RunEnded, "d", "h5"))
+	s.Close()
+
+	s2 := open(t, path)
+	before, err := s2.OpenHolds(s2.Last())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBefore := []OpenHold{{Session: "a", Hold: "h1"}, {Session: "c", Hold: "h3"}}
+	if !reflect.DeepEqual(before, wantBefore) {
+		t.Fatalf("open holds before the sweep: %+v, want %+v", before, wantBefore)
+	}
+	ids := 0
+	n, err := s2.CloseStaleHolds(t0, func() string { ids++; return fmt.Sprintf("c-%d", ids) })
+	if err != nil || n != 2 {
+		t.Fatalf("closed %d holds, err %v; want 2", n, err)
+	}
+	if after, err := s2.OpenHolds(s2.Last()); err != nil || len(after) != 0 {
+		t.Fatalf("after the sweep: open holds %+v err %v, want none", after, err)
+	}
+	snap, err := s2.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		if session(t, snap, id).Open {
+			t.Fatalf("%s still open after the sweep", id)
+		}
+		c, err := s2.Continuation(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Open {
+			t.Fatalf("Continuation(%q).Open true after the sweep", id)
+		}
+	}
+	rs, err := s2.After(8, Filter{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 2 {
+		t.Fatalf("sweep stored %d events, want 2", len(rs))
+	}
+	var closed []string
+	for _, r := range rs {
+		var e event.Event
+		if err := json.Unmarshal(r.Data, &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.Kind != event.RunEnded || !e.Unsettled || e.State != RunFailed {
+			t.Fatalf("sweep stored %+v, want an unsettled failed run.ended", e)
+		}
+		closed = append(closed, e.Hold)
+	}
+	if want := []string{"h1", "h3"}; !reflect.DeepEqual(closed, want) {
+		t.Fatalf("sweep closed holds %v, want %v", closed, want)
+	}
+}
+
 // Only a run's child makes a session open. The guess that a model call in the
 // last 30 minutes meant open is gone.
 func TestOpenOnlyWhileARunsChildRuns(t *testing.T) {

@@ -493,6 +493,11 @@ func usageOf(lo int64) string {
 	return usageSQL
 }
 
+// holdsFoldSQL is each run's hold in a range: open while it has a run.started
+// and no run.ended. A fold from the start replaces inRange with wholeRange.
+const holdsFoldSQL = `SELECT session, json_extract(data, '$.hold'), SUM(kind = 'run.started'), SUM(kind = 'run.ended') FROM events
+	WHERE ` + inRange + ` AND kind IN ('run.started', 'run.ended') GROUP BY session, json_extract(data, '$.hold')`
+
 // foldRange folds the events with seq in (lo, hi]. Each query reads that
 // range only, through the seq (the rowid), so a small range costs little
 // however large the record.
@@ -673,8 +678,7 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		return nil, err
 	}
 	// Each run's hold: open while it has a run.started and no run.ended.
-	if err := each(`SELECT session, json_extract(data, '$.hold'), SUM(kind = 'run.started'), SUM(kind = 'run.ended') FROM events
-		WHERE `+inRange+` AND kind IN ('run.started', 'run.ended') GROUP BY session, json_extract(data, '$.hold')`, func(rows *sql.Rows) error {
+	if err := each(holdsFoldSQL, func(rows *sql.Rows) error {
 		var id string
 		var hold sql.NullString
 		var c holdCount
