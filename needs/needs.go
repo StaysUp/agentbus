@@ -144,3 +144,25 @@ func Unmet(list []RunnerNeed, m Machine) (missing, unknown []RunnerNeed) {
 	}
 	return missing, unknown
 }
+
+// Join is the one list a turn is placed by, of its agent's package's needs
+// (from) and the agent's own (own): all of from, then each of own that from
+// does not list as it is. Unmet reads it as any other list, so both are held
+// to the one rule. Either may be empty.
+func Join(from, own []RunnerNeed) []RunnerNeed {
+	if len(own) == 0 {
+		return from
+	}
+	out := slices.Clip(from)
+	for _, n := range own {
+		if !slices.ContainsFunc(from, n.Same) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// Same says n and o ask for the same thing of a machine, whatever their texts.
+func (n RunnerNeed) Same(o RunnerNeed) bool {
+	return n.Name == o.Name && n.OS == o.OS && n.Version == o.Version
+}

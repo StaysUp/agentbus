@@ -38,9 +38,13 @@ CREATE TABLE IF NOT EXISTS agents (
 	updated INTEGER NOT NULL,
 	FOREIGN KEY (key, id) REFERENCES api_keys(id, agent)
 );
--- The agents whose turns are placed by needs, and those needs (needs.go): a take
--- asks it for each queued turn, and reads no agent's row, whose role is long.
-CREATE INDEX IF NOT EXISTS agents_with_needs ON agents(id, json_extract(data, '$.from.needs')) WHERE json_extract(data, '$.from.needs') IS NOT NULL;
+-- The agents whose turns are placed by needs, and those needs, their package's
+-- and their own (needs.go): a take asks it for each queued turn, and reads no
+-- agent's row, whose role is long. It replaces agents_with_needs, which held
+-- only the package's (0.8.1), so a data folder of that release gets it at open.
+DROP INDEX IF EXISTS agents_with_needs;
+CREATE INDEX IF NOT EXISTS agents_needs ON agents(id, json_extract(data, '$.from.needs'), json_extract(data, '$.needs'))
+	WHERE json_extract(data, '$.from.needs') IS NOT NULL OR json_extract(data, '$.needs') IS NOT NULL;
 -- One row per change of an agent: the settings.changed event the record gets
 -- (due.go). due is its mark, cleared once the record holds it.
 CREATE TABLE IF NOT EXISTS agent_changes (
