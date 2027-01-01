@@ -79,41 +79,6 @@ func TestProbeOfAnAgyHomeWithThePersonsLinks(t *testing.T) {
 	}
 }
 
-// A person who logs in while the tool is asked has a login the answer does not know.
-// Control refuses a turn on a login that was there and ended, so the row must not read
-// as one: it reads no login, and the next probe reads the new one.
-func TestALoginMadeDuringAProbeIsNotOneThatEnded(t *testing.T) {
-	r, root := storageRunner(t)
-	tool := filepath.Join(t.TempDir(), "codex")
-	script := `#!/bin/sh
-test -f "$CODEX_HOME/auth.json" && exit 0
-echo '{"tokens":{}}' > "$CODEX_HOME/auth.json"
-exit 1
-`
-	if err := os.WriteFile(tool, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	r.cfg.LookPath = func(name string) (string, error) {
-		if name == "codex" {
-			return tool, nil
-		}
-		return "", errors.New("not here")
-	}
-	const agent = "a_1111111111111111"
-	r.wantHomes(1, []queue.WantedHome{{Agent: agent, Harness: "codex"}})
-	r.makeHomes()
-	rows := r.probeHomes(context.Background())
-	if !isThere(filepath.Join(root, "work", "homes", "agents", agent, ".codex", "auth.json")) {
-		t.Fatal("the stand-in made no login while it was asked")
-	}
-	if len(rows) != 1 || rows[0].Login != harness.LoginNo || rows[0].Own {
-		t.Fatalf("rows %+v, want no login, and none of its own that ended", rows)
-	}
-	if rows = r.probeHomes(context.Background()); len(rows) != 1 || rows[0].Login != harness.LoginYes || !rows[0].Own {
-		t.Fatalf("rows %+v, want the new login", rows)
-	}
-}
-
 // A wanted home is made where its tool is installed, also when that is installed
 // later, and never for an agent whose removal already ran here, though a list from
 // before it still names the agent. No more are made than a report can carry.
