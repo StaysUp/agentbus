@@ -1,11 +1,15 @@
 package replay
 
 import (
+	"bytes"
 	gocontext "context"
+	"slices"
 	"sync/atomic"
 	"testing"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -105,4 +109,135 @@ func TestCallsOfATurnShareOneBuild(t *testing.T) {
 	}
 	testwait.Until(t, "the build's read stopped", func() bool { return g2.stopped.Load() == 1 })
 	close(g2.gate)
+}
+
+// startsGate is a source whose TurnStarts waits: until the context its reads
+// are bound to ends (held), or, with whole, until release, whatever the
+// context (a read that ends whole after its call was left).
+type startsGate struct {
+	*fakeSource
+	entered chan struct{}
+	release chan struct{}
+	whole   bool
+	held    atomic.Bool
+}
+
+func (g *startsGate) WithContext(ctx gocontext.Context) Source { return startsView{g, ctx} }
+
+func (g *startsGate) TurnStarts(session string) ([]Start, error) {
+	return startsOf(g.fakeSource, session)
+}
+
+func (g *startsGate) TurnPrompts(session string, turns []string) (map[string]string, error) {
+	return promptsOf(g.fakeSource, turns), nil
+}
+
+type startsView struct {
+	*startsGate
+	ctx gocontext.Context
+}
+
+func (v startsView) TurnStarts(session string) ([]Start, error) {
+	if v.held.CompareAndSwap(false, true) {
+		v.entered <- struct{}{}
+		if v.whole {
+			<-v.release
+		} else {
+			select {
+			case <-v.ctx.Done():
+				return nil, v.ctx.Err()
+			case <-v.release:
+			}
+		}
+	}
+	return startsOf(v.fakeSource, session)
+}
+
+// startsOf and promptsOf read a fakeSource as a Starts source does.
+func startsOf(f *fakeSource, session string) ([]Start, error) {
+	turns, _ := f.SessionTurns(session)
+	var out []Start
+	for _, t := range turns {
+		out = append(out, Start{Turn: t, Keys: PromptKeys(f.turns[t].prompt)})
+	}
+	return out, nil
+}
+
+func promptsOf(f *fakeSource, turns []string) map[string]string {
+	out := map[string]string{}
+	for _, t := range turns {
+		if ft, ok := f.turns[t]; ok {
+			out[t] = ft.prompt
+		}
+	}
+	return out
+}
+
+// longHistory is a Claude session of ten turns over a budget of 12,000
+// tokens, with turn t11 started on it, and the request t11's first call
+// sends.
+func longHistory(t *testing.T) (*fakeSource, float64, string) {
+	t.Helper()
+	_, src := claudeSession.runSrc(t, 10, 12000)
+	src.addTurn("t11", turnPrompt(11), "t10")
+	return src, float64(12000) / float64(settings.ModelWindow(claudeSession.model)), claudeSession.first(11, turnPrompt(11))
+}
+
+// A build stopped while it reads the session's turns keeps nothing (#1036):
+// the stop comes out as an error, never as a history found to hold no turn,
+// so the next call of the turn builds again and sends the history within its
+// budget, the same as a build that was never stopped.
+func TestAStoppedBuildKeepsNothing(t *testing.T) {
+	src, share, req := longHistory(t)
+	g := &startsGate{fakeSource: src, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	r := New(g)
+	r.SetBudget(func() float64 { return share })
+	ctx, leave := gocontext.WithCancel(gocontext.Background())
+	done := make(chan gateway.Rewrite, 1)
+	go func() { done <- r.RewriteContext(ctx, "s", "t11", []byte(req), allBetas) }()
+	testwait.Recv(t, "the build reads the session's turns", g.entered)
+	leave()
+	if rw := testwait.Recv(t, "the call", done); !rw.Left {
+		t.Fatalf("the call whose agent left was answered: %+v", rw)
+	}
+	testwait.Until(t, "the build ended", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return len(r.flights) == 0
+	})
+	again := r.RewriteContext(gocontext.Background(), "s", "t11", []byte(req), allBetas)
+	want := New(src)
+	want.SetBudget(func() float64 { return share })
+	w := want.Rewrite("s", "t11", []byte(req), allBetas)
+	if w.Body == nil || !slices.ContainsFunc(w.Events, func(e event.Event) bool { return e.Kind == event.HistoryShortened }) {
+		t.Fatal("the history is not over the budget: the test proves nothing")
+	}
+	if !bytes.Equal(again.Body, w.Body) {
+		t.Fatalf("the call after the stopped build sent another history (%d bytes, want %d)", len(again.Body), len(w.Body))
+	}
+}
+
+// A build that ends whole after the turn's attempt ended (Forget) keeps
+// nothing (#1036): an entry it put back would stay for good.
+func TestABuildAfterForgetKeepsNothing(t *testing.T) {
+	src, share, req := longHistory(t)
+	g := &startsGate{fakeSource: src, entered: make(chan struct{}, 1), release: make(chan struct{}), whole: true}
+	r := New(g)
+	r.SetBudget(func() float64 { return share })
+	done := make(chan gateway.Rewrite, 1)
+	go func() { done <- r.RewriteContext(gocontext.Background(), "s", "t11", []byte(req), allBetas) }()
+	testwait.Recv(t, "the build reads the session's turns", g.entered)
+	r.Forget("s", "t11")
+	close(g.release)
+	testwait.Recv(t, "the call", done)
+	testwait.Until(t, "the build ended", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return len(r.flights) == 0
+	})
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n := len(r.fits) + len(r.steps) + len(r.hists); n != 0 {
+		t.Fatalf("%d entries of the forgotten turn stay (fits %d, steps %d, hists %d)", n, len(r.fits), len(r.steps), len(r.hists))
+	}
 }

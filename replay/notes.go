@@ -70,6 +70,9 @@ type noteCall struct {
 	// held says why the request went on without the turn's notes: with
 	// them it would break the vendor's order rules (format.sound).
 	held string
+	// unread: the notes the turn was given could not be read, so the
+	// request cannot carry them, and is refused (Rewrite).
+	unread bool
 }
 
 // withNotes lays out the turn's notes in data, the agent's request, when it is
@@ -100,6 +103,8 @@ func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
 	placeable := fresh || req.summarised
 	given, err := r.given(session, turn)
 	if err != nil {
+		// Sent on, the request would lack notes the turn was given.
+		nc.unread = true
 		return nc
 	}
 	if placeable {
