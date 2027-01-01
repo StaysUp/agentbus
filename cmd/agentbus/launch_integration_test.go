@@ -611,7 +611,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 					// Only the cases of agents' homes print it: the lines of every
 					// other case stay as they were.
 					if c.agentHomes {
-						fmt.Fprintf(&b, "run.started agent_home=%q own_login=%v login=%q home_written=%q\n", ev.AgentHome, ev.OwnLogin, ev.Login, ev.HomeWritten)
+						fmt.Fprintf(&b, "run.started agent_home=%q own_login=%v login=%q home_written=%q home_kept=%q\n", ev.AgentHome, ev.OwnLogin, ev.Login, ev.HomeWritten, ev.HomeKept)
 					}
 				case event.RunEnded:
 					fmt.Fprintf(&b, "run.ended resume_id=%q\n", ev.ResumeID)

@@ -1365,7 +1365,7 @@ type TurnAgent struct {
 	// text, which a runner writes into the home of an agent made from
 	// 0.7.8 on (run.Request.Memory). Read at every start, so an edit
 	// reaches the next turn.
-	Memory map[string]string `json:"memory,omitempty" doc:"The agent's memory files, path to text, for an agent made from 0.7.8 on: the runner writes them into the agent's home under the tool's config folder, each once, and never over a file that is there. Absent: none."`
+	Memory map[string]string `json:"memory,omitempty" doc:"The agent's memory files, path to text, for an agent made from 0.7.8 on: at each start the runner makes the files in the agent's home, under the tool's config folder, what these are. Absent: none."`
 }
 
 // RulesRefusal is a setting control cannot use, so a turn cannot start: where

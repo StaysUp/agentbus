@@ -3,14 +3,18 @@ package run
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 )
 
-// A home made anew, after the person moved the earlier one away, is given the
-// agent's memory files: the record of what was given belongs to one home. The
+// A home made anew, after the person moved the earlier one away, gets the
+// agent's memory files: the record of what was written belongs to one home. The
 // earlier home stays as it was.
 func TestAHomeMadeAnewGetsItsMemory(t *testing.T) {
 	t.Parallel()
@@ -23,11 +27,11 @@ func TestAHomeMadeAnewGetsItsMemory(t *testing.T) {
 		if why != "" {
 			t.Fatal(why)
 		}
-		w, err := homefiles.WriteTexts(dir, ".claude", homes.memoryRecord(agent), map[string]string{"a.md": "text"})
+		w, err := homefiles.WriteTexts(dir, ".claude", homes.memoryRecord(agent), map[string]string{"a.md": "text"}, (*os.Root).RemoveAll)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return dir, w
+		return dir, w.Written
 	}
 	dir, w := give()
 	if len(w) != 1 {
@@ -47,5 +51,87 @@ func TestAHomeMadeAnewGetsItsMemory(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(h, ".claude", "a.md")); err != nil || string(b) != "text" {
 			t.Errorf("%s: %q %v", h, b, err)
 		}
+	}
+}
+
+// A home that holds read-only memory files and a read-only folder in what it
+// kept is cleared past the bound, and removed whole with its records.
+func TestAHomeOfReadOnlyFilesIsRemoved(t *testing.T) {
+	t.Parallel()
+	e := homeLoginEngine(t)
+	claude, _ := harness.Get("claude")
+	agent := ids.AgentID("a_0123456789abcdef")
+	start := func(text string) agentHomeSet {
+		t.Helper()
+		set := e.setUpAgentHome(agent, claude, nil, homeTurn{login: harness.AgentLoginNone, memory: map[string]string{"m/a.md": text}}, nil)
+		if set.memoryWhy != "" || set.why != "" {
+			t.Fatal(set.memoryWhy, set.why)
+		}
+		return set
+	}
+	set := start("v0")
+	at := filepath.Join(set.dir, ".claude", "m", "a.md")
+	// The agent puts a read-only folder, with a read-only folder in it, at the
+	// file's place, before each of more turns than the home keeps of them.
+	first := ""
+	for range homefiles.MaxKept + 1 {
+		if err := os.Remove(at); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(at, "in", "deep"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range []string{filepath.Join(at, "in"), at} {
+			if err := os.Chmod(d, 0o500); err != nil {
+				t.Fatal(err)
+			}
+		}
+		set = start("v0")
+		if len(set.placed.Kept) != 1 {
+			t.Fatalf("kept %v", set.placed.Kept)
+		}
+		if first == "" {
+			first = set.placed.Kept[0]
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(set.dir, first)); err == nil {
+		t.Errorf("%s, past the bound, is still there", first)
+	}
+	if err := e.RemoveAgentHome(agent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(set.dir); err == nil {
+		t.Error("the home is still there")
+	}
+	if left, _ := filepath.Glob(e.agentHomeRecord(agent) + "*"); len(left) != 0 {
+		t.Errorf("records left: %v", left)
+	}
+}
+
+// Two turns of one agent start at once in its one home with two texts, as when
+// control's edit comes between them: each start works, the file is one of the
+// two, whole, and nothing counts as the home's own change.
+func TestTurnsAtOnceWriteOneHomesMemory(t *testing.T) {
+	t.Parallel()
+	e := homeLoginEngine(t)
+	claude, _ := harness.Get("claude")
+	texts := []string{strings.Repeat("a", 30000), strings.Repeat("b", 30000)}
+	for range 50 {
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for _, text := range texts {
+			wg.Go(func() {
+				<-start
+				set := e.setUpAgentHome(builtAgent, claude, nil, homeTurn{login: harness.AgentLoginNone, memory: map[string]string{"CLAUDE.md": text}}, nil)
+				if set.memoryWhy != "" || len(set.placed.Kept) != 0 {
+					t.Errorf("%q kept %v", set.memoryWhy, set.placed.Kept)
+				}
+				if b, err := os.ReadFile(filepath.Join(set.dir, ".claude", "CLAUDE.md")); err != nil || !slices.Contains(texts, string(b)) {
+					t.Errorf("a turn reads %d bytes, %v", len(b), err)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
 	}
 }

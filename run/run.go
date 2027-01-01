@@ -1187,9 +1187,16 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	default:
 		e.cfg.Logf("run.temp_none session=%s turn=%s reason=%q", t.session, t.id, err.Error())
 	}
-	var homeWritten []string
+	var placed homefiles.Placed
 	if t.agentHome && !noModel {
 		set := e.setUpAgentHome(t.agentID, h, cmd.Env, homeTurn{ownLogin: t.ownLogin, login: t.agentLogin, memory: t.memory, wire: wireVars(l)}, perm.HomeFiles)
+		placed = set.placed
+		for _, p := range placed.Written {
+			e.cfg.Logf("run.memory_written agent=%s path=%q", t.agentID, p)
+		}
+		for _, p := range placed.Kept {
+			e.cfg.Logf("run.memory_kept agent=%s at=%q", t.agentID, p)
+		}
 		switch {
 		case set.why != "":
 			e.cfg.Logf("run.refused agent=%s reason=agent_home", t.harness)
@@ -1205,10 +1212,6 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			return nil, refuse(http.StatusBadRequest, homeFilesWhy(set.grantsWhy))
 		}
 		cmd.Env, agentHomeMoved, agentHome = set.env, set.moved, set.dir
-		homeWritten = set.written
-		for _, p := range set.written {
-			e.cfg.Logf("run.memory_written agent=%s path=%q", t.agentID, p)
-		}
 	}
 	// A home made from 0.7.8 on holds nothing of the person's: the folder's
 	// own files (CLAUDE.md, .claude/) still load, but no MCP server but the
@@ -1257,8 +1260,13 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		place = ""
 	}
 	runnerName := e.runnerName()
-	// Its saved agent's name and role come first, then the turn's own facts.
-	hint := joinText(agentText(t.agentName, t.agentDescription), turnText(t.session, placeText(place, runnerName), tools))
+	// Its saved agent's name and role come first, then what its memory files
+	// are, then the turn's own facts.
+	memory := ""
+	if builtHome {
+		memory = memoryText(filepath.Join(agentHome, h.Info().ConfigDir), filepath.Join(agentHome, homefiles.KeptDir), t.memory)
+	}
+	hint := joinText(agentText(t.agentName, t.agentDescription), memory, turnText(t.session, placeText(place, runnerName), tools))
 	hint = contextText(hint)
 	// The folder's AGENTS.md, then the instructions, then who asked: the same for
 	// every harness, each once, and each a notice of its own.
@@ -1457,7 +1465,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// folder, and a store that cannot write starts nothing.
 	if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunStarted,
 		Time: e.cfg.Now().UTC(), Session: t.session, Turn: t.id, Hold: holdID, Harness: t.harness, Folder: t.folder, FolderRef: t.folderRef,
-		AgentID: t.agentID, Access: t.access, KeyEnv: t.keyEnv, Model: t.model, Continuity: runContinuity, OwnLogin: t.ownLogin, AgentHome: agentHomeID(agentHome, t.agentID), Login: builtLogin(builtHome, t.agentLogin, t.ownLogin), HomeWritten: homeWritten, Origin: t.origin}); err != nil {
+		AgentID: t.agentID, Access: t.access, KeyEnv: t.keyEnv, Model: t.model, Continuity: runContinuity, OwnLogin: t.ownLogin, AgentHome: agentHomeID(agentHome, t.agentID), Login: builtLogin(builtHome, t.agentLogin, t.ownLogin), HomeWritten: placed.Written, HomeKept: placed.Kept, Origin: t.origin}); err != nil {
 		return nil, storeFailed
 	}
 	// run.started is stored, so on any failure below the hold must close,
