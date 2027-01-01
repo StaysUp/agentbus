@@ -147,7 +147,9 @@ has ended, it makes no key and no agent, and starts no turn.
 delivery into a session of another key needs a line that shares it for that act,
 `startTurn` on `Session::<id>`, as well as the right to start the agent. A
 command needs `runShell` on it: one shared for turns takes none. A trigger is
-asked again each time it delivers.
+asked again each time it delivers. So is the right to
+watch the session it listens to (`registerOn`): when that ends, nothing more is
+delivered.
 
 **A name is not an owner.** What an agent or an automation did stays with the key
 that made it, after it is removed and when another takes its name. Who made a
