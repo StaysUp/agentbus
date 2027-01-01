@@ -142,13 +142,14 @@ func (a *API) needsOfAgent(ag agents.Agent) (list []needs.RunnerNeed, note strin
 	return list, note
 }
 
-// needsWhy is why no machine there for c can run the turn c asked for, or the session c opens, when that is what err
-// says and c may read the agent: with the agent and the machine named when c may
-// list the machines too. "" for err's own words, which are for anybody. An answer
+// needsWhy is why no machine there for c can run the turn c asked for, or the session c
+// opens, when that is what err says: with what is needed when c may read the agent, and
+// with the agent and the machine named when c may list that machine too. "" for err's own
+// words, which are for anybody. An answer
 // that goes into the record has those: others read it there.
 func (a *API) needsWhy(c *caller, err error) string {
 	var unmet *queue.NeedsError
-	if !errors.As(err, &unmet) || !a.seesAgent(c, unmet.Agent()) {
+	if !errors.As(err, &unmet) || c.saved {
 		return ""
 	}
 	v, failed := a.machinesFor(c, "listRunners")
@@ -156,6 +157,9 @@ func (a *API) needsWhy(c *caller, err error) string {
 		return ""
 	}
 	unmet = unmet.For(v.has, v.names)
+	if !a.seesAgent(c, unmet.Agent()) {
+		return unmet.Error()
+	}
 	if on := unmet.Machine(); on != "" && !v.names(on) || !listsMachines(c) {
 		return unmet.Unnamed()
 	}
