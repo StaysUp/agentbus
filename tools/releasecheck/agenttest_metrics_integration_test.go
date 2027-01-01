@@ -87,71 +87,57 @@ assert client.turn_events("s", "t", True)["trace_complete"] is False
 			map[string]any{"kind": "tool.completed", "tool_id": "exec", "tool_output": "ok"},
 		}},
 	}
-	b, err := json.Marshal(result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "result.json")
-	if err := os.WriteFile(path, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	show := func(p string) []byte {
+	check := func(name string, want map[string]any) {
 		t.Helper()
-		out, err := exec.Command("python3", filepath.Join("..", "agenttest", "agenttest.py"), "show", p).CombinedOutput()
+		b, err := json.Marshal(result)
 		if err != nil {
-			t.Fatalf("agenttest show: %v\n%s", err, out)
+			t.Fatal(err)
 		}
-		return out
-	}
-	out := show(path)
-	if !strings.Contains(string(out), `"mcp_served": 2`) || !strings.Contains(string(out), `"mcp_errors": 1`) {
-		t.Fatalf("recorded tool.served metrics were not counted: %s", out)
-	}
-	if !strings.Contains(string(out), `"api_calls": 4`) {
-		t.Fatalf("session-named and legacy tools were not counted accurately: %s", out)
-	}
-	if !strings.Contains(string(out), `"api_failed": 1`) {
-		t.Fatalf("completed tool failures were not counted: %s", out)
+		path := filepath.Join(dir, name+".json")
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("python3", filepath.Join("..", "agenttest", "agenttest.py"), "show", path).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: agenttest show: %v\n%s", name, err, out)
+		}
+		lines := strings.Split(string(out), "\n")
+		if len(lines) < 2 {
+			t.Fatalf("%s: agenttest show printed no summary:\n%s", name, out)
+		}
+		var got map[string]any
+		if err := json.Unmarshal([]byte(lines[1]), &got); err != nil {
+			t.Fatalf("%s: summary is not JSON: %v\n%s", name, err, out)
+		}
+		for key, value := range want {
+			if got[key] != value {
+				t.Errorf("%s: %s = %v, want %v", name, key, got[key], value)
+			}
+		}
 	}
 
+	// The first value of result: one failed call, and every event page was read.
+	check("complete", map[string]any{"api_calls": 4.0, "api_failed": 1.0, "mcp_served": 2.0, "mcp_errors": 1.0})
+
+	// Without trace_complete, the MCP counts are unknown, and the recorded failure still counts.
 	delete(result["events"].(map[string]any), "trace_complete")
-	legacy := filepath.Join(dir, "legacy.json")
-	b, err = json.Marshal(result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacy, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := string(show(legacy)); !strings.Contains(got, `"mcp_served": "unknown"`) || !strings.Contains(got, `"mcp_errors": "unknown"`) || !strings.Contains(got, `"api_failed": 1`) {
-		t.Fatalf("legacy trace metrics were not marked unknown, or its recorded failure was not counted: %s", got)
-	}
+	check("legacy", map[string]any{"api_failed": 1.0, "mcp_served": "unknown", "mcp_errors": "unknown"})
 
+	// A known failure is reported as a lower bound while other answers are missing.
 	result["events"] = map[string]any{"trace_complete": true, "events": []any{
 		map[string]any{"kind": "tool.completed", "tool_id": "current", "tool_output": "HTTP 400"},
 	}}
-	partial := filepath.Join(dir, "partial.json")
-	b, err = json.Marshal(result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(partial, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := string(show(partial)); !strings.Contains(got, `"api_failed": "at least 1"`) {
-		t.Fatalf("a known failure was hidden while other answers were missing: %s", got)
-	}
+	check("partial", map[string]any{"api_failed": "at least 1"})
 
+	// One failed answer covers the two exec calls, so the count is a lower bound.
+	result["events"] = map[string]any{"trace_complete": true, "events": []any{
+		map[string]any{"kind": "tool.completed", "tool_id": "current", "tool_output": "ok"},
+		map[string]any{"kind": "tool.completed", "tool_id": "old", "tool_output": "ok"},
+		map[string]any{"kind": "tool.completed", "tool_id": "exec", "tool_output": "HTTP 400\nHTTP 403"},
+	}}
+	check("batch", map[string]any{"api_calls": 4.0, "api_failed": "at least 1"})
+
+	// A complete trace with no events counts zero served calls and no known failure.
 	result["events"] = map[string]any{"trace_complete": true, "events": []any{}}
-	empty := filepath.Join(dir, "empty.json")
-	b, err = json.Marshal(result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(empty, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := string(show(empty)); !strings.Contains(got, `"mcp_served": 0`) || !strings.Contains(got, `"mcp_errors": 0`) || !strings.Contains(got, `"api_failed": "unknown"`) {
-		t.Fatalf("complete trace with no served events was not counted as zero: %s", got)
-	}
+	check("empty", map[string]any{"api_failed": "unknown", "mcp_served": 0.0, "mcp_errors": 0.0})
 }

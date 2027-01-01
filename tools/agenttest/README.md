@@ -61,8 +61,9 @@ python3 tools/agenttest/agenttest.py down -dir /tmp/at/data
   `mcp_served` and `mcp_errors` are `unknown` rather than inferred. A trace is complete only when
   the turn was terminal before collection and every event page was read. `api_failed` is a number
   when each recognized call has a recorded answer. It is `at least N` when N failures are known and
-  another answer is missing. It is `unknown` when an answer is missing and no failure is known. A
-  terminal turn does not guarantee that an already in-flight tool response cannot be recorded later.
+  another answer is missing, or when one failed answer covers several calls, as in an `exec` block.
+  It is `unknown` when an answer is missing and no failure is known. A terminal turn does not
+  guarantee that an already in-flight tool response cannot be recorded later.
 - `down` stops the service by its PID. Remove the data folder yourself once the results are read.
 
 ## What the agent sees

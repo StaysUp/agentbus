@@ -522,10 +522,11 @@ def mcp_metrics(res: dict) -> tuple[int | str, int | str]:
 
 
 def api_failures(calls: list) -> int | str:
-    """How many calls failed: a number when every call has a recorded answer,
-    else the failures known so far, or unknown when there is none."""
+    """How many calls failed: a number when the recorded answers settle it, else
+    the failures known so far, or unknown when there is none. One answer to
+    several calls says only that at least one of them failed."""
     failed = sum(1 for x in calls if x["failed"])
-    if all(x["failed"] is not None for x in calls):
+    if all(x["failed"] is False or (x["failed"] and x["n"] == 1) for x in calls):
         return failed
     return f"at least {failed}" if failed else "unknown"
 
