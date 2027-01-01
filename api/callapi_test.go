@@ -393,3 +393,62 @@ func TestAPIToolsKeepAKeysLines(t *testing.T) {
 		t.Errorf("call_api: %d, want 403", got)
 	}
 }
+
+// The saved-agent picker uses read_api, not a tool per API route. It sees
+// exactly the agents its key may read, without asking or starting one.
+func TestReadAPISavedAgentDiscovery(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	builder := saveWorker(t, e, `{"name":"Builder","harness":"claude","access":"subscription","mode":"direct"}`)
+	writer := saveWorker(t, e, `{"name":"Writer","harness":"claude","access":"subscription","mode":"direct"}`)
+	noBuilder := keyWith(t, e, token, "no Builder", `"policy":{"forbid":[{"action":"read","on":"Agent::Builder"}]}`).Key
+	noAgents := keyWith(t, e, token, "no agents", `"policy":{"forbid":[{"action":"listAgents"}]}`).Key
+
+	const path = "/api/v0/agents"
+	read := func(key string) map[string]any {
+		t.Helper()
+		_, v := rpc(t, e, key, `{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"read_api","arguments":{"path":"`+path+`"}}}`)
+		return v
+	}
+	ids := func(raw string) map[string]string {
+		t.Helper()
+		var page AgentList
+		if err := json.Unmarshal([]byte(raw), &page); err != nil {
+			t.Fatalf("agent list: %v", err)
+		}
+		got := map[string]string{}
+		for _, a := range page.Agents {
+			got[string(a.ID)] = a.Name
+		}
+		return got
+	}
+	for _, tc := range []struct {
+		key  string
+		want map[string]string
+	}{
+		{token, map[string]string{"agy": "agy", "claude": "claude", "codex": "codex", string(builder.ID): "Builder", string(writer.ID): "Writer"}},
+		{noBuilder, map[string]string{"agy": "agy", "claude": "claude", "codex": "codex", string(writer.ID): "Writer"}},
+	} {
+		code, raw := with(t, e, tc.key, "GET", path, "")
+		v := read(tc.key)
+		if code != http.StatusOK || callStatus(t, v) != code {
+			t.Fatalf("discovery status: HTTP %d, read_api %d", code, callStatus(t, v))
+		}
+		for _, got := range []map[string]string{ids(raw), ids(resultText(v))} {
+			if len(got) != len(tc.want) {
+				t.Fatalf("discovery: got %v, want %v", got, tc.want)
+			}
+			for id, name := range tc.want {
+				if got[id] != name {
+					t.Errorf("discovery for %s: got %q, want %q", id, got[id], name)
+				}
+			}
+		}
+	}
+	code, _ := with(t, e, noAgents, "GET", path, "")
+	v := read(noAgents)
+	if code != http.StatusForbidden || callStatus(t, v) != code {
+		t.Errorf("list forbidden: HTTP %d, read_api %d", code, callStatus(t, v))
+	}
+}
