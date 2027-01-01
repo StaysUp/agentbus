@@ -422,7 +422,7 @@ func fieldsOf(t reflect.Type) []reflect.StructField {
 }
 
 // machineLeft ends the description of each field that names a machine (namesMachine).
-const machineLeft = "Left out for a key with a line on a tree (Tree::) that may not list this machine."
+const machineLeft = "Left out for a key with a line on a tree (Tree::) that may not list this machine, unless its own turn runs there."
 
 // docOf is what the description says of f: its doc tag, and machineLeft where that holds.
 func docOf(f reflect.StructField) string {

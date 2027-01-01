@@ -21,8 +21,8 @@ import (
 // machineView is the machines there are for a caller: those its own list holds
 // (readMachine), and the one its turn runs on. Any other is answered as one that is not
 // there. A caller who may list none at all may use any it can name, as it always could
-// (has), and is told the name of none. Of its id it is told that of its own turn's alone, if
-// a line of its names a tree (tells).
+// (has), and is told the name of none. If a line of its names a tree, it is told of its own
+// turn's machine alone (tells). Who changes a machine is answered with its row (writeRunner).
 type machineView struct {
 	c      *caller
 	action string // the read that lists them: listRunners, or listFolders for their folders
