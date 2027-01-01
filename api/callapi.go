@@ -249,7 +249,7 @@ func (a *API) runCall(r *http.Request, only string, args map[string]any) toolRes
 	// Any other call did what its status says, whatever its reply holds: told as
 	// failed, a write would be sent again.
 	text := strings.ToValidUTF8(rec.body.String(), notShown)
-	text = callReplyCut(strings.TrimSpace(text), from, method == http.MethodGet)
+	text = callReplyCut(strings.TrimSpace(text), from, method == http.MethodGet, pagingHint(rt))
 	if rec.code >= 400 {
 		res := toolFail(toolStatus(rec.code) + ": " + text)
 		res.status = rec.code
@@ -264,8 +264,9 @@ func (a *API) runCall(r *http.Request, only string, args map[string]any) toolRes
 // callReplyCut is the part of text that starts at byte from, cut to
 // maxCallReply. Both ends fall on a rune boundary. A part that is not the
 // whole reply ends with a note: the reply's size, the bytes shown, and, for a
-// read (again), the from that reads the next part.
-func callReplyCut(text string, from int, again bool) string {
+// read (again), the from that reads the next part and how to page the
+// route's list (paging, from pagingHint), if it has pages.
+func callReplyCut(text string, from int, again bool, paging string) string {
 	if from == 0 && len(text) <= maxCallReply {
 		return text
 	}
@@ -283,7 +284,33 @@ func callReplyCut(text string, from int, again bool) string {
 	if end < len(text) && !again {
 		note += " This was a write: it is not called again for the rest. Read what it changed with a GET."
 	} else if end < len(text) {
-		note += " Call again with from " + strconv.Itoa(end) + " for the next part, or read less: page a list with ?limit= and ?before=, or read a turn's tool calls a page at a time at GET /api/v0/turns/{id}/tools."
+		note += " Call again with from " + strconv.Itoa(end) + " for the next part, or read less: "
+		if paging != "" {
+			note += paging + ", or "
+		}
+		note += "read a turn's tool calls a page at a time at GET /api/v0/turns/{id}/tools."
 	}
 	return text[from:end] + note + "]"
+}
+
+// pagingHint says how to page the route a call reached, by the cursor its own
+// query declares, or "" for no route and for one that has no pages.
+func pagingHint(rt *route) string {
+	if rt == nil {
+		return ""
+	}
+	has := func(names ...string) bool {
+		return !slices.ContainsFunc(names, func(name string) bool {
+			return !slices.ContainsFunc(rt.query, func(p param) bool { return p.name == name })
+		})
+	}
+	switch {
+	case has("limit", "before", "store", "after"):
+		return "page this list with ?limit=, before set to the next_before of the page before, and store and after set to the first page's store and seq"
+	case has("limit", "before"):
+		return "page this list with ?limit= and before set to the next_before of the page before"
+	case has("limit", "store", "after"):
+		return "page this list with ?limit=, and store and after set to the store and next_after of the page before"
+	}
+	return ""
 }
