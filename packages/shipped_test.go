@@ -26,8 +26,8 @@ func TestShippedAgentsAreDirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	agents := s.List(KindAgent)
-	if len(agents) != 9 {
-		t.Fatalf("%d agent packages, want the nine", len(agents))
+	if len(agents) != 10 {
+		t.Fatalf("%d agent packages, want the ten", len(agents))
 	}
 	for _, p := range agents {
 		if mode := p.Spec["mode"]; mode != policy.Direct {
