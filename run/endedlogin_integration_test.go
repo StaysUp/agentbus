@@ -438,6 +438,63 @@ func TestALoginTheVendorTakesAgainStartsTheNext(t *testing.T) {
 	g.ends(Request{OwnLogin: true})
 }
 
+// Codex renews its login in place, so the file changes while a turn runs on it. What
+// the vendor then takes of that turn is the login that is there, as far as anybody can
+// tell: another turn it refused before does not hold the next one up.
+func TestALoginRenewedWhileATurnIsTakenStartsTheNext(t *testing.T) {
+	g := newLoginRig(t)
+	logIn(t, g.codex, endedLoginValue)
+	running, end := g.waiting(freshLoginValue)
+	logIn(t, g.codex, endedLoginValue)
+	beside, endBeside := g.waiting("")
+	g.answered(beside, http.StatusUnauthorized)
+	if got := endBeside(); got.State != store.RunFailed {
+		t.Fatalf("the turn on the renewed login ended %s", got.State)
+	}
+	g.refused("the turn after it", Request{OwnLogin: true})
+	g.answered(running, http.StatusOK)
+	if got := end(); got.State != "completed" {
+		t.Fatalf("the first turn ended %s, %q", got.State, got.Error)
+	}
+	g.ends(Request{OwnLogin: true})
+}
+
+// A turn was taken by the last thing in the record as another's tool left and said
+// that the login ended. Which came first is not known, so the next turn starts.
+func TestAnAnswerAtTheFailedToolsExitLeavesNoMark(t *testing.T) {
+	g := newLoginRig(t)
+	logIn(t, g.codex, endedLoginValue)
+	_, endFailed := g.waiting("")
+	taken, endTaken := g.waiting(freshLoginValue)
+	g.answered(taken, http.StatusOK)
+	if got := endFailed(); got.State != store.RunFailed {
+		t.Fatalf("the turn whose login ended: %s", got.State)
+	}
+	if got := endTaken(); got.State != "completed" {
+		t.Fatalf("the turn beside it ended %s, %q", got.State, got.Error)
+	}
+	g.ends(Request{OwnLogin: true})
+}
+
+// Claude Code asks HEAD /api/hello with no login. That the vendor answers it says
+// nothing of the login another turn was refused on.
+func TestACallWithNoLoginTakesNoMarkAway(t *testing.T) {
+	g := newLoginRig(t)
+	logIn(t, g.codex, endedLoginValue)
+	failed, endFailed := g.waiting("")
+	beside, endBeside := g.waiting(freshLoginValue)
+	g.answered(failed, http.StatusUnauthorized)
+	if got := endFailed(); got.State != store.RunFailed {
+		t.Fatalf("the turn whose login ended: %s", got.State)
+	}
+	if _, _, err := g.st.Append(event.Event{ID: "ev_hello", Kind: event.VendorCalled, Call: "HEAD /api/hello", Status: http.StatusOK,
+		Time: time.Now().UTC(), Session: beside.Session, Turn: beside.ID}); err != nil {
+		t.Fatal(err)
+	}
+	endBeside()
+	g.refused("the next turn", Request{OwnLogin: true})
+}
+
 // The person logged in again while a turn ran, and that login ended too. The
 // older turn's own end says nothing of it.
 func TestALateTurnOnAnOlderLoginLeavesTheMark(t *testing.T) {
@@ -508,6 +565,33 @@ func TestAnEndedLoginInTheEnvironmentHoldsUntilTheRunnerStartsAgain(t *testing.T
 	t.Setenv("CODEX_ACCESS_TOKEN", freshLoginValue)
 	g.start()
 	g.works("after the runner started with another", req)
+}
+
+// Claude Code takes a token in its settings.json ahead of the one in the runner's
+// environment. Once that one was replaced, the next turn starts, with no new start of
+// the runner.
+func TestATokenReplacedInTheSettingsStartsTheNext(t *testing.T) {
+	e, st := signInEngine(t, `grep -q `+freshLoginValue+` "$HOME/.claude/settings.json" && exit 0
+`+expiredClaude, "build-box")
+	claude, _ := harness.Get("claude")
+	info := claude.Info()
+	for _, k := range slices.Concat(info.HomeLogin.Clear, slices.Collect(maps.Keys(info.HomeLogin.Stores))) {
+		t.Setenv(k, "")
+	}
+	t.Setenv(info.LoginEnv, "STANDIN-TOKEN")
+	settings := filepath.Join(os.Getenv("HOME"), info.ConfigDir, "settings.json")
+	token := func(value string) { logIn(t, settings, `{"env":{"`+info.LoginEnv+`":"`+value+`"}}`) }
+	token(endedLoginValue)
+	if got := endedTurn(t, e, st, Request{OwnLogin: true}); got.State != store.RunFailed {
+		t.Fatalf("the turn whose token ended: %s", got.State)
+	}
+	if !e.LoginEnded(info, "", os.Environ()) {
+		t.Fatal("the token is not reported ended")
+	}
+	token(freshLoginValue)
+	if got := endedTurn(t, e, st, Request{OwnLogin: true}); got.State != "completed" {
+		t.Errorf("after the token was replaced: %s, %q", got.State, got.Error)
+	}
 }
 
 // Another failure is no login that ended, and neither is a key's: the next turn

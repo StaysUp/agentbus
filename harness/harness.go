@@ -1055,6 +1055,10 @@ type HomeLogin struct {
 	// Nil for a tool whose files cannot (codex: -c wins over config.toml,
 	// and its built-in openai provider cannot be redefined).
 	Settings func(pins map[string]string) []string
+	// SettingsFile is the settings file in the person's own config folder whose
+	// environment variables go ahead of the runner's, a login (LoginEnv) too
+	// (claude's settings.json). Empty for a tool that has none.
+	SettingsFile string
 	// Files are where the tool keeps the home's login, relative to the
 	// home, where it is a file (codex's .codex/auth.json; claude's
 	// .claude/.credentials.json on Linux). A regular file there says the

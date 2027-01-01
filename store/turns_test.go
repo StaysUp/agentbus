@@ -714,14 +714,14 @@ func TestLastTaken(t *testing.T) {
 		calls []event.Event
 		took  int // which of calls, from 1, 0 for none
 	}{
-		"no call":                {nil, 0},
-		"refused":                {[]event.Event{said("a", 401)}, 0},
-		"taken":                  {[]event.Event{said("a", 200)}, 1},
-		"the last of two":        {[]event.Event{said("a", 200), said("b", 200)}, 2},
-		"then no answer":         {[]event.Event{said("a", 200), {Kind: event.ModelRequested, Exchange: "b"}}, 1},
-		"then a plan limit":      {[]event.Event{said("a", 200), said("b", 429)}, 1},
-		"then refused":           {[]event.Event{said("a", 200), said("b", 401)}, 1},
-		"another call was taken": {[]event.Event{{Kind: event.VendorCalled, Call: "loadCodeAssist", Status: 200}, said("b", 500)}, 1},
+		"no call":              {nil, 0},
+		"refused":              {[]event.Event{said("a", 401)}, 0},
+		"taken":                {[]event.Event{said("a", 200)}, 1},
+		"the last of two":      {[]event.Event{said("a", 200), said("b", 200)}, 2},
+		"then no answer":       {[]event.Event{said("a", 200), {Kind: event.ModelRequested, Exchange: "b"}}, 1},
+		"then a plan limit":    {[]event.Event{said("a", 200), said("b", 429)}, 1},
+		"then refused":         {[]event.Event{said("a", 200), said("b", 401)}, 1},
+		"a call with no login": {[]event.Event{said("a", 200), {Kind: event.VendorCalled, Call: "HEAD /api/hello", Status: 200}}, 1},
 	} {
 		turn, want := "t_"+name, int64(0)
 		for i, e := range c.calls {

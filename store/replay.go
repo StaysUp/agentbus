@@ -540,12 +540,14 @@ func (s *Store) LastAnswer(session, turn string) (status int, why string, seq in
 	return status, why, seq, nil
 }
 
-// LastTaken is the place in the record of the last answer to a turn's agent by
-// which the vendor took its login or key, one of 2xx, or 0 when there is none. A
+// LastTaken is the place in the record of the last answer to a turn's model calls
+// by which the vendor took its login or key, one of 2xx, or 0 when there is none. A
 // later call that got no answer, or failed of something else, does not hide it, as
-// it does in LastAnswer. AgentBus answers none of 2xx in the vendor's place.
+// it does in LastAnswer. AgentBus answers none of 2xx in the vendor's place. The
+// harness's other calls (vendor.called) do not count: one may go with no login at
+// all, such as Claude Code's HEAD /api/hello, and the record does not say which.
 func (s *Store) LastTaken(session, turn string) (seq int64, err error) {
-	err = s.r.QueryRow(`SELECT seq FROM events WHERE session = ? AND turn = ? AND kind IN ('model.responded', 'vendor.called')
+	err = s.r.QueryRow(`SELECT seq FROM events WHERE session = ? AND turn = ? AND kind = 'model.responded'
 			AND json_extract(data, '$.status') BETWEEN 200 AND 299 ORDER BY seq DESC LIMIT 1`, session, turn).Scan(&seq)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("store: read a turn's last call taken: %w", err)

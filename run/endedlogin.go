@@ -74,9 +74,19 @@ func (e *Engine) heldLogin(info harness.Info, agent ids.AgentID, env []string) h
 // login in the system's own store (Info.InKeychain): claude's on macOS, agy's on
 // any, for a keyring may hold it on Linux. In an agent's home agy finds no such
 // store, and keeps a file.
+//
+// The person's own settings file may hold a login that goes ahead of either
+// (HomeLogin.SettingsFile), so its time and size are in the stamp too. In an agent's
+// home no login there is used.
 func (e *Engine) loginStamp(info harness.Info, goos, dir string, env []string, inHome bool) string {
+	settings := ""
+	if f := info.HomeLogin.SettingsFile; f != "" && !inHome && filepath.IsAbs(dir) {
+		if fi, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			settings = fmt.Sprintf(" settings %d %d", fi.ModTime().UnixNano(), fi.Size())
+		}
+	}
 	if info.LoginEnv != "" && envValue(env, info.LoginEnv) != "" {
-		return "environment " + e.began
+		return "environment " + e.began + settings
 	}
 	for _, k := range info.HomeLogin.Clear {
 		if envValue(env, k) != "" {
@@ -97,7 +107,7 @@ func (e *Engine) loginStamp(info harness.Info, goos, dir string, env []string, i
 	for _, f := range info.HomeLogin.Files {
 		fi, err := os.Stat(filepath.Join(dir, strings.TrimPrefix(f, info.ConfigDir+"/")))
 		if err == nil && fi.Mode().IsRegular() {
-			return fmt.Sprintf("file %d %d", fi.ModTime().UnixNano(), fi.Size())
+			return fmt.Sprintf("file %d %d", fi.ModTime().UnixNano(), fi.Size()) + settings
 		}
 	}
 	return ""
@@ -137,8 +147,8 @@ type loginWord struct {
 // noteLogin keeps what a turn that ran on l found of it: a login refused last is
 // marked, and one taken last loses the mark of an earlier turn, or of one that ran
 // beside this one. holds answers the turn's login as it stands now: once the person
-// has logged in again, the turn says nothing of the login that is there. left is the
-// record's end as the turn's tool exited, before the turn was settled.
+// has logged in again, the turn's failure says nothing of the login that is there. left
+// is the record's end as the turn's tool exited, before the turn was settled.
 //
 // An answer is written down once its reply is over, so of two calls a turn made at
 // once it is not known which the vendor answered first. One taken that is written
@@ -167,8 +177,14 @@ func (e *Engine) noteLogin(l heldLogin, holds func() heldLogin, session, turn, h
 	// would find no mark to remove, and a login that works would stay refused.
 	e.loginWords.mu.Lock()
 	defer e.loginWords.mu.Unlock()
-	if holds().stamp != l.stamp {
-		return
+	if now := holds(); now.stamp != l.stamp {
+		if ended || now.stamp == "" {
+			return
+		}
+		// Its tool renewed it, or the person logged in again: which is not known.
+		// What the vendor took counts for the login that is there, so that one
+		// that works is not refused.
+		l = now
 	}
 	word := e.loginWords.of[l.mark]
 	if word.stamp != l.stamp {
@@ -196,7 +212,7 @@ func (e *Engine) noteLogin(l heldLogin, holds func() heldLogin, session, turn, h
 			return
 		}
 		log("run.login_ended")
-	case word.took > word.refused && marked:
+	case word.took >= word.refused && marked: // at the same place, which came first is not known
 		if os.Remove(l.mark) == nil {
 			log("run.login_works")
 		}

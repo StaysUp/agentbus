@@ -67,3 +67,49 @@ func TestLoginStamp(t *testing.T) {
 		})
 	}
 }
+
+// A person's settings.json may hold a token that Claude Code takes ahead of the
+// login the stamp is of, so its change is one of the login. In an agent's own home it
+// may not (HomeLogin.Settings), and Codex's config.toml holds none.
+func TestLoginStampOfSettings(t *testing.T) {
+	token := []string{"CLAUDE_CODE_OAUTH_TOKEN=STANDIN"}
+	for _, c := range []struct {
+		name, tool string
+		env        []string
+		inHome     bool
+		changes    bool
+	}{
+		{"claude's file", "claude", nil, false, true},
+		{"claude's token, in the environment", "claude", token, false, true},
+		{"claude's file in a home", "claude", nil, true, false},
+		{"codex's file", "codex", nil, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, _ := harness.Get(c.tool)
+			i, home := h.Info(), t.TempDir()
+			dir := filepath.Join(home, i.ConfigDir)
+			e := &Engine{began: "0123456789abcdef"}
+			write := func(f, value string) {
+				if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(f, []byte(value), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(filepath.Join(home, i.HomeLogin.Files[0]), "STANDIN")
+			was := e.loginStamp(i, "linux", dir, c.env, c.inHome)
+			for _, value := range []string{"STANDIN", "STANDIN-TWO"} {
+				write(filepath.Join(dir, "settings.json"), value)
+				got := e.loginStamp(i, "linux", dir, c.env, c.inHome)
+				if was == "" || (got != was) != c.changes {
+					t.Errorf("settings.json written: %q, then %q, want a change: %v", was, got, c.changes)
+				}
+				if strings.Contains(got, "STANDIN") {
+					t.Errorf("the stamp %q holds the settings", got)
+				}
+				was = got
+			}
+		})
+	}
+}

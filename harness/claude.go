@@ -124,7 +124,11 @@ func (claude) Info() Info {
 				"ANTHROPIC_PROFILE", "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID"}, claudeBackends...),
 			Stores:   map[string]string{"CLAUDE_SECURESTORAGE_CONFIG_DIR": ".claude", "ANTHROPIC_CONFIG_DIR": ".config/anthropic"},
 			Settings: claudeHomeSettings,
-			Files:    []string{".claude/.credentials.json"}},
+			// With a CLAUDE_CODE_OAUTH_TOKEN there and another in the environment,
+			// 2.1.358 sent the one from there (2027-01-01, macOS, made-up tokens,
+			// a stand-in model), and left the file as it was.
+			SettingsFile: "settings.json",
+			Files:        []string{".claude/.credentials.json"}},
 		ToolServer: true,
 		// "--dangerously-skip-permissions cannot be used with root/sudo
 		// privileges for security reasons": how -p --permission-mode
