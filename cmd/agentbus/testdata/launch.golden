@@ -3638,7 +3638,7 @@ arg "--disallowedTools"
 arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"customHeadersHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.config/anthropic\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_FEDERATION_RULE_ID\":\"\",\"ANTHROPIC_ORGANIZATION_ID\":\"\",\"ANTHROPIC_PROFILE\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_OAUTH_REFRESH_TOKEN\":\"\",\"CLAUDE_CODE_OAUTH_SCOPES\":\"\",\"CLAUDE_CODE_OAUTH_TOKEN\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"CLAUDE_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.claude\",\"CLAUDE_SECURESTORAGE_CONFIG_DIR\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\nYour memory files CLAUDE.md, memory/MEMORY.md in <agenthomes>/agents/a_0123456789abcdef/.claude are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to <agenthomes>/agents/a_0123456789abcdef/memory-kept.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -3658,9 +3658,9 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=true login="machine" home_written=["CLAUDE.md" "memory/MEMORY.md"]
+run.started agent_home="a_0123456789abcdef" own_login=true login="machine" home_written=["CLAUDE.md" "memory/MEMORY.md"] home_kept=[]
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=445 mcp_instructions=101
+context.added instructions=736 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="" access="" model=""
 arg "--settings"
@@ -3684,7 +3684,7 @@ arg "--disallowedTools"
 arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"customHeadersHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2\",\"ANTHROPIC_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.config/anthropic\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_FEDERATION_RULE_ID\":\"\",\"ANTHROPIC_ORGANIZATION_ID\":\"\",\"ANTHROPIC_PROFILE\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_OAUTH_REFRESH_TOKEN\":\"\",\"CLAUDE_CODE_OAUTH_SCOPES\":\"\",\"CLAUDE_CODE_OAUTH_TOKEN\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"CLAUDE_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.claude\",\"CLAUDE_SECURESTORAGE_CONFIG_DIR\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\nYour memory files CLAUDE.md, memory/MEMORY.md in <agenthomes>/agents/a_0123456789abcdef/.claude are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to <agenthomes>/agents/a_0123456789abcdef/memory-kept.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -3704,14 +3704,14 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=true login="machine" home_written=[]
+run.started agent_home="a_0123456789abcdef" own_login=true login="machine" home_written=[] home_kept=[]
 turn.started agent="claude" continuity="resume" replay_from="" model="" context=""
-context.added instructions=445 mcp_instructions=101
+context.added instructions=736 mcp_instructions=101
 run.ended resume_id="sid-1"
 home <agenthomes>/agents/a_0123456789abcdef/.claude/CLAUDE.md "Package rules.\n"
 home <agenthomes>/agents/a_0123456789abcdef/.claude/memory/MEMORY.md "- notes\n"
 home <agenthomes>/made/agents/a_0123456789abcdef
-home <agenthomes>/made/agents/a_0123456789abcdef.memory ".claude/CLAUDE.md\n.claude/memory/MEMORY.md\n"
+home <agenthomes>/made/agents/a_0123456789abcdef.memory "e94566617f48f80b9206f382ee569d42bb5bbf3c7f3dd696daca1b41d6e31f03 .claude/CLAUDE.md\n9cd26c10d3019a8c2a30746aad6b3d7c8b4547fae773fd5dcb3ccc57e8df1c02 .claude/memory/MEMORY.md\n"
 === claude agent made from 0.7.8, its home on a key
 --- turn t_1 harness="claude" access="api" model=""
 arg "--settings"
@@ -3755,7 +3755,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[]
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
 context.added instructions=445 mcp_instructions=101
 run.ended resume_id="sid-0"
@@ -3783,7 +3783,7 @@ arg "--json"
 arg "--sandbox"
 arg "danger-full-access"
 arg "-c"
-arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou are the AgentBus agent \\\"Builder\\\".\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou are the AgentBus agent \\\"Builder\\\".\\n\\nYour memory files AGENTS.md in <agenthomes>/agents/a_0123456789abcdef/.codex are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to <agenthomes>/agents/a_0123456789abcdef/memory-kept.\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -3820,13 +3820,13 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=["AGENTS.md"]
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=["AGENTS.md"] home_kept=[]
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=445 mcp_instructions=101
+context.added instructions=717 mcp_instructions=101
 run.ended resume_id="tid-0"
 home <agenthomes>/agents/a_0123456789abcdef/.codex/AGENTS.md "Package rules.\n"
 home <agenthomes>/made/agents/a_0123456789abcdef
-home <agenthomes>/made/agents/a_0123456789abcdef.memory ".codex/AGENTS.md\n"
+home <agenthomes>/made/agents/a_0123456789abcdef.memory "e94566617f48f80b9206f382ee569d42bb5bbf3c7f3dd696daca1b41d6e31f03 .codex/AGENTS.md\n"
 === claude agent saved before 0.7.8, its own home on a key
 --- turn t_1 harness="claude" access="api" model=""
 arg "--settings"
@@ -3867,7 +3867,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="" home_written=[]
+run.started agent_home="a_0123456789abcdef" own_login=false login="" home_written=[] home_kept=[]
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
 context.added instructions=445 mcp_instructions=101
 run.ended resume_id="sid-0"
@@ -3932,7 +3932,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[]
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
 context.added instructions=445 mcp_instructions=101
 run.ended resume_id="tid-0"
@@ -3996,7 +3996,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[]
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="codex" continuity="resume" replay_from="" model="" context=""
 context.added instructions=445 mcp_instructions=101
 run.ended resume_id="tid-1"
@@ -4030,7 +4030,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[]
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="agy" continuity="" replay_from="" model="" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
 context.added mcp_instructions=101
@@ -4064,7 +4064,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[]
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
 context.added mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
@@ -4112,7 +4112,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[]
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
 context.added instructions=445 mcp_instructions=101
 run.ended resume_id="sid-0"
@@ -4177,7 +4177,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[]
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
 context.added instructions=445 mcp_instructions=101
 run.ended resume_id="tid-0"
@@ -4210,7 +4210,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[]
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-flash" context=""
 context.added mcp_instructions=101
 run.ended resume_id="ses_000000000000LaunchFake0000"
@@ -4245,7 +4245,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[]
+run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="agy" continuity="" replay_from="" model="" context=""
 turn.started unkept "Antigravity cannot turn its own subagents off, so they stay on."
 context.added mcp_instructions=101

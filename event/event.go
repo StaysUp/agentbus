@@ -917,8 +917,12 @@ type Event struct {
 	// HomeWritten, on run.started: the agent's memory files the runner
 	// wrote into its home for this run (homefiles.WriteTexts), relative to
 	// the tool's config folder. Names only, never their text.
-	HomeWritten []string `json:"home_written,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on: the agent's memory files written into its home for this run, as paths below the tool's config folder there, such as CLAUDE.md. Each file is written once in a home, and never over a file that is there. Absent when none was written."`
-	Hold        string   `json:"hold,omitempty" doc:"On run.started and run.ended: names one run's child."`
+	HomeWritten []string `json:"home_written,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on: the agent's memory files written into its home for this run, as paths below the tool's config folder there, such as CLAUDE.md. A file the home holds as it was last written there is not written again. Absent when none was written."`
+	// HomeKept, on run.started: where the runner put what was at a memory
+	// file's place and was not its own (homefiles.Placed), relative to the
+	// home. HomeWritten names paths below the config folder, so it cannot.
+	HomeKept []string `json:"home_kept,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on: where the runner moved each memory file that was changed in the home, before it wrote the agent's own there, as paths below the home, such as memory-kept/3/.claude/CLAUDE.md. The home keeps the newest 100. Absent when none was moved."`
+	Hold     string   `json:"hold,omitempty" doc:"On run.started and run.ended: names one run's child."`
 	// ExitCode, only on run.ended from a run: the child's exit code, or
 	// 128 plus the signal that ended it. Nil for a child closed by a service
 	// restart.

@@ -69,6 +69,16 @@ func (r *Runner) caps(harnesses []harness.Report) *queue.Capabilities {
 	if len(logins) > 0 && r.ctlProto.Load() >= 18 {
 		c.Logins = logins
 	}
+	// The machine's load at the last probe, only to a control that reads it:
+	// one of protocol 28 or below refuses a report with a key it does not
+	// know. It is measured once a probe and not here, so the beats between
+	// two probes send the same one.
+	r.probeMu.Lock()
+	load := r.load
+	r.probeMu.Unlock()
+	if load != nil && r.ctlProto.Load() >= 29 {
+		c.Load = load
+	}
 	c.Scratch = r.cfg.Scratch != ""
 	if r.retiring() {
 		c.Finishing = &queue.Finishing{Turns: int(r.turns.Load())}
@@ -129,6 +139,8 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		defer wg.Done()
 		r.homesLoop(ctx)
 	}()
+	// The first load report covers the time since here.
+	r.lastReading = readMachine()
 	r.every(ctx, r.kick, func() {
 		hs := probeHarnesses(ctx, r.cfg.LookPath, r.cfg.Environ, probeGrace, r.cfg.Logf)
 		if ctx.Err() != nil {
@@ -143,6 +155,7 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		}
 		r.cfg.Engine.ReadOwnModels(env)
 		r.plansRead = stampPlans(hs, r.plansRead, time.Now())
+		r.measureLoad()
 		r.probeMu.Lock()
 		r.probed = hs
 		r.probes++

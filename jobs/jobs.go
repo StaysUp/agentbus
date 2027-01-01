@@ -298,7 +298,11 @@ const (
 // agent saved before 0.7.8 or with home person (MinProtocol stays 26). A runner of
 // 28 also reports its release (queue.Capabilities.Version). A control of 27 refuses
 // it before it reads that field, and no release spoke 28 without it.
-const ProtocolVersion = 28
+// 29: a report may carry load (queue.LoadReport), the machine's memory and CPU as
+// its runner measured them. A runner sends it only to a control whose answers name
+// 29 or more, so a control of 28 is sent no key it would refuse. Control still takes
+// runners of 26 to 28, which send none.
+const ProtocolVersion = 29
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is
 // refused at its take and its sign-in, and its row says to update AgentBus there
@@ -1361,7 +1365,7 @@ type TurnAgent struct {
 	// text, which a runner writes into the home of an agent made from
 	// 0.7.8 on (run.Request.Memory). Read at every start, so an edit
 	// reaches the next turn.
-	Memory map[string]string `json:"memory,omitempty" doc:"The agent's memory files, path to text, for an agent made from 0.7.8 on: the runner writes them into the agent's home under the tool's config folder, each once, and never over a file that is there. Absent: none."`
+	Memory map[string]string `json:"memory,omitempty" doc:"The agent's memory files, path to text, for an agent made from 0.7.8 on: at each start the runner makes the files in the agent's home, under the tool's config folder, what these are. Absent: none."`
 }
 
 // RulesRefusal is a setting control cannot use, so a turn cannot start: where

@@ -326,9 +326,12 @@ runs in your real home: `CLAUDE.md`, hooks, plugins, skills, and logins such as 
 
 From 0.7.8 a new agent gets a home of its own unless it is made with `home: person`. Its
 home holds nothing of yours: only what the agent writes there and its memory files, the `.md` files
-of its package's or its own `memory`. Each file is given once to its home on each machine, and
-again only in a home made anew or for another tool when you change its harness. From then on it is the agent's: AgentBus never overwrites it, writes it again or removes it. What the agent must
-always be told goes in its `description`, which every turn gets. A Claude Code agent loads no MCP
+of its package's or its own `memory`. AgentBus holds those files, and the home on each
+machine has a read-only copy. Each turn starts with the files as AgentBus has them then, so the agent
+is told the same on every machine. To change one, edit the agent. A change made in the home lasts until the agent's next turn there. That turn moves the
+changed file to `memory-kept` in the home, and its `run.started` names it in `home_kept`. The home
+keeps the newest 100, and they go with the home. A file you take out of `memory` leaves each home the same way. Other
+files the agent writes there are its own, and stay on that machine. A Claude Code agent loads no MCP
 server from the folder's `.mcp.json`, only AgentBus's tools. Codex and Antigravity still load what
 the folder's own files name. To give an agent a server, add an integration. The folder's own `CLAUDE.md`, `AGENTS.md` and `.claude` files
 still load. The agent's `login` says which login its turns use. A Claude Code agent on a
