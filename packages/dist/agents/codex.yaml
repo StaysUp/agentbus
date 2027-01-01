@@ -1,13 +1,14 @@
 package: codex
 kind: agent
-version: 4
+version: 5
 title: Codex
 description: |
   A general agent on the Codex CLI, with no special role.
+
+  Its key takes nothing away from yours: it can manage AgentBus as you can,
+  your agents, keys, secrets, integrations, automations and machines included.
+  To keep it from that, put the line forbid permissions on its key.
 needs:
-  policy:
-    forbid:
-      - action: permissions
   runner:
     - name: codex
       short: Install the Codex CLI
