@@ -90,6 +90,9 @@ type Replayer struct {
 	// store may not hold yet.
 	notes  Notes
 	placed map[[2]string][]event.Added
+	// bases: (session, turn) of a turn BaseFor planned: the earlier turn
+	// whose history it kept for it (Forget).
+	bases map[[2]string]string
 }
 
 // New returns a Replayer for Claude Code's requests, reading src.
@@ -105,7 +108,7 @@ func NewChatCompletions(src Source) *Replayer { return newReplayer(src, chatComp
 func newReplayer(src Source, f format) *Replayer {
 	return &Replayer{src: src, f: f, turns: map[[2]string]turnInfo{}, hists: map[[2]string]*history{},
 		mains: map[[2]string]string{}, fits: map[[2]string]*history{}, carried: map[[2]string]bool{},
-		placed: map[[2]string][]event.Added{}}
+		placed: map[[2]string][]event.Added{}, bases: map[[2]string]string{}}
 }
 
 // format is what own replay knows of one vendor's request layout. Every
@@ -190,6 +193,10 @@ type format interface {
 	// isPrompt reports whether m is the person's message of a turn whose
 	// prompt is prompt.
 	isPrompt(m json.RawMessage, prompt string) bool
+	// promptTexts are the texts of m that isPrompt compares with a prompt:
+	// it is true only when one of them is the prompt or its command block,
+	// without their outer spaces (segments reads only such turns' prompts).
+	promptTexts(m json.RawMessage) []string
 	// shorten is m with each tool result (inputs false) or each tool call's
 	// input (inputs true) longer than over bytes made the stub stub writes,
 	// and how many it made. A message it cannot read stays as it is.
@@ -351,7 +358,17 @@ type Plan struct {
 // run.ended is stored only after the gateway has written all of the
 // turn's calls (gateway.Settle), and a next turn starts only once the session
 // is closed.
-func (r *Replayer) Base(session string) (Plan, error) {
+func (r *Replayer) Base(session string) (Plan, error) { return r.base(session, "") }
+
+// BaseFor is Base for turn, a new turn of session about to start: the
+// history it builds is kept for turn's requests (fitted), so the turn's
+// first model call uses it and reads nothing again (#1035). Forget(session,
+// turn), once the turn's attempt ended, drops it, whether or not the turn
+// ever made a call.
+func (r *Replayer) BaseFor(session, turn string) (Plan, error) { return r.base(session, turn) }
+
+// base is Base, keeping what it builds for turn when turn is set.
+func (r *Replayer) base(session, turn string) (Plan, error) {
 	turns, err := r.src.SessionTurns(session)
 	if err != nil {
 		return Plan{}, err
@@ -359,7 +376,13 @@ func (r *Replayer) Base(session string) (Plan, error) {
 	if len(turns) == 0 {
 		return Plan{}, &NoBase{Why: "it has no turn", err: ErrNoBase}
 	}
-	h, err := r.history(session, turns[0], false)
+	keep := turn != ""
+	if keep {
+		r.mu.Lock()
+		r.bases[[2]string{session, turn}] = turns[0]
+		r.mu.Unlock()
+	}
+	h, err := r.history(session, turns[0], keep)
 	if err != nil {
 		var miss *missing
 		if !errors.As(err, &miss) {
@@ -1237,6 +1260,12 @@ func (r *Replayer) Forget(session, turn string) {
 		from := [2]string{session, ti.from}
 		delete(r.hists, from)
 		delete(r.turns, from)
+	}
+	if from, ok := r.bases[k]; ok {
+		// What BaseFor built for the turn, which may never have made a call.
+		delete(r.hists, [2]string{session, from})
+		delete(r.turns, [2]string{session, from})
+		delete(r.bases, k)
 	}
 	delete(r.turns, k)
 	delete(r.mains, k)
@@ -2489,25 +2518,36 @@ func hasPromptBy(msgs []json.RawMessage, prompt string, is func(text, prompt str
 		return false
 	}
 	for _, m := range msgs {
-		if role(m) != "user" {
-			continue
-		}
-		c := field(m, "content")
-		var s string
-		if json.Unmarshal(c, &s) == nil {
+		for _, s := range userTexts(m) {
 			if is(s, prompt) {
-				return true
-			}
-			continue
-		}
-		blocks, _ := body.Elements(c)
-		for _, b := range blocks {
-			if body.Label(b, "type") == "text" && json.Unmarshal(field(b, "text"), &s) == nil && is(s, prompt) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// userTexts are the texts of m that hasPrompt compares with a prompt: the
+// content of a user message when it is a string, or else each of its text
+// blocks.
+func userTexts(m json.RawMessage) []string {
+	if role(m) != "user" {
+		return nil
+	}
+	c := field(m, "content")
+	var s string
+	if json.Unmarshal(c, &s) == nil {
+		return []string{s}
+	}
+	var out []string
+	blocks, _ := body.Elements(c)
+	for _, b := range blocks {
+		var s string
+		if body.Label(b, "type") == "text" && json.Unmarshal(field(b, "text"), &s) == nil {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // cutMessage cuts a fresh first system message to its hook texts and what its

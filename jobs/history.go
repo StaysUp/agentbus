@@ -18,11 +18,13 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/replay"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -45,6 +47,8 @@ type HistoryReader interface {
 	Transcript(session string) ([]store.TranscriptTurn, error)
 	ExchangeSession(exchange string) (session string, found bool, err error)
 	LacksContext(ctx context.Context, session, turn string, h store.TurnHolding) (store.Lacking, error)
+	TurnStarts(session string) ([]store.TurnStartRow, error)
+	KeptPiece(hash string) ([]byte, bool, error)
 }
 
 // The reads of POST /api/v0/runner/attempts/{id}/read, one per method of
@@ -64,17 +68,90 @@ const (
 	ReadContinuation   = "continuation"
 	ReadUsedReplay     = "used_replay"
 	ReadTranscript     = "transcript"
+	// Protocol 29 (#1035): one read for what the ones above read a turn at
+	// a time or a call at a time.
+	ReadTurnRecord  = "turn_record"
+	ReadTurnStarts  = "turn_starts"
+	ReadTurnPrompts = "turn_prompts"
 )
 
 // HistoryRead is the body of POST /api/v0/runner/attempts/{id}/read.
 type HistoryRead struct {
-	Number   int    `json:"number" doc:"The current attempt's number."`
-	Protocol int    `json:"protocol,omitempty" doc:"The runner protocol the runner speaks."`
-	Op       string `json:"op" doc:"The read: turn_start, turn_budget, session_turns, turn_calls, turn_incomplete, turn_closed, turn_notes, turn_end, turn_ran, call_context, reply, continuation, used_replay or transcript."`
-	Session  string `json:"session" doc:"The session read: the attempt's own. Any other gets 403."`
-	Turn     string `json:"turn,omitempty" doc:"The turn read, for a turn_ read."`
-	Exchange string `json:"exchange,omitempty" doc:"The call read, for call_context and reply: a call of the session. One of another session gets 403."`
-	Full     bool   `json:"full,omitempty" doc:"For call_context: each piece's bytes too."`
+	Number   int      `json:"number" doc:"The current attempt's number."`
+	Protocol int      `json:"protocol,omitempty" doc:"The runner protocol the runner speaks."`
+	Op       string   `json:"op" doc:"The read: turn_start, turn_budget, session_turns, turn_calls, turn_incomplete, turn_closed, turn_notes, turn_end, turn_ran, call_context, reply, continuation, used_replay, transcript, turn_record, turn_starts or turn_prompts."`
+	Session  string   `json:"session" doc:"The session read: the attempt's own. Any other gets 403."`
+	Turn     string   `json:"turn,omitempty" doc:"The turn read, for a turn_ read."`
+	Exchange string   `json:"exchange,omitempty" doc:"The call read, for call_context and reply: a call of the session. One of another session gets 403."`
+	Full     bool     `json:"full,omitempty" doc:"For call_context: each piece's bytes too."`
+	Turns    []string `json:"turns,omitempty" doc:"For turn_prompts: the turns whose prompts are read."`
+}
+
+// HistoryTurns is turn_record's value: everything the reads of one turn
+// answer (turn_start to turn_ran, and call_context with full and reply for
+// each of its calls), of the turn read and of each turn its history may be
+// built on: the one before a turn that ran no model, or none of whose calls
+// got a 2xx (replay's ranHistory and notReached). Each piece's bytes go once,
+// however many of the turns' calls carry it: a turn's calls carry most of
+// each other's pieces.
+type HistoryTurns struct {
+	Turns  []HistoryTurn  `json:"turns"`
+	Pieces []HistoryBytes `json:"pieces"`
+}
+
+// HistoryTurn is one turn of a turn_record.
+type HistoryTurn struct {
+	Turn        string            `json:"turn"`
+	Found       bool              `json:"found,omitempty"`
+	Start       TurnStartValue    `json:"start"`
+	Budget      float64           `json:"budget,omitempty"`
+	BudgetFound bool              `json:"budget_found,omitempty"`
+	Ran         store.Ran         `json:"ran"`
+	Incomplete  bool              `json:"incomplete,omitempty"`
+	Closed      bool              `json:"closed,omitempty"`
+	End         store.TurnEnd     `json:"end"`
+	Notes       []store.GivenNote `json:"notes,omitempty"`
+	Calls       []store.Call      `json:"calls,omitempty"`
+	Requests    []HistoryRequest  `json:"requests,omitempty"`
+	Replies     []HistoryReplyRef `json:"replies,omitempty"`
+}
+
+// HistoryBytes is a piece's bytes, base64, once for every call that
+// carries it.
+type HistoryBytes struct {
+	Hash string `json:"hash"`
+	JSON []byte `json:"json"`
+}
+
+// HistoryRef is a piece of a call: its place in HistoryTurns.Pieces.
+type HistoryRef struct {
+	Kind  string `json:"k,omitempty"`
+	Label string `json:"l,omitempty"`
+	N     int    `json:"n"`
+}
+
+// HistoryRequest is a call's stored request, as call_context with full
+// reads it, each piece by its place in HistoryTurns.Pieces.
+type HistoryRequest struct {
+	Exchange   string       `json:"exchange"`
+	Session    string       `json:"session"`
+	Vendor     string       `json:"vendor"`
+	Time       time.Time    `json:"time"`
+	Size       int          `json:"size"`
+	StopReason string       `json:"stop_reason,omitempty"`
+	Reply      *HistoryRef  `json:"reply,omitempty"`
+	Request    []byte       `json:"request,omitempty"`
+	Pieces     []HistoryRef `json:"pieces"`
+}
+
+// HistoryReplyRef is a call's stored reply, as reply reads it, its message
+// by its place in HistoryTurns.Pieces.
+type HistoryReplyRef struct {
+	Exchange string    `json:"exchange"`
+	Status   int       `json:"status"`
+	Stop     string    `json:"stop,omitempty"`
+	Time     time.Time `json:"time"`
+	N        int       `json:"n"`
 }
 
 // HistoryPiece is a store.Piece on the wire. Its bytes go base64, never as
@@ -199,24 +276,43 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 		fail(w, http.StatusForbidden, readOther)
 		return
 	}
+	a, err := Answer(s.cfg.History, b)
+	switch {
+	case errors.Is(err, errReadOther):
+		fail(w, http.StatusForbidden, readOther)
+	case errors.Is(err, errUnknownRead):
+		fail(w, http.StatusBadRequest, "op is not a read this service knows")
+	case err != nil:
+		s.internal(w)
+	default:
+		writeJSON(w, http.StatusOK, a)
+	}
+}
+
+var (
+	errReadOther   = errors.New(readOther)
+	errUnknownRead = errors.New("op is not a read this service knows")
+)
+
+// Answer answers the read b from h. b.Session is the runner's own: the
+// caller checked it. A call of another session is refused (errReadOther).
+func Answer(h HistoryReader, b HistoryRead) (HistoryAnswer, error) {
 	if b.Op == ReadCallContext || b.Op == ReadReply {
-		session, found, err := s.cfg.History.ExchangeSession(b.Exchange)
+		session, found, err := h.ExchangeSession(b.Exchange)
 		if err != nil {
-			s.internal(w)
-			return
+			return HistoryAnswer{}, err
 		}
 		if !found {
-			writeJSON(w, http.StatusOK, HistoryAnswer{})
-			return
+			return HistoryAnswer{}, nil
 		}
 		if session != b.Session {
-			fail(w, http.StatusForbidden, readOther)
-			return
+			return HistoryAnswer{}, errReadOther
 		}
 	}
-	h, sess, turn := s.cfg.History, b.Session, b.Turn
+	sess, turn := b.Session, b.Turn
 	var a HistoryAnswer
 	var v any
+	var err error
 	switch b.Op {
 	case ReadTurnStart:
 		var t TurnStartValue
@@ -256,18 +352,204 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 		v, err = h.UsedReplay(sess)
 	case ReadTranscript:
 		v, err = h.Transcript(sess)
+	case ReadTurnRecord:
+		v, err = turnRecord(h, sess, turn)
+	case ReadTurnStarts:
+		v, err = turnStarts(h, sess)
+	case ReadTurnPrompts:
+		v, err = turnPrompts(h, sess, b.Turns)
 	default:
-		fail(w, http.StatusBadRequest, "op is not a read this service knows")
-		return
+		return HistoryAnswer{}, errUnknownRead
 	}
 	if err == nil && v != nil {
 		a.Value, err = json.Marshal(v)
 	}
 	if err != nil {
-		s.internal(w)
-		return
+		return HistoryAnswer{}, err
 	}
-	writeJSON(w, http.StatusOK, a)
+	return a, nil
+}
+
+// turnRecord is turn_record's value: turn, and each turn its history may be
+// built on, one after another (HistoryTurns).
+func turnRecord(h HistoryReader, session, turn string) (HistoryTurns, error) {
+	var out HistoryTurns
+	at := map[string]int{} // a piece's place in out.Pieces, by hash
+	piece := func(hash string, b []byte) (int, error) {
+		if n, ok := at[hash]; ok {
+			return n, nil
+		}
+		if b == nil {
+			got, found, err := h.KeptPiece(hash)
+			if err != nil {
+				return 0, err
+			}
+			if !found {
+				return 0, errors.New("jobs: a piece of a stored call is not kept")
+			}
+			b = got
+		}
+		at[hash] = len(out.Pieces)
+		out.Pieces = append(out.Pieces, HistoryBytes{Hash: hash, JSON: b})
+		return at[hash], nil
+	}
+	var turns []string // the session's, read once a turn leans on an earlier one
+	done := map[string]bool{}
+	next := []string{turn}
+	for len(next) > 0 {
+		t := next[0]
+		next = next[1:]
+		if done[t] {
+			continue
+		}
+		done[t] = true
+		rec, err := oneTurn(h, session, t, piece)
+		if err != nil {
+			return HistoryTurns{}, err
+		}
+		out.Turns = append(out.Turns, rec)
+		if !rec.Found || !(rec.Ran.NoModel || noneAccepted(rec.Calls)) {
+			continue
+		}
+		if turns == nil {
+			if turns, err = h.SessionTurns(session); err != nil {
+				return HistoryTurns{}, err
+			}
+		}
+		for i, u := range turns {
+			if u == t && i+1 < len(turns) {
+				next = append(next, turns[i+1])
+			}
+		}
+	}
+	return out, nil
+}
+
+// noneAccepted says no call of calls got a 2xx: a turn whose history may be
+// the turn before it and a note (replay's notReached).
+func noneAccepted(calls []store.Call) bool {
+	for _, c := range calls {
+		if c.Responded && c.Status >= 200 && c.Status < 300 {
+			return false
+		}
+	}
+	return true
+}
+
+// oneTurn is what the reads of (session, turn) answer, each piece's bytes
+// through piece.
+func oneTurn(h HistoryReader, session, turn string, piece func(hash string, b []byte) (int, error)) (HistoryTurn, error) {
+	rec := HistoryTurn{Turn: turn}
+	var err error
+	if rec.Start.Prompt, rec.Start.ReplayFrom, rec.Start.Transcript, rec.Found, err = h.TurnStart(session, turn); err != nil {
+		return rec, err
+	}
+	if rec.Budget, rec.BudgetFound, err = h.TurnBudget(session, turn); err != nil {
+		return rec, err
+	}
+	if rec.Ran, err = h.TurnRan(session, turn); err != nil {
+		return rec, err
+	}
+	if rec.Incomplete, err = h.TurnIncomplete(session, turn); err != nil {
+		return rec, err
+	}
+	if rec.Closed, err = h.TurnClosed(session, turn); err != nil {
+		return rec, err
+	}
+	if rec.End, err = h.TurnEnd(session, turn); err != nil {
+		return rec, err
+	}
+	if rec.Notes, err = h.TurnNotes(session, turn); err != nil {
+		return rec, err
+	}
+	if rec.Calls, err = h.TurnCalls(session, turn); err != nil {
+		return rec, err
+	}
+	for _, c := range rec.Calls {
+		// As call_context and reply: a call whose body is another session's
+		// is refused, and one with none is not there.
+		owner, found, err := h.ExchangeSession(c.Exchange)
+		if err != nil {
+			return rec, err
+		}
+		if !found {
+			continue
+		}
+		if owner != session {
+			return rec, errReadOther
+		}
+		rep, replied, err := h.Reply(c.Exchange)
+		if err != nil {
+			return rec, err
+		}
+		if replied {
+			n, err := piece(body.Piece{JSON: rep.Message}.Hash(), rep.Message)
+			if err != nil {
+				return rec, err
+			}
+			rec.Replies = append(rec.Replies, HistoryReplyRef{Exchange: rep.Exchange, Status: rep.Status, Stop: rep.Stop, Time: rep.Time, N: n})
+		}
+		cc, ok, err := h.CallContext(c.Exchange, false)
+		if err != nil {
+			return rec, err
+		}
+		if !ok {
+			continue
+		}
+		q := HistoryRequest{Exchange: cc.Exchange, Session: cc.Session, Vendor: cc.Vendor, Time: cc.Time, Size: cc.Size,
+			StopReason: cc.StopReason, Request: []byte(cc.Request), Pieces: make([]HistoryRef, len(cc.Pieces))}
+		for i, p := range cc.Pieces {
+			n, err := piece(p.Hash, nil)
+			if err != nil {
+				return rec, err
+			}
+			q.Pieces[i] = HistoryRef{Kind: p.Kind, Label: p.Label, N: n}
+		}
+		if cc.Reply != nil {
+			// The kept reply CallContext reads, the one Reply read above.
+			var msg []byte
+			if replied {
+				msg = rep.Message
+			}
+			n, err := piece(cc.Reply.Hash, msg)
+			if err != nil {
+				return rec, err
+			}
+			q.Reply = &HistoryRef{Kind: cc.Reply.Kind, Label: cc.Reply.Label, N: n}
+		}
+		rec.Requests = append(rec.Requests, q)
+	}
+	return rec, nil
+}
+
+// turnStarts is turn_starts' value: every turn of the session, each with
+// its prompt's keys in place of the prompt (replay.Start).
+func turnStarts(h HistoryReader, session string) ([]replay.Start, error) {
+	rows, err := h.TurnStarts(session)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]replay.Start, len(rows))
+	for i, r := range rows {
+		out[i] = replay.Start{Turn: r.Turn, Transcript: r.Transcript, Keys: replay.PromptKeys(r.Prompt)}
+	}
+	return out, nil
+}
+
+// turnPrompts is turn_prompts' value: the prompt of each of turns that has
+// a turn.started, by turn.
+func turnPrompts(h HistoryReader, session string, turns []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, t := range turns {
+		p, _, _, found, err := h.TurnStart(session, t)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			out[t] = p
+		}
+	}
+	return out, nil
 }
 
 // MaxHeld bounds the events, calls and replies one held question names.

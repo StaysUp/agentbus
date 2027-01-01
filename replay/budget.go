@@ -79,6 +79,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -380,35 +381,59 @@ func (s *sentHistory) differs(hist []json.RawMessage) bool {
 // whose message is not found (a summarised one, or another harness's) is
 // part of the one before it; what comes before the oldest found is the head
 // (context items, a system message, the summary), which is never shortened.
+//
+// It reads the session's turns at once, each with its prompt's keys
+// (PromptKeys), and then the prompts of only the turns a message may carry
+// (candidates): a long session is two reads, however many turns it has
+// (#1035). A message carries a prompt only in a text promptTexts gives, so a
+// turn no key of which is among those texts' cannot match, and the search
+// skips it: the segments are those a search of every turn finds.
 func (r *Replayer) segments(session, from string, msgs []json.RawMessage) []segment {
-	turns, err := r.src.SessionTurns(session)
+	starts, err := r.starts(session)
 	if err != nil {
 		return nil
 	}
 	at := -1
-	for i, t := range turns {
-		if t == from {
+	for i, s := range starts {
+		if s.Turn == from {
 			at = i
 		}
 	}
 	if at < 0 {
 		return nil
 	}
+	carried := map[string]bool{}
+	for _, m := range msgs {
+		for _, t := range r.f.promptTexts(m) {
+			carried[promptKey(t)] = true
+		}
+	}
+	var may []string
+	for _, s := range starts[at:] {
+		if slices.ContainsFunc(s.Keys, func(k string) bool { return carried[k] }) {
+			may = append(may, s.Turn)
+		}
+		if s.Transcript {
+			break
+		}
+	}
+	prompts, err := r.prompts(session, may)
+	if err != nil {
+		return nil
+	}
 	end := len(msgs)
 	var segs []segment
-	for _, t := range turns[at:] {
-		ti, err := r.turn(session, t)
-		if err != nil || !ti.found {
-			continue
-		}
-		for i := end - 1; i >= 0; i-- {
-			if r.f.isPrompt(msgs[i], ti.prompt) {
-				segs = append(segs, segment{turn: t, prompt: ti.prompt, start: i})
-				end = i
-				break
+	for _, s := range starts[at:] {
+		if p, ok := prompts[s.Turn]; ok {
+			for i := end - 1; i >= 0; i-- {
+				if r.f.isPrompt(msgs[i], p) {
+					segs = append(segs, segment{turn: s.Turn, prompt: p, start: i})
+					end = i
+					break
+				}
 			}
 		}
-		if ti.transcript {
+		if s.Transcript {
 			break // nothing of an earlier turn stands behind it
 		}
 	}

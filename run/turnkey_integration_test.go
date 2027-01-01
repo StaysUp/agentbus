@@ -227,7 +227,7 @@ func TestToolServerHasOneName(t *testing.T) {
 				continue
 			}
 			first := turn.ID
-			e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{Turn: first}, nil }
+			e.cfg.ReplayBase = func(string, string, string) (ReplayPlan, error) { return ReplayPlan{Turn: first}, nil }
 			if turn, err = e.Start(Request{Harness: h, Session: session, Made: true, Prompt: "again", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames}); err != nil {
 				t.Fatalf("%s: next turn: %v", h, err)
 			}

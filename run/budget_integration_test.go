@@ -29,7 +29,7 @@ func TestTurnRecordsItsHistoryBudget(t *testing.T) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 			}}
 		if replay {
-			cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
+			cfg.ReplayBase = func(string, string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 		}
 		e, err := New(cfg)
 		if err != nil {

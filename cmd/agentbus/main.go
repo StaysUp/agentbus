@@ -1084,7 +1084,7 @@ func start(c config) (*service, error) {
 		replaySrc, engineHistory = hist, hist
 	}
 	var notes *lazyNotes
-	var replayBase func(string, string) (engine.ReplayPlan, error)
+	var replayBase func(string, string, string) (engine.ReplayPlan, error)
 	if !c.noReplay {
 		claudeReplay, codexReplay, chatReplay = replay.New(replaySrc), replay.NewCodex(replaySrc), replay.NewChatCompletions(replaySrc)
 		// The history budget is the person's setting on control (the policy's
@@ -1101,7 +1101,7 @@ func start(c config) (*service, error) {
 			r.SetBudget(budget)
 			r.SetNotes(notes)
 		}
-		replayBase = func(agent, session string) (engine.ReplayPlan, error) {
+		replayBase = func(agent, session, turn string) (engine.ReplayPlan, error) {
 			// Each harness names the history format own replay uses for it.
 			r := claudeReplay
 			if h, ok := harness.Get(agent); ok {
@@ -1112,7 +1112,7 @@ func start(c config) (*service, error) {
 					r = chatReplay
 				}
 			}
-			return replayPlan(r.Base(session))
+			return replayPlan(r.BaseFor(session, turn))
 		}
 	}
 	baseURL := "http://" + agentAddr(ln.Addr())
