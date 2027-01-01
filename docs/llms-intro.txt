@@ -165,13 +165,14 @@ command line, a file or your reply:
 agentbus join <control's address> -code-stdin
 ```
 
-That one command adds the machine and goes on as its runner: the machine works while it runs. It prints the command to start it again. In a setup script,
+That one command adds the machine and runs as its runner, printing how to restart it. In a setup script,
 `-add-only` only adds it. Only the key a machine joined with, or one above it, may
 change it. To join again it needs a code made with its `id` as `machine` (a removed one: any code of yours). While a machine is not `online`, `not_running` says why and what to run there.
 
 To choose the machine for a turn with no folder, send `on`, its name or `id`, with `scratch: own`.
 A label says what a machine has that its runner cannot see, such as `gpu`: set one with
-`PUT /api/v0/runners/{id}/labels/{label}`. An agent that needs it then runs there.
+`PUT /api/v0/runners/{id}/labels/{label}`. An agent whose `needs`
+(`PUT /api/v0/agents/{id}`) or package's name it runs only there.
 
 ## Policy and refusals
 

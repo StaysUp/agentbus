@@ -166,6 +166,31 @@ when the package has come to need more. Make such an agent again from the
 package to have its needs. A turn of an agent with no needs,
 on a machine without the agent's program, ends failed and says how to install it.
 
+An agent can also say what a machine must have itself, in its own `needs`: the
+same list, with the same check, as a package's `needs.runner`. Set it when you
+make the agent, or with an edit (`PUT /api/v0/agents/{id}`). An edit that leaves
+`needs` out keeps them, and `[]` removes them. This works for any agent, made
+from someone else's package too. Its turns then run only on a machine that has
+all of `from.needs` and all of `needs`, by the same rule. To keep a daily
+automation's agent on the machine that is always on, label that machine and
+need the label:
+
+```sh
+curl -X PUT $AGENTBUS/api/v0/runners/<machine id>/labels/always-on
+curl -X PUT $AGENTBUS/api/v0/agents/<agent id> -d '{"name": "Nightly",
+  "harness": "claude", "access": "subscription",
+  "needs": [{"name": "always-on", "how": "Runs on the office server only."}]}'
+```
+
+A laptop that joins now and then never takes its turns, even when it is free,
+and a step of an automation that asks the agent waits for that machine. The
+name of a need is a label's name, so `always-on` works, and `how` is required,
+as in a package: `why` on the agent shows it. An edit that adds a need a session's machine lacks
+holds that session: its queued turns wait, and say why in `wait_why`, a new
+turn there is refused, and neither goes to another machine. A turn already
+running ends where it is. Remove the need, or give the machine the label, and
+the waiting turns run.
+
 An agent's description is its role, up to 16 KiB. A Claude Code or
 Codex turn is told the whole role. OpenCode and Antigravity turns get no instructions (see Known
 limits below), so they do not get the role either.
