@@ -190,6 +190,7 @@ type Runner struct {
 	// after a newer removal leaves that removal's sweep due.
 	removals, swept atomic.Int64
 	id, token       string
+	control         string // control's id (jobs.ControlID)
 	name            string // its name on control
 	heartbeat       time.Duration
 	lease           time.Duration
@@ -390,6 +391,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 		r.down.answered()
 		if status == http.StatusOK {
 			r.id, r.token, r.name = st.Runner, st.Token, rn.Name
+			r.control = rn.Control
 			r.ctlProto.Store(int32(rn.Protocol))
 			r.heartbeat, r.lease = time.Duration(st.HeartbeatMS)*time.Millisecond, time.Duration(st.LeaseMS)*time.Millisecond
 			r.gen = rn.Generation
@@ -464,6 +466,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 		return nil, fmt.Errorf("runner: enroll answered %d", status)
 	}
 	r.id, r.token, r.name, r.started = e.Runner.ID, e.Token, e.Runner.Name, true
+	r.control = e.Control
 	r.ctlProto.Store(int32(e.Protocol))
 	r.heartbeat, r.lease = time.Duration(e.Heartbeat)*time.Millisecond, time.Duration(e.Lease)*time.Millisecond
 	r.setInterval(e.ProbeMS)
@@ -528,9 +531,9 @@ func parseRelease(v string) ([3]int, bool) {
 var ErrIdentityThere = errors.New("runner: a runner's identity is already saved there")
 
 // SaveIdentity keeps a runner's identity in path, the runner's StateFile, as
-// Enroll reads it: what agentbus login does once the person approved the
-// machine. It never replaces one already there (ErrIdentityThere), so of two
-// logins on one data folder the first to be approved keeps it. Whole or not
+// Enroll reads it: what agentbus join does once control let the machine in. It
+// never replaces one already there (ErrIdentityThere), so of two joins on one
+// data folder the first to be let in keeps it. Whole or not
 // at all: written aside and flushed, then linked into place (durable).
 func SaveIdentity(path string, rn queue.Runner, token string, heartbeatMS, leaseMS int64) error {
 	return saveIdentity(durable{}, path, rn, token, heartbeatMS, leaseMS)
@@ -623,6 +626,10 @@ func saveState(d durable, path string, st state) error {
 
 // ID is the runner's id.
 func (r *Runner) ID() string { return r.id }
+
+// Control is the id of the control the runner enrolled with (jobs.ControlID),
+// "" from a control before 0.8.1.
+func (r *Runner) Control() string { return r.control }
 
 // Name is the runner's name on control, as it was enrolled or joined.
 func (r *Runner) Name() string { return r.name }

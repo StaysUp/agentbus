@@ -98,7 +98,6 @@ var actions = map[string]Level{
 	"listSubscriptions":   Permissions,
 	"newSignInCode":       Permissions,
 	"refreshIntegration":  Permissions,
-	"refuseMachine":       Permissions,
 	"removeAgent":         Permissions,
 	"removeAnthropicKey":  Permissions,
 	"removeAutomation":    Permissions,
@@ -145,6 +144,7 @@ var retired = map[string]bool{
 	"patchPermissions": true,
 	"putInstructions":  true,
 	"putPermissions":   true,
+	"refuseMachine":    true,
 	"turnChanges":      true,
 	"turnDiff":         true,
 	"updateWorkspace":  true,
@@ -230,6 +230,11 @@ const (
 	Folder      = "Folder"
 	Automation  = "Automation"
 )
+
+// Machine is the type of a machine that a key joined. Its maker is asked (Held), and no
+// line names one: to every line it is as an untyped object, so it is none of
+// ResourceTypes, and sharing one has no shape yet.
+const Machine = "Machine"
 
 // ResourceTypes are the types a line's object names.
 var ResourceTypes = []string{Agent, Session, KeyType, Integration, Model, Folder, Automation}

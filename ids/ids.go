@@ -38,6 +38,10 @@ type AgentID string
 // else is asked of it.
 type AgentText string
 
+// MachineID names a machine (con_ and 16 hex digits), by the id it makes and keeps
+// itself. So it is what a machine says it is, and never proves whose it is.
+type MachineID string
+
 // AutomationID names an automation, the same one after another took its name.
 type AutomationID string
 

@@ -9,11 +9,10 @@
 //     every other machine joins by agentbus login (login.go).
 //   - a runner token, made when a runner registers or signs in and returned
 //     once: every other call, for its own runner and the attempts it holds,
-//     and only once its runner exists (a sign-in the person approved) and is
-//     not removed.
+//     and only while its runner is not removed.
 //
-// POST /api/v0/runner/login takes no token: anyone who reaches control may
-// ask to sign a machine in, and the person decides.
+// POST /api/v0/runner/join takes no token but a join code made ahead, which lets
+// one machine in, once. GET on it says which control this is, to anyone.
 //
 // An API key is not taken here, nor known: the turn tokens control signs
 // for runners' turns are keyed by control's turn keys (Config.TurnKeys,
@@ -318,6 +317,9 @@ type Config struct {
 	// it enrolls, so a runner newer than control refuses to start (upgrade
 	// control first). Empty is not told, and the runner skips the check.
 	Version string
+	// Control is control's id (ControlID), told to a machine that asks which
+	// control this is and to a runner with every answer to its beats.
+	Control string
 	// Lease and Heartbeat override the defaults, for tests. Zero keeps them.
 	Lease, Heartbeat, MaxWait, BodyWait time.Duration
 	// ProbeEvery is the probe interval control gives each runner, which its
@@ -453,9 +455,8 @@ func New(cfg Config) (*Server, error) {
 		s.fin = newFinisher(cfg.Queue, cfg.Record)
 	}
 	s.mux.HandleFunc("POST /api/v0/runner/register", s.enroll)
-	s.mux.HandleFunc("POST /api/v0/runner/login", s.loginStart)
-	s.mux.HandleFunc("GET /api/v0/runner/login", s.loginState)
-	s.mux.HandleFunc("DELETE /api/v0/runner/login", s.loginWithdraw)
+	s.mux.HandleFunc("GET /api/v0/runner/join", s.whoIsControl)
+	s.mux.HandleFunc("POST /api/v0/runner/join", s.join)
 	s.mux.HandleFunc("POST /api/v0/runner/ended", s.runner(s.ended))
 	s.mux.HandleFunc("POST /api/v0/runner/heartbeat", s.runner(s.runnerBeat))
 	s.mux.HandleFunc("GET /api/v0/runner/settings", s.runner(s.runnerSettings))
@@ -778,6 +779,8 @@ type RunnerBeat struct {
 type RunnerBeatReply struct {
 	queue.Runner
 	ControlVersion string `json:"control_version,omitempty"`
+	// Control is control's id (ControlID).
+	Control string `json:"control,omitempty"`
 	// Protocol is the runner protocol control speaks (ProtocolVersion), so a
 	// runner knows whether control serves its history (history.go).
 	Protocol int `json:"protocol,omitempty"`
@@ -818,7 +821,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 			s.internal(w)
 			return
 		}
-		writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: rn, ControlVersion: s.cfg.Version, Protocol: ProtocolVersion, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
+		writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: rn, ControlVersion: s.cfg.Version, Control: s.cfg.Control, Protocol: ProtocolVersion, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 		return
 	case !speaks(protocol):
 		fail(w, http.StatusBadRequest, protocolWhy)
@@ -896,16 +899,16 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 		return
 	}
 	if named || got.Named {
-		// Its enroll or sign-in named no machine: it is a machine, and
+		// It named no machine as it was let in: it is a machine, and
 		// listed, from this report on. Its runner.enrolled is told from
-		// the queue (runners_named), after its request's runner.asked.
+		// the queue (runners_named).
 		s.enrolled(got.Runner, false)
 		s.recordDue()
 	}
 	if got.Changed {
 		s.reported(got.Runner)
 	}
-	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Protocol: ProtocolVersion, Generation: got.Runner.Generation,
+	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Control: s.cfg.Control, Protocol: ProtocolVersion, Generation: got.Runner.Generation,
 		Report: got.Ask, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 }
 
@@ -995,6 +998,8 @@ type Enrolled struct {
 	// ControlVersion is control's release, for the runner to refuse a control
 	// older than itself. Absent when control does not know its release.
 	ControlVersion string `json:"control_version,omitempty"`
+	// Control is control's id (ControlID).
+	Control string `json:"control,omitempty"`
 	// Protocol is the runner protocol control speaks (ProtocolVersion).
 	Protocol int `json:"protocol,omitempty"`
 }
@@ -1029,7 +1034,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	rn, err := s.cfg.Queue.RegisterRunner(queue.DefaultTeam, b.Name, b.Labels, queue.HashToken(rt), b.Capabilities)
 	if errors.Is(err, queue.ErrMachineHeld) {
 		s.unspendEnrol(spent)
-		fail(w, http.StatusConflict, "the machine this runner names has a runner now; a machine moves to a new runner only by agentbus join, which the person approves")
+		fail(w, http.StatusConflict, "the machine this runner names has a runner now; a machine moves to a new runner only by agentbus join, with a code made for it")
 		return
 	}
 	if err != nil {
@@ -1039,8 +1044,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	knownToken(rt)
 	s.enrolled(rn, true)
-	writeJSON(w, http.StatusCreated, Enrolled{Runner: rn, Token: rt, Heartbeat: s.cfg.Heartbeat.Milliseconds(),
-		Lease: s.cfg.Lease.Milliseconds(), ProbeMS: s.cfg.ProbeEvery.Milliseconds(), ControlVersion: s.cfg.Version, Protocol: ProtocolVersion})
+	writeJSON(w, http.StatusCreated, s.enrolledAnswer(rn, rt))
 }
 
 // enrolRefused is the reply to an enroll without the enrollment token, or
@@ -1086,7 +1090,7 @@ func (s *Server) unspendEnrol(sum [32]byte) {
 	s.enrolMu.Unlock()
 }
 
-// checkEnroll says what is wrong with an enroll or a sign-in's body, or "".
+// checkEnroll says what is wrong with an enroll's or a join's body, or "".
 func (s *Server) checkEnroll(b EnrollRequest) string {
 	if !speaks(b.Protocol) {
 		return protocolWhy
@@ -1110,11 +1114,10 @@ func newRunnerToken() string {
 }
 
 // enrolled logs a runner added to control, and records it when record says
-// so: only the enroll of the built-in runner, which made no request. The
-// record names it by its machine id, so a runner whose enroll or sign-in
-// named no machine is recorded when its first report names one. An approved
-// sign-in, and a first report that names the machine, are recorded from the
-// queue, after the request (jobs/due.go), never here.
+// so: only the enroll of the built-in runner. The
+// record names it by its machine id, so a runner whose enroll named no machine
+// is recorded when its first report names one. That, and a machine that joins,
+// are recorded from the queue (jobs/due.go), never here.
 func (s *Server) enrolled(rn queue.Runner, record bool) {
 	if s.Logf != nil {
 		s.Logf("runner.enrolled id=%s machine=%s name=%q", rn.ID, rn.MachineID(), rn.Name)

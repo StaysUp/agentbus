@@ -36,7 +36,9 @@ const (
 // named, when it is online; else the only one online. status and msg say why
 // not, when msg is not empty. The same rule in agentbus up and server:
 // control has no machine of its own.
-func (a *API) typedMachine(machine string) (string, int, string) {
+// c is told which machine is not running, and what to run there, when it may
+// list them (queue.Runner.NotRunning).
+func (a *API) typedMachine(c *caller, machine string) (string, int, string) {
 	if machine != "" {
 		if !queue.ConnectorShape.MatchString(machine) {
 			return "", http.StatusBadRequest, "machine must be con_ and 16 hex digits: a machine's id, from GET /api/v0/runners"
@@ -46,6 +48,15 @@ func (a *API) typedMachine(machine string) (string, int, string) {
 			return "", http.StatusInternalServerError, "internal"
 		}
 		if !seen {
+			if seesMachines(c) {
+				rn, err := a.cfg.Queue.Machine(queue.DefaultTeam, machine)
+				if err != nil && !errors.Is(err, queue.ErrNotFound) {
+					return "", http.StatusInternalServerError, "internal"
+				}
+				if why := rn.NotRunning(a.cfg.Now()); err == nil && why != "" {
+					return "", http.StatusServiceUnavailable, why
+				}
+			}
 			return "", http.StatusServiceUnavailable, "machine " + machine + " is offline; start agentbus runner there, or name another"
 		}
 		return machine, 0, ""
@@ -56,7 +67,11 @@ func (a *API) typedMachine(machine string) (string, int, string) {
 	}
 	switch len(all) {
 	case 0:
-		return "", http.StatusServiceUnavailable, "no machine is online, so the folder cannot be reached; start agentbus runner on the folder's machine"
+		rows, err := a.cfg.Queue.Runners(queue.DefaultTeam)
+		if err != nil {
+			return "", http.StatusInternalServerError, "internal"
+		}
+		return "", http.StatusServiceUnavailable, "no machine is online, so the folder cannot be reached. " + queue.NotRunning(nil, rows, a.cfg.Now(), seesMachines(c))
 	case 1:
 		return all[0].ID, 0, ""
 	}
@@ -123,7 +138,7 @@ func (a *API) typedWorkspace(w http.ResponseWriter, r *http.Request, machine, pa
 	if done := a.workspaceByKey(w, r, key, hash); done {
 		return
 	}
-	machine, status, msg := a.typedMachine(machine)
+	machine, status, msg := a.typedMachine(callerOf(r), machine)
 	if msg != "" {
 		a.typedRefused(w, status, msg)
 		return

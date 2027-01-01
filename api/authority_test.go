@@ -256,7 +256,7 @@ var agentRefusals = map[string]string{
 	`API.ServeHTTP: "the Host header must name this service on 127.0.0.1, localhost or [::1]"`: limNoAgent,
 	`API.ServeHTTP: "this origin is not allowed"`:                                              limNoAgent,
 	`API.signIn: "a sign-in code is taken only from this service's own address"`:               limNoAgent,
-	`API.runnerLogin: "a machine asks to join only with agentbus join, not from a web page"`:   limNoAgent,
+	`API.runnerJoin: "a machine asks to join only with agentbus join, not from a web page"`:    limNoAgent,
 	`API.askOf: turnSessionTwice`:                                                              limNoAgent, // a turn named in two sessions at once
 	// A copy that is not the turn's own: where its edits land.
 	`API.mayWorkIn: why`:                       limWhere,
@@ -424,7 +424,7 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 			{"POST", "/api/v0/agents", `{"from":{"package":"test_lead"},"with":{"harness":"claude"}}`},
 			{"DELETE", "/api/v0/agents/a1", ""},
 			{"POST", "/api/v0/tools", "{}"},
-			{"POST", "/api/v0/runners/r1/remove", ""},
+			{"POST", "/api/v0/runners/codes", ""},
 			{"PUT", "/api/v0/subscriptions/anthropic/key", "{}"},
 			{"GET", "/api/v0/subscriptions", ""},
 			{"PUT", "/api/v0/secrets/model/anthropic", `{"value":"FAKE-copy-turn-secret-0123456789"}`},

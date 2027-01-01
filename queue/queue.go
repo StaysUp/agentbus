@@ -821,7 +821,12 @@ type Runner struct {
 	// or its default from the CPUs it reported.
 	Capacity int       `json:"capacity"`
 	Created  time.Time `json:"created"`
-	Seen     time.Time `json:"seen"`
+	// Seen is when it last asked for work. Before Created, it never has (Never).
+	Seen time.Time `json:"seen"`
+	// Server is the address its machine joined control at, for the command a
+	// person runs there (NotRunning). "" for one that joined before 0.8.1, and
+	// for the runner of agentbus up.
+	Server string `json:"-"`
 	// Caps: what the runner reported it can do; nil before its first report.
 	Caps *Capabilities `json:"capabilities,omitempty"`
 	// The rest is control's own, stamped by control's clock as reports
@@ -1203,7 +1208,7 @@ func openOn(driver, path string, now func() time.Time, owner ids.OwnerID) (*Queu
 			return nil, fmt.Errorf("queue: migrate sessions to copies: %w", err)
 		}
 	}
-	if _, err := db.Exec(schema + loginsSchema + notesSchema + carriesSchema + keysSchema + signInsSchema + agentsSchema + integrationsSchema + labelsSchema); err != nil {
+	if _, err := db.Exec(schema + notesSchema + carriesSchema + keysSchema + signInsSchema + agentsSchema + integrationsSchema + labelsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("queue: create tables: %w", err)
 	}
@@ -1492,8 +1497,8 @@ func (q *Queue) RegisterRunner(team, name string, labels []string, tokenHash str
 		}
 		// The enrollment token is control's own: an enroll that names a
 		// machine with a sign-in moves it to this one (machines.go), but
-		// never from a runner seen within RunnerFresh. Only the person's
-		// approval of a sign-in takes a live machine (ApproveLoginBy).
+		// never from a runner seen within RunnerFresh. Only a join code made
+		// for the machine takes a live one (Join).
 		if caps == nil || caps.Role != "" {
 			return nil // a connector of a build before 0.5 holds no machine
 		}
@@ -1543,7 +1548,7 @@ func (q *Queue) runner(where string, arg string) (Runner, error) {
 	return r, nil
 }
 
-var runnerCols = `id, team, name, labels, at_once, created, seen, caps, generation, reported, probe_ms, since, protocol, protocol_at, folder_since, homes_reported, key, ` + setLabelsCol
+var runnerCols = `id, team, name, labels, at_once, created, seen, caps, generation, reported, probe_ms, since, protocol, protocol_at, folder_since, homes_reported, key, server, ` + setLabelsCol
 
 func scanRunner(s scanner) (Runner, error) {
 	var r Runner
@@ -1552,7 +1557,7 @@ func scanRunner(s scanner) (Runner, error) {
 	var created, seen, probeMS int64
 	var reported, protocolAt, atOnce, homesReported sql.NullInt64
 	if err := s.Scan(&r.ID, &r.Team, &r.Name, &labels, &atOnce, &created, &seen, &caps,
-		&r.Generation, &reported, &probeMS, &since, &r.Protocol, &protocolAt, &folderSince, &homesReported, &r.Key, &setLabels); err != nil {
+		&r.Generation, &reported, &probeMS, &since, &r.Protocol, &protocolAt, &folderSince, &homesReported, &r.Key, &r.Server, &setLabels); err != nil {
 		return r, err
 	}
 	if reported.Valid {

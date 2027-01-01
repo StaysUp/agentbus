@@ -271,19 +271,16 @@ func TestXProcOlderRunnerRefused(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(b)
 	}
-	// An agentbus login of protocol 8: refused, saying why.
-	code, body := post("/api/v0/runner/login", "", `{"name":"old","capacity":1,"protocol":8}`)
+	// A join of protocol 8: refused, saying why.
+	code, body := post("/api/v0/runner/join", "", `{"name":"old","capacity":1,"protocol":8}`)
 	if code != 400 || !strings.Contains(body, "another runner protocol than control") {
-		t.Fatalf("login of protocol 8: %d %s", code, body)
+		t.Fatalf("join of protocol 8: %d %s", code, body)
 	}
 	// A machine that joined under this release, then ran an older one.
-	code, body = post("/api/v0/runner/login", "", `{"name":"old","capacity":1,"protocol":26,"capabilities":{"machine":"con_00000000000000ab"}}`)
-	var started jobs.LoginStarted
+	code, body = post("/api/v0/runner/join", "", `{"name":"old","capacity":1,"protocol":26,"capabilities":{"machine":"con_00000000000000ab"},"join_code":"`+joinCodeOf(t, x, "")+`"}`)
+	var started jobs.Enrolled
 	if code != 201 || json.Unmarshal([]byte(body), &started) != nil {
-		t.Fatalf("login: %d %s", code, body)
-	}
-	if code, b := x.post("/api/v0/runners/pending/"+started.Login+"/approve", map[string]string{"code": started.Code}); code != 204 {
-		t.Fatalf("approve: %d %s", code, b)
+		t.Fatalf("join: %d", code)
 	}
 	code, body = post("/api/v0/runner/heartbeat", started.Token,
 		`{"capacity":1,"capabilities":{"harnesses":[{"name":"claude","found":true,"signed_in":true}]}}`)

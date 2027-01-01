@@ -3,6 +3,7 @@
 //	agentbus up [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-name NAME]
 //	agentbus server [-listen 127.0.0.1:8787]
 //	agentbus runner -server URL
+//	agentbus join URL
 //	agentbus version
 //
 // modes.go says what each mode runs. up starts one service on one address, 127.0.0.1:8787 unless -listen says
@@ -161,7 +162,19 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// join is the documented name (0.6.11); login, its name before, does
 	// the same.
 	if args[0] == "join" || args[0] == "login" {
-		return runLogin(args[1:], runnerRoot, stdout, stderr, systemLogin(getenv))
+		d := systemLogin(getenv, runnerRoot)
+		d.goOn = func(root string, runArgs []string) int {
+			// No agent the runner starts has the join code in its environment.
+			_ = os.Unsetenv(joinCodeEnv)
+			// As agentbus runner started by hand on that folder.
+			return run(runArgs, func(k string) string {
+				if k == runnerHomeEnv {
+					return root
+				}
+				return getenv(k)
+			}, stdout, stderr)
+		}
+		return runLogin(args[1:], runnerRoot, stdout, stderr, d)
 	}
 	if args[0] == "open" {
 		return runOpen(args[1:], home, getenv, stdout, stderr)
@@ -179,6 +192,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	switch c.mode {
 	case modeRunner:
+		if getenv(runnerHomeEnv) == "" && getenv(builtinEnv) == "" {
+			// A control of its own folder (controlfolder.go); up's built-in
+			// runner keeps the one up gave it.
+			r, err := controlFolder(context.Background(), askClient(), runnerRoot, c.server, false)
+			if err != nil {
+				own.Print(err)
+				return 1
+			}
+			runnerRoot = r
+		}
 		// A runner keeps its own files in state/ and its turns' in work/.
 		real, err := realRunnerFolder(runnerRoot)
 		if err != nil {
@@ -767,7 +790,7 @@ func start(c config) (*service, error) {
 	// The enrollment token adds the built-in runner of agentbus up, and no
 	// other: it is made new at each start, kept in memory and never written,
 	// so no other machine can hold it. Every other machine joins by agentbus
-	// login, which the person approves; a runner has no token of this kind.
+	// join, with a code made for it; a runner has no token of this kind.
 	var enrollToken string
 	switch {
 	case c.hasQueue():
@@ -961,7 +984,7 @@ func start(c config) (*service, error) {
 		for _, p := range harness.Providers {
 			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name, Key: modelKey(p.Key, "", p.KeyLabel)}, chatcompletions.Adapter{})
 		}
-		js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
+		js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version, Control: jobs.ControlID(st.Owner()),
 			Heartbeat: c.heartbeat, ProbeEvery: c.probeEvery, Agents: saved, Packages: pkgs, Settings: cfgStore,
 			Record: st, History: st, Relay: relay, Secrets: secrets, TakeHold: holdTake(c.takeHold, c.logf)})
 		if err != nil {
@@ -1574,9 +1597,6 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 					for _, r := range gone {
 						svcLog.Printf("runner.gone id=%s name=%q seen=%s", r.ID, r.Name, r.Seen.Format(time.RFC3339))
 					}
-					if _, err := s.queue.ExpireLogins(); err != nil {
-						svcLog.Printf("queue.logins_failed")
-					}
 				}
 				// Record that each ended turn job ended, AFTER the steps above
 				// that end jobs (Sweep expires leases; CloseLost writes a lost
@@ -1713,6 +1733,10 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	}
 	if s.versions != nil {
 		s.versions.set(rn)
+	}
+	// Which control this folder is for, for the next start (controlfolder.go).
+	if err := markControl(c.home, rn.Control(), c.server); err != nil {
+		svcLog.Printf("runner.control_not_marked")
 	}
 	redact.Known.Pin(rn.Token())
 	if s.remote != nil {

@@ -83,7 +83,7 @@ func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, f
 		all := on.place(n.Runner)
 		if turns, known := turnNeeds(p); err == nil && known {
 			if at := on.place(turns); !at.Run {
-				now.RunnerWhy = at.NoneWhy("connected machine")
+				now.RunnerWhy = firstNonEmpty(queue.NotRunning(turns, on.all, on.now, false), at.NoneWhy("connected machine"))
 			}
 		}
 		switch first := slices.IndexFunc(n.Runner, func(r needs.RunnerNeed) bool { return !met(r) }); {
@@ -91,7 +91,9 @@ func (a *API) needsNow(c *caller, p packages.Package, rec *integration.Record, f
 		case err != nil:
 			why = "the runners' reports could not be read, so whether one has " + n.Runner[0].What() + " is not known; try again"
 		case first < 0:
-			why = "no connected machine has all of " + needs.What(n.Runner) + "; one machine must"
+			if why = queue.NotRunning(n.Runner, on.all, on.now, seesMachines(c)); why == "" {
+				why = "no connected machine has all of " + needs.What(n.Runner) + "; one machine must"
+			}
 		default:
 			why = on.lacks(n.Runner[first], seesMachines(c))
 		}
@@ -239,7 +241,8 @@ func (m machinesNow) place(list []needs.RunnerNeed) queue.Placement {
 
 // lacks says that no machine of m has n, and how to get it, in the package's own
 // words: those for the one system m's machines run, when they run one and named
-// says the reader may know it.
+// says the reader may know it. While none is connected, or one that may have it
+// has joined and never ran, it says that instead (queue.NotRunning).
 func (m machinesNow) lacks(n needs.RunnerNeed, named bool) string {
 	goos := ""
 	for i, r := range m.rows {
@@ -258,6 +261,12 @@ func (m machinesNow) lacks(n needs.RunnerNeed, named bool) string {
 		why = "no connected machine runs " + n.What()
 	case n.Version != "":
 		why = "no connected machine has " + n.What()
+	}
+	if off := queue.NotRunning([]needs.RunnerNeed{n}, m.all, m.now, named); off != "" {
+		if len(m.rows) == 0 {
+			return off
+		}
+		return why + ". " + off
 	}
 	how := n.On(goos).How
 	if h, ok := harness.Get(n.Name); ok && how == "" {

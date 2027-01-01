@@ -26,14 +26,17 @@ type Made struct {
 	// Agents are the keys of the agents that By made itself. Each sees it, and it is not
 	// theirs: every line that names it holds for them.
 	Agents []string
+	// Shown says the asker may read it, whoever made it: a no is then no secret, and is
+	// not Hidden. So is a machine in the list of machines.
+	Shown bool
 	// Own says no key is asked: the asker's own session or a thing it is making, or a
 	// thing that is no key's.
 	Own bool
 }
 
 // held are the types of object whose maker is asked. A key is one: it belongs to itself and
-// to every key above it.
-var held = map[string]bool{Agent: true, Session: true, Automation: true, KeyType: true}
+// to every key above it. So is a machine: to the key it joined with and those above.
+var held = map[string]bool{Agent: true, Session: true, Automation: true, KeyType: true, Machine: true}
 
 // Held says on names one thing of a type whose maker Decide asks: not every one of
 // the type, nor one with no name yet.
@@ -46,7 +49,8 @@ func Held(on string) bool {
 // thing, now: a list is all the key may do, so the rest goes unless it is written too. ""
 // when nothing does.
 func Losing(was, now Spec) string {
-	if was.Allow != nil || !slices.ContainsFunc(now.Allow, func(r Rule) bool { return r.On != "" && held[typeOf(r.On)] }) {
+	shares := func(r Rule) bool { return held[typeOf(r.On)] && slices.Contains(ResourceTypes, typeOf(r.On)) }
+	if was.Allow != nil || !slices.ContainsFunc(now.Allow, shares) {
 		return ""
 	}
 	var gone []string
@@ -113,6 +117,9 @@ func unseen(chain []Link, ask Ask, level Level) (d Decision, ok bool) {
 	}
 	if m.own(chain) || slices.Contains(m.Agents, chain[len(chain)-1].Key) {
 		return Decision{}, true
+	}
+	if m.Shown {
+		d = Decision{Rule: "it is another key's, and only that key and those above it may"}
 	}
 	for _, k := range chain[:len(chain)-1] {
 		if k.Key != m.By || k.Spec == nil {

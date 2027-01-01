@@ -151,24 +151,23 @@ shell has no AgentBus program: use the tools.
 
 ## Machines
 
-`/api/v0/runners` lists the machines: `online`, `labels`, the harnesses found there, and `pending`, those that
-wait for approval. To add one, your key must allow `approveMachine`. AgentBus must be installed there.
-First make a code, which lets in one new machine, once, for 10 minutes:
+`/api/v0/runners` lists the machines: `online`, `labels` and the harnesses there. To add one, make a
+code, which lets in one new machine, for 10 minutes. Your key must allow `approveMachine`:
 
 ```
 call_api POST /api/v0/runners/codes
 ```
 
-Then, on that machine, give it on standard input. Never put it in a command line, a file or your reply:
+On that machine, with AgentBus installed, give the code on standard input. Never put it in a
+command line, a file or your reply:
 
 ```
 agentbus join <control's address> -code-stdin
 ```
 
-It prints the command that starts the runner. That command must stay running: the machine works while it does.
-A machine that joined before needs a code of its own: send its `id` as `machine`. Without a code, `join` shows
-one on the machine's screen and waits: ask the person for it, and send it to
-`POST /api/v0/runners/pending/{id}/approve` as `code`.
+That one command adds the machine and goes on as its runner: the machine works while it runs. It prints the command to start it again. In a setup script,
+`-add-only` only adds it. Only the key a machine joined with, or one above it, may
+change it. To join again it needs a code made with its `id` as `machine` (a removed one: any code of yours). While a machine is not `online`, `not_running` says why and what to run there.
 
 To choose the machine for a turn with no folder, send `on`, its name or `id`, with `scratch: own`.
 A label says what a machine has that its runner cannot see, such as `gpu`: set one with

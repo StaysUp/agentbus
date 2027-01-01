@@ -24,6 +24,7 @@ package api
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -39,8 +40,8 @@ import (
 
 // Why a route is open: decided by lines alone, whoever made what it is of.
 const (
-	// openShared: a machine, a folder, a setting, a tool, a package, a model, a secret or
-	// an integration. No key is recorded as its maker, or nothing acts on it yet.
+	// openShared: a folder, a setting, a tool, a package, a model, a secret or an
+	// integration, which record no maker, and the read of a machine, which every key has.
 	openShared = "one for the whole control"
 	// openCarries: a transport, whose calls are routes or name an integration.
 	openCarries = "each call it carries is decided on its own"
@@ -50,19 +51,20 @@ const (
 
 // What the routes' descriptions say of sight and of a share.
 const (
-	sightDoc = "A key sees what it and the keys below it made, and nothing else: another key's, and that key itself, is left out here, and by its id it is answered as one that is not there (404). An agent also sees what the key that made it made itself, so the agents of one key see each other. The key that made a thing shares it with the keys below by an allow line with an on that names it. The root key sees everything."
-	shareDoc = "An allow line with an on, on the key that made an agent, a session, an automation or a key, also shares it with every key below, for the action it names: read on Agent::Codex shows Codex, and startTurn on Agent::Codex lets it be asked. A line with no on shares nothing, and on any other key a line with an on only narrows. "
+	machineDoc = "A machine belongs to the key it joined with (key_id) and to every key above that one. Only those may change it, whatever another key's lines allow: another key gets 403, and 404 for a machine that is not in its list. No line shares a machine yet. "
+	sightDoc   = "A key sees what it and the keys below it made, and nothing else: another key's, and that key itself, is left out here, and by its id it is answered as one that is not there (404). An agent also sees what the key that made it made itself, so the agents of one key see each other. The key that made a thing shares it with the keys below by an allow line with an on that names it. The root key sees everything."
+	shareDoc   = "An allow line with an on, on the key that made an agent, a session, an automation or a key, also shares it with every key below, for the action it names: read on Agent::Codex shows Codex, and startTurn on Agent::Codex lets it be asked. A line with no on shares nothing, and on any other key a line with an on only narrows. "
 )
 
-// checkOpen says why rt is refused, or "": a route of an agent, a session, an automation
-// or a key is held by its maker and is never open, and any other says why it is.
+// checkOpen says why rt is refused, or "": a route of an agent, a session, an automation,
+// a key or a change of a machine is held by its maker and is never open, and any other says why it is.
 func checkOpen(rt route) string {
 	held := policy.Held(policy.Named(rt.res, "x")) || rt.in != inNone
 	switch {
 	case held && rt.open != "":
 		return "is held by who made its thing, and says it is open"
 	case !held && rt.open == "":
-		return "must say why it is open: it names no agent, session, automation or key"
+		return "must say why it is open: it names no agent, session, automation, key or machine"
 	}
 	return ""
 }
@@ -177,6 +179,29 @@ func (c *caller) key(id, name string) object {
 		o.made = c.rootMade()
 	}
 	return c.told(o, policy.KeyType, id)
+}
+
+// machine is machine id, a removed one too: whose it is, queue says (MachineMade). It is
+// by its id to a refusal, and no line names it. Every key that may list the machines sees
+// it there while it is joined, so a refusal then says it is another key's, and hides only
+// one that is in no list.
+func (c *caller) machine(id ids.MachineID) object {
+	o := object{words: policy.Named(policy.Machine, string(id))}
+	switch {
+	case policy.SeesAll(c.Chain):
+	case !c.kept():
+		o.made = c.rootMade()
+	default:
+		o.made = c.sight.machine(id)
+		if o.made != nil && seesMachines(c) {
+			_, err := c.sight.a.cfg.Queue.Machine(queue.DefaultTeam, string(id))
+			if err != nil && !errors.Is(err, queue.ErrNotFound) {
+				c.sight.fail(err)
+			}
+			o.made.Shown = err == nil
+		}
+	}
+	return o
 }
 
 // automation is the automation of, as the record or a request's name gave it, there or
@@ -648,6 +673,16 @@ func (s *sight) key(id string) *policy.Made {
 	}
 	m.By = s.tree.By(id)
 	m.Agents = s.tree.Agents(m.By)
+	return m
+}
+
+// machine is whose machine id is, nil for one control never knew.
+func (s *sight) machine(id ids.MachineID) *policy.Made {
+	m, err := s.a.cfg.Queue.MachineMade(queue.DefaultTeam, id)
+	if err != nil {
+		s.fail(err)
+		return nil
+	}
 	return m
 }
 

@@ -32,15 +32,15 @@ func joinCodeAs(t *testing.T, e *env, key, machine string) string {
 }
 
 // joinWith asks to join machine with code, as agentbus join does.
-func joinWith(t *testing.T, e *env, code, machine string) (int, jobs.LoginStarted, string) {
+func joinWith(t *testing.T, e *env, code, machine string) (int, jobs.Enrolled, string) {
 	t.Helper()
-	b, _ := json.Marshal(jobs.LoginRequest{EnrollRequest: jobs.EnrollRequest{Name: "box", Protocol: jobs.ProtocolVersion,
+	b, _ := json.Marshal(jobs.JoinRequest{EnrollRequest: jobs.EnrollRequest{Name: "box", Protocol: jobs.ProtocolVersion,
 		Capabilities: &queue.Capabilities{OS: "linux", Machine: machine}}, JoinCode: code})
-	r := e.req(t, "POST", RunnerLoginPath, strings.NewReader(string(b)))
+	r := e.req(t, "POST", RunnerJoinPath, strings.NewReader(string(b)))
 	r.Header.Del("Authorization")
 	r.Header.Set("Content-Type", "application/json")
 	resp, raw := do(t, r)
-	var l jobs.LoginStarted
+	var l jobs.Enrolled
 	if resp.StatusCode == http.StatusCreated && json.Unmarshal([]byte(raw), &l) != nil {
 		t.Fatalf("join: %s", raw)
 	}
@@ -79,19 +79,15 @@ func machinesAs(t *testing.T, e *env, bearer string) RunnerList {
 
 // A code joins one machine, at once and once. What the machine gets is a
 // runner's token, which opens nothing of the client API. The record names the
-// machine and who made the code, after its request, and holds neither the code
-// nor the token.
+// machine and who made the code, and holds neither the code nor the token.
 func TestAJoinCodeJoinsOneMachineOnce(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	k := makeKeyAs(t, e, token, "assistant")
 	code := joinCodeAs(t, e, k.Key, "")
 	status, l, raw := joinWith(t, e, code, newBox)
-	if status != http.StatusCreated || l.Code != "" || !beats(t, e, l.Token) {
+	if status != http.StatusCreated || l.Runner.MachineID() != newBox || !beats(t, e, l.Token) {
 		t.Fatalf("join: %d %s", status, raw)
-	}
-	if code, raw := with(t, e, l.Token, "GET", RunnerLoginPath, ""); code != 200 || !strings.Contains(raw, `"state":"approved"`) {
-		t.Fatalf("the request's state: %d %s", code, raw)
 	}
 	for _, path := range []string{"/api/v0/runners", "/api/v0/keys/me", "/api/v0/sessions"} {
 		if code, raw := with(t, e, l.Token, "GET", path, ""); code != http.StatusUnauthorized {
@@ -105,9 +101,9 @@ func TestAJoinCodeJoinsOneMachineOnce(t *testing.T) {
 		t.Fatalf("machines: %+v", m)
 	}
 	tellDue(t, e)
-	asked, enrolled := recorded(t, e, event.RunnerAsked), recorded(t, e, event.RunnerEnrolled)
-	if len(asked) != 1 || len(enrolled) != 1 || enrolled[0].Runner != newBox || enrolled[0].By == nil || enrolled[0].By.KeyID != k.ID {
-		t.Fatalf("record: asked %+v, enrolled %+v", asked, enrolled)
+	enrolled := recorded(t, e, event.RunnerEnrolled)
+	if len(enrolled) != 1 || enrolled[0].Runner != newBox || enrolled[0].By == nil || enrolled[0].By.KeyID != k.ID {
+		t.Fatalf("record: %+v", enrolled)
 	}
 	recs, err := e.store.After(0, store.Filter{}, 10000)
 	if err != nil {
@@ -213,11 +209,10 @@ func TestAJoinCodeIsHeldToItsMakersKey(t *testing.T) {
 	}
 }
 
-// A plain code adds a new machine only. Sent with the id of a machine control
-// knows, listed or removed, it joins nothing, and the machine keeps its token.
-// A code made for the machine moves it to the new sign-in, as an approval does,
-// and lets in no other.
-func TestAPlainJoinCodeTakesNoKnownMachine(t *testing.T) {
+// A plain code takes over no machine that is listed: sent with its id, it joins
+// nothing, and the machine keeps its token.
+// A code made for the machine moves it to the new sign-in, and lets in no other.
+func TestAPlainJoinCodeTakesNoListedMachine(t *testing.T) {
 	t.Parallel()
 	var now atomic.Int64
 	now.Store(time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC).UnixNano())
@@ -248,9 +243,6 @@ func TestAPlainJoinCodeTakesNoKnownMachine(t *testing.T) {
 	now.Add(int64(2 * queue.RunnerFresh))
 	if code, raw := with(t, e, token, "POST", "/api/v0/runners/"+newBox+"/remove", ""); code != http.StatusNoContent {
 		t.Fatalf("remove: %d %s", code, raw)
-	}
-	if status, _, raw := joinWith(t, e, joinCodeAs(t, e, token, ""), newBox); status != http.StatusConflict {
-		t.Errorf("a plain code with a removed machine's id: %d %s, want 409", status, raw)
 	}
 	if status, _, raw := joinWith(t, e, joinCodeAs(t, e, token, newBox), newBox); status != http.StatusCreated {
 		t.Errorf("a removed machine, with its code: %d %s", status, raw)

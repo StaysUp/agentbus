@@ -83,11 +83,11 @@ const usage = `usage: agentbus up     [-listen 127.0.0.1:8787] [-origin http://l
        agentbus server [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-replay=false]
        agentbus runner -server URL [-name NAME] [-folder DIR]... [-hide DIR]... [-labels a,b] [-listen 127.0.0.1:0] [-replay=false]
        agentbus open   [-print]   (a new one-time sign-in link for the running up or server; opens it here)
-       agentbus join URL [runner's flags]    (on a machine, once: it joins the control at URL; approve it on the Machines page. agentbus login URL does the same)
+       agentbus join URL [-add-only] [runner's flags]    (on a machine, once, with a join code from the cockpit's Machines page: it joins the control at URL and runs its runner. agentbus login URL does the same)
        agentbus packages check FILE...   (checks package files, such as agents/founder.yaml, as the registry's CI does)
        agentbus record compact|swap [-runner]   (with the service stopped: write a smaller copy of the record, check it, then swap it in)
        agentbus version
-Control keeps its data in AGENTBUS_HOME (default ~/.local/share/agentbus); a runner, up's too, keeps everything in AGENTBUS_RUNNER_HOME (default ~/.local/share/agentbus-runner).`
+Control keeps its data in AGENTBUS_HOME (default ~/.local/share/agentbus); a runner, up's too, keeps everything in AGENTBUS_RUNNER_HOME (default ~/.local/share/agentbus-runner, and one beside it for each further control the machine joins).`
 
 // maxRunsRetired is what agentbus up says of -max-runs since 0.6.7.
 const maxRunsRetired = "-max-runs was retired in 0.6.7 and is ignored: turns you send start at once, and turns agents start are limited by each machine's turns at once, set on its row on control (PUT /api/v0/runners/{id}/turns-at-once; by default half its CPUs, 2 to 8; a change holds with no restart)"
@@ -259,8 +259,8 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 
 // enrollFileRemoved is what agentbus runner says to -enroll-token-file
 // since 0.5.1: control writes no enrollment token, and a machine joins only
-// by agentbus login, which the person approves.
-const enrollFileRemoved = "agentbus runner: -enroll-token-file was removed in 0.5.1: join this machine with agentbus join URL, and approve it on control's Machines page"
+// by agentbus join, with a code made for it.
+const enrollFileRemoved = "agentbus runner: -enroll-token-file was removed in 0.5.1: join this machine with agentbus join URL and a join code, which control's Machines page makes"
 
 // gatewayLocalRemoved is what agentbus runner -gateway local says since 0.5.10.
 // Every runner takes the same path: a key turn's key comes from control, and

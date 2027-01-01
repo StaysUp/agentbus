@@ -34,7 +34,7 @@ type Ask struct {
 	// Also is the object's other name, for a key: a line names one by its id
 	// or its name. "" for none.
 	Also string
-	// Made is who made the object, for an agent, a session or an automation: nil
+	// Made is who made the object, for one of a type that is held: nil
 	// is refused to every key but a root (sight.go).
 	Made *Made
 }
@@ -143,6 +143,9 @@ func Decide(chain []Link, ask Ask) Decision {
 	}
 	if d, ok := unseen(chain, ask, level); !ok {
 		return d
+	}
+	if typ, _, ok := strings.Cut(ask.On, "::"); ok && typ == Machine {
+		ask.On, ask.Also = "", "" // no line names one
 	}
 	var yes Decision
 	for _, k := range chain {

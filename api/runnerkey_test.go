@@ -11,7 +11,7 @@ import (
 )
 
 // A runner is born with one key: the one that made its join code, an agent's own when
-// its turn did; the one that approved it by hand; or the root for one enrolled with
+// its turn did; or the root for one enrolled with
 // control's token, as agentbus up's is. The list and the event of the join both say it,
 // to who may read that key, and one from before it was recorded says none.
 func TestARunnerIsBornWithAKey(t *testing.T) {
@@ -19,18 +19,11 @@ func TestARunnerIsBornWithAKey(t *testing.T) {
 	x := newSightEnv(t)
 	e := x.env
 	box := func(n string) string { return "con_00000000000000" + n }
-	byCode, byTurn, byHand, enrolled, older := box("c1"), box("c2"), box("c3"), box("c4"), box("c5")
+	byCode, byTurn, enrolled, older := box("c1"), box("c2"), box("c4"), box("c5")
 	for machine, bearer := range map[string]string{byCode: x.bob.key.Key, byTurn: "tok_" + x.bob.turn} {
 		if code, _, raw := joinWith(t, e, joinCodeAs(t, e, bearer, ""), machine); code != http.StatusCreated {
 			t.Fatalf("join: %d %s", code, raw)
 		}
-	}
-	code, l, raw := joinWith(t, e, "", byHand)
-	if code != http.StatusCreated || l.Code == "" {
-		t.Fatalf("ask to join: %d %s", code, raw)
-	}
-	if code, raw := with(t, e, x.alice.key.Key, "POST", "/api/v0/runners/pending/"+l.Login+"/approve", `{"code":"`+l.Code+`"}`); code/100 != 2 {
-		t.Fatalf("approve: %d %s", code, raw)
 	}
 	for _, m := range []string{enrolled, older} {
 		if _, err := e.q.RegisterRunner(queue.DefaultTeam, m, nil, queue.HashToken("tok-"+m), &queue.Capabilities{Machine: m}); err != nil {
@@ -40,7 +33,7 @@ func TestARunnerIsBornWithAKey(t *testing.T) {
 	execDB(t, e.jobsDB, `UPDATE runners SET key = '' WHERE name = '`+older+`'`)
 	tellDue(t, e)
 	agentKey := turnJob(t, e, x.bob.turn).Spec.AgentKey
-	want := map[string]string{byCode: x.bob.key.ID, byTurn: agentKey, byHand: x.alice.key.ID, enrolled: x.keyID(t), older: ""}
+	want := map[string]string{byCode: x.bob.key.ID, byTurn: agentKey, enrolled: x.keyID(t), older: ""}
 	seen := 0
 	for _, m := range machinesOf(t, e).Runners {
 		if key, ok := want[m.ID]; ok {
@@ -60,8 +53,8 @@ func TestARunnerIsBornWithAKey(t *testing.T) {
 			}
 		}
 	}
-	if told != 3 { // the two enrolled here made no request, and jobs tells of those
-		t.Errorf("%d joins are recorded, want 3", told)
+	if told != 2 { // the two enrolled here made no request, and jobs tells of those
+		t.Errorf("%d joins are recorded, want 2", told)
 	}
 
 	// Bob reads the keys that are his and his agent's, and is told of the others' machines

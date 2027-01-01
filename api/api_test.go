@@ -101,16 +101,12 @@ func (e *env) checkFolder(t *testing.T, path string) string {
 	return ref
 }
 
-// signIn is a runner of caps' machine that the person let in (agentbus
-// join): it takes the machine from the env's reporter row, which an enroll
+// signIn is a runner of caps' machine that joined with a code made for it
+// (agentbus join): it takes the machine from the env's reporter row, which an enroll
 // may not while that row is live.
 func (e *env) signIn(t *testing.T, caps *queue.Capabilities) queue.Runner {
 	t.Helper()
-	l, err := e.q.StartLogin(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")), "BCDFGHJK", caps)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := e.q.ApproveLogin(queue.DefaultTeam, l.ID, "BCDFGHJK")
+	r, err := e.q.Join(queue.DefaultTeam, queue.Join{Name: "studio mac", TokenHash: queue.HashToken(queue.NewID("tok_")), Caps: *caps, Only: caps.Machine})
 	if err != nil {
 		t.Fatal(err)
 	}

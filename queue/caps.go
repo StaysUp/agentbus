@@ -473,29 +473,25 @@ func addColumns(db *sql.DB) error {
 		{"ons", "skipped", "TEXT"},
 		{"ons", "skip_due", "INTEGER"},
 		// 0.7.2: the machines' facts the record does not hold yet (due.go,
-		// gone.go): a request to join and its end, and a runner gone, when
-		// control found it so (gone, cleared when it asks again; went keeps
-		// it), and back, when it asked again. A runner quiet at the upgrade
+		// gone.go): a runner gone, when control found it so (gone, cleared when
+		// it asks again; went keeps it), and back, when it asked again. A runner quiet at the upgrade
 		// is told gone once.
-		{"logins", "asked_due", "INTEGER"},
-		{"logins", "over_due", "INTEGER"},
-		// 1 once its runner.asked was marked: only such a request's end
-		// is told (due.go).
-		{"logins", "asked", "INTEGER"},
-		// 0.8: who made the code the machine joined with, as the record's by
-		// (JoinLogin).
-		{"logins", "actor", "TEXT NOT NULL DEFAULT ''"},
 		{"runners", "gone", "INTEGER"},
 		{"runners", "went", "INTEGER"},
 		{"runners", "back", "INTEGER"},
 		{"runners", "gone_due", "INTEGER"},
 		{"runners", "back_due", "INTEGER"},
-		// When a sign-in that named no machine first named one, and its
-		// mark (runner.enrolled).
+		// When the machine joined, or a runner that named none first named
+		// one, and its mark (runner.enrolled).
 		{"runners", "named", "INTEGER"},
 		{"runners", "named_due", "INTEGER"},
+		// 0.8.1: the address the machine joined at (Runner.Server).
+		{"runners", "server", "TEXT NOT NULL DEFAULT ''"},
 		// The key the runner was born with (Runner.Key). "" for one from before.
 		{"runners", "key", "TEXT NOT NULL DEFAULT ''"},
+		// 0.8.1: who made the code the machine joined with, as the record's by
+		// (Join).
+		{"runners", "actor", "TEXT NOT NULL DEFAULT ''"},
 		// 0.7.7 and 0.7.8 marked a scratch boxed here. Nothing reads or writes
 		// it since (scratch.go).
 		{"copies", "boxed", "INTEGER NOT NULL DEFAULT 0"},

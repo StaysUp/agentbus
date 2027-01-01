@@ -359,12 +359,12 @@ func TestAPIToolsCarryThePage(t *testing.T) {
 		return callStatus(t, v)
 	}
 	signIn := `{"method":"POST","path":"` + SignInPath + `","body":{"code":"wrong"}}`
-	join := `{"method":"POST","path":"` + RunnerLoginPath + `","body":{}}`
+	join := `{"method":"POST","path":"` + RunnerJoinPath + `","body":{}}`
 	for _, page := range []map[string]string{{"Origin": "https://example.com"}, {"Sec-Fetch-Site": "cross-site"}} {
 		for what, got := range map[string]int{
-			"sign in":             call(CallAPITool, signIn, page),
-			"ask to join":         call(CallAPITool, join, page),
-			"read a join request": call(ReadAPITool, `{"path":"`+RunnerLoginPath+`"}`, page),
+			"sign in":           call(CallAPITool, signIn, page),
+			"ask to join":       call(CallAPITool, join, page),
+			"ask which control": call(ReadAPITool, `{"path":"`+RunnerJoinPath+`"}`, page),
 		} {
 			if got != http.StatusForbidden {
 				t.Errorf("%v: %s is %d, want 403", page, what, got)

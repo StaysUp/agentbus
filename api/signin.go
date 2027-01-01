@@ -248,18 +248,18 @@ func signInLabel(ua string, now time.Time) string {
 	return cockpitLabel + ", " + day
 }
 
-// RunnerLoginPath is where a machine asks to join (agentbus join) and then
-// reads how its request stands. It takes no token, so ServeHTTP answers it
-// before its CORS step, as the sign-in code's route.
-const RunnerLoginPath = "/api/v0/runner/login"
+// RunnerJoinPath is where a machine asks which control this is, and joins it
+// with a code (agentbus join). It takes no API key and no runner's token, so
+// ServeHTTP answers it before its CORS step, as the sign-in code's route.
+const RunnerJoinPath = "/api/v0/runner/join"
 
-// runnerLogin answers RunnerLoginPath. Only a program asks to join
+// runnerJoin answers RunnerJoinPath. Only a program asks to join
 // (agentbus join, agentbus login), and a program sends no Origin and no
 // Sec-Fetch-Site: a request from any web page is refused, this service's own
 // pages too, since a page's origin proves nothing about its host where
-// control listens on an address other than loopback. A new sign-in is taken
-// only as application/json.
-func (a *API) runnerLogin(w http.ResponseWriter, r *http.Request) {
+// control listens on an address other than loopback. A machine joins only with
+// an application/json body.
+func (a *API) runnerJoin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if fromPage(r) {
 		writeError(w, http.StatusForbidden, "a machine asks to join only with agentbus join, not from a web page")
@@ -273,7 +273,7 @@ func (a *API) runnerLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !a.self(w, r) {
-		notAllowed(w, "GET, POST, DELETE")
+		notAllowed(w, "GET, POST")
 	}
 }
 

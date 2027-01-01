@@ -3,7 +3,7 @@ package jobs
 // turn.asked, turn.taken, on.registered, on.removed and on.skipped: control's record of
 // what changed in the queue with no other event, so a client that follows the
 // record need not poll GET /api/v0/turns and GET /api/v0/ons; and
-// runner.asked, runner.declined, runner.gone and runner.back, so it need not
+// runner.enrolled, runner.gone and runner.back, so it need not
 // poll GET /api/v0/runners for the machines. The queue marks
 // each due in the transaction that makes it true (queue/due.go); RecordDue,
 // the one place they are written, appends each under an id fixed by its job
@@ -101,7 +101,7 @@ func RunDue(stop <-chan struct{}, q *queue.Queue, rec Appender, logf Logf) {
 // why): JobSession names it.
 func dueEvent(d queue.Due) event.Event {
 	switch d.What {
-	case queue.DueRunnerAsked, queue.DueJoinEnded, queue.DueRunnerGone, queue.DueRunnerBack, queue.DueRunnerNamed:
+	case queue.DueRunnerGone, queue.DueRunnerBack, queue.DueRunnerNamed:
 		return machineEvent(d)
 	case queue.DueAgentChanged:
 		return agentChanged(d)
@@ -247,31 +247,13 @@ func keyEvent(prefix string, kind event.Kind, k queue.Key, by *event.By, at time
 	return e
 }
 
-// machineEvent is the event of a machine's fact d, or one with no id when
-// there is nothing to tell. A request to join is told by its id, its name and
-// when it stops waiting, as the pending list shows it: never its code or its token's hash, which would let a reader approve it
-// or be the machine, nor what it claims of its machine, which nobody has
-// approved. A runner gone or back is told by its machine's id, as
-// runner.enrolled is. The ids are fixed by the row, and for the runner's by
+// machineEvent is the event of a machine's fact d, which it names by the
+// machine's id. The ids are fixed by the row, and for a runner gone or back by
 // when it went or came back, so each absence and each return is one event.
 func machineEvent(d queue.Due) event.Event {
-	l := d.Login
 	switch d.What {
-	case queue.DueRunnerAsked:
-		exp := l.Expires.UTC()
-		return event.Event{ID: "evt_ra_" + l.ID, Kind: event.RunnerAsked, Time: l.Created.UTC(), Join: &event.Join{ID: l.ID, Name: l.Name, Expires: &exp}}
-	case queue.DueJoinEnded:
-		if l.State == queue.LoginApproved {
-			// Its runner enrolled. One whose request named no machine is a
-			// machine from its first report, which tells this (runnerBeat).
-			if d.Machine == "" {
-				return event.Event{}
-			}
-			return event.Event{ID: "evt_re_" + l.ID, Kind: event.RunnerEnrolled, Time: time.Unix(0, d.At).UTC(), Runner: d.Machine, KeyID: d.RunnerKey, By: byOf(d.Actor)}
-		}
-		return event.Event{ID: "evt_rd_" + l.ID, Kind: event.RunnerDeclined, Time: time.Unix(0, d.At).UTC(), Join: &event.Join{ID: l.ID, Name: l.Name, Reason: l.State}}
 	case queue.DueRunnerNamed:
-		return event.Event{ID: "evt_rn_" + d.ID, Kind: event.RunnerEnrolled, Time: time.Unix(0, d.At).UTC(), Runner: d.Machine, KeyID: d.RunnerKey}
+		return event.Event{ID: "evt_rn_" + d.ID, Kind: event.RunnerEnrolled, Time: time.Unix(0, d.At).UTC(), Runner: d.Machine, KeyID: d.RunnerKey, By: byOf(d.Actor)}
 	case queue.DueRunnerGone:
 		return event.Event{ID: "evt_rg_" + d.ID + "_" + strconv.FormatInt(d.Off, 10), Kind: event.RunnerGone, Time: time.Unix(0, d.Off).UTC(), Runner: d.Machine}
 	}

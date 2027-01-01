@@ -358,7 +358,8 @@ and read what they reply.
 ## More machines
 
 Agents can also run on other machines (early, lightly tested): start `agentbus up -listen 0.0.0.0`,
-then see `agentbus join --help` on the other machine.
+open Machines in the cockpit and press Add machine. It shows one command, with a code in it. Run it on
+the other machine: it adds the machine and runs its runner. See `agentbus join --help`.
 
 ## The sign-in link
 

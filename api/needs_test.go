@@ -30,7 +30,11 @@ func runnerWith(t *testing.T, q *queue.Queue, name, machine string, clis map[str
 		}
 		c.CLIs = append(c.CLIs, row)
 	}
-	if _, err := q.RegisterRunner(queue.DefaultTeam, name, nil, queue.HashToken("tok-"+name), c); err != nil {
+	r, err := q.RegisterRunner(queue.DefaultTeam, name, nil, queue.HashToken("tok-"+name), c)
+	if err == nil {
+		err = q.RunnerSeen(r.ID) // it asks for work, as a runner does
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -162,7 +166,10 @@ func TestARunnerNeedHoldsAnIntegrationsCalls(t *testing.T) {
 			t.Errorf("%s, a Copy turn reads %+v", when, s.IntegrationState)
 		}
 	}
+	how0 := want
+	want = queue.NoMachine
 	refused("no runner")
+	want = how0
 	listed("no runner", false)
 	runnerWith(t, q, "bare", "con_00000000000000aa", map[string]bool{"claude": true, "codex": false})
 	refused("a runner without it")
@@ -177,6 +184,7 @@ func TestARunnerNeedHoldsAnIntegrationsCalls(t *testing.T) {
 	}
 	now := e.api.cfg.Now
 	e.api.cfg.Now = func() time.Time { return now().Add(2 * queue.RunnerFresh) }
+	want = "No machine is connected now. Start the runner of one."
 	refused("its runner not seen since")
 	e.api.cfg.Now = now
 	if _, v := rpc(t, e, mcpWriteTok, getMe); dig(v, "result", "isError") == true || f.toolCalls != 1 {
@@ -191,6 +199,7 @@ func TestAnAgentShowsItsPackagesNeeds(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
+	runnerWith(t, e.q, "bare", "con_00000000000000cc", map[string]bool{"claude": true})
 	servePackage(t, e, "1", `{"runner":[{"name":"codex","how":"Install codex."},{"name":"browseros","how":"Install BrowserOS."}]}`)
 	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"from":{"package":"test_role"}}`)
 	const noCodex, noBrowser = "no connected runner reports codex. Install codex.", "no connected runner reports browseros. Install BrowserOS."
@@ -283,7 +292,7 @@ func TestARunnerNeedIsMetByWhatAMachineIs(t *testing.T) {
 		}
 	}
 	const get = " Run the install script on a Linux machine."
-	now(false, false, "No connected machine has Linux and claude >=2.1.358."+get)
+	now(false, false, queue.NoMachine)
 	machineWith(t, e.q, "tests-mac", mac, "darwin", "claude 2.1.353")
 	now(false, false, "No connected machine has Linux and claude >=2.1.358."+get)
 	if _, err := e.q.SetLabelBy(queue.DefaultTeam, mac, "claude@2.1.400", nil, nil); err != nil {
@@ -314,7 +323,7 @@ func TestAnUnmetNeedSaysHowOnItsSystem(t *testing.T) {
 			t.Errorf("%q, want %q", ag.Why, want)
 		}
 	}
-	why("no connected machine has claude >=3. Run the script.")
+	why(queue.NoMachine)
 	machineWith(t, e.q, "mac", "con_00000000000000aa", "darwin", "claude 2")
 	why("no connected machine has claude >=3. Run brew.")
 	// The words for one system would tell what the machines run.
@@ -351,6 +360,8 @@ func TestAnOlderAgentIsToldWhatItsPackageNeedsNow(t *testing.T) {
 	read(true, "", "")
 	const codex, claude = `{"name":"codex","how":"Install codex."}`, `{"name":"claude","how":"Install claude."}`
 	servePackage(t, e, "2", `{"runner":[`+codex+`,`+claude+`]}`)
+	read(false, queue.NoMachine, "")
+	runnerWith(t, e.q, "bare", "con_00000000000000cc", map[string]bool{"claude": false})
 	read(false, "no connected runner reports claude. Install claude.", "")
 	machineWith(t, e.q, "mac", "con_00000000000000aa", "darwin", "claude 2.1.353")
 	read(true, "", "")

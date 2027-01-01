@@ -241,6 +241,8 @@ func notThere(ask question) string {
 		return noAutomation
 	case policy.KeyType:
 		return noKey
+	case policy.Machine:
+		return noMachine
 	}
 	return noSuchSession
 }
@@ -662,6 +664,8 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 			a.internal(w)
 			return ask, false
 		}
+	case rt.res == policy.Machine:
+		ask.of = c.machine(ids.MachineID(id))
 	case rt.res == policy.KeyType:
 		name := ""
 		if !policy.Everything(c.Chain) {

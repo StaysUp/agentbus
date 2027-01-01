@@ -739,8 +739,8 @@ var routes = slices.Concat([]route{
 		summary: "List runners",
 		doc: "The runners control knows, one per machine, for a person: each one's name, id, role, labels (its runner's -labels and those set through the API, PUT /api/v0/runners/{id}/labels/{label}; labels_set lists the latter), whether it is online, " +
 			"when it was last seen, and its report. A machine is named by one id, con_ and 16 hex digits, which the machine makes once and keeps in its data folder: id and machine both hold it, and every route, event and field that names a machine uses it. " +
-			"A machine is listed once control knows its id: from its approval, as agentbus join sends it, or else from its runner's first report. One that signs in again with the same data folder (agentbus join again) keeps its one row: its id, its turns at once and its sessions. " +
-			"Its report: each CLI installed or not, its version and its login (yes, no, ineligible or unknown, with since and, for unknown, reason), its inventory, its storage, its logins (each agent home's own sign-in, as its runner's probe read it), and its traits. A turn that ends failed because its agent has no login on a machine says so in a sentence for a person, which names no route: the line that logs the agent in there is line, on that agent's row of that machine's logins. Online means it asked for work in the last minute. " +
+			"A machine is listed once control knows its id: from the moment it joins, or for the runner of agentbus up from its first report. One that signs in again with the same data folder (agentbus join again) keeps its one row: its id, its turns at once and its sessions. " +
+			"Its report: each CLI installed or not, its version and its login (yes, no, ineligible or unknown, with since and, for unknown, reason), its inventory, its storage, its logins (each agent home's own sign-in, as its runner's probe read it), and its traits. A turn that ends failed because its agent has no login on a machine says so in a sentence for a person, which names no route: the line that logs the agent in there is line, on that agent's row of that machine's logins. Online means it asked for work in the last minute. While it is not online, not_running says why and what to run on it: a machine that joined and whose runner has not run since (never_connected) reads otherwise than one that ran and went away. An agent's why, a waiting turn's wait_why and a typed folder's refusal say it in the same words, in place of what no connected machine has. " +
 			"finishing, set while its runner was asked to stop (as at an upgrade), says it finishes the turns it runs first and takes no new ones, and how many it still runs; turns that wait for the machine meanwhile say so in wait_reason and wait_why. " +
 			"storage is what the runner's own folder holds, which the runner measures and control only reads: measured_at, when its walk found these figures; disk_free and disk_total, the bytes free and in all on that folder's disk; bytes, the folder whole; and kinds, one row each, in this order: " +
 			"store (its own record), caches (each agent's build and package cache, one folder on this machine, left by a runner before 0.8: no turn uses one now), temps (the turns' private temp folders), agent_homes (homes of agents whose home is their own, with count; never removed by the runner), session_homes (with count; never removed by the runner, since a home can hold a conversation the record cannot rebuild), scratch (the scratch folders of sessions with no folder, with count), logs, " +
@@ -755,7 +755,7 @@ var routes = slices.Concat([]route{
 			"The report's age is read by control's clock: once reported_at is 3 probe intervals old, every login reads unknown (reason stale) and the runner has no traits, whatever it said last. " +
 			"version is the AgentBus release its runner runs, absent from one of 0.7.8 or before. " +
 			"A machine that runs an older AgentBus than control takes is listed with older_protocol, and its logins read unknown (reason older_agentbus): update AgentBus there. " +
-			"pending lists the machines that ran agentbus join and wait for the person's approval. " +
+			"pending is retired and always empty: a machine joins with a code made ahead (POST /api/v0/runners/codes), and none waits. " +
 			"capacity is each machine's turns at once: how many delegated turns it runs at once, set on its row (PUT /api/v0/runners/{id}/turns-at-once) or, when nobody set it, the default its runner reports (half its CPUs, 2 to 8). " +
 			"delegated says how delegated turns stand: how many are busy and how many wait for a place, in all and on each runner. " +
 			"Turns the person sends are not counted and start at once; only a turn running in their workspace, or their session's own earlier turn, holds one back. " +
@@ -776,58 +776,40 @@ var routes = slices.Concat([]route{
 	{method: "POST", path: "/api/v0/runners/codes", op: "newJoinCode", action: "approveMachine", level: policy.Permissions, in: inNone, open: openShared,
 		tag:     "Machines",
 		summary: "Make a join code",
-		doc: "Make a code that lets one machine join by itself, with nobody approving it while it waits. " +
-			"On the machine, run agentbus join URL -code-stdin and give it the code on standard input, or run agentbus join URL with the code in AGENTBUS_JOIN_CODE. " +
+		doc: "Make a code that lets one machine join. The code is the approval, and the only way a machine joins. " +
+			"On the machine, run agentbus join URL -code-stdin and give it the code on standard input, or run agentbus join URL with the code in AGENTBUS_JOIN_CODE. That one command adds the machine and goes on as its runner; with -add-only it starts none. " +
 			"The code works once, for 10 minutes. A restart of control ends every code not yet used: make a new one. At most 32 wait at once, and one more ends the oldest. " +
 			"Who may approve a machine (approveMachine) may make one, an API key and a turn alike, and that is asked again when the code is used: a code whose maker's key was revoked, or may no longer approve a machine, joins nothing. " +
 			"The machine gets a runner's token and nothing more: the code is no sign-in, and POST /api/v0/signin refuses it. " +
-			"A code that names no machine adds a new one only. A machine control knows, listed or removed, joins again only with a code made for it (machine), and then keeps its row and its sessions, as with an approval. " +
+			machineDoc +
+			"So only those may make a code for a machine (machine), and it joins again with it, listed or removed. A code that names no machine adds a new one, and takes back a removed one that is its maker's. It never takes over one that is joined, nor tells of another key's removed one: the join is refused (409) in the same words for both. " +
+			"A machine that joins again is the same machine: its sessions take turns there again, and the labels set on it stand. Turns that waited when it was removed have ended and do not run. After a removal its turns at once is its default. It then belongs to the key that made this code. " +
 			"The runner.enrolled event of the machine names who made its code (by). The code itself is never in the record: a turn that makes one uses it in that turn.",
 		body: JoinCodeRequest{}, bodyOpt: true,
-		replies: []reply{ok(200, JoinCode{}, "The new code."), badRequest, fail(404, "Control knows no machine by that id."), storeFailed},
+		replies: []reply{ok(200, JoinCode{}, "The new code."), badRequest, fail(404, "No machine by that id that you may make a code for."), storeFailed},
 		serve:   plain((*API).newJoinCode)},
-	{method: "POST", path: "/api/v0/runners/pending/{id}/approve", op: "approveMachine", level: policy.Permissions, in: inNone, open: openShared,
-		idDoc:   "A waiting machine's id (lgn_ and 16 hex digits), from pending in GET /api/v0/runners. Another shape gets 404.",
-		tag:     "Machines",
-		summary: "Approve a machine",
-		doc: "Let a machine that ran agentbus join become a runner of this control. Type the code the machine shows: the list never holds it, " +
-			"so only the person in front of that machine can approve it. Until approved, a machine takes no job and its token works for nothing else. " +
-			"Within 2 seconds the machine gets its runner credential and starts. It is listed in GET /api/v0/runners by its machine id, which agentbus join sends from the machine's data folder, and a runner.enrolled event is stored; a request that named no machine is listed once its runner's first report names it. " +
-			"When the request names a machine already listed (machine in pending), approving moves that machine to this sign-in: it keeps its row, its turns at once and its sessions, and its old sign-in's token stops working at once. Only an approval moves a machine: a runner's report that names another machine than its sign-in's is refused. It is at permissions, for an API key and a turn alike.",
-		body: Approval{},
-		replies: []reply{{status: 204, doc: "Approved.", empty: true}, badRequest, fail(404, "No machine waits by that id."),
-			fail(409, "It was approved or refused already, or waited longer than 15 minutes."), storeFailed},
-		serve: (*API).approveMachine},
-	{method: "POST", path: "/api/v0/runners/pending/{id}/refuse", op: "refuseMachine", level: policy.Permissions, in: inNone, open: openShared,
-		idDoc:   "A waiting machine's id (lgn_ and 16 hex digits), from pending in GET /api/v0/runners. Another shape gets 404.",
-		tag:     "Machines",
-		summary: "Refuse a machine",
-		doc:     "Refuse a machine that ran agentbus join: it never becomes a runner, and agentbus join on it says so. It is at permissions, for an API key and a turn alike. No body is read.",
-		replies: []reply{{status: 204, doc: "Refused.", empty: true}, badRequest, fail(404, "No machine waits by that id."),
-			fail(409, "It was approved or refused already, or waited longer than 15 minutes."), storeFailed},
-		serve: (*API).refuseMachine},
-	{method: "POST", path: "/api/v0/runners/{id}/remove", op: "removeRunner", level: policy.Permissions, in: inNone, open: openShared,
+	{method: "POST", path: "/api/v0/runners/{id}/remove", op: "removeRunner", level: policy.Permissions, res: policy.Machine, in: inNone,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Remove a runner",
 		doc: "Remove a machine that is offline: its runner token works no more, so it never takes work again, and it leaves the list. " +
 			"Its sessions, jobs and their events stay in the record, but its sessions take no more turns or reviews: a turn or review of one waiting now ends failed, and a new one gets 409, each saying the machine was removed, until the same machine joins again with its data folder. A runner.removed event is stored. " +
-			"An online runner is refused: stop it on its machine first. To add the machine again, run agentbus join on it. It is at permissions, for an API key and a turn alike. No body is read.",
+			"An online runner is refused: stop it on its machine first. To add the machine again, run agentbus join on it, with a code its key or one above makes. " + machineDoc + "It is at permissions, for an API key and a turn alike. No body is read.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No machine by that id."),
 			fail(409, "It is online."), storeFailed},
 		serve: (*API).removeRunner},
-	{method: "PUT", path: "/api/v0/runners/{id}/turns-at-once", op: "setTurnsAtOnce", level: policy.Permissions, in: inNone, open: openShared,
+	{method: "PUT", path: "/api/v0/runners/{id}/turns-at-once", op: "setTurnsAtOnce", level: policy.Permissions, res: policy.Machine, in: inNone,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Set turns at once",
 		doc: "Set how many delegated turns (turns agents started, and replies delivered into sessions agents started) this machine runs at once, 1 to 64, " +
 			"or send null to return to its default, which its runner works out (half its CPUs, at least 2 and at most 8) and reports. Nobody has to set it. " +
 			"The value is stored once, on the machine's row on control: a runner's beat never changes it, it stays when the machine signs in again with the same data folder, and the runner needs no restart. The next turn it takes holds to it. " +
-			"Delegated turns past it wait in the queue, oldest first; none is refused. Turns the person sends are not counted. It is at permissions, for an API key and a turn alike.",
+			"Delegated turns past it wait in the queue, oldest first; none is refused. Turns the person sends are not counted. " + machineDoc + "It is at permissions, for an API key and a turn alike.",
 		body:    TurnsAtOnce{},
 		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its new capacity."), badRequest, fail(404, "No machine by that id."), storeFailed},
 		serve:   (*API).setTurnsAtOnce},
-	{method: "PUT", path: "/api/v0/runners/{id}/labels/{label}", op: "setMachineLabel", level: policy.Permissions, in: inNone, open: openShared,
+	{method: "PUT", path: "/api/v0/runners/{id}/labels/{label}", op: "setMachineLabel", level: policy.Permissions, res: policy.Machine, in: inNone,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Set a machine label",
@@ -835,16 +817,16 @@ var routes = slices.Concat([]route{
 			"The label is kept on control, on the machine: a beat of its runner never removes it (a beat replaces only the labels its runner's -labels gives), and it stays when the runner restarts or the machine signs in again with the same data folder. " +
 			"A job that asks for labels goes to a machine that holds every one, from its runner's -labels or set here; a label is matched as written, so claude@2.1.358 matches only a job asking for exactly that. " +
 			"Each set is recorded as a runner.label_set event with the machine, the label and who set it. Setting a label the machine already holds through the API changes nothing and records nothing, so it is safe to repeat. At most 64 labels are set on one machine. " +
-			"It is at permissions, for an API key and a turn alike. No body is read.",
+			machineDoc + "It is at permissions, for an API key and a turn alike. No body is read.",
 		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its labels."), badRequest, fail(404, "No machine by that id."),
 			fail(409, "The machine holds 64 labels set through the API."), storeFailed},
 		serve: (*API).setMachineLabel},
-	{method: "DELETE", path: "/api/v0/runners/{id}/labels/{label}", op: "removeMachineLabel", level: policy.Permissions, in: inNone, open: openShared,
+	{method: "DELETE", path: "/api/v0/runners/{id}/labels/{label}", op: "removeMachineLabel", level: policy.Permissions, res: policy.Machine, in: inNone,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Remove a machine label",
 		doc: "Remove a label set on the machine through the API (PUT /api/v0/runners/{id}/labels/{label}), as when what it names was uninstalled. It is recorded as a runner.label_removed event with the machine, the label and who removed it. " +
-			"A label its runner's -labels gives is the runner's own: it cannot be removed here, and the 404 says so; change -labels on the machine. It is at permissions, for an API key and a turn alike. No body is read.",
+			"A label its runner's -labels gives is the runner's own: it cannot be removed here, and the 404 says so; change -labels on the machine. " + machineDoc + "It is at permissions, for an API key and a turn alike. No body is read.",
 		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its labels."), badRequest,
 			fail(404, "No machine by that id, or no such label set on it through the API."), storeFailed},
 		serve: (*API).removeMachineLabel},
@@ -904,7 +886,7 @@ var routes = slices.Concat([]route{
 			"turn.asked, turn.taken, turn.ended, on.registered and on.removed belong to no session, so one session's stream leaves them out: job_session names theirs. " +
 			"With them a client follows GET /api/v0/turns and GET /api/v0/ons without polling either. " +
 			"An event of a session is sent to a caller whose policy lets it read that session. One of no session is sent to a caller that may read what it holds: a key's to one that may read the key, a turn's to one that may read its session, a setting's, a secret's or a machine's to one that may list them. The rest is left out, with no notice. " + byDoc + "A key's lines hold on its open streams from the next event; a stream whose key has ended closes. A stream opened with a turn's token keeps the lines the turn started with, and closes once the turn has ended. " +
-			"So it follows GET /api/v0/runners with runner.asked, runner.declined, runner.enrolled, runner.gone, runner.back, runner.reported, runner.removed, runner.label_set and runner.label_removed, which belong to no session either.\n\n" + streamDoc,
+			"So it follows GET /api/v0/runners with runner.enrolled, runner.gone, runner.back, runner.reported, runner.removed, runner.label_set and runner.label_removed, which belong to no session either.\n\n" + streamDoc,
 		query: []param{qStore, qAfter,
 			{name: "session", doc: "Only this session's events, plus the drops that name it. Sent twice, empty or not a session id, it is refused (400), whoever asks."}},
 		replies: []reply{streamReply("The stream.", eventsExample), badRequest, mismatch, tooMany,

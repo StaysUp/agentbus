@@ -134,7 +134,9 @@ func TestAMachinesRowIsTheSameFromEachRoute(t *testing.T) {
 		Logins: []queue.HomeLogin{{Agent: ag.ID, Harness: "codex", Home: "/homes/quokka", Login: "no", Line: "CODEX_HOME=/homes/quokka codex login"}}}); err != nil {
 		t.Fatal(err)
 	}
+	own := map[string]string{x.bob.key.Key: x.bob.key.ID, x.alice.key.Key: x.alice.key.ID, token: x.keyID(t)}
 	for who, sees := range map[string]bool{x.bob.key.Key: false, x.alice.key.Key: true, token: true} {
+		giveMachine(t, x.env, m, own[who])
 		for _, c := range [][3]string{{"PUT", "/turns-at-once", `{"turns_at_once":4}`}, {"PUT", "/labels/gpu", ""}, {"DELETE", "/labels/gpu", ""}, {"GET", "", ""}} {
 			code, raw := with(t, x.env, who, c[0], "/api/v0/runners/"+m+c[1], c[2])
 			if code != http.StatusOK || strings.Contains(raw, "quokka") != sees || strings.Contains(raw, string(ag.ID)) != sees {

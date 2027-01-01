@@ -131,6 +131,7 @@ func TestAnAgentFromAFile(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withBuiltin(t, e)
+	machineWith(t, e.q, "mac", "con_00000000000000aa", "darwin")
 	const needs = `[{"os":"linux","how":"Use Linux."},{"name":"claude","version":">=2","how":"Ask Sam for it."}]`
 	file := porter(`{"runner":`+needs+`,"policy":{"forbid":[{"action":"send"}]}}`, "")
 	made := saveAgent(t, e, "POST", "/api/v0/agents", withFile(file, `,"with":{"role":"Ports Go."},"name":"Mine","model":"opus"`))
