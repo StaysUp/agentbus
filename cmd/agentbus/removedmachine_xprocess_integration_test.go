@@ -37,10 +37,7 @@ func TestXProcARemovedMachineEndsAFirstTurnToo(t *testing.T) {
 		"a first turn": lifeTurn(t, x, first, "claude", "one").Turn,
 	}
 
-	moveClockOn(t, clock, 2*time.Minute)
-	if code, raw := x.do("POST", "/api/v0/runners/"+f.Machine+"/remove", nil); code != http.StatusNoContent {
-		t.Fatalf("remove the machine: %d %s", code, raw)
-	}
+	x.removeStopped(clock, f.Machine, 2*time.Minute)
 	const why = `this session belongs to the machine "box", which was removed`
 	for _, session := range []string{ran, first, unsent} {
 		row := x.whyOf(session)
@@ -51,6 +48,8 @@ func TestXProcARemovedMachineEndsAFirstTurnToo(t *testing.T) {
 		}
 	}
 	for name, turn := range waits {
+		// One that the stopped runner's last take got ends once its lease does.
+		x.waitTurnEnd(turn, "failed")
 		if state, said := x.turnOf(turn); state != "failed" || said != x.whyOf(first).Why {
 			t.Errorf("%s: %s %q, want it failed with its session's why", name, state, said)
 		}

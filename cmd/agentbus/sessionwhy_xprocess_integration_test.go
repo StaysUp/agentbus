@@ -143,10 +143,7 @@ func TestXProcASessionSaysWhyItTakesNoMoreTurns(t *testing.T) {
 	// Its machine is removed.
 	ofMachine := ran("claude")
 	x.stopRunner("laptop")
-	moveClockOn(t, clock, 2*time.Minute)
-	if code, raw := x.do("POST", "/api/v0/runners/"+f.Machine+"/remove", nil); code != http.StatusNoContent {
-		t.Fatalf("remove the machine: %d %s", code, raw)
-	}
+	x.removeStopped(clock, f.Machine, 2*time.Minute)
 	tells("the machine's removal", func(e event.Event) bool { return e.Kind == event.RunnerRemoved && e.Runner == f.Machine })
 	x.wantWhy(ofMachine, `this session belongs to the machine "laptop", which was removed`)
 }
