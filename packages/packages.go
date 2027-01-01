@@ -31,7 +31,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/staysup/agentbus/needs"
 	"github.com/staysup/agentbus/redact"
 )
 
@@ -72,7 +71,7 @@ func FolderOf(kind string) string {
 }
 
 // NameShape is the shape of a package's name and of an input's name.
-var NameShape = needs.NameShape
+var NameShape = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 // SourceBuiltin is the source of a package bundled into the release from
 // the registry repository.

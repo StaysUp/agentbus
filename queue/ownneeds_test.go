@@ -13,7 +13,7 @@ import (
 )
 
 // needOn is a need of a machine's label, as a person writes it on an agent.
-var needOn = needs.RunnerNeed{Name: "always_on", How: "Set the label always_on on the server that never sleeps."}
+var needOn = needs.RunnerNeed{Name: "always-on", How: "Set the label always-on on the server that never sleeps."}
 
 // agentRow is the row of agent id, made from a package that needs from, with own
 // as its own needs. Neither may be empty, and from nil is an agent made from none.
@@ -63,11 +63,11 @@ func TestAnAgentsOwnNeedsPlaceItsTurns(t *testing.T) {
 	own, both := turnOfAgent(t, q, "a_own", "claude"), turnOfAgent(t, q, "a_both", "claude")
 	mac := enrolled(t, q, machineOf("mac", macID, "darwin", "claude 2"))
 	box := enrolled(t, q, machineOf("box", boxID, "linux", "claude 2"))
-	if _, err := q.SetLabelBy(DefaultTeam, macID, "always_on", nil, nil); err != nil {
+	if _, err := q.SetLabelBy(DefaultTeam, macID, "always-on", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if id := takes(t, q, box); id != "" {
-		t.Errorf("the box, with no label always_on, took %s", id)
+		t.Errorf("the box, with no label always-on, took %s", id)
 	}
 	if id := takes(t, q, mac); id != own.ID {
 		t.Errorf("the labelled mac took %q, want %s, of the agent with its own need alone", id, own.ID)
@@ -79,7 +79,7 @@ func TestAnAgentsOwnNeedsPlaceItsTurns(t *testing.T) {
 	if id := takes(t, q, box); id != none.ID {
 		t.Errorf("the box took %q, want %s, of the agent with no needs", id, none.ID)
 	}
-	if _, err := q.SetLabelBy(DefaultTeam, boxID, "always_on", nil, nil); err != nil {
+	if _, err := q.SetLabelBy(DefaultTeam, boxID, "always-on", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if id := takes(t, q, box); id != both.ID {
@@ -97,9 +97,9 @@ func TestATurnNoMachineHasTheAgentsOwnNeedForIsRefused(t *testing.T) {
 	_, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "a_own", AgentName: "Role a_own", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, Links{})
 	var unmet *NeedsError
 	if !errors.As(err, &unmet) {
-		t.Fatalf("a turn no machine has always_on for: %v", err)
+		t.Fatalf("a turn no machine has always-on for: %v", err)
 	}
-	const want = "No machine has always_on, which Role a_own needs. Install always_on on a Linux machine, then set the label always_on on that machine."
+	const want = "No machine has always-on, which Role a_own needs. Install always-on on a Linux machine, then set the label always-on on that machine."
 	if got := unmet.Named(); got != want {
 		t.Errorf("named:\n got %s\nwant %s", got, want)
 	}
@@ -114,7 +114,7 @@ func TestAnEditThatAddsANeedHoldsTheSessionsTurns(t *testing.T) {
 	ownNeedingAgent(t, q, "a_edit", []needs.RunnerNeed{}, nil)
 	box := enrolled(t, q, machineOf("box", boxID, "linux", "claude 2"))
 	mac := enrolled(t, q, machineOf("mac", macID, "darwin", "claude 2"))
-	if _, err := q.SetLabelBy(DefaultTeam, macID, "always_on", nil, nil); err != nil {
+	if _, err := q.SetLabelBy(DefaultTeam, macID, "always-on", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	spec := Spec{Harness: "claude", AgentID: "a_edit", AgentName: "Role a_edit", AgentBox: "asker", Machine: boxID, Folder: "/x", Prompt: "hi"}
@@ -124,13 +124,13 @@ func TestAnEditThatAddsANeedHoldsTheSessionsTurns(t *testing.T) {
 	}
 	editAgent(t, q, "a_edit", []needs.RunnerNeed{}, []needs.RunnerNeed{needOn})
 	if id := takes(t, q, mac) + takes(t, q, box); id != "" {
-		t.Errorf("%s was taken: by the mac, which is not its machine, or the box, which lacks always_on", id)
+		t.Errorf("%s was taken: by the mac, which is not its machine, or the box, which lacks always-on", id)
 	}
 	placed, err := q.Placements(DefaultTeam, []string{queued.Turn})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const waits = "Waits: its agent needs always_on, which box does not have. Install always_on there, then set the label always_on on that machine."
+	const waits = "Waits: its agent needs always-on, which box does not have. Install always-on there, then set the label always-on on that machine."
 	if got := placed[queued.Turn].WaitWhy(true, true); got != waits {
 		t.Errorf("why it waits:\n got %s\nwant %s", got, waits)
 	}
@@ -139,7 +139,7 @@ func TestAnEditThatAddsANeedHoldsTheSessionsTurns(t *testing.T) {
 	if !errors.As(err, &unmet) || unmet.Machine() != boxID {
 		t.Fatalf("a new turn on the box: %v", err)
 	}
-	const refused = "Role a_edit cannot run on box: it needs always_on, which box does not have. Install always_on there, then set the label always_on on that machine."
+	const refused = "Role a_edit cannot run on box: it needs always-on, which box does not have. Install always-on there, then set the label always-on on that machine."
 	if got := unmet.Named(); got != refused {
 		t.Errorf("refused:\n got %s\nwant %s", got, refused)
 	}

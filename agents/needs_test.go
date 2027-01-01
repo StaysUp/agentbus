@@ -15,12 +15,12 @@ import (
 func TestAnAgentsOwnNeeds(t *testing.T) {
 	dir := t.TempDir()
 	s, db := openAt(t, dir)
-	on := needs.RunnerNeed{Name: "always_on", How: "  Set the label always_on on the server.  "}
+	on := needs.RunnerNeed{Name: "always-on", How: "  Set the label always-on on the server.  "}
 	a, err := s.Create(Fields{Mode: settings.ModeDirect, Name: "Nightly", Harness: Claude, Access: Subscription, Needs: []needs.RunnerNeed{on}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Needs) != 1 || a.Needs[0].How != "Set the label always_on on the server." {
+	if len(a.Needs) != 1 || a.Needs[0].How != "Set the label always-on on the server." {
 		t.Fatalf("made with %+v", a.Needs)
 	}
 	base := Fields{Name: "Nightly", Harness: Claude, Access: Subscription}
@@ -48,11 +48,11 @@ func TestAnAgentsOwnNeeds(t *testing.T) {
 		list []needs.RunnerNeed
 		want string
 	}{
-		{[]needs.RunnerNeed{{Name: "always_on"}}, "needs[0].how: must be plain text, not empty"},
+		{[]needs.RunnerNeed{{Name: "always-on"}}, "needs[0].how: must be plain text, not empty"},
 		{[]needs.RunnerNeed{{Name: "Always On", How: "h"}}, "needs[0].name: is required"},
 		{[]needs.RunnerNeed{{Name: "claude", Version: "latest", How: "h"}}, "needs[0].version: must be a version range"},
 		{[]needs.RunnerNeed{{OS: "plan9", How: "h"}}, "needs[0].os: must be linux, darwin (macOS) or windows"},
-		{[]needs.RunnerNeed{on, on}, "needs[1].name: always_on is listed twice"},
+		{[]needs.RunnerNeed{on, on}, "needs[1].name: always-on is listed twice"},
 		{[]needs.RunnerNeed{{OS: "linux", How: "h"}, {OS: "darwin", How: "h"}}, "needs[1].os: is listed twice"},
 		{[]needs.RunnerNeed{{Name: "x", How: "h", URL: "http://example.invalid/"}}, "needs[0].url: must be an https address"},
 		{[]needs.RunnerNeed{{Name: "x", How: "Set $inputs.x"}}, "needs[0].how: takes no input"},

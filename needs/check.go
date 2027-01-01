@@ -23,8 +23,13 @@ const (
 	MaxURL   = 512
 )
 
-// NameShape is the shape of a need's name, as of a package's (packages.NameShape).
-var NameShape = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+// LabelName is, in a regular expression, the name of a label on a machine
+// (queue's labelShape), and of a need: a need no runner looks for is met by
+// the label of its name, so each label may be needed, always-on too.
+const LabelName = `[A-Za-z0-9][A-Za-z0-9._:-]{0,63}`
+
+// NameShape is the shape of a need's name: a label's name.
+var NameShape = regexp.MustCompile(`^` + LabelName + `$`)
 
 // Refusal says which field of a need is refused, such as needs.runner[0].how,
 // and why.
@@ -111,7 +116,7 @@ func runnerNeed(m map[string]any, field string) (n RunnerNeed, r *Refusal) {
 	}
 	if !isOS {
 		if n.Name, _ = m["name"].(string); !NameShape.MatchString(n.Name) {
-			return n, refuse(field+".name", "is required: a lowercase letter, then up to 63 lowercase letters, digits and underscores")
+			return n, refuse(field+".name", "is required: a label's name, a letter or digit, then up to 63 letters, digits and . _ : -, such as always-on")
 		}
 	}
 	if v, ok := m["version"]; ok {
