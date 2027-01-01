@@ -632,6 +632,7 @@ var routes = slices.Concat([]route{
 		tag:     "Agents",
 		summary: "List agents",
 		doc: "The saved agents, in the order they were made. A turn names one in agent, by its id or its name. " + sightDoc + " " +
+			"Each carries its version, which an edit or a removal from this list sends back quoted in If-Match. " +
 			"ready says whether all that the package an agent was made from needs is met, and why names the first need that is not, with how to meet it. An agent that keeps from.needs, or has needs of its own, runs only on a machine that has all of both: cannot_run_on names each that lacks something, with why, and a turn or a new session there is refused. For an agent with neither, no turn is refused or held for it: one on a machine without its program ends failed, and says how to install it.\n\n" +
 			"A new data folder starts with none, under agentbus up as under agentbus server: make one from a package (GET /api/v0/packages?kind=agent lists them, claude and codex among them), or from a package file of your own. A harness's name alone is no agent. " +
 			"A data folder that already had agents keeps them.",
@@ -659,7 +660,8 @@ var routes = slices.Concat([]route{
 			"Its key gets the lines the package lists under needs.policy (GET /api/v0/packages shows them), held to the same rule: a key above that does not cover one refuses the create with 403 and names the line. policy in the body takes their place, whole; the two are never joined. A package that lists none leaves the agent every line of its maker. " +
 			"The agent records once what it was made from: the reply and every later read carry from {package, version, needs}, with source file for one made from file, read-only, and the create's settings.changed event carries the same under package. " +
 			"Nothing compares it with a newer package, or updates the agent or its key from it; a newer package is a new agent to make.\n\n" +
-			"home agent, the default when the body sends none, gives the agent a home of its own on each machine, built from its own fields: its memory files (memory, from the body or the package's spec) and nothing of yours. The reply's login, read-only, says which login its turns use there: machine, home or none. memory is refused with 400 on an agent whose home is person.",
+			"home agent, the default when the body sends none, gives the agent a home of its own on each machine, built from its own fields: its memory files (memory, from the body or the package's spec) and nothing of yours. The reply's login, read-only, says which login its turns use there: machine, home or none. memory is refused with 400 on an agent whose home is person.\n\n" +
+			"The reply's ETag is the new agent's version, as GET /api/v0/agents/{id} sends it.",
 		body:    NewAgent{},
 		replies: []reply{ok(201, SavedAgent{}, "Made."), badRequest, fail(403, "The caller's policy refuses createAgent, or a key above does not cover a line of policy, or of the package's needs.policy: rule names it. Or the caller is a turn whose agent's key has ended: error names that key to a caller that may read it (getKey)."), fail(404, "This service keeps no saved agents."), fail(409, "Too many agents."), storeFailed},
 		serve:   plain((*API).createSaved)},
@@ -667,7 +669,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Get an agent",
-		doc:     "One saved agent.",
+		doc:     "One saved agent. ETag is its version, the version field quoted: send it back in If-Match to edit or remove the agent. It does not cover the policy of the agent's key, which has a version of its own (GET /api/v0/keys/{key_id}).",
 		replies: []reply{ok(200, SavedAgent{}, "The agent."), badRequest, fail(404, "No such agent.")},
 		serve:   (*API).getSaved},
 	{method: "PUT", path: "/api/v0/agents/{id}", op: "updateAgent", level: policy.Permissions, in: inNone, res: policy.Agent,
@@ -677,9 +679,11 @@ var routes = slices.Concat([]route{
 		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one, but mode may be left out: then the agent keeps its own. Its mode is never changed: another than its own is refused with 400. box is no field any more, as at a create. An agent whose key is neither the caller's own nor below it is refused with 403. " +
 			"Every session of the agent runs its next turn on the agent as edited. The record keeps what each past turn ran on. " +
 			"An edit that changes harness or access of an agent with login sets login again; an agent saved before 0.7.8 has none and never gets one, and memory is refused on it with 400. " +
-			"An edit of needs places the agent's next turns by them: a queued turn whose machine lacks a need it adds waits, and says why in wait_why, a new turn there is refused with 409, and neither goes to another machine. A turn already running ends where it is.",
+			"An edit of needs places the agent's next turns by them: a queued turn whose machine lacks a need it adds waits, and says why in wait_why, a new turn there is refused with 409, and neither goes to another machine. A turn already running ends where it is.\n\n" +
+			agentVersionDoc + "The reply's ETag is the agent's new version.",
 		body:    AgentRequest{},
-		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(404, "No such agent."), storeFailed},
+		headers: agentWriteHeaders,
+		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(404, "No such agent."), agentChanged, agentNoMatch, storeFailed},
 		serve:   (*API).updateSaved},
 	{method: "DELETE", path: "/api/v0/agents/{id}", op: "removeAgent", level: policy.Permissions, in: inNone, res: policy.Agent,
 		idDoc:   "A saved agent's id. Another shape gets 404.",
@@ -687,8 +691,10 @@ var routes = slices.Concat([]route{
 		summary: "Remove an agent",
 		doc: "Remove a saved agent and end its key, with every key made below it, in one write. One whose key is neither the caller's own nor below it is refused with 403. Its sessions stay in the record, and take no more turns: a turn that waits is cancelled when a runner would take it, and one that runs may finish, and sends nothing more through AgentBus. An agent it made stays in the list, and takes no more turns either. " +
 			"An agent with a home of its own (home agent) has it removed from every machine that holds one, with the login in it, once its running turns end; a machine that is off does it when it is back. Its build cache goes from each machine the same way, whatever its home. Each records files.removed with removed.agent. " +
-			"A turn that names it afterwards is refused with 403, \"was removed; pick another\", and one in a session of it says to start a new session. No body is read.",
-		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No such agent."), storeFailed},
+			"A turn that names it afterwards is refused with 403, \"was removed; pick another\", and one in a session of it says to start a new session. No body is read.\n\n" +
+			agentVersionDoc,
+		headers: agentWriteHeaders,
+		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No such agent."), agentChanged, agentNoMatch, storeFailed},
 		serve:   (*API).removeSaved},
 	{method: "GET", path: "/api/v0/tools", op: "listTools", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Tools",
