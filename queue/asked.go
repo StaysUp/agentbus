@@ -235,6 +235,11 @@ func (q *Queue) SessionFolder(team, session string) (ref, machine string, err er
 // that turn was asked. guard is
 // createAt's: a delivery it refuses is not made, and its error is returned.
 func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, guard func(*sql.Tx) error) (string, string, error) {
+	if j.Kind == KindTurn {
+		if why, err := q.onMayHear(team, maker, j.Session); err != nil || why != "" {
+			return "", why, err
+		}
+	}
 	reply, err := q.replyOf(j)
 	if err != nil {
 		return "", "", err

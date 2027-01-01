@@ -9,6 +9,89 @@ Versions 0.2.0, 0.5.3, 0.6.8, 0.6.9 and 0.6.13 were never released. 0.2.0 was
 tagged but shipped as 0.3.0. 0.7.2 was tagged but never published: its work
 ships in 0.7.3.
 
+## 0.8.1 (2027-01-01)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.8.1)
+
+### Security
+
+- **A key can no longer take over or change a machine another key added.** A
+  machine belongs to the key it joined with. Only that key and those above it
+  may remove it, set its labels or its turns at once, or make a join code for
+  it. An agent can change a machine only if its own key, or one below it, added
+  the machine. Anyone who may see the list of machines still does.
+- **An on delivers a session's results only while its key may watch that
+  session.** Before, one made before the upgrade to 0.8.0, or while the session
+  was shared, went on delivering them. The session it delivers to now says why
+  not (`delivery.refused`).
+
+### Breaking
+
+- **A machine joins with a join code, and no other way.** `agentbus join` no
+  longer shows a code for you to approve at control. Make the code first: the
+  cockpit's Machines page, Add machine, or `POST /api/v0/runners/codes`. A
+  machine that joined before goes on working. `agentbus join` of 0.8.0 and this
+  release do not work with each other's control: run the same release on both
+  to join a machine (#997).
+- **The routes that approved a waiting machine are gone:**
+  `POST /api/v0/runners/pending/{id}/approve` and `.../refuse`, and the runner
+  protocol's `/api/v0/runner/login`. `pending` in `GET /api/v0/runners` is
+  always an empty list. The events `runner.asked` and `runner.declined` are no
+  longer written (#997).
+
+- **`agentbus join` leaves the machine connected, and does not end by itself.**
+  Once the machine has joined, the same command runs its runner, until Ctrl-C. It
+  makes no background service, and prints the command one would run. A script
+  adds `-add-only`, which joins and starts no runner, as before (#997).
+
+### Added
+
+- **Control behind an HTTPS proxy**: `agentbus server -url
+  https://control.example` (and `up`) tells control the address people open it
+  by. Control stays on loopback, answers to that name, and takes a sign-in from
+  that origin only, scheme and port too. A refused Host says to set `-url`.
+- **A machine that joined but does not run says so,** and what to run on it, in
+  place of "no connected machine has claude". A machine that ran and went away
+  reads differently. `GET /api/v0/runners` has `never_connected` and
+  `not_running` for it, and a machine is `online` only once its runner runs, no
+  longer for a minute after it joins (#997).
+- **A machine you removed comes back with a plain join code,** made by the key
+  it joined with or one above it. Its sessions take turns there again. Work that
+  waited when it was removed has ended, and does not run.
+- **A machine can work for more than one control.** AgentBus gives each control
+  a machine joins a runner folder of its own, so a machine that runs
+  `agentbus up` can join a second control with no folder named. `agentbus
+  runner -server URL` finds the right one. The folder a machine has now stays
+  where it is, and `AGENTBUS_RUNNER_HOME` still wins (#998).
+
+### Changed
+
+- **Links start with control's address**: with `-url`, the sign-in link of
+  `up`, `server` and `agentbus open`, the docs link and the command a join code
+  comes with (`command`) start with it. With no `-url` and control on every
+  address, the link is followed by a line that says to change its start.
+- **The install on a server says `agentbus server` too**: on Linux with no
+  display, its last lines name `up` to run agents on this machine and `server`
+  for control alone, one line each. Elsewhere it still says `up -open`.
+
+### Fixed
+
+- **A Claude reply cut in the middle of a line** keeps the tokens and the text
+  that had arrived, as one cut between two events does.
+- An agent's first message is no longer refused for up to a minute when you log
+  it in just as AgentBus checks its login.
+- **The command to start a machine's runner says what it leaves out.** If you
+  joined the machine with `AGENTBUS_RUNNER_HOME` set, set that first. `not_running`
+  and a waiting turn's `wait_why` say so after the command, and so does `agentbus
+  runner` when it finds no folder that joined.
+- **A timer sent again with its `idempotency_key` is answered with that timer**
+  also once its agent was deleted or its folder's machine was removed. It was
+  refused with 400.
+- **A turn that waits for a machine that is off says so.** When only one machine
+  may run it and that one is not connected, `wait_reason` is `machine_offline`,
+  and `wait_why` says what to run on the machine. It is so for an agent's turn
+  and for a shell command.
+
 ## 0.8.0 (2026-12-31)
 
 [Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.8.0)

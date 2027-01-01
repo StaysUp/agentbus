@@ -235,7 +235,7 @@ stays.
   `agentbus open`. It also gets you back in if you revoke every key.
 
 Agents can also run on other machines (early): in the cockpit, open Machines and
-press Add machine. It shows one command to run on the other machine.
+press **+ New**. It shows one command to run on the other machine.
 
 ### Keep a runner running
 
