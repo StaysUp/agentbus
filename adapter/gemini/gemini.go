@@ -748,6 +748,9 @@ func fromReply(r reply, status int, problem string) []event.Event {
 			InputTokens:     u.PromptTokenCount - u.CachedContentTokenCount,
 			OutputTokens:    u.CandidatesTokenCount + u.ThoughtsTokenCount,
 			CacheReadTokens: u.CachedContentTokenCount,
+			// A reply with no finish reason was cut: the count of an
+			// earlier chunk is a lower bound.
+			OutputIncomplete: r.finish == "",
 		}
 		resp.Usage = u.unread.Mark(resp.Usage, adapter.Counts{
 			Prompt: u.PromptTokenCount, PromptAt: "promptTokenCount",
