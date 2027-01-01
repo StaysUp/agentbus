@@ -376,13 +376,18 @@ func (w *textWriter) tidy(remove func(r *os.Root, name string) error) {
 }
 
 // blocked is the first link or file where a folder on the way from the config
-// folder to name belongs, or "".
+// folder to name belongs, or "". Each folder there, the config folder first, is
+// opened up (openUp) before anything in it is looked at.
 func (w *textWriter) blocked(name string) (string, error) {
 	rel, err := filepath.Rel(w.dir, filepath.Dir(name))
-	if err != nil || rel == "." {
+	if err != nil {
 		return "", err
 	}
 	at := w.dir
+	w.openUp(at)
+	if rel == "." {
+		return "", nil
+	}
 	for _, part := range strings.Split(rel, string(filepath.Separator)) {
 		at = filepath.Join(at, part)
 		fi, err := w.root.Lstat(at)

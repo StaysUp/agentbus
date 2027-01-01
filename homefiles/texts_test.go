@@ -389,21 +389,24 @@ func TestWriteTextsNeverThroughALink(t *testing.T) {
 	}
 }
 
-// TestWriteTextsReadOnlyFolders: folders the home made read-only, on the way
-// and at a file's place, stop nothing. A folder there is kept with what it
-// holds.
+// TestWriteTextsReadOnlyFolders: folders the home made read-only, the config
+// folder, one on the way and one at a file's place, stop nothing. A folder there
+// is kept with what it holds.
 func TestWriteTextsReadOnlyFolders(t *testing.T) {
 	h := newTextHome(t)
-	h.write(map[string]string{"m/a.md": "v1"})
+	h.write(map[string]string{"m/a.md": "v1", "top.md": "v1", "gone.md": "v1"})
 	h.put("b.md/inside.md", "the agent's")
-	for _, d := range []string{"m", "b.md"} {
+	for _, d := range []string{"m", "b.md", "."} {
 		if err := os.Chmod(filepath.Join(h.home, ".claude", d), 0o500); err != nil {
 			t.Fatal(err)
 		}
 	}
-	p := h.turn(map[string]string{"m/a.md": "v2", "b.md": "v2"})
-	if len(p.Kept) != 1 || h.read("m/a.md") != "v2" || h.read("b.md") != "v2" {
-		t.Fatalf("kept %v, m/a.md %q, b.md %q", p.Kept, h.read("m/a.md"), h.read("b.md"))
+	p := h.turn(map[string]string{"m/a.md": "v2", "b.md": "v2", "top.md": "v2"})
+	if len(p.Kept) != 1 || h.read("m/a.md") != "v2" || h.read("b.md") != "v2" || h.read("top.md") != "v2" {
+		t.Fatalf("kept %v, m/a.md %q, b.md %q, top.md %q", p.Kept, h.read("m/a.md"), h.read("b.md"), h.read("top.md"))
+	}
+	if _, err := os.Lstat(filepath.Join(h.home, ".claude", "gone.md")); err == nil {
+		t.Error("a file control no longer has is still there")
 	}
 	if b, err := os.ReadFile(filepath.Join(h.home, p.Kept[0], "inside.md")); err != nil || string(b) != "the agent's" {
 		t.Errorf("what the folder held: %q %v", b, err)
