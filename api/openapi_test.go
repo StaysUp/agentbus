@@ -698,9 +698,30 @@ func TestOpenAPISchemasMatchTypes(t *testing.T) {
 	for i := range typ.NumField() {
 		f := typ.Field(i)
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if d := f.Tag.Get("doc"); d != "" && ef.Properties[name].Value.Description != d {
+		if d := docOf(f); d != "" && ef.Properties[name].Value.Description != d {
 			t.Errorf("EventFields.%s: description %q, want the doc tag %q", name, ef.Properties[name].Value.Description, d)
 		}
+	}
+	// Each field that names a machine says when it is left out, once, and no other does.
+	said := 0
+	for name, ref := range doc.Components.Schemas {
+		for field, p := range ref.Value.Properties {
+			if p.Value == nil || !strings.Contains(p.Value.Description, machineLeft) {
+				continue
+			}
+			if said++; strings.Count(p.Value.Description, machineLeft) != 1 || p.Value.Description == machineLeft {
+				t.Errorf("%s.%s: %q", name, field, p.Value.Description)
+			}
+		}
+	}
+	for _, at := range []string{"Workspace.machine", "Turn.machine", "Session.runner", "RunnerFolder.machine"} {
+		name, field, _ := strings.Cut(at, ".")
+		if ref := doc.Components.Schemas[name]; ref == nil || ref.Value.Properties[field] == nil || !strings.HasSuffix(ref.Value.Properties[field].Value.Description, machineLeft) {
+			t.Errorf("%s does not say when it is left out", at)
+		}
+	}
+	if said < 12 {
+		t.Errorf("%d fields say it", said)
 	}
 	// Every framework kind has its own schema, titled with the kind, and
 	// is in the enum on kind.

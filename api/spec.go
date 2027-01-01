@@ -421,6 +421,18 @@ func fieldsOf(t reflect.Type) []reflect.StructField {
 	return out
 }
 
+// machineLeft ends the description of each field that names a machine (namesMachine).
+const machineLeft = "Left out for a key with a line on a tree (Tree::) that may not list this machine."
+
+// docOf is what the description says of f: its doc tag, and machineLeft where that holds.
+func docOf(f reflect.StructField) string {
+	doc := f.Tag.Get("doc")
+	if namesMachine(f) {
+		doc += " " + machineLeft
+	}
+	return doc
+}
+
 // finish gives each component's fields their descriptions and constraints.
 func (c *components) finish() error {
 	if c.clash != nil {
@@ -446,7 +458,7 @@ func (c *components) finish() error {
 			if p.Ref != "" {
 				// A field of a component type: openapi3gen gives a bare $ref,
 				// which can carry neither a description nor null.
-				doc := f.Tag.Get("doc")
+				doc := docOf(f)
 				switch {
 				case f.Type.Kind() == reflect.Pointer && !omitempty(f.Tag):
 					p = &openapi3.SchemaRef{Value: &openapi3.Schema{Description: doc,
@@ -455,6 +467,9 @@ func (c *components) finish() error {
 					p = &openapi3.SchemaRef{Value: &openapi3.Schema{Description: doc, AllOf: openapi3.SchemaRefs{p}}}
 				}
 			} else {
+				if namesMachine(f) {
+					p.Value.Description = docOf(f)
+				}
 				// openapi3gen hands the field's tag to its items too.
 				if it := p.Value.Items; it != nil && it.Value != nil {
 					it.Value.Description = ""
