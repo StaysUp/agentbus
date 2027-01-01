@@ -164,7 +164,7 @@ func TestXProcBehindAnHTTPSProxy(t *testing.T) {
 	if code != http.StatusOK || json.Unmarshal([]byte(body), &made) != nil || !strings.Contains(made.Command, " join "+public+" ") {
 		t.Fatalf("a join code through the proxy: %d, command %q", code, made.Command)
 	}
-	join := exec.Command("sh", "-c", strings.Replace(made.Command, public, runnerAt, 1)+" -name far")
+	join := exec.Command("sh", "-c", strings.Replace(made.Command, public, runnerAt, 1)+" -add-only -name far")
 	join.Env = append(ownEnv(t).Environ(), runnerFolderEnv(home), "PATH="+filepath.Dir(x.bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if pemFile != "" {
 		join.Env = append(join.Env, "SSL_CERT_FILE="+pemFile)
