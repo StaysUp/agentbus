@@ -53,10 +53,10 @@ func NamesRemoved(text string) bool {
 }
 
 // UnnamedRemoved is the reason text gives when it names such a machine (NamesRemoved),
-// without the name, for a reader who may not know the machine.
+// without the name, for a reader who may not know the machine. The reason's own words come
+// before the name, so the first match is theirs, whatever the name holds.
 func UnnamedRemoved(text string) string {
-	// with the quote that opens the name: one inside a name is escaped, so no name matches
-	if strings.Contains(text, `the asking session's machine "`) {
+	if strings.HasPrefix(removedNamed.FindString(text), "the asking session's machine ") {
 		return "the asking session's machine was removed"
 	}
 	return "this session belongs to a machine, which was removed, so the session takes no more turns; start a new session"

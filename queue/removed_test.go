@@ -232,7 +232,7 @@ func TestRemovedRunnerEndsAFirstTurn(t *testing.T) {
 func TestUnnamedRemovedKeepsTheReason(t *testing.T) {
 	const session = "this session belongs to a machine, which was removed, so the session takes no more turns; start a new session"
 	const asker = "the asking session's machine was removed"
-	for _, name := range []string{"attic", "the asking session's machine spare", `the asking session's machine "spare"`, `belongs to the machine "x", which was removed`} {
+	for _, name := range []string{"attic", "the asking session's machine spare", `the asking session's machine "spare"`, "the asking session's machine ", `the asking session's machine "x" was removed`, `"`, `belongs to the machine "x", which was removed`} {
 		for text, want := range map[string]string{RunnerRemovedWhy(name): session, askerRemoved(name): asker} {
 			if !NamesRemoved(text) || UnnamedRemoved(text) != want {
 				t.Errorf("%q: named %v, told %q, want %q", text, NamesRemoved(text), UnnamedRemoved(text), want)
