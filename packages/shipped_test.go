@@ -2,6 +2,7 @@ package packages
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/policy"
@@ -11,9 +12,14 @@ import (
 // copy of the folder, an apply, unapplied work.
 var copyWords = regexp.MustCompile(`(?i)\bcop(y|ies)\b|\bappl(y|ied|ies)\b|unapplied`)
 
+// general are the agent packages with no role. They bring no lines: an agent
+// made from one manages AgentBus as the key that made it may (#1026).
+var general = map[string]bool{"agy": true, "claude": true, "codex": true, "opencode": true}
+
 // The agents AgentBus ships work in the place they are given: none asks for a
 // copy, and no text of theirs speaks of a copy or an apply. The general ones'
-// packages forbid changing permissions.
+// packages bring no lines, and say how to take managing away; a role's
+// package forbids changing permissions.
 func TestShippedAgentsAreDirect(t *testing.T) {
 	s, err := Builtin()
 	if err != nil {
@@ -34,6 +40,15 @@ func TestShippedAgentsAreDirect(t *testing.T) {
 			}
 		}
 		lines := p.Lines()
+		if general[p.Package] {
+			if lines.Allow != nil || len(lines.Forbid) != 0 {
+				t.Errorf("%s, a general package, brings lines: %+v", p.Package, lines)
+			}
+			if !strings.Contains(p.Description, "forbid permissions") {
+				t.Errorf("%s: its description does not say how to take managing away", p.Package)
+			}
+			continue
+		}
 		if lines.Allow != nil {
 			continue // an allow list: it keeps only what it names
 		}
@@ -43,9 +58,9 @@ func TestShippedAgentsAreDirect(t *testing.T) {
 	}
 }
 
-// No agent AgentBus ships may do anything that is filed under permissions, on any
-// object a line can name: no key, no agent, no secret, no machine. And every word of
-// its lines is one AgentBus knows: none is retired.
+// No role agent AgentBus ships may do anything that is filed under permissions,
+// on any object a line can name: no key, no agent, no secret, no machine. And
+// every word of any agent package's lines is one AgentBus knows: none is retired.
 func TestShippedAgentsChangeNoPermission(t *testing.T) {
 	s, err := Builtin()
 	if err != nil {
@@ -59,6 +74,9 @@ func TestShippedAgentsChangeNoPermission(t *testing.T) {
 		lines := p.Lines()
 		if w := lines.Warnings(nil); len(w) != 0 {
 			t.Errorf("%s: its lines hold a word that matches nothing: %q", p.Package, w)
+		}
+		if general[p.Package] {
+			continue
 		}
 		asked := 0
 		for action, level := range policy.Actions() {

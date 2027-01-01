@@ -361,11 +361,12 @@ func TestIntegrationPackage(t *testing.T) {
 	}
 	// git is the git form, which names no branch: what a push may do is
 	// GitHub's to say. The package has no http form.
-	if rec.Name != "github" || rec.Secret != "integration/github" || rec.From.Package != "github" || rec.From.Version != 11 ||
+	if rec.Name != "github" || rec.Secret != "integration/github" || rec.From.Package != "github" || rec.From.Version != 12 ||
 		rec.MCP.Endpoint != "https://api.githubcopilot.com/mcp/" || rec.MCP.Repository != "{owner}/{repo}" || rec.HTTP != nil ||
 		rec.Git == nil || rec.Git.Endpoint != "https://github.com" || rec.Git.User != "x-access-token" ||
 		kinds["create_pull_request"] != "tool:write" || kinds["get_job_logs"] != "tool:read" || kinds["update_pull_request"] != "" ||
 		kinds["list_issues"] != "tool:read" || kinds["issue_read"] != "tool:read" || kinds["search_issues"] != "tool:read" ||
+		kinds["list_releases"] != "tool:read" || kinds["get_latest_release"] != "tool:read" || kinds["list_tags"] != "tool:read" || kinds["list_commits"] != "tool:read" ||
 		kinds["create_issue"] != "tool:send" || kinds["add_issue_comment"] != "tool:send" || kinds["issue_write"] != "" || kinds["update_issue_state"] != "" ||
 		kinds["merge_pull_request"] != "" || kinds["push_files"] != "" || kinds["create_branch"] != "" {
 		t.Fatalf("made %+v %+v %+v", rec, rec.MCP, rec.Git)

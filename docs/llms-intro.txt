@@ -200,15 +200,9 @@ credential at its edge and records each call; you never hold it. What it may rea
 
 Inside a turn: one whose server runs on your runner, such as a browser, may not be started: the error then names it.
 
-Inside a turn: GitHub's also serves git. Fetch the base branch and push this way, to a new `agent/*` branch
-unless you were asked for another:
-
-```
-git -c http.extraHeader="Authorization: Bearer $AGENTBUS_TOKEN" push \
-  "$AGENTBUS_URL/api/v0/integrations/github/git/<owner>/<repo>.git" HEAD:refs/heads/agent/<name>
-```
-
-A push your key may not make shows the line that refused it. A bare `HTTP 403` is the service's own refusal.
+Inside a turn: an integration may also serve git, at `$AGENTBUS_URL/api/v0/integrations/<name>/git/`. Its
+package says how to fetch and push, and what to watch for: read it, `/api/v0/packages/{kind}/{id}` with kind
+`integration`, before you clone. A push your key may not make shows the line that refused it. A bare `HTTP 403` is the service's own refusal.
 
 ## Archive a session
 

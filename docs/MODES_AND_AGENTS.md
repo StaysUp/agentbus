@@ -55,12 +55,20 @@ changed.
 
 What the agent may do in AgentBus is up to the lines on its key. Each agent has
 one, made with it, and it takes nothing away unless you or its package say so. So
-an agent can manage AgentBus as you can, its saved agents, keys, secrets and
-machines included. One thing it never does: a turn cannot archive a session,
-whatever its key allows. To let it do less, narrow its key: send `policy` with
-`POST /api/v0/agents`, or change it later with `PATCH /api/v0/keys/{id}`. `GET
-/api/v0/keys` lists each agent's key by `agent`. For example,
-`{"forbid": [{"action": "permissions"}]}` keeps it from all of the above. The
+an agent from a general package (`claude`, `codex`, `agy`, `opencode`) manages
+AgentBus as you can, automations included. Of what you made, it can:
+
+- replace or remove any saved secret, and list their names, never a value;
+- add or remove any integration, with its token.
+
+Your machines, agents, automations and keys it cannot change: what it makes is
+its own, below its key. It never does more than the key that made it. One thing
+it never does: a turn cannot archive a session, whatever its key allows.
+
+To let it do less, narrow its key: send `policy` with `POST /api/v0/agents`, or
+change it later with `PATCH /api/v0/keys/{id}`. `GET /api/v0/keys` lists each
+agent's key by `agent`. `{"forbid": [{"action": "permissions"}]}` takes managing
+away, all of the above. The role packages bring that line or an allow list. The
 change holds from its next turn.
 
 A command has no mode. To run one in a folder, make a workspace of mode `direct`

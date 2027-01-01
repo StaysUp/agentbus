@@ -40,7 +40,7 @@ type SecretNeedNow struct {
 	How   string `json:"how" doc:"How a person gets the secret, in the package's own words."`
 	Short string `json:"short,omitempty" doc:"What the person does, in a few words, such as Create a fine-grained token: a screen shows it in place of how. Plain text, at most 80 characters. Absent: the package has none."`
 	URL   string `json:"url,omitempty" doc:"The page where the person does it, https, in plain ASCII, at most 512 bytes, with no name or password in it. Absent: the package names none."`
-	Met   *bool  `json:"met,omitempty" doc:"The integration is added and has a secret its calls can use. Absent for a caller who may not know which secrets are set, one whose key forbids permissions, as a general package's agent's does."`
+	Met   *bool  `json:"met,omitempty" doc:"The integration is added and has a secret its calls can use. Absent for a caller who may not know which secrets are set, one whose key forbids permissions."`
 }
 
 // RunnerNeedNow is one runner need of a package as it stands.
