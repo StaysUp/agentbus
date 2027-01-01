@@ -36,6 +36,7 @@ package replay
 import (
 	"bytes"
 	"cmp"
+	gocontext "context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,7 +71,15 @@ type Source interface {
 type Replayer struct {
 	src Source
 	f   format
+	// ctx ends the reads of one model call's preparing (RewriteContext):
+	// nil for a Replayer made by New, whose reads are not stopped.
+	ctx gocontext.Context
+	*state
+}
 
+// state is what a Replayer keeps, shared by every model call it prepares
+// (reading).
+type state struct {
 	mu    sync.Mutex
 	turns map[[2]string]turnInfo // (session, turn): its turn.started, read once
 	hists map[[2]string]*history // (session, turn): its history, once built
@@ -93,6 +102,12 @@ type Replayer struct {
 	// bases: (session, turn) of a turn BaseFor planned: the earlier turn
 	// whose history it kept for it (Forget).
 	bases map[[2]string]string
+	// flights: (session, turn) of a replayed turn whose history is being
+	// fitted (fitted): the one build the turn's calls wait for.
+	flights map[[2]string]*flight
+	// steps: (session, turn): the step the budget took in fitting the
+	// turn's history, recorded by the first call that carries it.
+	steps map[[2]string][]event.Event
 }
 
 // New returns a Replayer for Claude Code's requests, reading src.
@@ -106,9 +121,10 @@ func NewCodex(src Source) *Replayer { return newReplayer(src, codex{}) }
 func NewChatCompletions(src Source) *Replayer { return newReplayer(src, chatCompletions{}) }
 
 func newReplayer(src Source, f format) *Replayer {
-	return &Replayer{src: src, f: f, turns: map[[2]string]turnInfo{}, hists: map[[2]string]*history{},
+	return &Replayer{src: src, f: f, state: &state{turns: map[[2]string]turnInfo{}, hists: map[[2]string]*history{},
 		mains: map[[2]string]string{}, fits: map[[2]string]*history{}, carried: map[[2]string]bool{},
-		placed: map[[2]string][]event.Added{}, bases: map[[2]string]string{}}
+		placed: map[[2]string][]event.Added{}, bases: map[[2]string]string{},
+		flights: map[[2]string]*flight{}, steps: map[[2]string][]event.Event{}}}
 }
 
 // format is what own replay knows of one vendor's request layout. Every
@@ -1270,6 +1286,7 @@ func (r *Replayer) Forget(session, turn string) {
 	delete(r.turns, k)
 	delete(r.mains, k)
 	delete(r.fits, k)
+	delete(r.steps, k)
 	delete(r.carried, k)
 	delete(r.placed, k)
 }
@@ -1665,22 +1682,50 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gatewa
 // within the budget (fit). It is fitted once, at the turn's first main
 // request, for model, and every later request of the turn carries the same
 // bytes, so the cache holds inside the turn, but for what sameModel takes
-// out; the memo drops only closed turns. evs, on that first request only,
-// record the step it took, if any.
+// out; the memo drops only closed turns. evs, on the first request that
+// carries it only, record the step it took, if any.
 // The harness's standing context the history lacks is put in before the fit
 // (withStanding), so the budget counts it.
+//
+// Two calls of the turn that need it before it is fitted make one build:
+// the second waits for the first's (fly), and gets it even when the first
+// call's agent left meanwhile. The build stops once every call waiting for
+// it has left (#1036).
 func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, []event.Event, error) {
-	model := requestModel(req.fields)
 	k := [2]string{session, ti.turn}
 	r.mu.Lock()
-	h, ok := r.fits[k]
-	r.mu.Unlock()
-	if ok {
-		return h, nil, nil
+	if h, ok := r.fits[k]; ok {
+		evs := r.steps[k]
+		delete(r.steps, k)
+		r.mu.Unlock()
+		return h, evs, nil
 	}
+	f := r.flights[k]
+	if f == nil {
+		f = r.fly(k, func(rr *Replayer) (*history, error) { return rr.fit1(session, ti, req) })
+	}
+	f.waiters++
+	r.mu.Unlock()
+	if err := f.wait(r); err != nil {
+		return nil, nil, err
+	}
+	r.mu.Lock()
+	evs := r.steps[k]
+	delete(r.steps, k)
+	r.mu.Unlock()
+	return f.h, evs, nil
+}
+
+// fit1 fits the turn's history (fitted): the earlier turn's, within the
+// budget, stored as the turn's unless another call of it stored one first.
+// The step the budget took waits in steps for the first call that carries
+// it.
+func (r *Replayer) fit1(session string, ti turnInfo, req request) (*history, error) {
+	model := requestModel(req.fields)
+	k := [2]string{session, ti.turn}
 	full, err := r.history(session, ti.from, true)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	bare := full
 	full = r.f.withStanding(bare, req)
@@ -1713,6 +1758,7 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 	}
 	h = &own
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if len(r.fits) >= memoMax {
 		// Only closed turns go: a running turn's requests must keep the
 		// bytes its first one carried.
@@ -1723,15 +1769,13 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 		}
 	}
 	if got, ok := r.fits[k]; ok {
-		h, step = got, nil // another request of the turn fitted it first
-	} else {
-		r.fits[k] = h
+		return got, nil // another request of the turn fitted it first
 	}
-	r.mu.Unlock()
-	if step == nil {
-		return h, nil, nil
+	r.fits[k] = h
+	if step != nil {
+		r.steps[k] = []event.Event{{Kind: event.HistoryShortened, History: step}}
 	}
-	return h, []event.Event{{Kind: event.HistoryShortened, History: step}}, nil
+	return h, nil
 }
 
 // sameModel is h, the turn's fitted history, as a main request to the model

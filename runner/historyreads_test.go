@@ -2,8 +2,10 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/replay"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // How many times continuing a session reads control, and how much (#1035).
@@ -210,5 +213,37 @@ func TestContinuingReadsControlAFewTimes(t *testing.T) {
 				t.Errorf("continuing read control %d times, want at most 4", big.reads)
 			}
 		})
+	}
+}
+
+// A read of control made for a model call stops once the call's agent
+// leaves (#1036): control that does not answer holds it no longer than the
+// call's context.
+func TestAReadStopsWithItsCall(t *testing.T) {
+	w := newOutboxWorld(t)
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	r := w.historyRunner(t, http.HandlerFunc(func(rw http.ResponseWriter, q *http.Request) {
+		entered <- struct{}{}
+		select {
+		case <-q.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() { close(release) })
+	at := relayedAttempt(r)
+	at.job.Turn = "t_next"
+	r.registerAttempt(at)
+	h := NewHistory(w.st)
+	h.Use(r)
+	ctx, leave := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.WithContext(ctx).SessionTurns("s1")
+		done <- err
+	}()
+	testwait.Recv(t, "the read reached control", entered)
+	leave()
+	if err := testwait.Recv(t, "the read", done); err == nil {
+		t.Fatal("a read whose call was left answered")
 	}
 }

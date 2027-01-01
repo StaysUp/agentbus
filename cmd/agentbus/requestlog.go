@@ -3,7 +3,8 @@ package main
 // One service.log line per request: method, path without its query, status,
 // duration, who (by: person or agent, as the API's door resolved the token,
 // and for an API key its name, from control's table), and for an error
-// the service's own error text. Never a header, a body, a query or a token:
+// the service's own error text, or for a model call the agent left, that it
+// did. Never a header, a body, a query or a token:
 // the query can carry a cursor today and anything tomorrow, and headers carry
 // the vendor sign-in and our token. A vendor's error reply is a body too, so
 // a gateway path logs its status only.
@@ -17,6 +18,7 @@ import (
 
 	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/clock"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/logfile"
 )
 
@@ -50,6 +52,12 @@ func logRequest(l *logfile.Log, rw *statusRecorder, r *http.Request, who *api.Ca
 		// The key's name: control's, of letters, digits, spaces
 		// and , . _ - only (queue.ValidKeyName).
 		line += " key_name=" + strconv.Quote(who.KeyName)
+	}
+	if status == gateway.StatusAgentLeft {
+		// A model call the agent closed before the vendor answered it: no
+		// vendor failed (#1036).
+		l.Printf("%s error=%q", line, gateway.AgentClosed)
+		return
 	}
 	if msg := rw.errorText(); msg != "" {
 		l.Printf("%s error=%q", line, msg)

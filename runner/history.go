@@ -151,6 +151,11 @@ func (h *History) at(session, turn string) *attempt {
 // the runner's other calls, ends it after recordTries. A turn set up, or a call made, while
 // control restarts reads its history once control is back.
 func (h *History) read(at *attempt, q jobs.HistoryRead) (jobs.HistoryAnswer, error) {
+	return h.readIn(context.Background(), at, q)
+}
+
+// readIn is read, stopped once ctx ends.
+func (h *History) readIn(ctx context.Context, at *attempt, q jobs.HistoryRead) (jobs.HistoryAnswer, error) {
 	q.Number, q.Protocol = at.a.Number, jobs.ProtocolVersion
 	var a jobs.HistoryAnswer
 	r := at.r
@@ -167,10 +172,23 @@ func (h *History) read(at *attempt, q jobs.HistoryRead) (jobs.HistoryAnswer, err
 		}
 		return v
 	}
+	// The read stops with the attempt's run and with ctx: a model call's
+	// preparing whose agent left stops its reads (#1036).
+	run := at.run
+	if run == nil {
+		run = context.Background()
+	}
+	wait, stop := context.WithCancel(run)
+	defer stop()
+	defer context.AfterFunc(ctx, stop)()
 	if at.run != nil {
-		at.await(at.run, forSetup, try)
+		at.await(wait, forSetup, try)
 	} else {
-		try(context.Background())
+		try(wait)
+	}
+	if ctx.Err() != nil {
+		r.cfg.Logf("history.read_stopped op=%s session=%s", q.Op, q.Session)
+		return a, ErrControlRead
 	}
 	if err != nil || status != http.StatusOK {
 		r.cfg.Logf("history.read_failed op=%s session=%s status=%d", q.Op, q.Session, status)
@@ -181,8 +199,8 @@ func (h *History) read(at *attempt, q jobs.HistoryRead) (jobs.HistoryAnswer, err
 
 // readInto asks control one read through at and decodes its value into v:
 // found says the record holds it (for a read that has one).
-func (h *History) readInto(at *attempt, q jobs.HistoryRead, v any) (found bool, err error) {
-	a, err := h.read(at, q)
+func (h *History) readInto(ctx context.Context, at *attempt, q jobs.HistoryRead, v any) (found bool, err error) {
+	a, err := h.readIn(ctx, at, q)
 	if err != nil {
 		return false, err
 	}
@@ -207,7 +225,7 @@ func (h *History) readOf(at *attempt) *readFor {
 
 // record is turn of session as control's record holds it, read through at
 // once for the attempt, with the turns its history is built on.
-func (h *History) record(at *attempt, session, turn string) (*turnRecord, error) {
+func (h *History) record(ctx context.Context, at *attempt, session, turn string) (*turnRecord, error) {
 	rf := h.readOf(at)
 	rf.mu.Lock()
 	rec := rf.records[turn]
@@ -216,7 +234,7 @@ func (h *History) record(at *attempt, session, turn string) (*turnRecord, error)
 		return rec, nil
 	}
 	var v jobs.HistoryTurns
-	if _, err := h.readInto(at, jobs.HistoryRead{Op: jobs.ReadTurnRecord, Session: session, Turn: turn}, &v); err != nil {
+	if _, err := h.readInto(ctx, at, jobs.HistoryRead{Op: jobs.ReadTurnRecord, Session: session, Turn: turn}, &v); err != nil {
 		return nil, err
 	}
 	rf.mu.Lock()
@@ -272,12 +290,12 @@ func historyPiece(pieces []jobs.HistoryBytes, ref jobs.HistoryRef) store.Piece {
 
 // turnOf is the record of an earlier turn read from control, or nil when
 // (session, turn) is read here (at).
-func (h *History) turnOf(session, turn string) (*turnRecord, error) {
+func (h *History) turnOf(ctx context.Context, session, turn string) (*turnRecord, error) {
 	at := h.at(session, turn)
 	if at == nil {
 		return nil, nil
 	}
-	return h.record(at, session, turn)
+	return h.record(ctx, at, session, turn)
 }
 
 // exchangeOf is the record of the earlier turn whose call x is, read from
@@ -297,44 +315,44 @@ func (h *History) exchangeOf(x string) *turnRecord {
 }
 
 // TurnStart implements replay.Source.
-func (h *History) TurnStart(session, turn string) (string, string, bool, bool, error) {
-	rec, err := h.turnOf(session, turn)
+func (v historyIn) TurnStart(session, turn string) (string, string, bool, bool, error) {
+	rec, err := v.h.turnOf(v.ctx, session, turn)
 	if err != nil {
 		return "", "", false, false, err
 	}
 	if rec == nil {
-		return h.local.TurnStart(session, turn)
+		return v.h.local.TurnStart(session, turn)
 	}
 	return rec.Start.Prompt, rec.Start.ReplayFrom, rec.Start.Transcript, rec.Found, nil
 }
 
 // TurnBudget implements replay.Source.
-func (h *History) TurnBudget(session, turn string) (float64, bool, error) {
-	rec, err := h.turnOf(session, turn)
+func (v historyIn) TurnBudget(session, turn string) (float64, bool, error) {
+	rec, err := v.h.turnOf(v.ctx, session, turn)
 	if err != nil {
 		return 0, false, err
 	}
 	if rec == nil {
-		return h.local.TurnBudget(session, turn)
+		return v.h.local.TurnBudget(session, turn)
 	}
 	return rec.Budget, rec.BudgetFound, nil
 }
 
 // SessionTurns implements replay.Source. Read from control once for the
 // attempt (readFor).
-func (h *History) SessionTurns(session string) ([]string, error) {
-	at := h.at(session, "")
+func (v historyIn) SessionTurns(session string) ([]string, error) {
+	at := v.h.at(session, "")
 	if at == nil {
-		return h.local.SessionTurns(session)
+		return v.h.local.SessionTurns(session)
 	}
-	rf := h.readOf(at)
+	rf := v.h.readOf(at)
 	rf.mu.Lock()
 	turns := rf.turns
 	rf.mu.Unlock()
 	if turns != nil {
 		return turns, nil
 	}
-	if _, err := h.readInto(at, jobs.HistoryRead{Op: jobs.ReadSessionTurns, Session: session}, &turns); err != nil {
+	if _, err := v.h.readInto(v.ctx, at, jobs.HistoryRead{Op: jobs.ReadSessionTurns, Session: session}, &turns); err != nil {
 		return nil, err
 	}
 	if turns == nil {
@@ -348,10 +366,10 @@ func (h *History) SessionTurns(session string) ([]string, error) {
 
 // TurnStarts implements replay.Starts. Read from control once for the
 // attempt (readFor).
-func (h *History) TurnStarts(session string) ([]replay.Start, error) {
-	at := h.at(session, "")
+func (v historyIn) TurnStarts(session string) ([]replay.Start, error) {
+	at := v.h.at(session, "")
 	if at == nil {
-		rows, err := h.local.TurnStarts(session)
+		rows, err := v.h.local.TurnStarts(session)
 		if err != nil {
 			return nil, err
 		}
@@ -361,14 +379,14 @@ func (h *History) TurnStarts(session string) ([]replay.Start, error) {
 		}
 		return out, nil
 	}
-	rf := h.readOf(at)
+	rf := v.h.readOf(at)
 	rf.mu.Lock()
 	starts := rf.starts
 	rf.mu.Unlock()
 	if starts != nil {
 		return starts, nil
 	}
-	if _, err := h.readInto(at, jobs.HistoryRead{Op: jobs.ReadTurnStarts, Session: session}, &starts); err != nil {
+	if _, err := v.h.readInto(v.ctx, at, jobs.HistoryRead{Op: jobs.ReadTurnStarts, Session: session}, &starts); err != nil {
 		return nil, err
 	}
 	if starts == nil {
@@ -382,12 +400,12 @@ func (h *History) TurnStarts(session string) ([]replay.Start, error) {
 
 // TurnPrompts implements replay.Starts: the prompts not read yet for the
 // attempt, in one read of control.
-func (h *History) TurnPrompts(session string, turns []string) (map[string]string, error) {
+func (v historyIn) TurnPrompts(session string, turns []string) (map[string]string, error) {
 	out := map[string]string{}
-	at := h.at(session, "")
+	at := v.h.at(session, "")
 	if at == nil {
 		for _, t := range turns {
-			p, _, _, found, err := h.local.TurnStart(session, t)
+			p, _, _, found, err := v.h.local.TurnStart(session, t)
 			if err != nil {
 				return nil, err
 			}
@@ -397,7 +415,7 @@ func (h *History) TurnPrompts(session string, turns []string) (map[string]string
 		}
 		return out, nil
 	}
-	rf := h.readOf(at)
+	rf := v.h.readOf(at)
 	var ask []string
 	rf.mu.Lock()
 	for _, t := range turns {
@@ -416,7 +434,7 @@ func (h *History) TurnPrompts(session string, turns []string) (map[string]string
 		return out, nil
 	}
 	var got map[string]string
-	if _, err := h.readInto(at, jobs.HistoryRead{Op: jobs.ReadTurnPrompts, Session: session, Turns: ask}, &got); err != nil {
+	if _, err := v.h.readInto(v.ctx, at, jobs.HistoryRead{Op: jobs.ReadTurnPrompts, Session: session, Turns: ask}, &got); err != nil {
 		return nil, err
 	}
 	rf.mu.Lock()
@@ -431,25 +449,25 @@ func (h *History) TurnPrompts(session string, turns []string) (map[string]string
 }
 
 // TurnCalls implements replay.Source.
-func (h *History) TurnCalls(session, turn string) ([]store.Call, error) {
-	rec, err := h.turnOf(session, turn)
+func (v historyIn) TurnCalls(session, turn string) ([]store.Call, error) {
+	rec, err := v.h.turnOf(v.ctx, session, turn)
 	if err != nil {
 		return nil, err
 	}
 	if rec == nil {
-		return h.local.TurnCalls(session, turn)
+		return v.h.local.TurnCalls(session, turn)
 	}
 	return rec.Calls, nil
 }
 
 // TurnIncomplete implements replay.Source.
-func (h *History) TurnIncomplete(session, turn string) (bool, error) {
-	rec, err := h.turnOf(session, turn)
+func (v historyIn) TurnIncomplete(session, turn string) (bool, error) {
+	rec, err := v.h.turnOf(v.ctx, session, turn)
 	if err != nil {
 		return false, err
 	}
 	if rec == nil {
-		return h.local.TurnIncomplete(session, turn)
+		return v.h.local.TurnIncomplete(session, turn)
 	}
 	return rec.Incomplete, nil
 }
@@ -457,65 +475,65 @@ func (h *History) TurnIncomplete(session, turn string) (bool, error) {
 // TurnClosed implements replay.Source. An earlier turn not read whole is
 // asked alone: whether a turn ended is asked of turns that need nothing
 // else read (replay's evictClosed).
-func (h *History) TurnClosed(session, turn string) (bool, error) {
-	at := h.at(session, turn)
+func (v historyIn) TurnClosed(session, turn string) (bool, error) {
+	at := v.h.at(session, turn)
 	if at == nil {
-		return h.local.TurnClosed(session, turn)
+		return v.h.local.TurnClosed(session, turn)
 	}
-	rf := h.readOf(at)
+	rf := v.h.readOf(at)
 	rf.mu.Lock()
 	rec := rf.records[turn]
 	rf.mu.Unlock()
 	if rec != nil {
 		return rec.Closed, nil
 	}
-	var v bool
-	_, err := h.readInto(at, jobs.HistoryRead{Op: jobs.ReadTurnClosed, Session: session, Turn: turn}, &v)
-	return v, err
+	var closed bool
+	_, err := v.h.readInto(v.ctx, at, jobs.HistoryRead{Op: jobs.ReadTurnClosed, Session: session, Turn: turn}, &closed)
+	return closed, err
 }
 
 // TurnNotes implements replay.Source.
-func (h *History) TurnNotes(session, turn string) ([]store.GivenNote, error) {
-	rec, err := h.turnOf(session, turn)
+func (v historyIn) TurnNotes(session, turn string) ([]store.GivenNote, error) {
+	rec, err := v.h.turnOf(v.ctx, session, turn)
 	if err != nil {
 		return nil, err
 	}
 	if rec == nil {
-		return h.local.TurnNotes(session, turn)
+		return v.h.local.TurnNotes(session, turn)
 	}
 	return rec.Notes, nil
 }
 
 // TurnEnd implements replay.Source.
-func (h *History) TurnEnd(session, turn string) (store.TurnEnd, error) {
-	rec, err := h.turnOf(session, turn)
+func (v historyIn) TurnEnd(session, turn string) (store.TurnEnd, error) {
+	rec, err := v.h.turnOf(v.ctx, session, turn)
 	if err != nil {
 		return store.TurnEnd{}, err
 	}
 	if rec == nil {
-		return h.local.TurnEnd(session, turn)
+		return v.h.local.TurnEnd(session, turn)
 	}
 	return rec.End, nil
 }
 
 // TurnRan implements replay.Source.
-func (h *History) TurnRan(session, turn string) (store.Ran, error) {
-	rec, err := h.turnOf(session, turn)
+func (v historyIn) TurnRan(session, turn string) (store.Ran, error) {
+	rec, err := v.h.turnOf(v.ctx, session, turn)
 	if err != nil {
 		return store.Ran{}, err
 	}
 	if rec == nil {
-		return h.local.TurnRan(session, turn)
+		return v.h.local.TurnRan(session, turn)
 	}
 	return rec.Ran, nil
 }
 
 // CallContext implements replay.Source. A call of an earlier turn read from
 // control is answered from that turn's record; any other is read here.
-func (h *History) CallContext(exchange string, full bool) (store.CallContext, bool, error) {
-	rec := h.exchangeOf(exchange)
+func (v historyIn) CallContext(exchange string, full bool) (store.CallContext, bool, error) {
+	rec := v.h.exchangeOf(exchange)
 	if rec == nil {
-		return h.local.CallContext(exchange, full)
+		return v.h.local.CallContext(exchange, full)
 	}
 	c, ok := rec.requests[exchange]
 	if !ok {
@@ -538,10 +556,10 @@ func (h *History) CallContext(exchange string, full bool) (store.CallContext, bo
 }
 
 // Reply implements replay.Source, as CallContext.
-func (h *History) Reply(exchange string) (body.Reply, bool, error) {
-	rec := h.exchangeOf(exchange)
+func (v historyIn) Reply(exchange string) (body.Reply, bool, error) {
+	rec := v.h.exchangeOf(exchange)
 	if rec == nil {
-		return h.local.Reply(exchange)
+		return v.h.local.Reply(exchange)
 	}
 	rep, ok := rec.replies[exchange]
 	return rep, ok, nil
@@ -556,7 +574,7 @@ func (h *History) Continuation(session string) (store.Continuation, error) {
 		return h.local.Continuation(session)
 	}
 	var c store.Continuation
-	if _, err := h.readInto(at, jobs.HistoryRead{Op: jobs.ReadContinuation, Session: session}, &c); err != nil {
+	if _, err := h.readInto(context.Background(), at, jobs.HistoryRead{Op: jobs.ReadContinuation, Session: session}, &c); err != nil {
 		return store.Continuation{}, err
 	}
 	at.mu.Lock()
@@ -577,7 +595,7 @@ func (h *History) UsedReplay(session string) (bool, error) {
 		return h.local.UsedReplay(session)
 	}
 	var v bool
-	_, err := h.readInto(at, jobs.HistoryRead{Op: jobs.ReadUsedReplay, Session: session}, &v)
+	_, err := h.readInto(context.Background(), at, jobs.HistoryRead{Op: jobs.ReadUsedReplay, Session: session}, &v)
 	return v, err
 }
 
@@ -588,7 +606,7 @@ func (h *History) Transcript(session string) ([]store.TranscriptTurn, error) {
 		return h.local.Transcript(session)
 	}
 	var turns []store.TranscriptTurn
-	_, err := h.readInto(at, jobs.HistoryRead{Op: jobs.ReadTranscript, Session: session}, &turns)
+	_, err := h.readInto(context.Background(), at, jobs.HistoryRead{Op: jobs.ReadTranscript, Session: session}, &turns)
 	return turns, err
 }
 
@@ -617,4 +635,60 @@ func (r *Runner) attemptOf(session string) *attempt {
 // serves a session's history, and says what it lacks of a turn.
 func (r *Runner) controlServesHistory() bool {
 	return r.ctlProto.Load() >= 15
+}
+
+// historyIn is h whose reads of control stop once ctx ends:
+// the reads of one model call's preparing (replay.Bound, #1036).
+type historyIn struct {
+	h   *History
+	ctx context.Context
+}
+
+// in is h reading under ctx.
+func (h *History) in(ctx context.Context) historyIn { return historyIn{h: h, ctx: ctx} }
+
+// WithContext implements replay.Bound.
+func (h *History) WithContext(ctx context.Context) replay.Source { return h.in(ctx) }
+
+// WithContext implements replay.Bound.
+func (v historyIn) WithContext(ctx context.Context) replay.Source { return v.h.in(ctx) }
+
+func (h *History) TurnStart(session, turn string) (string, string, bool, bool, error) {
+	return h.in(context.Background()).TurnStart(session, turn)
+}
+func (h *History) TurnBudget(session, turn string) (float64, bool, error) {
+	return h.in(context.Background()).TurnBudget(session, turn)
+}
+func (h *History) SessionTurns(session string) ([]string, error) {
+	return h.in(context.Background()).SessionTurns(session)
+}
+func (h *History) TurnStarts(session string) ([]replay.Start, error) {
+	return h.in(context.Background()).TurnStarts(session)
+}
+func (h *History) TurnPrompts(session string, turns []string) (map[string]string, error) {
+	return h.in(context.Background()).TurnPrompts(session, turns)
+}
+func (h *History) TurnCalls(session, turn string) ([]store.Call, error) {
+	return h.in(context.Background()).TurnCalls(session, turn)
+}
+func (h *History) TurnIncomplete(session, turn string) (bool, error) {
+	return h.in(context.Background()).TurnIncomplete(session, turn)
+}
+func (h *History) TurnClosed(session, turn string) (bool, error) {
+	return h.in(context.Background()).TurnClosed(session, turn)
+}
+func (h *History) TurnNotes(session, turn string) ([]store.GivenNote, error) {
+	return h.in(context.Background()).TurnNotes(session, turn)
+}
+func (h *History) TurnEnd(session, turn string) (store.TurnEnd, error) {
+	return h.in(context.Background()).TurnEnd(session, turn)
+}
+func (h *History) TurnRan(session, turn string) (store.Ran, error) {
+	return h.in(context.Background()).TurnRan(session, turn)
+}
+func (h *History) CallContext(exchange string, full bool) (store.CallContext, bool, error) {
+	return h.in(context.Background()).CallContext(exchange, full)
+}
+func (h *History) Reply(exchange string) (body.Reply, bool, error) {
+	return h.in(context.Background()).Reply(exchange)
 }
