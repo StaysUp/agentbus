@@ -14,9 +14,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"time"
 	"unicode/utf8"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/tokenshape"
@@ -26,6 +26,8 @@ import (
 type JoinRequest struct {
 	EnrollRequest
 	JoinCode string `json:"join_code" doc:"A join code (POST /api/v0/runners/codes). It is used up by this request, whatever comes of it, once the request itself is well formed."`
+	// Server is checked by queue.ServerOK.
+	Server string `json:"server,omitempty" doc:"The address the machine reaches control at, such as https://agentbus.example: control shows it in the command that starts the machine's runner. http or https, at most 200 bytes, with no sign-in, query or fragment."`
 }
 
 // NewJoinCode makes a one-time code by made that lets one machine join: the
@@ -86,6 +88,9 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	case b.Capabilities == nil || b.Capabilities.Machine == "":
 		fail(w, http.StatusBadRequest, "a machine that joins must name itself (capabilities.machine)")
 		return
+	case b.Server != "" && !queue.ServerOK(b.Server):
+		fail(w, http.StatusBadRequest, "server must be the http or https address of control, at most 200 bytes, with no sign-in, query or fragment")
+		return
 	case b.JoinCode == "":
 		fail(w, http.StatusBadRequest, "a machine joins with a join code (join_code): make one in the cockpit, on the Machines page, with Add machine, or with POST /api/v0/runners/codes")
 		return
@@ -99,7 +104,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	rt := newRunnerToken()
 	actor, _ := json.Marshal(EventBy(code.By))
 	rn, err := s.cfg.Queue.Join(queue.DefaultTeam, queue.Join{Name: b.Name, Labels: b.Labels, TokenHash: queue.HashToken(rt),
-		Caps: *b.Capabilities, By: code.By, Actor: actor, Only: code.Machine})
+		Caps: *b.Capabilities, By: code.By, Actor: actor, Only: code.Machine, Server: b.Server})
 	switch {
 	case errors.Is(err, queue.ErrMayNotApprove), errors.Is(err, queue.ErrMakerRevoked), errors.Is(err, queue.ErrTreeRevoked), errors.Is(err, queue.ErrRunEnded):
 		fail(w, http.StatusUnauthorized, noCode)
@@ -140,7 +145,7 @@ func (s *Server) RemoveRunnerBy(id string, by *queue.By) error {
 		s.Logf("runner.removed id=%s", id)
 	}
 	if s.cfg.Record != nil {
-		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerRemoved, Time: time.Now().UTC(), Runner: id}); err != nil && s.Logf != nil {
+		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerRemoved, Time: clock.Now().UTC(), Runner: id}); err != nil && s.Logf != nil {
 			s.Logf("store.error what=%s", event.RunnerRemoved)
 		}
 	}

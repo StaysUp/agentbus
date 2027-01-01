@@ -34,6 +34,12 @@ func away(r Runner) Runner {
 	return r
 }
 
+// never is r as its machine joined, at server, long ago: its runner has not run.
+func never(r Runner, server string) Runner {
+	return Runner{ID: r.ID, Name: r.Name, Server: server, Created: needClock.Add(-time.Hour), Seen: time.Unix(0, 0),
+		Caps: &Capabilities{Machine: r.Caps.Machine, OS: r.Caps.OS}}
+}
+
 // stale is r, still connected, whose report was last confirmed long ago.
 func stale(r Runner) Runner { r.Reported = r.Reported.Add(-24 * time.Hour); return r }
 
@@ -234,7 +240,20 @@ func TestWhatAPersonReadsOfNeeds(t *testing.T) {
 		{"several are away", list{needLinux}, "", []Runner{away(box), away(machineOf("secret-third", thirdID, "linux")), mac}, "", "",
 			"Waits: its agent needs Linux. Each machine that has it is offline: start the runner of one.",
 			"Waits: its agent needs Linux. secret-box and 1 more have it and are offline: start the runner of one."},
-		{"no machine yet", list{needLinux}, "", nil, "", "", "Waits: its agent needs Linux, and no machine has said yet that it has it.", "same"},
+		{"no machine yet", list{needLinux}, "", nil, "", "", "Waits: its agent needs Linux. " + NoMachine, "same"},
+		{"one joined and never ran", list{needClaude}, "", []Runner{mac, never(box, "https://bus.example.invalid")}, "", "",
+			"Waits: its agent needs claude >=2.1.358. A machine has joined, but its runner is not running. Start agentbus runner on it.",
+			"Waits: its agent needs claude >=2.1.358. secret-box has joined, but its runner is not running. Run on it: `agentbus runner -server https://bus.example.invalid`."},
+		{"a label's thing, on one that never ran", list{browser}, "", []Runner{never(box, "")}, "", "",
+			"Waits: its agent needs browseros. A machine has joined, but its runner is not running. Start agentbus runner on it.",
+			"Waits: its agent needs browseros. secret-box has joined, but its runner is not running. Run agentbus runner on it, with -server and the address of this control."},
+		{"tied to one that never ran", list{needClaude}, boxID, []Runner{mac, never(box, "")}, "", "",
+			"Waits: its agent needs claude >=2.1.358. A machine has joined, but its runner is not running. Start agentbus runner on it.",
+			"Waits: its agent needs claude >=2.1.358. secret-box has joined, but its runner is not running. Run agentbus runner on it, with -server and the address of this control."},
+		{"another system, on one that never ran", list{needLinux}, "", []Runner{never(mac, "")},
+			"No machine has Linux, which Role needs (package role). Connect a Linux machine.",
+			"No machine has Linux, which this agent needs. Connect a Linux machine.",
+			"Waits: no machine has Linux, which its agent needs. Connect a Linux machine.", "same"},
 		{"tied to one not heard yet", list{needLinux}, boxID, []Runner{mac}, "", "", "Waits: its agent needs Linux, and its machine has not said yet whether it has it.", "same"},
 		{"tied, and away with it", list{needLinux}, boxID, []Runner{away(box)}, "", "", "", ""},
 		{"there", list{needLinux}, "", []Runner{box}, "", "", "", ""},
@@ -279,10 +298,10 @@ func TestWhatAPersonReadsOfNeedsFits(t *testing.T) {
 	linux := machineOf(strings.Repeat("L", 128), boxID, "linux")
 	seen := 0
 	for _, list := range [][]needs.RunnerNeed{{longNeed("")}, {longNeed("darwin")}, {needLinux}, {needLinux, longNeed("linux"), longNeed("")}} {
-		for _, all := range [][]Runner{nil, {mac}, {mac, linux}, {away(mac), away(linux)}, {stale(mac)}} {
+		for _, all := range [][]Runner{nil, {mac}, {mac, linux}, {away(mac), away(linux)}, {stale(mac)}, {never(mac, "https://"+strings.Repeat("h", serverMax-8))}, {never(mac, ""), linux}} {
 			for _, tied := range []string{"", macID, thirdID} {
 				p := PlaceTurn(list, tied, all, needClock)
-				says := []string{p.WaitWhy(true, true), p.WaitWhy(false, true), p.NoneWhy("connected machine")}
+				says := []string{p.WaitWhy(true, true), p.WaitWhy(false, true), p.NoneWhy("connected machine"), NotRunning(list, all, needClock, true), NotRunning(list, all, needClock, false)}
 				if p.Refuse {
 					e := &NeedsError{name: strings.Repeat("A", 100), pkg: strings.Repeat("p", 64), place: p}
 					says = append(says, e.Error(), e.Named())

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,28 @@ func TestXProcOneCommandAddsAMachine(t *testing.T) {
 		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", `ABTEST_FAKE_STDOUT={"type":"result","session_id":"s1","result":"done"}`, "ABTEST_FAKE_OUT="+report)
 	code := joinCodeOf(t, x, "")
+
+	// Joined and not run yet (-add-only, on a machine of its own): control says so,
+	// with the command, and the machine is no answer to where a folder is.
+	lone := exec.Command(x.bin, "join", x.base, "-name", "lone", addOnly)
+	lone.Env = append(ownEnv(t).Environ(), runnerFolderEnv(t.TempDir()), joinCodeEnv+"="+joinCodeOf(t, x, ""))
+	if out, err := lone.CombinedOutput(); err != nil {
+		t.Fatalf("join %s: %v\n%s", addOnly, err, out)
+	}
+	var l struct {
+		Runners []struct {
+			Name           string
+			Online         bool
+			NeverConnected bool   `json:"never_connected"`
+			NotRunning     string `json:"not_running"`
+		}
+	}
+	if code, b := x.get("/api/v0/runners"); code != 200 || json.Unmarshal(b, &l) != nil {
+		t.Fatalf("the machines: %d %s", code, b)
+	}
+	if want := "lone has joined, but its runner is not running. Run on it: `agentbus runner -server " + x.base + "`."; len(l.Runners) != 1 || l.Runners[0].Online || !l.Runners[0].NeverConnected || l.Runners[0].NotRunning != want {
+		t.Errorf("a machine that joined and never ran: %+v, want %q", l.Runners, want)
+	}
 	_, cmd, done := x.spawnProc(t, "join", []string{"join", x.base, "-name", "second"}, append(env, joinCodeEnv+"="+code), reRunnerReady)
 	folderTurn(t, x, realTemp(t))
 	if b, err := os.ReadFile(report); err != nil || bytes.Contains(b, []byte(code)) {

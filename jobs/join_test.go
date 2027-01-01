@@ -77,10 +77,11 @@ func TestNoMachineJoinsWithoutACode(t *testing.T) {
 	}
 	join := s.NewJoinCode(nil, "")
 	for what, change := range map[string]func(*JoinRequest){
-		"a name with a line in it": func(b *JoinRequest) { b.Name = "bad\nname" },
-		"a name with a bell":       func(b *JoinRequest) { b.Name = "bell\x07" },
-		"no machine":               func(b *JoinRequest) { b.Capabilities = nil },
-		"an older protocol":        func(b *JoinRequest) { b.Protocol = MinProtocol - 1 },
+		"a name with a line in it":       func(b *JoinRequest) { b.Name = "bad\nname" },
+		"a name with a bell":             func(b *JoinRequest) { b.Name = "bell\x07" },
+		"no machine":                     func(b *JoinRequest) { b.Capabilities = nil },
+		"an address no command may hold": func(b *JoinRequest) { b.Server = "https://bus/`id`" },
+		"an older protocol":              func(b *JoinRequest) { b.Protocol = MinProtocol - 1 },
 	} {
 		b := joinBody(join)
 		change(&b)
@@ -129,6 +130,9 @@ func TestRemoveRunner(t *testing.T) {
 	const other = "con_00000000000000cc"
 	e := enrollOn(t, srv, 1, other)
 	l := joined(t, srv, s)
+	if code := send(t, srv, l.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Capacity: 1}, nil); code != 200 {
+		t.Fatalf("heartbeat: %d", code)
+	}
 	if err := s.RemoveRunner(testConnector); !errors.Is(err, queue.ErrRunnerOnline) {
 		t.Fatalf("remove online: %v", err)
 	}

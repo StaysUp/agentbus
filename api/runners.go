@@ -39,18 +39,21 @@ type RunnerInfo struct {
 	KeyID string `json:"key_id,omitempty" names:"key,leave" doc:"The key the machine joined with, set once as it joined: the one that made its join code (before 0.8.1, or the one that approved it by hand), or the root key for the runner of agentbus up. It says whose machine it is, and nothing acts on it yet. Absent for a machine that joined before this was recorded, and when your key may not read that key (getKey)."`
 	Role  string `json:"role" doc:"runner: the one program of its machine, which holds its folders and runs its sessions. connector: a connector of a build before 0.5, which takes no work from this build."`
 	// Machine is the machine's id, the same as ID: a new session names it.
-	Machine     string          `json:"machine" doc:"The machine's id, the same as id: a new session on this machine names it as machine, with a folder typed for that machine."`
-	Online      bool            `json:"online" doc:"It asked control for work in the last minute."`
-	LastSeen    time.Time       `json:"last_seen" doc:"When it last asked control for work."`
-	Enrolled    time.Time       `json:"enrolled" doc:"When it enrolled."`
-	Capacity    int             `json:"capacity" doc:"Its machine's turns at once: the most delegated turns it runs at once. The value set on its row (PUT /api/v0/runners/{id}/turns-at-once), or when nobody set one, the default its runner reported (inventory.turns). Turns the person sends are not counted."`
-	CapacitySet bool            `json:"capacity_set" doc:"True when capacity is a value set on its row, by the person or carried over from a setting made before 0.6.11; false when it is the machine's default."`
-	Delegated   RunnerDelegated `json:"delegated" doc:"Its delegated turns (turns agents started): how many it may run at once, and how many it runs now."`
-	Labels      []string        `json:"labels" doc:"Every label a job's labels are matched against, sorted: those its runner gives (its -labels, which each of its beats replaces) and those set on the machine through the API (labels_set). A label is a name, or a name@version such as claude@2.1.358, matched as written. Empty when none."`
-	LabelsSet   []string        `json:"labels_set" doc:"The labels set on the machine through the API (PUT /api/v0/runners/{id}/labels/{label}), sorted: a beat of its runner never changes them, and they stay when the runner restarts or the machine signs in again. Who set each is on its runner.label_set event. Empty when none."`
-	OS          string          `json:"os,omitempty" doc:"Its operating system, as Go names it, such as linux or darwin. Absent before its first report."`
-	Arch        string          `json:"arch,omitempty" doc:"Its processor, as Go names it, such as amd64 or arm64. Absent before its first report."`
-	Version     string          `json:"version,omitempty" doc:"The AgentBus release its runner runs, as its last report said: such as 0.8.0, or dev for a build from a clone. Absent before its first report, and from a runner of 0.7.8 or before, which reports none: on a machine with generation set, absent means 0.7.8 or before."`
+	Machine  string    `json:"machine" doc:"The machine's id, the same as id: a new session on this machine names it as machine, with a folder typed for that machine."`
+	Online   bool      `json:"online" doc:"It asked control for work in the last minute."`
+	LastSeen time.Time `json:"last_seen" doc:"When it last asked control for work. When it never has (never_connected), when it joined."`
+	// NeverConnected and NotRunning are queue.Runner's Never and NotRunning.
+	NeverConnected bool            `json:"never_connected,omitempty" doc:"True when the machine joined and its runner has not run since, so control knows nothing of what is installed there. False for one that ran and went away. Absent when false."`
+	NotRunning     string          `json:"not_running,omitempty" doc:"While online is false: why, and what to run on the machine, in at most 300 bytes for a person. Such as: mac has joined, but its runner is not running. Run on it: agentbus runner -server and the address the machine joined at. Every other answer about this machine says it in the same words. Absent while it is online."`
+	Enrolled       time.Time       `json:"enrolled" doc:"When it enrolled."`
+	Capacity       int             `json:"capacity" doc:"Its machine's turns at once: the most delegated turns it runs at once. The value set on its row (PUT /api/v0/runners/{id}/turns-at-once), or when nobody set one, the default its runner reported (inventory.turns). Turns the person sends are not counted."`
+	CapacitySet    bool            `json:"capacity_set" doc:"True when capacity is a value set on its row, by the person or carried over from a setting made before 0.6.11; false when it is the machine's default."`
+	Delegated      RunnerDelegated `json:"delegated" doc:"Its delegated turns (turns agents started): how many it may run at once, and how many it runs now."`
+	Labels         []string        `json:"labels" doc:"Every label a job's labels are matched against, sorted: those its runner gives (its -labels, which each of its beats replaces) and those set on the machine through the API (labels_set). A label is a name, or a name@version such as claude@2.1.358, matched as written. Empty when none."`
+	LabelsSet      []string        `json:"labels_set" doc:"The labels set on the machine through the API (PUT /api/v0/runners/{id}/labels/{label}), sorted: a beat of its runner never changes them, and they stay when the runner restarts or the machine signs in again. Who set each is on its runner.label_set event. Empty when none."`
+	OS             string          `json:"os,omitempty" doc:"Its operating system, as Go names it, such as linux or darwin. Absent before its first report."`
+	Arch           string          `json:"arch,omitempty" doc:"Its processor, as Go names it, such as amd64 or arm64. Absent before its first report."`
+	Version        string          `json:"version,omitempty" doc:"The AgentBus release its runner runs, as its last report said: such as 0.8.0, or dev for a build from a clone. Absent before its first report, and from a runner of 0.7.8 or before, which reports none: on a machine with generation set, absent means 0.7.8 or before."`
 	// Harnesses: the runner's last probe of each harness.
 	Harnesses []RunnerProbe        `json:"harnesses" doc:"Its last report of each CLI, in the order it reported them: one row per harness in the registry, and from 0.7.1 per custom agent. Empty for a connector, and before its first report."`
 	Folders   []queue.RunnerFolder `json:"folders" names:"folder:Ref,leave" doc:"Its report's folders, each as GET /api/v0/folders lists it, which is a view of this section. None for a turn that works in no folder, as there. Empty before its first report, and when it holds none."`
@@ -253,7 +256,7 @@ func (a *API) withoutMachineHomes(v RunnerInfo) RunnerInfo {
 // queue.RunnerFresh of now.
 func runnerInfo(rn queue.Runner, now time.Time) RunnerInfo {
 	v := RunnerInfo{Viewed: viewOf(everyones{}), ID: rn.MachineID(), Machine: rn.MachineID(), Name: rn.Name, Role: "runner", Online: now.Sub(rn.Seen) <= queue.RunnerFresh,
-		LastSeen: rn.Seen.UTC(), Enrolled: rn.Created.UTC(), Capacity: rn.Capacity, CapacitySet: rn.CapacitySet, Harnesses: []RunnerProbe{},
+		LastSeen: rn.LastSeen().UTC(), NeverConnected: rn.Never(now), NotRunning: rn.NotRunning(now), Enrolled: rn.Created.UTC(), Capacity: rn.Capacity, CapacitySet: rn.CapacitySet, Harnesses: []RunnerProbe{},
 		Folders: rn.FolderRows(now), Generation: rn.Generation, Traits: rn.Traits(now), OlderProtocol: rn.Protocol}
 	v.LabelsSet = append([]string{}, rn.SetLabels...)
 	v.Labels = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(rn.Labels), rn.SetLabels...))))

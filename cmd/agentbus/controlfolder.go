@@ -37,6 +37,9 @@ const controlFile = "control.json"
 // askLimit is how long control may take to say who it is.
 const askLimit = 15 * time.Second
 
+// askClient asks control who it is, and to join it.
+func askClient() *http.Client { return &http.Client{Timeout: askLimit} }
+
 // controlMark is what controlFile holds: the control's id, and each address it
 // was reached by, with when.
 type controlMark struct {

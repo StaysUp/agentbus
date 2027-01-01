@@ -195,7 +195,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		if getenv(runnerHomeEnv) == "" && getenv(builtinEnv) == "" {
 			// A control of its own folder (controlfolder.go); up's built-in
 			// runner keeps the one up gave it.
-			r, err := controlFolder(context.Background(), &http.Client{Timeout: askLimit}, runnerRoot, c.server, false)
+			r, err := controlFolder(context.Background(), askClient(), runnerRoot, c.server, false)
 			if err != nil {
 				own.Print(err)
 				return 1

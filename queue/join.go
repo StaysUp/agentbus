@@ -47,6 +47,9 @@ type Join struct {
 	// (ErrMachineKnown): nobody sees what Caps names before it is in, and the
 	// row and the sessions of the one it names would be its own.
 	Only string
+	// Server is the address the machine reached control at (ServerOK), "" for
+	// none.
+	Server string
 }
 
 // Join lets j in: its runner, made in one transaction with the check of who let
@@ -77,10 +80,11 @@ func (q *Queue) Join(team string, j Join) (Runner, error) {
 		labels, _ := json.Marshal(j.Labels)
 		caps, _ := json.Marshal(j.Caps)
 		id := NewID("run_")
+		// It is seen once its runner asks for work: a join is no such ask (Never).
 		// Its turns at once is its machine's default until someone sets it.
-		if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps, key, actor, named, named_due)
-			VALUES(?,?,?,?,0,?,?,?,?,?,?,?,`+nextDue+`)`,
-			id, team, j.Name, string(labels), j.TokenHash, nanos(now), nanos(now), string(caps), key, string(j.Actor), nanos(now)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps, key, actor, server, named, named_due)
+			VALUES(?,?,?,?,0,?,?,0,?,?,?,?,?,`+nextDue+`)`,
+			id, team, j.Name, string(labels), j.TokenHash, nanos(now), string(caps), key, string(j.Actor), j.Server, nanos(now)); err != nil {
 			return fmt.Errorf("queue: register runner: %w", err)
 		}
 		// A machine that had a sign-in moves to this one.

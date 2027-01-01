@@ -282,22 +282,24 @@ func strandedTx(tx *sql.Tx, team, machine string) (int, error) {
 // only paths that take over a machine come here: a join and an
 // enroll (adoptMachineTx). A report never takes one over (reportMachineTx).
 func takeOverTx(tx *sql.Tx, team, id, machine string, now int64) error {
-	rows, err := tx.Query(`SELECT id, at_once, gone FROM runners WHERE team = ? AND id != ? AND removed IS NULL
+	rows, err := tx.Query(`SELECT id, at_once, gone, seen FROM runners WHERE team = ? AND id != ? AND removed IS NULL
 		AND `+roleCol+` = '' AND `+machineCol+` = ? ORDER BY seen DESC, id`, team, id, machine)
 	if err != nil {
 		return fmt.Errorf("queue: read runners: %w", err)
 	}
 	var older []any
 	var carried, absent sql.NullInt64
+	var seen int64
 	for rows.Next() {
 		var o string
 		var n, g sql.NullInt64
-		if err := rows.Scan(&o, &n, &g); err != nil {
+		var at int64
+		if err := rows.Scan(&o, &n, &g, &at); err != nil {
 			rows.Close()
 			return fmt.Errorf("queue: read runners: %w", err)
 		}
 		if len(older) == 0 {
-			absent = g
+			absent, seen = g, at
 		}
 		older = append(older, o)
 		if !carried.Valid && n.Valid {
@@ -316,6 +318,12 @@ func takeOverTx(tx *sql.Tx, team, id, machine string, now int64) error {
 		if _, err := tx.Exec(`UPDATE runners SET at_once = ? WHERE id = ?`, carried.Int64, id); err != nil {
 			return fmt.Errorf("queue: write runner: %w", err)
 		}
+	}
+	// The machine was last seen when its older sign-in was, until this one asks:
+	// so one that never does is still told gone (MarkGone). Before gone is
+	// carried, since a write of seen after it is a return (runners_back).
+	if _, err := tx.Exec(`UPDATE runners SET seen = ? WHERE id = ? AND seen < ?`, seen, id, seen); err != nil {
+		return fmt.Errorf("queue: write runner: %w", err)
 	}
 	if absent.Valid {
 		if _, err := tx.Exec(`UPDATE runners SET gone = ?, went = ? WHERE id = ?`, absent.Int64, absent.Int64, id); err != nil {

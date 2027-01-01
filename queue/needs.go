@@ -116,6 +116,10 @@ func (r Runner) Has(now time.Time) needs.Machine {
 		return m
 	}
 	m.OS = r.Caps.OS
+	if r.Never(now) {
+		m.Unread = func(string) bool { return true } // it has said nothing yet
+		return m
+	}
 	reason, _ := r.ReportState(now)
 	if len(r.Caps.CLIs) == 0 || r.connected(now) && (reason == ReasonStale || reason == ReasonOlderAgentBus) {
 		return m
@@ -149,6 +153,11 @@ type Placement struct {
 	lacks  []needs.RunnerNeed // what on does not have, or no machine by itself has
 	away   []string
 	unsaid []needs.RunnerNeed
+	// never is a machine that may have everything, and joined and never ran;
+	// noMachine says no machine has joined. now is when it was placed.
+	never     *Runner
+	noMachine bool
+	now       time.Time
 	// other is a connected machine that has everything, beside the one it is
 	// tied to.
 	other string
@@ -163,7 +172,7 @@ type Placement struct {
 // PlaceTurn places a turn that needs list over all, the team's runner rows. tied is
 // the machine that alone may run it, "" for any.
 func PlaceTurn(list []needs.RunnerNeed, tied string, all []Runner, now time.Time) Placement {
-	p := Placement{list: list, tied: tied != ""}
+	p := Placement{list: list, tied: tied != "", now: now}
 	if len(list) == 0 {
 		p.Run = true
 		return p
@@ -190,6 +199,9 @@ func PlaceTurn(list []needs.RunnerNeed, tied string, all []Runner, now time.Time
 			if p.unsaid == nil {
 				p.unsaid = unknown
 			}
+			if p.never == nil && r.Never(now) {
+				p.never = &r
+			}
 		case r.connected(now):
 			p.Run = true
 		default:
@@ -201,7 +213,8 @@ func PlaceTurn(list []needs.RunnerNeed, tied string, all []Runner, now time.Time
 			}
 		}
 	}
-	if p.tied && p.on == nil || len(machines) == 0 {
+	p.noMachine = len(machines) == 0
+	if p.tied && p.on == nil || p.noMachine {
 		p.unsaid = list // its machine has not reported yet, or none has joined
 	}
 	p.Refuse = missed && !p.Run && len(p.away) == 0 && p.unsaid == nil
@@ -373,6 +386,11 @@ func (p Placement) waitWhy(named bool) string {
 	case p.tied && len(p.lacks) > 0:
 		lack, get := p.lack(named)
 		return fits("Waits: its agent "+lack+get[0], "Waits: its agent "+lack+get[1], "Waits: its agent "+lack+get[2], short+listed)
+	case p.never != nil && len(p.away) == 0:
+		why := p.never.neverWhy(p.now, named)
+		return fits("Waits: its agent needs "+needs.What(p.unsaid)+". "+why, "Waits. "+why)
+	case p.noMachine && !p.tied:
+		return fits("Waits: its agent needs "+needs.What(p.unsaid)+". "+NoMachine, "Waits. "+NoMachine)
 	case p.tied && p.unsaid != nil:
 		const end = ", and its machine has not said yet whether it has it."
 		return fits("Waits: its agent needs "+needs.What(p.unsaid)+end, "Waits: its machine has not said yet what it has, and its agent's package needs something of it.")

@@ -1035,7 +1035,7 @@ func (a *API) folderPlace(w http.ResponseWriter, r *http.Request, c *caller, ag 
 		}
 		return sessionPlace{folderRef: body.FolderRef, machine: machine}, true
 	}
-	machine, status, msg := a.typedMachine(body.Machine)
+	machine, status, msg := a.typedMachine(callerOf(r), body.Machine)
 	if msg != "" {
 		a.typedRefused(w, status, msg)
 		return sessionPlace{}, false

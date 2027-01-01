@@ -92,7 +92,7 @@ func systemLogin(getenv func(string) string, first string) loginDeps {
 	if p, err := filepath.EvalSymlinks(self); err == nil {
 		self = p
 	}
-	client := &http.Client{Timeout: askLimit}
+	client := askClient()
 	var folder func(context.Context, string) (string, error)
 	if getenv(runnerHomeEnv) == "" {
 		folder = func(ctx context.Context, server string) (string, error) {
@@ -287,7 +287,7 @@ func join(args []string, root string, stdout, stderr io.Writer, d loginDeps) (_ 
 
 	var in jobs.Enrolled
 	status, why, err := loginCall(ctx, d.http, "POST", target+"/api/v0/runner/join", "",
-		jobs.JoinRequest{EnrollRequest: jobs.EnrollRequest{Name: name, Labels: labels, Protocol: jobs.ProtocolVersion, Capabilities: caps}, JoinCode: code}, &in)
+		jobs.JoinRequest{EnrollRequest: jobs.EnrollRequest{Name: name, Labels: labels, Protocol: jobs.ProtocolVersion, Capabilities: caps}, JoinCode: code, Server: target}, &in)
 	if err == nil && status == http.StatusBadRequest {
 		if old := runner.OldControlOf(ctx, d.http, target, status, "", why, build(debug.ReadBuildInfo()).Version); old != nil {
 			fmt.Fprintf(stderr, "agentbus join: %s. Then run agentbus join again\n", old)

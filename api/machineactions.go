@@ -249,7 +249,7 @@ func (a *API) startMachineAction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, noTurns)
 		return
 	}
-	machine, status, msg := a.typedMachine(body.Machine)
+	machine, status, msg := a.typedMachine(callerOf(r), body.Machine)
 	if msg != "" {
 		a.typedRefused(w, status, msg)
 		return

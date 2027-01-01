@@ -485,6 +485,8 @@ func addColumns(db *sql.DB) error {
 		// one, and its mark (runner.enrolled).
 		{"runners", "named", "INTEGER"},
 		{"runners", "named_due", "INTEGER"},
+		// 0.8.1: the address the machine joined at (Runner.Server).
+		{"runners", "server", "TEXT NOT NULL DEFAULT ''"},
 		// The key the runner was born with (Runner.Key). "" for one from before.
 		{"runners", "key", "TEXT NOT NULL DEFAULT ''"},
 		// 0.8.1: who made the code the machine joined with, as the record's by

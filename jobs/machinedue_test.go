@@ -98,7 +98,11 @@ func TestMachineFactsAreRecordedOnce(t *testing.T) {
 		}
 		want = got
 	}
-	if _, err := q.Join(queue.DefaultTeam, queue.Join{Name: "box", TokenHash: machineHash, Caps: queue.Capabilities{Machine: "con_00000000000000aa"}}); err != nil {
+	box, err := q.Join(queue.DefaultTeam, queue.Join{Name: "box", TokenHash: machineHash, Caps: queue.Capabilities{Machine: "con_00000000000000aa"}})
+	if err == nil {
+		err = q.RunnerSeen(box.ID) // it runs, so it can go away
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	// Control stops before it writes any of it, and starts again.

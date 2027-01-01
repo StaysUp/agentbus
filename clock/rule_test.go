@@ -46,7 +46,6 @@ var clockAllowed = map[string]int{
 	"settings/settingstest/settingstest.go": 1, // the SQLite lock wait (busy_timeout, guess), as settings/db.go
 	"store/compact.go":                      1, // the SQLite lock wait (busy_timeout, guess)
 	// Times stamped on events, files and names: what the record says, no span.
-	"jobs/login.go":              1,
 	"jobs/outcome.go":            2,
 	"jobs/parts.go":              1, // a part's age, PartsMaxAge (real)
 	"store/calls.go":             1,
@@ -77,10 +76,10 @@ var clockAllowed = map[string]int{
 	"gateway/gateway.go": 5,
 	"gateway/relayed.go": 3,
 	// Calls to the outside: models, login, remote settings, git diff (real).
-	"harness/probe.go":          1,
-	"settings/remote.go":        2,
-	"cmd/agentbus/keymodels.go": 1,
-	"cmd/agentbus/login.go":     3, // the login's client and poll; how long a stopped join waits to withdraw its request (real)
+	"harness/probe.go":              1,
+	"settings/remote.go":            2,
+	"cmd/agentbus/keymodels.go":     1,
+	"cmd/agentbus/controlfolder.go": 1, // how long control may take to answer a join (real)
 	// Server header and read limits: Go's server owns the timer (real, for good).
 	"cmd/abgateway/main.go":    1,
 	"cmd/agentbus/opensock.go": 5, // the socket server's limits; its probe and client
