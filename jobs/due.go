@@ -111,6 +111,7 @@ func dueEvent(d queue.Due) event.Event {
 		return keyEvent("evt_kc_", event.KeyCreated, d.APIKey, byOf(d.Actor), time.Unix(0, d.At))
 	case queue.DueKeyUpdated:
 		e := keyEvent("", event.KeyUpdated, d.APIKey, byOf(d.Actor), time.Unix(0, d.At))
+		e.KeyRules = d.APIKey.Rules
 		e.ID = d.ID // the change's own: a key changes more than once
 		return e
 	case queue.DueKeyRevoked:

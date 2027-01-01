@@ -51,7 +51,7 @@ func agentKey(t testing.TB, q *Queue, id string) string {
 // setLines gives key id the policy spec, asked by the root.
 func setLines(t testing.TB, q *Queue, id string, version int, spec policy.Spec) {
 	t.Helper()
-	if _, err := q.UpdateKey(DefaultTeam, id, byRef(testRoot(t, q).ID), version, spec, nil, time.Unix(1_800_000_100, 0)); err != nil {
+	if _, err := q.UpdateKey(DefaultTeam, id, byRef(testRoot(t, q).ID), version, policyChange(spec), nil, time.Unix(1_800_000_100, 0)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -86,7 +86,7 @@ func TestAllowStaysAsWrittenInTheStore(t *testing.T) {
 		madeKey(t, q, "loses send", root.ID, policy.Spec{Forbid: lines("send")}).ID: `{"forbid":[{"action":"send"}]}`,
 	}
 	changed := madeKey(t, q, "changed", root.ID, policy.Spec{})
-	if _, err := q.UpdateKey(DefaultTeam, changed.ID, byRef(root.ID), 1, policy.Spec{Allow: []policy.Rule{}}, nil, time.Unix(1_800_000_100, 0)); err != nil {
+	if _, err := q.UpdateKey(DefaultTeam, changed.ID, byRef(root.ID), 1, policyChange(policy.Spec{Allow: []policy.Rule{}}), nil, time.Unix(1_800_000_100, 0)); err != nil {
 		t.Fatal(err)
 	}
 	want[changed.ID] = `{"allow":[]}`
@@ -141,7 +141,7 @@ func TestUpdateKey(t *testing.T) {
 	child := madeKey(t, q, "child", asst.ID, policy.Spec{Allow: lines("read", "write")})
 	other := madeKey(t, q, "other", root.ID, policy.Spec{})
 	update := func(id, by string, version int, spec policy.Spec) error {
-		_, err := q.UpdateKey(DefaultTeam, id, byRef(by), version, spec, nil, time.Unix(1_800_000_100, 0))
+		_, err := q.UpdateKey(DefaultTeam, id, byRef(by), version, policyChange(spec), nil, time.Unix(1_800_000_100, 0))
 		return err
 	}
 	var widens *KeyWidens
@@ -632,7 +632,10 @@ func sharesAgents(t *testing.T, q *Queue) {
 	t.Helper()
 	root, all := testRoot(t, q), policy.Root()
 	all.Allow = append(all.Allow, policy.Rule{Action: "startTurn", On: "Agent::**"})
-	if _, err := q.UpdateKey(DefaultTeam, root.ID, byRef(root.ID), root.Version, all, nil, time.Unix(1_800_000_000, 0)); err != nil {
+	if _, err := q.UpdateKey(DefaultTeam, root.ID, byRef(root.ID), root.Version, policyChange(all), nil, time.Unix(1_800_000_000, 0)); err != nil {
 		t.Fatal(err)
 	}
 }
+
+// policyChange is a change of a key's policy alone.
+func policyChange(spec policy.Spec) KeyChange { return KeyChange{Policy: &spec} }

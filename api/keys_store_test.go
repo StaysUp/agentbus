@@ -361,7 +361,7 @@ func (m *memKeys) Key(_, id string) (queue.Key, error) {
 
 // UpdateKey, MadeBelow and OpenWork need the queue's rows: a test of them runs
 // on one (newJobsEnv).
-func (m *memKeys) UpdateKey(string, string, *queue.By, int, policy.Spec, json.RawMessage, time.Time) (queue.Key, error) {
+func (m *memKeys) UpdateKey(string, string, *queue.By, int, queue.KeyChange, json.RawMessage, time.Time) (queue.Key, error) {
 	return queue.Key{}, errors.New("memKeys changes no key: use newJobsEnv")
 }
 

@@ -36,6 +36,14 @@ const (
 	MaxTextBytes = 64 << 10
 )
 
+// What a start writes may hold one file more than an agent's own memory, its
+// tool's instruction file, with as much text again above the agent's own (run's
+// toldFile).
+const (
+	maxWritten      = MaxTexts + 1
+	maxWrittenBytes = 2*MaxTextBytes + 4<<10
+)
+
 // KeptDir is the folder in an agent's home that holds what was at a memory
 // file's place and was not the runner's: <n>/<its path in the home>, n higher
 // the later it was moved. MaxKept bounds them: past it the oldest go. The
@@ -56,8 +64,10 @@ func (e *TextsError) Error() string { return "the agent's memory files could not
 // relative path with forward slashes that ends in .md, holds no "..", "."
 // or empty part and starts no part with a dot, at most 200 bytes. No two may
 // need one place (place), nor may a file be another's folder.
-func CheckTexts(texts map[string]string) string {
-	if len(texts) > MaxTexts {
+func CheckTexts(texts map[string]string) string { return checkTexts(texts, MaxTexts, MaxTextBytes) }
+
+func checkTexts(texts map[string]string, most, mostBytes int) string {
+	if len(texts) > most {
 		return "memory holds at most 20 files"
 	}
 	total := 0
@@ -70,7 +80,7 @@ func CheckTexts(texts map[string]string) string {
 		}
 		total += len(t)
 	}
-	if total > MaxTextBytes {
+	if total > mostBytes {
 		return "memory files hold at most 65536 bytes (64 KiB) of text in all"
 	}
 	files := map[string]bool{}
@@ -139,7 +149,7 @@ type Placed struct{ Written, Kept []string }
 // of it. remove removes a folder in a root with all it holds. Placed is what
 // was done, with an error too.
 func WriteTexts(home, dir, record string, texts map[string]string, remove func(r *os.Root, name string) error) (Placed, error) {
-	if why := CheckTexts(texts); why != "" {
+	if why := checkTexts(texts, maxWritten, maxWrittenBytes); why != "" {
 		return Placed{}, &TextsError{Why: why}
 	}
 	dir = filepath.Clean(dir)
@@ -441,7 +451,7 @@ func (w *textWriter) openUp(name string) {
 // file the runner could have written: a link, a folder, one too big or one it
 // cannot read.
 func (w *textWriter) hash(name string) string {
-	if fi, err := w.root.Lstat(name); err != nil || !fi.Mode().IsRegular() || fi.Size() > MaxTextBytes {
+	if fi, err := w.root.Lstat(name); err != nil || !fi.Mode().IsRegular() || fi.Size() > maxWrittenBytes {
 		return ""
 	}
 	f, err := w.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -449,8 +459,8 @@ func (w *textWriter) hash(name string) string {
 		return ""
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, MaxTextBytes+1))
-	if err != nil || len(b) > MaxTextBytes {
+	b, err := io.ReadAll(io.LimitReader(f, maxWrittenBytes+1))
+	if err != nil || len(b) > maxWrittenBytes {
 		return ""
 	}
 	return hashOf(b)

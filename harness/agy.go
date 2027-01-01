@@ -69,6 +69,22 @@ func (agy) Info() Info {
 		// $HOME/.gemini; no variable moves that folder. A home of its own
 		// starts signed out (agy then prints a login link and waits).
 		ConfigDir: ".gemini",
+		// Read on every turn as its "user_global" rule, before the AGENTS.md and
+		// GEMINI.md of its folder, which it reads too. agy 1.6.4, 2027-01-01,
+		// macOS 13, a scratch HOME, a placeholder key and a local stand-in model:
+		//   - Of one file it takes 24,000 bytes, whole lines only, and puts
+		//     "<truncated N bytes>" after them. 24,000 bytes came whole, 24,001
+		//     did not. It counts bytes, not letters.
+		//   - Of all of them together it takes about 60,000, the lines it puts
+		//     around each file among them: 59,800 in three files came whole. With
+		//     60,000 the home's file was not there at all, and nothing said so.
+		//   - AGENTS.md there, and AGENTS.md and GEMINI.md in config/, are read
+		//     too. Nothing above the working folder is.
+		//   - Rule files marked "trigger: always_on", in config/rules here and in
+		//     .agents/rules of the folder, are read too. They are not counted
+		//     (BesideInFolder), so large ones can still push the home's file out.
+		Instructions: Instructions{File: "GEMINI.md", Max: 24000, MaxAll: 59000,
+			BesideInHome: []string{"AGENTS.md", "config/AGENTS.md", "config/GEMINI.md"}, BesideInFolder: []string{"AGENTS.md", "GEMINI.md"}},
 		// Up to 0.7.8 a session's home linked the person's login file and
 		// agy 1.6.1's empty marker (agyUnifiedSession), and on macOS their
 		// Keychains folder. An agent's home that still holds one loses it
@@ -261,8 +277,10 @@ func (agy) Edit(folders, protect []string) ([]string, string) {
 
 // OwnInstructions: agy has no flag or setting that adds to its system prompt
 // for one run. What it reads as instructions are rule files: the AGENTS.md
-// and GEMINI.md of its folder (Native) and of ~/.gemini. Writing either would
-// change the person's own files, so a turn's hint is left out.
+// and GEMINI.md of its folder (Native) and of ~/.gemini. In an agent's own home
+// the latter tells the turn its rules and role (Info.Instructions). In the
+// person's it is theirs, and nothing is written. The rest of a turn's hint is left
+// out.
 func (agy) OwnInstructions([]string, string) string { return "agy_no_instruction_flag" }
 
 // Native: agy reads the AGENTS.md and the GEMINI.md of its working folder,

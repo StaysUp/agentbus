@@ -221,6 +221,10 @@ func TestLaunchGolden(t *testing.T) {
 	saved := func(desc string) func(*engine.Request) {
 		return func(r *engine.Request) { r.AgentName, r.AgentDescription = "Reviewer", desc }
 	}
+	ruled := func(r *engine.Request) {
+		r.Rules = []engine.Rules{{Key: "key_0000000000000001", Text: "The root's rules."}, {Key: "key_0000000000000002", Text: "The next key's rules."}}
+		r.AgentDescription = "Reviews Go changes."
+	}
 	cases = append(cases,
 		launchCase{name: "claude saved agent, then its description edited", turns: []engine.Request{
 			with(first("claude"), saved("Reviews Go changes.")), with(next("t_2"), saved("Reviews Go and SQL changes."))}},
@@ -259,6 +263,15 @@ func TestLaunchGolden(t *testing.T) {
 			turns: []engine.Request{with(first("opencode"), both(relayed, ocOR, agentHome("none", nil)))}},
 		launchCase{name: "agy agent made from 0.7.8, no box, folder holds the data folder", agentHomes: true, dataInside: true,
 			turns: []engine.Request{with(first("agy"), both(apiKey, agentHome("none", nil)))}},
+		// Under rules, with a role, and a memory file at the path the tool reads.
+		launchCase{name: "claude agent made from 0.7.8, under rules", agentHomes: true,
+			turns: []engine.Request{with(first("claude"), both(apiKey, agentHome("none", nil), ruled))}},
+		launchCase{name: "codex agent made from 0.7.8, under rules", agentHomes: true,
+			turns: []engine.Request{with(first("codex"), both(apiKey, agentHome("none", nil), ruled))}},
+		launchCase{name: "opencode agent made from 0.7.8, under rules", agentHomes: true,
+			turns: []engine.Request{with(first("opencode"), both(relayed, ocOR, agentHome("none", map[string]string{"AGENTS.md": "Package rules.\n"}), ruled))}},
+		launchCase{name: "agy agent made from 0.7.8, under rules", agentHomes: true,
+			turns: []engine.Request{with(first("agy"), both(apiKey, agentHome("none", map[string]string{"GEMINI.md": "Package rules.\n"}), ruled))}},
 	)
 
 	var out strings.Builder
@@ -623,7 +636,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 						fmt.Fprintf(&b, " %s=%d", p.Kind, len(mask(p.Text)))
 					}
 					b.WriteString("\n")
-					checkAdded(t, c.name, ev.Added, rep.Args, rep.Files)
+					checkAdded(t, c.name, ev.Added, rep.Args, rep.Files, instructionFile(req.Harness, agentHomes))
 				}
 			}
 		}
@@ -659,10 +672,22 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	return b.String()
 }
 
+// instructionFile is the text of the instruction file in the case's agent's home,
+// for a harness that takes no instructions by a flag, or "".
+func instructionFile(name, agentHomes string) string {
+	h, ok := harness.Get(name)
+	if !ok || h.Info().Instructions.File == "" {
+		return ""
+	}
+	b, _ := os.ReadFile(filepath.Join(agentHomes, "agents", "a_0123456789abcdef", h.Info().ConfigDir, h.Info().Instructions.File))
+	return string(b)
+}
+
 // checkAdded fails unless context.added says what the harness got: the
 // pieces of its instruction flag, joined as the engine joins them, are in
-// its arguments as one text, and each piece's bytes is its text's size.
-func checkAdded(t *testing.T, name string, added []event.Added, args []string, files map[string]string) {
+// its arguments as one text, or at the head of inHome, the instruction file of a
+// harness with no such flag, and each piece's bytes is its text's size.
+func checkAdded(t *testing.T, name string, added []event.Added, args []string, files map[string]string, inHome string) {
 	t.Helper()
 	var hint []string
 	for _, p := range added {
@@ -677,6 +702,9 @@ func checkAdded(t *testing.T, name string, added []event.Added, args []string, f
 		return
 	}
 	want := strings.Join(hint, "\n\n")
+	if inHome == want || strings.HasPrefix(inHome, want+"\n\n") {
+		return
+	}
 	for _, a := range args {
 		if a == want || files[a] == want {
 			return

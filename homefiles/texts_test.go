@@ -455,6 +455,25 @@ func TestWriteTextsRecordedFirst(t *testing.T) {
 	}
 }
 
+// TestWriteTextsInstructionFile: a start may write one file more than an agent
+// saves, its tool's instruction file, and as much text again.
+func TestWriteTextsInstructionFile(t *testing.T) {
+	h := newTextHome(t)
+	texts := map[string]string{"AGENTS.md": strings.Repeat("r", MaxTextBytes)}
+	for i := range MaxTexts {
+		texts[strings.Repeat("a", i+1)+".md"] = strings.Repeat("x", MaxTextBytes/MaxTexts)
+	}
+	if CheckTexts(texts) == "" {
+		t.Error("an agent may save as much")
+	}
+	if w := h.write(texts); len(w) != MaxTexts+1 {
+		t.Errorf("written %d files", len(w))
+	}
+	if w := h.write(texts); len(w) != 0 {
+		t.Errorf("written again: %v", w)
+	}
+}
+
 func TestCheckTexts(t *testing.T) {
 	for _, p := range []string{"", "../x.md", "/abs.md", "a/../b.md", ".credentials.json", ".hidden.md", "a//b.md",
 		"settings.json", "dir/.x/a.md", "a\\b.md", "./a.md"} {

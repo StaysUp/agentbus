@@ -2,10 +2,14 @@ package run
 
 // What AgentBus itself tells every turn, as an instruction of its agent's own:
 // Claude Code's --append-system-prompt-file and codex's
-// developer_instructions, never inside the prompt. First the saved agent's
-// name and role (agentText), then what its memory files are (memoryText), then
-// the turn's own facts (turnText). The words are fixed: no setting holds a text for every turn (0.7.4). What a person
-// wants an agent to be told is the agent's role, or the folder's AGENTS.md.
+// developer_instructions, never inside the prompt. First the rules of the keys
+// above its agent's (rulesText), then the saved agent's name and role
+// (agentText), then what its memory files are (memoryText), then the turn's own
+// facts (turnText). The words are
+// fixed: no setting holds a text for every turn (0.7.4). What a person wants an
+// agent to be told is the agent's role, the rules of a key above it, or the
+// folder's AGENTS.md. A harness with no such flag is told the rules and the role
+// in its instruction file (toldFile).
 //
 // Keep the text the same across a session's turns: own replay and the
 // vendor's prompt cache rely on it. A session's working folder and runner never
@@ -14,8 +18,46 @@ package run
 import (
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 )
+
+// Rules are the rules one key holds for the keys below it: its id, and its text.
+type Rules struct{ Key, Text string }
+
+// MaxTold bounds what a turn is told of its agent, the rules above it and its
+// role together, in bytes. Nothing is cut: a turn over it does not start
+// (ToldTooMuch).
+const MaxTold = 64 << 10
+
+// toldText is what a turn is told of its agent: the rules of each key above the
+// agent's own, in the order given, the root key's first, then its name and role.
+func toldText(rules []Rules, name, description string) string {
+	return joinText(rulesText(rules), agentText(name, description))
+}
+
+// rulesText is rules as a turn is told them, each whole and under the id of the
+// key that holds it, so the record says where each came from.
+func rulesText(rules []Rules) string {
+	var parts []string
+	for _, r := range rules {
+		if t := strings.TrimSpace(r.Text); t != "" {
+			parts = append(parts, "Rules from the key "+r.Key+", which is above yours:\n\n"+t)
+		}
+	}
+	return joinText(parts...)
+}
+
+// ToldTooMuch is why a turn does not start when what it is told of its agent is
+// over MaxTold, or "".
+func ToldTooMuch(rules []Rules, name, description string) string {
+	n := len(toldText(rules, name, description))
+	if n <= MaxTold {
+		return ""
+	}
+	return "The rules of the keys above this agent and its role hold " + strconv.Itoa(n) + " bytes together, and a turn is told at most " +
+		strconv.Itoa(MaxTold) + " (64 KiB). Nothing was cut, so the turn did not start. Shorten the rules of a key above the agent, or its role, then send again."
+}
 
 // agentText is what a turn is told of its saved agent: its name, and its
 // description when it has one. The description is the agent's role, up to

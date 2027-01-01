@@ -298,7 +298,12 @@ const (
 // agent saved before 0.7.8 or with home person (MinProtocol stays 26). A runner of
 // 28 also reports its release (queue.Capabilities.Version). A control of 27 refuses
 // it before it reads that field, and no release spoke 28 without it.
-const ProtocolVersion = 28
+// 29: an attempt's agent may come with the rules of the keys above it
+// (TurnAgent.Rules), which the runner tells the turn before the agent's role. One
+// of 28 would run the turn and tell it none, so control ends such a turn on it
+// failed, saying to update AgentBus there (OlderRules), and still gives it every
+// other job (MinProtocol stays 26).
+const ProtocolVersion = 29
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is
 // refused at its take and its sign-in, and its row says to update AgentBus there
@@ -1362,6 +1367,10 @@ type TurnAgent struct {
 	// 0.7.8 on (run.Request.Memory). Read at every start, so an edit
 	// reaches the next turn.
 	Memory map[string]string `json:"memory,omitempty" doc:"The agent's memory files, path to text, for an agent made from 0.7.8 on: at each start the runner makes the files in the agent's home, under the tool's config folder, what these are. Absent: none."`
+	// Rules are the rules of each key above the agent's own (queue.RulesAbove),
+	// told to the turn before its role (run.Request.Rules). Read at every
+	// start, so a change reaches the next turn.
+	Rules []queue.KeyRules `json:"rules,omitempty" doc:"The rules of each key above the agent's own key, the root key's first: the turn is told them before the agent's role. Absent: none."`
 }
 
 // RulesRefusal is a setting control cannot use, so a turn cannot start: where
@@ -1427,6 +1436,13 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 		if j.Kind == queue.KindTurn && j.Spec.AgentLogin != "" && b.Protocol < BuildsHomes {
 			st.Signin = OlderBuilds(rn.Name)
 		}
+		var above []queue.KeyRules
+		if j.Kind == queue.KindTurn && j.Spec.AgentKey != "" {
+			if above, err = s.cfg.Queue.RulesAbove(rn.Team, j.Spec.AgentKey); err != nil {
+				s.internal(w)
+				return
+			}
+		}
 		if j.Kind == queue.KindTurn {
 			rules, err := s.turnRules(rn.ID, a)
 			var se *settings.Error
@@ -1450,7 +1466,13 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 				}
 				if j.Spec.AgentID != "" {
 					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err == nil {
-						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Memory: ag.Memory}
+						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Memory: ag.Memory, Rules: above}
+						if st.Signin == "" {
+							st.Signin = rulesWhy(st.Agent, rn.Name, b.Protocol)
+						}
+						if st.Signin != "" {
+							st.Agent.Rules = nil // the turn does not start, and the answer stays small
+						}
 						// The record keeps these words for all who read the turn, so
 						// those of a person's own file are not among them.
 						if ag.From != nil && ag.From.Source != packages.SourceFile {

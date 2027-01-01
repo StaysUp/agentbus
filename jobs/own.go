@@ -147,6 +147,36 @@ func OlderBuilds(machine string) string {
 // agent made from 0.7.8 on (ProtocolVersion, 27).
 const BuildsHomes = 27
 
+// TellsRules is the first runner protocol that tells a turn the rules of the keys
+// above its agent's (ProtocolVersion, 29).
+const TellsRules = 29
+
+// OlderRules is the sentence a turn under rules ends with on a runner older than
+// TellsRules, which would run it and tell it none.
+func OlderRules(machine string) string {
+	return event.Named(machine, run.UnnamedMachine, func(machine string) string {
+		return "The AgentBus on " + machine + " is older than control's and cannot tell this agent the rules of the keys above it. Update AgentBus there, then send again."
+	})
+}
+
+// rulesWhy is why a turn of agent may not start on machine, whose runner speaks
+// protocol, for the rules it is under, or "".
+func rulesWhy(agent *TurnAgent, machine string, protocol int) string {
+	if len(agent.Rules) > 0 && protocol < TellsRules {
+		return OlderRules(machine)
+	}
+	return run.ToldTooMuch(RulesTold(agent.Rules), agent.Name, agent.Description)
+}
+
+// RulesTold are rules as a turn is told them.
+func RulesTold(rules []queue.KeyRules) []run.Rules {
+	var out []run.Rules
+	for _, r := range rules {
+		out = append(out, run.Rules{Key: r.Key, Text: r.Rules})
+	}
+	return out
+}
+
 // OlderLends is the sentence a turn of an agent whose home is its own ends
 // with, on its tool's own login, on a runner that took it before control was
 // updated and speaks an older protocol, whose runners lent the person's login

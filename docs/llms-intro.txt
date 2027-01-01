@@ -141,7 +141,7 @@ a gate reads alone until it ends. Another command there waits.
 `$TMPDIR` is your turn's own and goes when it ends, so before the command starts: a script or a file the
 command, an agent you ask or your next turn needs goes in the folder you work in.
 Nothing runs hidden in the background: when your turn ends, AgentBus stops the processes it started, a
-server under `&` or `nohup` too. So do not start one for later, or again each turn. One that must outlive
+server under `&` or `nohup` too. One that must outlive
 your turn, such as a preview, is a `run_command` of its own, with `timeout_minutes` up to 240 (30 when
 absent): it runs until it ends, is stopped or reaches that limit.
 In a session with no folder, the session's next turn waits for a command: keep it short there.
@@ -178,8 +178,9 @@ A label says what a machine has that its runner cannot see, such as `gpu`: set o
 ## Policy and refusals
 
 A key holds allow and forbid lines, never more than its maker's: `/api/v0/keys/me` shows yours. A turn
-acts with its agent's key as at its start, whoever asked. You see what that key and those below it made,
-and what its maker made itself, as other agents. No call waits for a person: it runs or is refused.
+acts with its agent's key as at its start, whoever asked. No call waits for a person: it runs or is refused.
+A key's `rules` are told to each agent below it before its role; the top key's to all. Those you
+are under are `rules_above` there, not yours to change.
 
 A refused call is an error that starts with its status, such as `HTTP 403 Forbidden`, then `{"error":"..."}`.
 

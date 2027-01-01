@@ -38,7 +38,8 @@ const keysSchema = `
 -- was replaced is in signins (ReplaceKeySecret). key_hash is NULL for a key
 -- with no value: an agent's, or a root nobody holds. policy is the key's own
 -- lines as JSON (policy.Spec, SpecColumn), never the worked-out result, and
--- version its version. made_by is the key that made it, NULL for a root only.
+-- version the key's version, one more with each change of policy or rules. rules
+-- is the text for the keys below it (RulesAbove). made_by is the key that made it, NULL for a root only.
 -- agent is the agent whose key it is. by_turn is the turn that asked for it,
 -- when one did. made_actor and revoked_actor are who did it, as the record's
 -- by; made_due and revoked_due mark an event the record is owed (due.go).
@@ -60,6 +61,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
 	revoked       INTEGER,
 	policy        TEXT NOT NULL,
 	version       INTEGER NOT NULL DEFAULT 1,
+	rules         TEXT NOT NULL DEFAULT '',
 	made_by       TEXT REFERENCES api_keys(id),
 	by_turn       TEXT,
 	agent         TEXT,
@@ -70,9 +72,9 @@ CREATE TABLE IF NOT EXISTS api_keys (
 	UNIQUE (id, agent),
 	CHECK (agent IS NULL OR (key_hash IS NULL AND made_by IS NOT NULL))
 );
--- One row per change of a key's policy: the key.updated event the record gets
--- (due.go). was is the policy it replaced, so the first change keeps the lines
--- the key was made with. due is its mark, cleared once the record holds it.
+-- One row per change of a key's policy or rules: the key.updated event the record
+-- gets (due.go), with both as the change left them. was is the policy it replaced,
+-- so the first change keeps the lines the key was made with. due is its mark, cleared once the record holds it.
 CREATE TABLE IF NOT EXISTS key_changes (
 	seq     INTEGER PRIMARY KEY AUTOINCREMENT,
 	id      TEXT NOT NULL UNIQUE,
@@ -81,6 +83,7 @@ CREATE TABLE IF NOT EXISTS key_changes (
 	version INTEGER NOT NULL,
 	policy  TEXT NOT NULL,
 	was     TEXT NOT NULL,
+	rules   TEXT NOT NULL DEFAULT '',
 	actor   TEXT NOT NULL DEFAULT '',
 	due     INTEGER
 );
@@ -89,6 +92,10 @@ CREATE INDEX IF NOT EXISTS key_changes_key ON key_changes(key, seq);
 
 // MaxKeyName bounds a key's name, in bytes.
 const MaxKeyName = 64
+
+// MaxRules bounds a key's rules, in bytes: as much as an agent's role
+// (agents.MaxDescription).
+const MaxRules = 16 << 10
 
 // MaxKeys bounds the live keys at once (liveKeys). A key below a revoked one
 // holds no place.
@@ -100,6 +107,8 @@ var (
 	ErrKeyName = errors.New("queue: a key's name needs 1 to 64 letters, digits, spaces, commas, dots, dashes or underscores")
 	// ErrTooManyKeys: MaxKeys keys are live.
 	ErrTooManyKeys = errors.New("queue: too many keys; revoke one first")
+	// ErrRulesText: rules are too long, or no text.
+	ErrRulesText = errors.New("queue: a key's rules are text of at most 16384 bytes (16 KiB)")
 	// ErrMakerRevoked: the key a new key or sign-in is made through (directly,
 	// or by the sign-in code it made) is revoked, or is no key.
 	ErrMakerRevoked = errors.New("queue: the key this was asked through is revoked")
@@ -120,8 +129,10 @@ type Key struct {
 	// Policy is the key's own lines, as they were written; nil when they
 	// cannot be read.
 	Policy *policy.Spec `json:"policy,omitempty" doc:"The key's own policy: what it narrows of the key above it. allow absent keeps every line of that key; allow [] allows nothing. A request passes only if this key and every key above it (inherits) let it. Absent only when what is stored cannot be read: such a key allows nothing."`
-	// Version is the policy's version, from 1.
-	Version int `json:"version" doc:"The policy's version, from 1. PATCH /api/v0/keys/{id} sends the one it read."`
+	// Version is the key's version, from 1: one for its policy and its rules.
+	Version int `json:"version" doc:"The key's version, from 1: each change of its policy or its rules makes the next one. PATCH /api/v0/keys/{id} sends the one it read."`
+	// Rules is the text it holds for the keys below it (RulesAbove).
+	Rules string `json:"rules,omitempty" doc:"The rules this key holds for the keys below it: a text, at most 16384 bytes (16 KiB). Each turn of an agent below it is told them as it starts, before the agent's role. They never apply to this key itself. Rules on the root key reach every key there is. Absent when it holds none."`
 	// MadeBy is the key that made it: empty for the root only.
 	MadeBy string `json:"made_by,omitempty" doc:"The key (key_...) that made it. For a key a Direct agent's turn made, that agent's key; for one made in the cockpit, the key the cockpit is signed in with. Absent for the root key only, the person's first key. Revoking a key ends every key made below it."`
 	// Agent is the agent whose key it is (agents.go).
@@ -354,7 +365,7 @@ func scanKey(sc interface{ Scan(...any) error }) (Key, error) {
 	var used sql.NullInt64
 	var madeBy, agent, byTurn sql.NullString
 	var col string
-	if err := sc.Scan(&k.ID, &k.Name, &created, &used, &col, &madeBy, &agent, &k.Version, &byTurn); err != nil {
+	if err := sc.Scan(&k.ID, &k.Name, &created, &used, &col, &madeBy, &agent, &k.Version, &byTurn, &k.Rules); err != nil {
 		return k, err
 	}
 	k.Policy = specOfColumn(col)
@@ -423,7 +434,7 @@ var (
 type KeyVersionError struct{ Version int }
 
 func (e *KeyVersionError) Error() string {
-	return fmt.Sprintf("queue: the key's policy is at version %d", e.Version)
+	return fmt.Sprintf("queue: the key is at version %d", e.Version)
 }
 
 // KeyWidens: a key asked for more than it holds now, for itself.
@@ -445,16 +456,27 @@ func (q *Queue) KeyName(team, id string) (string, error) {
 	return name, nil
 }
 
-// UpdateKey gives team's key id the policy spec, if it is still at version,
+// KeyChange is a change of a key: its whole new policy, its whole new rules, or
+// both. What is nil stays as it is.
+type KeyChange struct {
+	Policy *policy.Spec
+	Rules  *string
+}
+
+// UpdateKey changes team's key id as change says, if it is still at version,
 // asked by by (DESIGN_policy.md, section 6), in one
-// transaction. The key itself may only narrow (*KeyWidens). A key above it
-// may set anything the keys above id cover (*policy.Gap), so it can give back
+// transaction. Its rules are set by the key itself or one above it, so no key
+// changes the rules it is under. As for its policy, the key itself may only
+// narrow (*KeyWidens). A key above it may set anything the keys above id cover (*policy.Gap), so it can give back
 // what it took away. The root key changes its own as it likes. No other key
 // changes it (ErrNotAbove, ErrRootKey).
 //
 // Its key.updated is due with it, one for each change (key_changes). actor is
 // who asks, as the record's by.
-func (q *Queue) UpdateKey(team, id string, by *By, version int, spec policy.Spec, actor json.RawMessage, now time.Time) (Key, error) {
+func (q *Queue) UpdateKey(team, id string, by *By, version int, change KeyChange, actor json.RawMessage, now time.Time) (Key, error) {
+	if r := change.Rules; r != nil && (len(*r) > MaxRules || !utf8.ValidString(*r) || strings.ContainsRune(*r, 0)) {
+		return Key{}, ErrRulesText
+	}
 	var out Key
 	err := q.tx(func(tx *sql.Tx) error {
 		if err := q.askerLive(tx, team, by); err != nil {
@@ -489,6 +511,15 @@ func (q *Queue) UpdateKey(team, id string, by *By, version int, spec policy.Spec
 		if out.Version != version {
 			return &KeyVersionError{Version: out.Version}
 		}
+		if change.Rules != nil {
+			out.Rules = *change.Rules
+		}
+		out.Version = version + 1
+		if change.Policy == nil {
+			out.Chain = chain
+			return changeKeyTx(tx, team, id, change, actor, now)
+		}
+		spec := *change.Policy
 		keys, err := keyTree(tx, team)
 		if err != nil {
 			return err
@@ -504,10 +535,10 @@ func (q *Queue) UpdateKey(team, id string, by *By, version int, spec policy.Spec
 		if gap := policy.Covered(above, spec, keys); gap != nil {
 			return gap
 		}
-		if err := setLinesTx(tx, team, id, spec, actor, now); err != nil {
+		if err := changeKeyTx(tx, team, id, change, actor, now); err != nil {
 			return err
 		}
-		out.Policy, out.Version = &spec, version+1
+		out.Policy = &spec
 		out.Chain = append(slices.Clone(above), policy.Link{Key: id, Spec: &spec})
 		return nil
 	})
@@ -518,21 +549,61 @@ func (q *Queue) UpdateKey(team, id string, by *By, version int, spec policy.Spec
 	return out, nil
 }
 
-// setLinesTx gives key id the lines spec, under its next version, with its
+// changeKeyTx writes change on key id, under its next version, with its
 // key.updated due.
-func setLinesTx(tx *sql.Tx, team, id string, spec policy.Spec, actor json.RawMessage, now time.Time) error {
-	col, err := SpecColumn(spec)
-	if err != nil {
-		return err
+func changeKeyTx(tx *sql.Tx, team, id string, change KeyChange, actor json.RawMessage, now time.Time) error {
+	var col, rules any // NULL keeps what the key has
+	if change.Policy != nil {
+		c, err := SpecColumn(*change.Policy)
+		if err != nil {
+			return err
+		}
+		col = c
 	}
-	if _, err := tx.Exec(`INSERT INTO key_changes(id, key, time, version, policy, was, actor, due) SELECT ?, id, ?, version + 1, ?, policy, ?, `+nextDue+` FROM api_keys WHERE team = ? AND id = ?`,
-		NewID("evt_"), nanos(now), col, string(actor), team, id); err != nil {
+	if change.Rules != nil {
+		rules = *change.Rules
+	}
+	if _, err := tx.Exec(`INSERT INTO key_changes(id, key, time, version, policy, was, rules, actor, due) SELECT ?, id, ?, version + 1, COALESCE(?, policy), policy, COALESCE(?, rules), ?, `+nextDue+` FROM api_keys WHERE team = ? AND id = ?`,
+		NewID("evt_"), nanos(now), col, rules, string(actor), team, id); err != nil {
 		return fmt.Errorf("queue: write key change: %w", err)
 	}
-	if _, err := tx.Exec(`UPDATE api_keys SET policy = ?, version = version + 1 WHERE team = ? AND id = ?`, col, team, id); err != nil {
+	if _, err := tx.Exec(`UPDATE api_keys SET policy = COALESCE(?, policy), rules = COALESCE(?, rules), version = version + 1 WHERE team = ? AND id = ?`, col, rules, team, id); err != nil {
 		return fmt.Errorf("queue: write key: %w", err)
 	}
 	return nil
+}
+
+// KeyRules are the rules one key holds for those below it.
+type KeyRules struct {
+	Key   string `json:"key" doc:"The key that holds them, by its id."`
+	Rules string `json:"rules" doc:"Their text, whole."`
+}
+
+// RulesAbove are the rules a turn of team's key id is told: those of each key
+// above it that holds any, the root's first. Never id's own. It asks of no key
+// whether it has ended: a turn that started has live keys, and is told the rules
+// it started under.
+func (q *Queue) RulesAbove(team, id string) ([]KeyRules, error) {
+	rows, err := q.rd.Query(`WITH RECURSIVE up(id, n) AS (
+			SELECT made_by, 1 FROM api_keys WHERE id = ?1 AND team = ?2
+			UNION ALL SELECT k.made_by, n + 1 FROM up CROSS JOIN api_keys k ON k.id = up.id AND k.team = ?2)
+		SELECT k.id, k.rules FROM up CROSS JOIN api_keys k ON k.id = up.id AND k.team = ?2 WHERE k.rules != '' ORDER BY n DESC`, id, team)
+	if err != nil {
+		return nil, fmt.Errorf("queue: read the rules above a key: %w", err)
+	}
+	var out []KeyRules
+	for rows.Next() {
+		var r KeyRules
+		if err := rows.Scan(&r.Key, &r.Rules); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("queue: read the rules above a key: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := closeRows(rows); err != nil {
+		return nil, fmt.Errorf("queue: read the rules above a key: %w", err)
+	}
+	return out, nil
 }
 
 // MadeBelow is what a revoke of team's key id would end: the live keys below
@@ -743,7 +814,7 @@ func (q *Queue) KeyUsed(id string, now time.Time) error {
 }
 
 // keyCols are the columns scanKey reads, in its order.
-const keyCols = `id, name, created, last_used, policy, made_by, agent, version, by_turn`
+const keyCols = `id, name, created, last_used, policy, made_by, agent, version, by_turn, rules`
 
 // nullable is s as a column value: NULL when empty.
 func nullable(s string) any {

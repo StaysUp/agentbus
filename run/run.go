@@ -423,6 +423,9 @@ type Request struct {
 	// told its agent's name and description (agentText). An empty AgentName
 	// tells it nothing.
 	AgentName, AgentDescription string
+	// Rules are the rules of each key above the agent's own, the root key's
+	// first (jobs.TurnAgent.Rules). The turn is told them before its role.
+	Rules []Rules
 	// Install is how to install Harness, in the words of the package the agent
 	// was made from (jobs.TurnAgent.Install). Empty: the harness's own hint.
 	Install string
@@ -644,7 +647,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 	}
 	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, scratch: req.Scratch, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
-		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, memory: req.Memory, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
+		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, rules: req.Rules, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, memory: req.Memory, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, recorded: req.Recorded, toolNames: req.ToolNames,
 		settings: req.Settings, rulesErr: req.RulesError})
 }
@@ -874,7 +877,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, scratch: req.Scratch, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
-		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, memory: req.Memory, access: access, keyEnv: keyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
+		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, rules: req.Rules, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, memory: req.Memory, access: access, keyEnv: keyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, recorded: req.Recorded, toolNames: req.ToolNames,
 		settings: req.Settings, rulesErr: req.RulesError}
 	if said && continuity == ByTranscript {
@@ -1000,6 +1003,7 @@ type turn struct {
 	agentID                  ids.AgentID       // the saved agent
 	agentName                string            // its name (Request.AgentName)
 	agentDescription         string            // its description (Request.AgentDescription)
+	rules                    []Rules           // those of the keys above its own (Request.Rules)
 	install                  string            // how to install its harness (Request.Install)
 	agentHome                bool              // its harness runs in the agent's own home (Request.AgentHome)
 	agentLogin               string            // that home's login, for an agent made from 0.7.8 on (Request.AgentLogin)
@@ -1188,9 +1192,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.temp_none session=%s turn=%s reason=%q", t.session, t.id, err.Error())
 	}
 	var placed homefiles.Placed
+	told := "" // what its instruction file tells it, for a harness with no flag
 	if t.agentHome && !noModel {
-		set := e.setUpAgentHome(t.agentID, h, cmd.Env, homeTurn{ownLogin: t.ownLogin, login: t.agentLogin, memory: t.memory, wire: wireVars(l)}, perm.HomeFiles)
-		placed = set.placed
+		set := e.setUpAgentHome(t.agentID, h, cmd.Env, homeTurn{ownLogin: t.ownLogin, login: t.agentLogin, memory: t.memory, told: contextText(toldText(t.rules, t.agentName, t.agentDescription)), folder: t.folder, wire: wireVars(l)}, perm.HomeFiles)
+		placed, told = set.placed, set.told
 		for _, p := range placed.Written {
 			e.cfg.Logf("run.memory_written agent=%s path=%q", t.agentID, p)
 		}
@@ -1260,13 +1265,13 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		place = ""
 	}
 	runnerName := e.runnerName()
-	// Its saved agent's name and role come first, then what its memory files
-	// are, then the turn's own facts.
+	// The rules above its agent's key and its name and role come first, then
+	// what its memory files are, then the turn's own facts.
 	memory := ""
 	if builtHome {
 		memory = memoryText(filepath.Join(agentHome, h.Info().ConfigDir), filepath.Join(agentHome, homefiles.KeptDir), t.memory)
 	}
-	hint := joinText(agentText(t.agentName, t.agentDescription), memory, turnText(t.session, placeText(place, runnerName), tools))
+	hint := joinText(toldText(t.rules, t.agentName, t.agentDescription), memory, turnText(t.session, placeText(place, runnerName), tools))
 	hint = contextText(hint)
 	// The folder's AGENTS.md, then the instructions, then who asked: the same for
 	// every harness, each once, and each a notice of its own.
@@ -1300,7 +1305,8 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	e.replaced.setFiles(t.session, t.id, newTurnFiles(h.Info().FileTools, t.folder, turnTemp.pathOf(), envValue(cmd.Env, "HOME")))
 	if hint != "" {
 		if why := h.OwnInstructions(cmd.Env, t.folder); why != "" {
-			hint, added = "", nil
+			// What its instruction file tells it is what it was given.
+			hint, added = "", addedContext("", told, "")
 			e.cfg.Logf("run.hint session=%s turn=%s left_out=%s", t.session, t.id, why)
 		}
 	}

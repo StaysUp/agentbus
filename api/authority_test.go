@@ -263,10 +263,10 @@ var agentRefusals = map[string]string{
 	`agentLimits.delivers: turnDeliverRefused`: limWhere,
 	// A key's policy, changed by a key that may not, or to more than there is
 	// to give (DESIGN_policy.md, section 6), a turn's too: its key's.
-	`API.updateKey: "a key only narrows itself: " + widens.Why`:                   limOwn,
-	`API.updateKey: gap.Error()`:                                                  limOwn,
-	`API.updateKey: "only the key itself, or a key above it, changes its policy"`: limOwn,
-	`API.updateKey: "only the root key changes its own policy"`:                   limOwn,
+	`API.updateKey: "a key only narrows itself: " + widens.Why`:           limOwn,
+	`API.updateKey: gap.Error()`:                                          limOwn,
+	`API.updateKey: "only the key itself, or a key above it, changes it"`: limOwn,
+	`API.updateKey: "only the root key changes its own policy"`:           limOwn,
 	// Asking and its results.
 	`API.askChecks: msg`:        limPass,
 	`API.askChecks: why`:        limPass, // sendRefusal's
