@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -32,5 +33,79 @@ func TestURLFlag(t *testing.T) {
 		if _, serr := os.Stat(home); serr == nil {
 			t.Errorf("-url %q: the data folder was made", bad)
 		}
+	}
+}
+
+// Every link control prints starts with -url when there is one; with none it
+// starts with the address listened on, loopback for every address, and then
+// the person is told to change its start.
+func TestLinksStartWithTheURL(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		listen, url, base string
+		every             bool
+	}{
+		{"127.0.0.1:8787", "https://control.example", "https://control.example", false},
+		{"0.0.0.0:8787", "https://control.example:8443", "https://control.example:8443", false},
+		{"[::]:8787", "http://192.168.1.10:8787", "http://192.168.1.10:8787", false},
+		{"127.0.0.1:8787", "", "http://127.0.0.1:8787", false},
+		{"[::1]:8787", "", "http://[::1]:8787", false},
+		{"192.168.1.10:8787", "", "http://192.168.1.10:8787", false},
+		{"0.0.0.0:9000", "", "http://127.0.0.1:9000", true},
+		{"[::]:9001", "", "http://127.0.0.1:9001", true},
+		{":9002", "", "http://127.0.0.1:9002", true},
+	} {
+		base := linkBase(c.listen, c.url)
+		if base != c.base || everyAddress(c.listen, c.url) != c.every {
+			t.Errorf("%s -url %q: base %s every %v, want %s %v", c.listen, c.url, base, everyAddress(c.listen, c.url), c.base, c.every)
+		}
+		lines := signInLines(signInLink(base, "abc"), c.every)
+		if !strings.Contains(lines, "  "+c.base+"/?t=abc\n") {
+			t.Errorf("%s -url %q: %q", c.listen, c.url, lines)
+		}
+		if told := strings.Contains(lines, "change the start of the link, "+c.base+", ") && strings.Contains(lines, "-url"); told != c.every {
+			t.Errorf("%s -url %q: told to change the link %v: %q", c.listen, c.url, told, lines)
+		}
+		if got := notPackedLine(base); !strings.Contains(got, "(its docs: "+c.base+"/docs)") {
+			t.Errorf("%s -url %q: %q", c.listen, c.url, got)
+		}
+	}
+	// With no cockpit, the curl command goes to the link's own scheme and host.
+	lines, ok := apiSignInLines("https://control.example/?t=abc")
+	if !ok || !strings.Contains(lines, " -X POST https://control.example/api/v0/signin ") {
+		t.Errorf("no cockpit: %v %q", ok, lines)
+	}
+	if _, ok := apiSignInLines("ftp://control.example/?t=abc"); ok {
+		t.Error("no cockpit: an ftp link was taken")
+	}
+}
+
+// agentbus open prints the link the service makes, with -url's start, and
+// the line that says to change its start when the service says it listens
+// on every address with no -url.
+func TestOpenPrintsTheURLsLink(t *testing.T) {
+	t.Parallel()
+	home := shortHome(t)
+	svc := keysService(t, home)
+	svc.url = "https://control.example"
+	if say := svc.listenOpen(home, kernelPeerUID, true); say != "" {
+		t.Fatal(say)
+	}
+	code, out, errb := runOpenTest(home, nil)
+	if code != 0 || !strings.Contains(out, "  https://control.example/?t=") || strings.Contains(out, "127.0.0.1") || strings.Contains(out, "change the start") {
+		t.Fatalf("open with -url: %d %q %q", code, out, errb)
+	}
+
+	every := shortHome(t)
+	var log sockLog
+	self := func(net.Conn) (int, error) { return os.Getuid(), nil }
+	s, say := listenOpenSocket(every, self, true, true, func() string { return "http://127.0.0.1:9000/?t=abc" }, log.logf)
+	if say != "" {
+		t.Fatal(say)
+	}
+	defer s.close()
+	code, out, errb = runOpenTest(every, nil)
+	if code != 0 || !strings.Contains(out, "  http://127.0.0.1:9000/?t=abc\n") || !strings.Contains(out, "change the start of the link, http://127.0.0.1:9000, ") {
+		t.Fatalf("open on every address: %d %q %q", code, out, errb)
 	}
 }

@@ -356,8 +356,12 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		// One line: a runner has nothing for the person to do at start. A
 		// turn it cannot run (no network control here, say) says why itself.
 		own.Printf("runner ready, taking jobs from %s", c.server)
+	case svc.loopback && svc.url != "":
+		own.Printf("listening on http://%s, data folder %s; people and machines open it at %s", svc.addr, home, svc.url)
 	case svc.loopback:
 		own.Printf("listening on http://%s, data folder %s", svc.addr, home)
+	case svc.url != "":
+		own.Printf("listening on http://%s, data folder %s; reachable from the network; API keys guard the API; no HTTPS here; people and machines open it at %s", svc.shown, home, svc.url)
 	default:
 		own.Printf("listening on http://%s, data folder %s; reachable from the network; API keys guard the API; no HTTPS", svc.shown, home)
 	}
@@ -375,11 +379,14 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	case c.mode == modeRunner:
 	case !packed:
 		// No cockpit to sign in to: no code is made.
-		fmt.Fprintf(stdout, "\n%s\n\n", notPackedLine(svc.addr))
+		fmt.Fprintf(stdout, "\n%s\n\n", notPackedLine(svc.linkBase()))
+		if svc.everyAddress() {
+			fmt.Fprint(stdout, everyAddressLine(svc.linkBase()))
+		}
 	default:
 		// The cockpit's one-time sign-in link: printed, never the token.
-		link := signInLink(svc.addr, svc.api.NewSignInCode())
-		fmt.Fprint(stdout, signInLines(link))
+		link := signInLink(svc.linkBase(), svc.api.NewSignInCode())
+		fmt.Fprint(stdout, signInLines(link, svc.everyAddress()))
 		if c.mode == modeUp && !c.noOpen {
 			openBrowser(home, link, getenv)
 		}
@@ -621,6 +628,7 @@ type service struct {
 	addr     string // the address listened on
 	shown    string // -listen with its port filled in: Go reports 0.0.0.0 as [::]
 	loopback bool   // addr is 127.0.0.1 or [::1]
+	url      string // config.url: the address people open control by, or empty
 	srv      *http.Server
 	gws      []*gateway.Gateway
 	api      *api.API
@@ -1397,7 +1405,7 @@ func start(c config) (*service, error) {
 		orChat.SetRewriter(chatReplay)
 	}
 	host, _, _ := net.SplitHostPort(c.listen)
-	s := &service{userHome: c.userHome, hist: hist, replays: []*replay.Replayer{claudeReplay, codexReplay, chatReplay}, addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, gws: append(gws, relayGws...), api: a, eng: eng, store: st, jobsSrv: runnerJobs,
+	s := &service{userHome: c.userHome, hist: hist, replays: []*replay.Replayer{claudeReplay, codexReplay, chatReplay}, addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, url: c.url, gws: append(gws, relayGws...), api: a, eng: eng, store: st, jobsSrv: runnerJobs,
 		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, notes: notes, gate: gate, versions: versions, done: make(chan error, 1),
 		newKey: newKey}
 	sdbHanded = true
@@ -2299,9 +2307,16 @@ func freshFolder(home string) bool {
 // notPackedLine is what a source build prints instead of a sign-in link.
 // Release binaries pack the cockpit; go install and go build do not, and get
 // the API only (#147). It ends with the one command that adds the cockpit.
-func notPackedLine(listen string) string {
-	return "The cockpit is not packed in this build: go install and go build serve the API only (its docs: http://" + linkHost(listen) + "/docs). To add the cockpit, install the release: " + installCommand
+func notPackedLine(base string) string {
+	return "The cockpit is not packed in this build: go install and go build serve the API only (its docs: " + base + "/docs). To add the cockpit, install the release: " + installCommand
 }
+
+// linkBase is the start of every link s prints (linkBase): its -url, or the
+// address it listens on.
+func (s *service) linkBase() string { return linkBase(s.addr, s.url) }
+
+// everyAddress says s listens on every address with no -url (everyAddress).
+func (s *service) everyAddress() bool { return everyAddress(s.addr, s.url) }
 
 // installCommand is the install script's one line, as the README gives it.
 const installCommand = "curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sh"

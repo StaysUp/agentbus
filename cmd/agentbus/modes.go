@@ -139,7 +139,7 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 	if c.mode != modeRunner {
 		origin = fl.String("origin", "", "lock the API to this one browser origin, such as http://localhost:5173; without it any origin may call the API, and the token still guards every call")
 		fl.Var(&hostList, "host", "another name of this machine's loopback the API answers to, with control's own port, such as host.lima.internal, the name a Lima VM reaches this machine's loopback by; repeat it for each one. Behind a proxy use -url")
-		publicURL = fl.String("url", "", "the address people and other machines open control by, such as https://control.example when a proxy or tunnel on this machine serves it: control stays on loopback, answers to that name and takes a sign-in from that origin")
+		publicURL = fl.String("url", "", "the address people and other machines open control by, such as https://control.example when a proxy or tunnel on this machine serves it: control stays on loopback, answers to that name, takes a sign-in from that origin, and starts every link and command it prints with it")
 	}
 	capacity := new(int)
 	retiredMaxRuns := new(int)
