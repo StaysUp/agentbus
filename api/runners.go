@@ -410,7 +410,7 @@ func (a *API) newJoinCode(w http.ResponseWriter, r *http.Request) {
 	}
 	out := JoinCode{Code: code}
 	if a.cfg.URL != "" {
-		out.Command = "agentbus join " + a.cfg.URL + " -code-stdin"
+		out.Command = joinCommand(a.cfg.URL)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

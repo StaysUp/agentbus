@@ -19,46 +19,69 @@ package api
 // here the cockpit is always served from control's own address.
 
 import (
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-// URLRule is what is wrong with an address CheckURL refuses, in plain words.
-const URLRule = "must be the address people open, such as https://control.example: http or https, the host name in lower case with no dot at its end, a port only when it is not the scheme's own, and nothing after it, not even a /"
+// URLRule is what is wrong with an address CheckURL refuses, in plain words. It never
+// quotes the address: one pasted by mistake may hold a password or a sign-in code.
+const URLRule = "must be the address people open, such as https://control.example: http or https, the host name in lower case with no dot at its end, or an IP address in its usual short form, a port only when it is not the scheme's own, and nothing after it, not even a /"
 
 // CheckURL says whether raw is a clean origin for Config.URL: http or https,
-// a host in lower case with no trailing dot, a port only when it is not the
-// scheme's default, and no user, path, query or fragment. Such an origin is
-// exactly what a browser sends in Origin, and its host exactly what it sends
-// in Host, so the checks compare it as it is.
+// a host a browser sends as it is written (plainHost), a port only when it is
+// not the scheme's default, and no user, path, query or fragment. Such an
+// origin is exactly what a browser sends in Origin, and its host exactly what
+// it sends in Host, so the checks compare it as it is.
 func CheckURL(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.String() != raw || (u.Scheme != "http" && u.Scheme != "https") ||
-		u.User != nil || u.Opaque != "" || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Scheme+"://"+u.Host != raw {
 		return false
 	}
-	host, port := u.Hostname(), u.Port()
-	if host == "" || host != strings.ToLower(host) || strings.HasSuffix(host, ".") || strings.Contains(host, "%") {
+	port := u.Port()
+	if strings.HasSuffix(u.Host, ":") { // an empty port
 		return false
-	}
-	if strings.HasSuffix(u.Host, ":") {
-		return false // an empty port
 	}
 	if port != "" {
-		if port == "80" && u.Scheme == "http" || port == "443" && u.Scheme == "https" || port[0] == '0' {
-			return false
-		}
-		if n := len(port); n > 5 || port > "65535" && n == 5 {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || strconv.FormatUint(n, 10) != port || n == 0 ||
+			n == 80 && u.Scheme == "http" || n == 443 && u.Scheme == "https" {
 			return false
 		}
 	}
-	if strings.Contains(host, ":") && net.ParseIP(host) == nil {
-		return false
+	return plainHost(u.Hostname())
+}
+
+// plainHost says whether a browser sends host as it is written. It rewrites an
+// address that is not in its usual form (127.1, 0x7f.0.0.1, 2001:0db8::1), upper
+// case and letters beyond ASCII, so those are refused, not rewritten here too. A
+// name is letters a to z, digits, - and _ in parts between dots, its last part not
+// a number: a browser reads such a name as an IPv4 address.
+func plainHost(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		// Go and browsers write an IPv4 address inside an IPv6 one differently.
+		return ip.Zone() == "" && !ip.Is4In6() && ip.String() == host
 	}
-	return true
+	parts := strings.Split(host, ".")
+	for _, p := range parts {
+		if p == "" || strings.Trim(p, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+			return false
+		}
+	}
+	last := parts[len(parts)-1]
+	return strings.Trim(last, "0123456789") != "" && !strings.HasPrefix(last, "0x")
+}
+
+// joinCommand is what to run on a machine to join control at address, a CheckURL
+// origin. An IPv6 address is in quotes: its brackets are a pattern to zsh.
+func joinCommand(address string) string {
+	if strings.Contains(address, "[") {
+		address = "'" + address + "'"
+	}
+	return "agentbus join " + address + " -code-stdin"
 }
 
 // hostOK says whether a request's Host names this service: one of a.hosts (the

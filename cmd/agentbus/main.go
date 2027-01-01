@@ -690,7 +690,7 @@ func start(c config) (*service, error) {
 		return nil, err
 	}
 	if c.url != "" && !api.CheckURL(c.url) {
-		return nil, fmt.Errorf("-url %q %s", c.url, api.URLRule)
+		return nil, errors.New("-url " + api.URLRule)
 	}
 	// Before anything is written: first whether the data folder is from before
 	// 0.7.6, whose own steps come before the record's (upgraded). Then this

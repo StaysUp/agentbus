@@ -45,8 +45,30 @@ func TestCheckURL(t *testing.T) {
 		"https://ctl.test:99999":     false,
 		"https://ctl.test:123456":    false,
 		"https://[fe80::1%25en0]":    false,
-		"https://control example":    false,
-		" https://ctl.test":          false,
+		"https://ctl-1.my_net.test":  true,
+		"https://localhost:8443":     true,
+		"https://xn--bcher-kva.test": true,
+		// A browser rewrites each of these, so its Host and Origin would never match.
+		"https://[2001:0db8:0:0:0:0:0:1]:8443": false,
+		"https://[2001:DB8::1]":                false,
+		"https://[::ffff:192.168.1.10]":        false,
+		"https://127.1:8443":                   false,
+		"https://2130706433":                   false,
+		"https://0x7f.0.0.1":                   false,
+		"https://0x7f000001":                   false,
+		"https://192.168.01.10":                false,
+		"https://ctl.10":                       false,
+		"https://b\u00fccher.test":             false,
+		"https://ctl%2etest":                   false,
+		// No name of a host, and not safe in a command line.
+		"https://ctl;id.test":     false,
+		"https://ctl$x.test":      false,
+		"https://ctl'.test":       false,
+		"https://ctl..test":       false,
+		"https://.ctl.test":       false,
+		"https://me:pw@ctl.test":  false,
+		"https://control example": false,
+		" https://ctl.test":       false,
 	} {
 		if got := CheckURL(raw); got != ok {
 			t.Errorf("CheckURL(%q) = %v, want %v", raw, got, ok)

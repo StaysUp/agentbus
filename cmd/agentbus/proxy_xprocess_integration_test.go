@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -142,7 +143,7 @@ func TestXProcBehindAnHTTPSProxy(t *testing.T) {
 	x.base, x.tok, x.client = public, in.Token, client
 	folder := t.TempDir()
 	x.setAgentEnv("ABTEST_FAKE_MARK=" + filepath.Join(folder, "made.txt"))
-	runnerAt := public
+	runnerAt, pemFile := public, ""
 	if runtime.GOOS == "darwin" {
 		// Go on macOS trusts only the system's roots, never SSL_CERT_FILE:
 		// there the runner joins control's loopback, and the person's side
@@ -150,14 +151,28 @@ func TestXProcBehindAnHTTPSProxy(t *testing.T) {
 		runnerAt = "http://" + addr
 		t.Log("macOS: the runner reaches control on loopback, not through the proxy")
 	} else {
-		pemFile := filepath.Join(t.TempDir(), "proxy.pem")
+		pemFile = filepath.Join(t.TempDir(), "proxy.pem")
 		if err := os.WriteFile(pemFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: proxy.Certificate().Raw}), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		x.setAgentEnv("SSL_CERT_FILE=" + pemFile)
 	}
 	home := t.TempDir()
-	signInRunner(t, "http://"+addr, readToken(t, x.serverHome), home, "far")
+	// The machine joins with the very command the code comes with.
+	code, body = send("POST", "/api/v0/runners/codes", "", "", in.Token, "")
+	var made api.JoinCode
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &made) != nil || !strings.Contains(made.Command, " join "+public+" ") {
+		t.Fatalf("a join code through the proxy: %d, command %q", code, made.Command)
+	}
+	join := exec.Command("sh", "-c", strings.Replace(made.Command, public, runnerAt, 1)+" -name far")
+	join.Env = append(ownEnv(t).Environ(), runnerFolderEnv(home), "PATH="+filepath.Dir(x.bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if pemFile != "" {
+		join.Env = append(join.Env, "SSL_CERT_FILE="+pemFile)
+	}
+	join.Stdin = strings.NewReader(made.Code + "\n")
+	if out, err := join.CombinedOutput(); err != nil {
+		t.Fatalf("the command of the join code, to %s: %v\n%s", runnerAt, err, out)
+	}
 	x.runRunnerAt(runnerAt, "far", home, folder)
 	if !strings.Contains(x.logText(), "runner ready, taking jobs from "+runnerAt) {
 		t.Fatalf("the runner does not take jobs from %s", runnerAt)
