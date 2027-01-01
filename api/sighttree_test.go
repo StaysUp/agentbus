@@ -179,7 +179,7 @@ func TestALineOnATreeLetsWhatItNames(t *testing.T) {
 	x := newMakerEnv(t)
 	root := x.root.key.ID
 	oncall := x.keyOf(t, token, "oncall", onTree(root, "read", "stopTurn")...)
-	lead := x.keyOf(t, token, "lead", append(onTree("alice", "read", "write"), policy.Rule{Action: "startTurn", On: "Agent::Nobody"})...)
+	lead := x.keyOf(t, token, "lead", append(onTree(x.alice.key.ID, "read", "write"), policy.Rule{Action: "startTurn", On: "Agent::Nobody"})...)
 	act := func(bearer, method, path, body string, want int) {
 		t.Helper()
 		if code, raw := with(t, x.env, bearer, method, path, body); code != want {
@@ -215,7 +215,7 @@ func TestALineOnATreeLetsWhatItNames(t *testing.T) {
 }
 
 // The ends, each asked at the next request: the line goes, the giver's own line goes, the
-// giver ends, the named key ends, and its name goes.
+// giver ends and the named key ends. What any key is called ends nothing.
 func TestALineOnATreeEnds(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -231,19 +231,17 @@ func TestALineOnATreeEnds(t *testing.T) {
 		"the giver ends":     {func(t *testing.T, x *sightEnv, mid, _ MadeKey) { x.endsKey(t, mid.ID) }, http.StatusUnauthorized},
 		"the named key ends": {func(t *testing.T, x *sightEnv, _, _ MadeKey) { x.endsKey(t, x.alice.key.ID) }, http.StatusNotFound},
 		"its name goes": {func(t *testing.T, x *sightEnv, _, _ MadeKey) {
-			// No route renames a key. Were one to, the name is the line's word.
 			execDB(t, x.jobsDB, `UPDATE api_keys SET name = 'alison' WHERE name = 'alice'`)
-		}, http.StatusNotFound},
+		}, http.StatusOK},
 		"another live key has its name": {func(t *testing.T, x *sightEnv, _, _ MadeKey) {
 			keyWith(t, x.env, x.bob.key.Key, "alice", "")
-		}, http.StatusNotFound},
+		}, http.StatusOK},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			x := newSightEnv(t)
 			mid := x.keyOf(t, token, "mid", append(policy.Root().Allow, onTree(x.keyID(t), "read")...)...)
-			low := x.keyOf(t, mid.Key, "low", append(onTree("alice", "read"), policy.Rule{Action: "createKey"})...)
-			byID := x.keyOf(t, mid.Key, "by id", onTree(x.alice.key.ID, "read")...)
+			low := x.keyOf(t, mid.Key, "low", append(onTree(x.alice.key.ID, "read"), policy.Rule{Action: "createKey"})...)
 			below := keyWith(t, x.env, low.Key, "below", "")
 			if !x.readsSession(t, low.Key, x.alice.session) || x.readsSession(t, low.Key, x.bob.session) || x.readsSession(t, below.Key, x.alice.session) {
 				t.Fatal("before: it reads alice's alone, and the key below it nothing")
@@ -252,10 +250,31 @@ func TestALineOnATreeEnds(t *testing.T) {
 			if code, raw := with(t, x.env, low.Key, "GET", "/api/v0/sessions/"+x.alice.session, ""); code != c.code {
 				t.Errorf("after: %d %s, want %d", code, raw, c.code)
 			}
-			if slices.Contains([]string{"its name goes", "another live key has its name"}, name) && !x.readsSession(t, byID.Key, x.alice.session) {
-				t.Error("a line by her id ends with her name")
-			}
 		})
+	}
+}
+
+// A tree is named by a key's id alone: a key and an agent with a line by a name are refused,
+// wherever the line has it. An id of no live key is saved, and its maker told.
+func TestATreeIsNamedByAnID(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	keyWith(t, x.env, x.bob.key.Key, "alice", "") // a second key of that name
+	for field, lines := range map[string]string{
+		"policy.allow[0].on":         `{"allow":[{"action":"read","on":"Tree::alice"}]}`,
+		"policy.allow[0].except[0]":  `{"allow":[{"action":"read","except":["Tree::alice"]}]}`,
+		"policy.forbid[0].on":        `{"forbid":[{"action":"read","on":"Tree::alice"}]}`,
+		"policy.forbid[0].except[0]": `{"forbid":[{"action":"read","except":["Tree::alice"]}]}`,
+	} {
+		for path, body := range map[string]string{"/api/v0/keys": `{"name":"reader","policy":` + lines + `}`, "/api/v0/agents": `{"from":{"package":"claude"},"name":"Reader","policy":` + lines + `}`} {
+			if code, raw := with(t, x.env, token, "POST", path, body); code != http.StatusBadRequest || !strings.Contains(raw, field) || !strings.Contains(raw, "takes a key's id") {
+				t.Errorf("%s %s: %d %s", path, lines, code, raw)
+			}
+		}
+	}
+	none := x.keyOf(t, token, "of none", onTree("key_00000000000000a1", "read")...)
+	if said := strings.Join(none.Warnings, "\n"); !strings.Contains(said, "allow[0].on: gives nothing now: no live key has that id") || x.readsSession(t, none.Key, x.alice.session) {
+		t.Errorf("an id of no key: %q", none.Warnings)
 	}
 }
 
@@ -400,7 +419,7 @@ func TestMachinesFollowALineOnATree(t *testing.T) {
 	do(reader.Key, "PUT", box1+"/labels/gpu", "", http.StatusForbidden)
 
 	// Who reads every machine, but hers.
-	not := keyWith(t, x.env, token, "not hers", `"policy":{"forbid":[{"action":"read","on":"Tree::alice"}]}`)
+	not := keyWith(t, x.env, token, "not hers", `"policy":{"forbid":[{"action":"read","on":"Tree::`+x.alice.key.ID+`"}]}`)
 	if _, raw := get(not.Key, "/api/v0/runners"); strings.Contains(raw, box1) || !tellsAt(raw, "runners.id", box2) {
 		t.Errorf("all machines but hers: %s", raw)
 	}
@@ -450,7 +469,7 @@ func TestTimersFollowALineOnATree(t *testing.T) {
 		t.Errorf("removed by who may read: %d %s", code, raw)
 	}
 	// Her own key, whose list is on its own tree alone, still tells of it and removes it.
-	x.lines(t, x.alice.key.ID, policy.Spec{Allow: onTree("alice", "read", "delete")})
+	x.lines(t, x.alice.key.ID, policy.Spec{Allow: onTree(x.alice.key.ID, "read", "delete")})
 	if code, raw := with(t, x.env, x.alice.key.Key, "DELETE", "/api/v0/ons/"+hers, ""); code != http.StatusNoContent {
 		t.Errorf("her own: %d %s", code, raw)
 	}
@@ -478,9 +497,9 @@ func TestATimerAsksByALineOnATree(t *testing.T) {
 func TestAKeysRowSaysWhoSeesIt(t *testing.T) {
 	t.Parallel()
 	x := newMakerEnv(t)
-	team := x.keyOf(t, token, "zebra watcher", onTree("alice", "read")...)
-	org := x.keyOf(t, token, "giraffe watcher", policy.Rule{Action: "read", On: "Tree::" + x.root.key.ID, Except: []string{"Tree::bob"}})
-	x.keyOf(t, x.bob.key.Key, "okapi", onTree("alice", "read")...) // gives nothing
+	team := x.keyOf(t, token, "zebra watcher", onTree(x.alice.key.ID, "read")...)
+	org := x.keyOf(t, token, "giraffe watcher", policy.Rule{Action: "read", On: "Tree::" + x.root.key.ID, Except: []string{"Tree::" + x.bob.key.ID}})
+	x.keyOf(t, x.bob.key.Key, "okapi", onTree(x.alice.key.ID, "read")...) // gives nothing
 	seenBy := func(bearer, path string) []string {
 		t.Helper()
 		var k KeyView
@@ -505,13 +524,13 @@ func TestAKeysRowSaysWhoSeesIt(t *testing.T) {
 	// One whose giver was narrowed to one action since is listed for that, and not once the
 	// giver holds nothing of it.
 	giver := x.keyOf(t, token, "giver", append(onTree(x.root.key.ID, "read"), policy.Rule{Action: "createKey"})...)
-	low := x.keyOf(t, giver.Key, "low", onTree("alice", "read")...)
+	low := x.keyOf(t, giver.Key, "low", onTree(x.alice.key.ID, "read")...)
 	x.lines(t, giver.ID, policy.Spec{Allow: onTree(x.root.key.ID, "getTurn")})
 	code, _ := with(t, x.env, low.Key, "GET", "/api/v0/turns/"+x.alice.turn, "")
 	if got := seenBy(x.alice.key.Key, "/api/v0/keys/me"); code != http.StatusOK || !slices.Contains(got, low.ID) {
 		t.Errorf("it reads her turn (%d), and her row says %v", code, got)
 	}
-	x.lines(t, giver.ID, policy.Spec{Allow: onTree("bob", "read")})
+	x.lines(t, giver.ID, policy.Spec{Allow: onTree(x.bob.key.ID, "read")})
 	code, _ = with(t, x.env, low.Key, "GET", "/api/v0/turns/"+x.alice.turn, "")
 	if got := seenBy(x.alice.key.Key, "/api/v0/keys/me"); code != http.StatusNotFound || slices.Contains(got, low.ID) {
 		t.Errorf("it reads her turn no more (%d), and her row says %v", code, got)
@@ -522,12 +541,12 @@ func TestAKeysRowSaysWhoSeesIt(t *testing.T) {
 		t.Errorf("after one ended: %v", got)
 	}
 	// One that sees it by its place is above it, whatever its lines say.
-	x.lines(t, x.alice.key.ID, policy.Spec{Allow: append(policy.Root().Allow, onTree("alice", "read")...)})
+	x.lines(t, x.alice.key.ID, policy.Spec{Allow: append(policy.Root().Allow, onTree(x.alice.key.ID, "read")...)})
 	if got := seenBy("tok_"+x.easel.Turn, "/api/v0/keys/me"); !slices.Equal(got, []string{org.ID}) {
 		t.Errorf("her agent's, and she names her own tree: %v", got)
 	}
 	// The first list of a key takes the rest away, and its maker is told.
-	if k := x.lines(t, x.bob.key.ID, policy.Spec{Allow: onTree("alice", "read")}); len(k.Warnings) != 1 || !strings.Contains(k.Warnings[0], "write, delete, send, permissions") {
+	if k := x.lines(t, x.bob.key.ID, policy.Spec{Allow: onTree(x.alice.key.ID, "read")}); len(k.Warnings) != 1 || !strings.Contains(k.Warnings[0], "write, delete, send, permissions") {
 		t.Errorf("the warnings: %q", k.Warnings)
 	}
 }
@@ -538,7 +557,7 @@ func TestARootsForbidOnATree(t *testing.T) {
 	t.Parallel()
 	x := newSightEnv(t)
 	lines := policy.Root()
-	lines.Forbid = []policy.Rule{{Action: "read", On: "Tree::alice"}}
+	lines.Forbid = []policy.Rule{{Action: "read", On: "Tree::" + x.alice.key.ID}}
 	x.lines(t, x.keyID(t), lines)
 	for path, want := range map[string]int{"/api/v0/sessions/" + x.alice.session: http.StatusForbidden, "/api/v0/agents/" + string(x.alice.agent): http.StatusForbidden,
 		"/api/v0/automations/" + x.alice.autoName: http.StatusForbidden, "/api/v0/automations/runs/" + x.alice.run: http.StatusForbidden, "/api/v0/sessions/" + x.bob.session: http.StatusOK} {

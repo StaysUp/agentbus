@@ -105,10 +105,10 @@ func TestNoRowNamesAMachineThatIsNotListed(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	wide := append(onTree("alice", "read"), policy.Rule{Action: "listRunners", On: "Tree::alice"})
+	wide := append(onTree(x.alice.key.ID, "read"), policy.Rule{Action: "listRunners", On: "Tree::" + x.alice.key.ID})
 	readers := map[string]string{
 		"alice's tree alone": x.keyOf(t, token, "reader", wide...).Key,
-		"all but bob's tree": keyWith(t, x.env, token, "not his", `"policy":{"allow":[{"action":"read","on":"Tree::`+x.keyID(t)+`"}],"forbid":[{"action":"read","on":"Tree::bob"}]}`).Key,
+		"all but bob's tree": keyWith(t, x.env, token, "not his", `"policy":{"allow":[{"action":"read","on":"Tree::`+x.keyID(t)+`"}],"forbid":[{"action":"read","on":"Tree::`+x.bob.key.ID+`"}]}`).Key,
 	}
 	rows := []string{"getSession: .session.runner", "getTurn: .turn.machine", "getWorkspace: .machine", "listSessions: .sessions.runner", "listTurns of one: .turns.machine",
 		"listTurns: .turns.machine", "listWorkspaces: .workspaces.machine", "sessionEvents: .events.machine", "session.created: .machine", "turn.taken: .runner", "workspace.created: .machine", "files.removed: .machine"}
@@ -162,7 +162,7 @@ func TestNoRowNamesAMachineThatIsNotListed(t *testing.T) {
 		t.Errorf("alice sends again: %d %s", code, raw)
 	}
 	// Alice's own key, once a line of it names a tree that leaves the machine out.
-	x.lines(t, x.alice.key.ID, policy.Spec{Forbid: []policy.Rule{{Action: "read", On: "Tree::bob"}}})
+	x.lines(t, x.alice.key.ID, policy.Spec{Forbid: []policy.Rule{{Action: "read", On: "Tree::" + x.bob.key.ID}}})
 	if code, raw := with(t, x.env, alice, "POST", "/api/v0/turns", send); code != http.StatusConflict || strings.Contains(raw, name) || !strings.Contains(raw, "a machine, which was removed") {
 		t.Errorf("alice sends again, and may not list it: %d %s", code, raw)
 	}

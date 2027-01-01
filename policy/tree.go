@@ -1,10 +1,14 @@
 package policy
 
-import "slices"
+import (
+	"regexp"
+	"slices"
+)
 
-// A key's whole tree: on Tree::<key>, by the key's id or its name, is every thing that key
+// A key's whole tree: on Tree::<key id> is every thing that key
 // and every key below it made, of each type whose maker is asked (held), those made later
-// too. Key::<key> is the key object alone. A tree is of one key, so its name holds no *.
+// too. Key::<key> is the key object alone. It is named
+// by the key's id alone: two keys may have one name, and a line means one key.
 //
 // On the key that holds it, an allow line on a tree also gives sight of it, for the actions
 // it names. It counts only while the key directly above sees that thing by the same tree or
@@ -12,11 +16,11 @@ import "slices"
 // and so on up to the root. Decide asks that each time. No key below is given it, and a key
 // gives it to itself never (Narrows).
 //
-// A name is not a key's alone, and a key may end. So in doubt a line on a tree gives less:
-// what takes away (a forbid's on, an allow's except) names each key that has or had the
-// name, and what gives names one live key or nothing. Of an allow's on that is one of the
-// keys whose tree the key above sees: one it does not see takes nothing from the line, or
-// its name would tell of it. Of a forbid's except it is one of all.
+// A key may end. What gives a tree (an allow's on) names a live key or gives nothing. What
+// takes away, and what an except skips, is of that key's tree after it has ended too.
+
+// keyID is the shape of a key's id (queue.newKeyID).
+var keyID = regexp.MustCompile(`^key_[0-9a-f]{16}$`)
 
 // Tree is the type of an on that names a key's whole tree. No thing is of this type.
 const Tree = "Tree"
@@ -27,8 +31,6 @@ type Keys interface {
 	Up(id string) []string
 	// Live says neither id nor a key above it has ended.
 	Live(id string) bool
-	// Called are the keys word names, by id or by name, the ended ones too.
-	Called(word string) []string
 }
 
 func isTree(object string) bool { return typeOf(object) == Tree }
@@ -69,48 +71,21 @@ func whose(chain []Link, ask Ask) asked {
 	return a
 }
 
-// calledIn says a key object names, live or not, is one ask's thing belongs to.
-func (ask asked) calledIn(object string) bool {
-	_, word := split(object)
-	return slices.Contains(ask.of, word) || ask.Keys != nil &&
-		slices.ContainsFunc(ask.Keys.Called(word), func(id string) bool { return slices.Contains(ask.of, id) })
-}
-
-// oneIn says object names one live key, and ask's thing belongs to it.
-func (ask asked) oneIn(object string) bool {
-	if ask.Keys == nil {
-		return false
-	}
-	_, word := split(object)
-	live := slices.DeleteFunc(slices.Clone(ask.Keys.Called(word)), func(id string) bool { return !ask.Keys.Live(id) })
-	return len(live) == 1 && slices.Contains(ask.of, live[0])
+// in says ask's thing belongs to the key that tree, an object, names, live or not.
+func (ask asked) in(tree string) bool {
+	_, id := split(tree)
+	return slices.Contains(ask.of, id)
 }
 
 // given is the key whose tree on, of an allow line of the last key of chain, gives for ask:
-// the one live key of that name whose tree the key above sees any of, when it sees ask's
-// thing in it. "" when it gives none. Which key is meant goes by no thing: an except of the
-// key above never makes one of two, so a line means the same key whatever is asked of it,
-// and Given and GivesNothing, which ask of no thing, miss none that this gives.
+// the one it names, when that is live and the key above sees its tree. "" when it gives none.
 func (ask asked) given(chain []Link, on string) string {
 	holder, above := chain[len(chain)-1], chain[:len(chain)-1]
-	if ask.Keys == nil || !ask.Keys.Live(holder.Key) {
+	_, id := split(on)
+	if ask.Keys == nil || !ask.Keys.Live(holder.Key) || !ask.Keys.Live(id) || !ask.seesTree(above, id) {
 		return ""
 	}
-	_, word := split(on)
-	one, bare := "", asked{Ask: Ask{Action: ask.Action, Keys: ask.Keys}}
-	for _, id := range ask.Keys.Called(word) {
-		if !ask.Keys.Live(id) || !bare.seesTree(above, id) {
-			continue
-		}
-		if one != "" {
-			return ""
-		}
-		one = id
-	}
-	if thing := ask.On != "" || len(ask.of) > 0; one == "" || thing && !ask.seesTree(above, one) {
-		return ""
-	}
-	return one
+	return id
 }
 
 // seesTree says the last key of chain sees ask's thing as one of the tree of key top: a
@@ -125,7 +100,7 @@ func (ask asked) seesTree(chain []Link, top string) bool {
 	}
 	level, _ := ActionLevel(ask.Action)
 	return k.Spec != nil && slices.ContainsFunc(k.Spec.Allow, func(r Rule) bool {
-		return isTree(r.On) && r.names(ask.Action, level) && !r.skipsThing(ask, true) && slices.Contains(up, ask.given(chain, r.On))
+		return isTree(r.On) && r.names(ask.Action, level) && !r.skipsThing(ask) && slices.Contains(up, ask.given(chain, r.On))
 	})
 }
 
@@ -144,7 +119,7 @@ func (r Rule) covers(do func(action string) bool) bool {
 // givenTo says allow r of the last key of chain gives it the tree ask's thing is in, for an
 // action r names, whichever ask is of.
 func (r Rule) givenTo(chain []Link, ask asked) bool {
-	return isTree(r.On) && !r.skipsThing(ask, true) && r.covers(func(action string) bool {
+	return isTree(r.On) && !r.skipsThing(ask) && r.covers(func(action string) bool {
 		ask.Action = action
 		return slices.Contains(ask.of, ask.given(chain, r.On))
 	})
@@ -188,16 +163,9 @@ func GivesNothing(chain []Link, keys Keys) (fields []string) {
 	return fields
 }
 
-// treeWithin says each key tree a names is at or below the one key tree b names.
+// treeWithin says the key tree a names is at or below the one tree b names.
 func treeWithin(a, b string, keys Keys) bool {
 	_, an := split(a)
 	_, bn := split(b)
-	if an == bn {
-		return true
-	}
-	if keys == nil {
-		return false
-	}
-	in, top := keys.Called(an), keys.Called(bn)
-	return len(in) > 0 && len(top) == 1 && !slices.ContainsFunc(in, func(id string) bool { return !slices.Contains(keys.Up(id), top[0]) })
+	return an == bn || keys != nil && slices.Contains(keys.Up(an), bn)
 }

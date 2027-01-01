@@ -430,22 +430,22 @@ automations. Your root key sees all of them. To share, name the thing on the key
 - On a key that did not make the thing, such a line only narrows.
 
 **To let one key see all that another's tree holds,** put a line on the key that
-should see. This auditor reads what Team A and every key below it made, and may
+should see. `key_0123456789abcdef` is the id of Team A's key here. This auditor
+reads what Team A and every key below it made, and may
 change none of it:
 
 ```json
-{"name": "auditor", "policy": {"allow": [{"action": "read", "on": "Tree::Team A"}]}}
+{"name": "auditor", "policy": {"allow": [{"action": "read", "on": "Tree::key_0123456789abcdef"}]}}
 ```
 
-- `Tree::` takes one key's id or its name, with no `*`. An id is safer: a name
-  gives nothing when two live keys have it and the key that gives the line sees
-  any of both trees.
+- `Tree::` takes one key's id, as `GET /api/v0/keys` lists it, and no name or `*`.
+  Anything else is refused as the line is saved.
 - It works with every level and action, in `forbid` and in `except` too.
 - The row of each key in the tree lists the auditor by its id (`seen_by`): each key
   that holds an allow line on a tree the key is in, when that line gives it the
   tree for at least one action it names. Forbid lines and things named in `except`
   are not looked at, so a key whose other lines narrow or stop it is listed too.
-- Add `{"action": "stopTurn", "on": "Tree::Team A"}` and it may stop a turn there,
+- Add `{"action": "stopTurn", "on": "Tree::key_0123456789abcdef"}` and it may stop a turn there,
   and nothing more.
 - Only who sees that tree can give it. The keys below the auditor do not get it.
 - A list is all a key may do, here too. Add the other lines it needs. An agent

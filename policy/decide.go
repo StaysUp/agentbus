@@ -220,7 +220,7 @@ func (r Rule) allows(chain []Link, ask asked, level Level) bool {
 		return r.On == "" || typeOf(r.On) == typ && typ != Machine || isTree(r.On) && held[typ]
 	}
 	if isTree(r.On) {
-		return !r.skipsThing(ask, true) && slices.Contains(ask.of, ask.given(chain, r.On))
+		return !r.skipsThing(ask) && slices.Contains(ask.of, ask.given(chain, r.On))
 	}
 	return r.onMatches(ask, true)
 }
@@ -250,7 +250,7 @@ func (r Rule) forbids(ask asked, level Level) bool {
 // onMatches says r's on names ask's object, by either of its names, and no
 // object r skips does. allow says r is an allow line: one on a tree is asked by allows.
 func (r Rule) onMatches(ask asked, allow bool) bool {
-	return (r.On == "" || ask.named(r.On) || isTree(r.On) && !allow && ask.calledIn(r.On)) && !r.skipsThing(ask, allow)
+	return (r.On == "" || ask.named(r.On) || isTree(r.On) && !allow && ask.in(r.On)) && !r.skipsThing(ask)
 }
 
 // named says pattern names ask's object itself, by either of its names. None names a machine.
@@ -258,11 +258,10 @@ func (ask asked) named(pattern string) bool {
 	return typeOf(ask.On) != Machine && (matches(pattern, ask.On) || ask.Also != "" && matches(pattern, ask.Also))
 }
 
-// skipsThing says an object in r's except is ask's, or a tree it is in. Of an allow line
-// that takes away, and of a forbid it gives (tree.go).
-func (r Rule) skipsThing(ask asked, allow bool) bool {
+// skipsThing says an object in r's except is ask's, or a tree it is in.
+func (r Rule) skipsThing(ask asked) bool {
 	return slices.ContainsFunc(r.Except, func(x string) bool {
-		return isObject(x) && (ask.named(x) || isTree(x) && (allow && ask.calledIn(x) || !allow && ask.oneIn(x)))
+		return isObject(x) && (ask.named(x) || isTree(x) && ask.in(x))
 	})
 }
 

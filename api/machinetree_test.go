@@ -40,12 +40,16 @@ func TestAMachineOutsideIsAnsweredAsNone(t *testing.T) {
 	const vault, mine, hiddenName = "fld_00000000000000a1", "fld_00000000000000b1", "walrus-box"
 	type ask struct{ method, path, body string }
 	for name, c := range map[string]struct {
-		spec policy.Spec
+		spec func(x *sightEnv) policy.Spec
 		bobs bool // a machine of Bob's is connected too
 	}{
-		"all but alice's tree": {policy.Spec{Forbid: []policy.Rule{{Action: "read", On: "Tree::alice"}}}, true},
-		"bob's tree alone": {policy.Spec{Allow: append(onTree("bob", "read"), policy.Rule{Action: "write"}, policy.Rule{Action: "startMachineAction"}, policy.Rule{Action: "checkFolder"},
-			policy.Rule{Action: "approveMachine"}, policy.Rule{Action: "listPackages"}, policy.Rule{Action: "listFolders", On: "Tree::bob"}, policy.Rule{Action: "getAgent"})}, false},
+		"all but alice's tree": {func(x *sightEnv) policy.Spec {
+			return policy.Spec{Forbid: []policy.Rule{{Action: "read", On: "Tree::" + x.alice.key.ID}}}
+		}, true},
+		"bob's tree alone": {func(x *sightEnv) policy.Spec {
+			return policy.Spec{Allow: append(onTree(x.bob.key.ID, "read"), policy.Rule{Action: "write"}, policy.Rule{Action: "startMachineAction"}, policy.Rule{Action: "checkFolder"},
+				policy.Rule{Action: "approveMachine"}, policy.Rule{Action: "listPackages"}, policy.Rule{Action: "listFolders", On: "Tree::" + x.bob.key.ID}, policy.Rule{Action: "getAgent"})}
+		}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -62,7 +66,7 @@ func TestAMachineOutsideIsAnsweredAsNone(t *testing.T) {
 				// The one of the first key goes: of what is left, none is this caller's.
 				execDB(t, x.jobsDB, `UPDATE runners SET seen = 0 WHERE json_extract(caps, '$.machine') != '`+box1+`'`)
 			}
-			key := keyWith(t, x.env, token, "reader", `"policy":`+string(mustJSON(t, c.spec))).Key
+			key := keyWith(t, x.env, token, "reader", `"policy":`+string(mustJSON(t, c.spec(x)))).Key
 			maker := key // of the agents it asks: its own, or Bob's, whose tree it was given
 			if !c.bobs {
 				maker = x.bob.key.Key
@@ -157,7 +161,7 @@ func TestTheVisibleOneOfTwoMachinesIsPicked(t *testing.T) {
 	for m, key := range map[string]string{box1: x.alice.key.ID, box2: x.bob.key.ID} {
 		boxOf(t, x.env, "studio", key, queue.Capabilities{Machine: m, OS: "linux", Scratch: true, Folders: []queue.FolderInfo{{Ref: ref, Name: "site"}}})
 	}
-	key := keyWith(t, x.env, token, "not hers", `"policy":{"forbid":[{"action":"read","on":"Tree::alice"}]}`).Key
+	key := keyWith(t, x.env, token, "not hers", `"policy":{"forbid":[{"action":"read","on":"Tree::`+x.alice.key.ID+`"}]}`).Key
 	x.agentBy(t, key, "Otter")
 	for _, body := range []string{`{"agent":"Otter","prompt":"hi","folder":"site"}`, `{"agent":"Otter","prompt":"hi","scratch":"own","on":"studio"}`} {
 		if code, raw := with(t, x.env, token, "POST", "/api/v0/turns", body); code != http.StatusConflict || !strings.Contains(raw, box1) || !strings.Contains(raw, box2) {
@@ -217,7 +221,7 @@ func TestTheCountsAreOfTheMachinesTold(t *testing.T) {
 	if r := row(all, box1); r == nil || r.Delegated.Waiting != 1 || all.Record == nil {
 		t.Fatalf("the root: %+v", all)
 	}
-	not := machinesAs(t, x.env, keyWith(t, x.env, token, "not hers", `"policy":{"forbid":[{"action":"read","on":"Tree::alice"}]}`).Key)
+	not := machinesAs(t, x.env, keyWith(t, x.env, token, "not hers", `"policy":{"forbid":[{"action":"read","on":"Tree::`+x.alice.key.ID+`"}]}`).Key)
 	sum := Delegated{}
 	for _, r := range not.Runners {
 		sum.Busy, sum.Waiting = sum.Busy+r.Delegated.Busy, sum.Waiting+r.Delegated.Waiting
@@ -226,7 +230,7 @@ func TestTheCountsAreOfTheMachinesTold(t *testing.T) {
 		t.Errorf("a list with one left out: %d rows, %+v, want %+v, record %v", len(not.Runners), not.Delegated, sum, not.Record)
 	}
 	// A line that leaves no machine out changes nothing.
-	same := machinesAs(t, x.env, keyWith(t, x.env, token, "not his", `"policy":{"forbid":[{"action":"read","on":"Tree::bob"}]}`).Key)
+	same := machinesAs(t, x.env, keyWith(t, x.env, token, "not his", `"policy":{"forbid":[{"action":"read","on":"Tree::`+x.bob.key.ID+`"}]}`).Key)
 	if same.Delegated != all.Delegated || same.Record == nil || len(same.Runners) != len(all.Runners) {
 		t.Errorf("a list with none left out: %+v, want %+v, record %v", same.Delegated, all.Delegated, same.Record)
 	}
@@ -243,7 +247,7 @@ func TestPlanUseOfAHiddenMachineIsNotTold(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := mustJSON(t, e)
-	for lines, want := range map[string]bool{`{}`: true, `{"forbid":[{"action":"read","on":"Tree::alice"}]}`: false} {
+	for lines, want := range map[string]bool{`{}`: true, `{"forbid":[{"action":"read","on":"Tree::` + x.alice.key.ID + `"}]}`: false} {
 		k := keyWith(t, x.env, token, fmt.Sprint("plans ", want), `"policy":`+lines)
 		chain, err := x.q.Chain(queue.DefaultTeam, k.ID)
 		if err != nil {

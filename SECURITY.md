@@ -98,7 +98,7 @@ key alone, and it reaches one step:
 - When the maker's key is revoked, its agents' keys end with it and they take no
   new turn. One that still finishes sees what it saw.
 
-**A line on a tree lets a key see more.** `allow read on Tree::<key>`, on the key
+**A line on a tree lets a key see more.** `allow read on Tree::<key id>`, on the key
 that should see, shows it the whole tree of that key: what it and every key
 below it made, and will make. Without such a line no agent sees the whole
 organisation, or its whole team.
@@ -111,11 +111,9 @@ organisation, or its whole team.
   or the named key is revoked, this one's ends too.
 - It holds for that one key. The keys below it do not get it, and an agent's key
   does not get it from its maker.
-- A name can be that of two keys. An allow line goes by the live keys of that name
-  whose tree the giver, the key directly above, sees all or part of. If that is
-  two, it gives nothing. A key the giver does not see changes nothing, so its name is not
-  given away. A forbid line covers every key that has or had the name. Use the
-  key's id.
+- It takes a key's id and nothing else, in `on` and in `except`, of an `allow` and a
+  `forbid` alike. Two keys may have one name; an id is one key's. An id of no live
+  key gives nothing, and the save says so.
 - It gives nobody another's keys, agents, automations or timers to change. Those
   are changed with a key they belong to, or one above it. Machines are the
   exception: see below.

@@ -136,7 +136,7 @@ func TestEveryFieldThatNamesAMachineIsAsked(t *testing.T) {
 	x := newSightEnv(t)
 	boxOf(t, x.env, "walrus-box", x.bob.key.ID, queue.Capabilities{Machine: box1, OS: "linux"})
 	boxOf(t, x.env, "alices-box", x.alice.key.ID, queue.Capabilities{Machine: box2, OS: "linux"})
-	but := `"policy":{"allow":[{"action":"read","on":"Tree::` + x.keyID(t) + `"}],"forbid":[{"action":"read","on":"Tree::bob"}]}`
+	but := `"policy":{"allow":[{"action":"read","on":"Tree::` + x.keyID(t) + `"}],"forbid":[{"action":"read","on":"Tree::` + x.bob.key.ID + `"}]}`
 	c := x.callerWith(t, keyWith(t, x.env, token, "not his", but).Key)
 	see := x.api.seenBy(c)
 	ofEvent := reflect.TypeFor[event.Event]()

@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +12,6 @@ import (
 type org struct {
 	by    map[string]string
 	ended map[string]bool
-	names map[string][]string
 	lines map[string]*Spec
 }
 
@@ -19,7 +19,6 @@ func newOrg() *org {
 	root := Root()
 	return &org{
 		by:    map[string]string{"root": "", "a": "root", "alice": "a", "painter": "alice", "bob": "a", "tina": "a", "b": "root", "carol": "b", "scout": "root", "low": "scout"},
-		names: map[string][]string{"The root": {"root"}, "Team A": {"a"}, "Alice": {"alice"}, "Team B": {"b"}},
 		ended: map[string]bool{}, lines: map[string]*Spec{"root": &root},
 	}
 }
@@ -34,13 +33,6 @@ func (o *org) Up(id string) (up []string) {
 func (o *org) Live(id string) bool {
 	up := o.Up(id)
 	return len(up) > 0 && !slices.ContainsFunc(up, func(k string) bool { return o.ended[k] })
-}
-
-func (o *org) Called(word string) []string {
-	if _, ok := o.by[word]; ok {
-		return []string{word}
-	}
-	return o.names[word]
 }
 
 func (o *org) chain(id string) (chain []Link) {
@@ -92,8 +84,7 @@ func TestATreeLine(t *testing.T) {
 	}{
 		{"scout, without", "scout", nil, "", ""},
 		{"scout reads the root's", "scout", []Rule{on("read", "Tree::root")}, "root a alice painter bob b carol", ""},
-		{"by name", "scout", []Rule{on("read", "Tree::The root")}, "root a alice painter bob b carol", ""},
-		{"by name in quotes", "scout", []Rule{on("read", `Tree::"Team A"`)}, "a alice painter bob", ""},
+		{"in quotes", "scout", []Rule{on("read", `Tree::"a"`)}, "a alice painter bob", ""},
 		{"and stops", "scout", []Rule{on("read", "Tree::root"), on("stopTurn", "Tree::root")}, "root a alice painter bob b carol", "stopTurn"},
 		{"on team a alone", "scout", []Rule{on("read", "Tree::a")}, "a alice painter bob", ""},
 		{"every level", "scout", []Rule{on("read", "Tree::a"), on("write", "Tree::a"), on("delete", "Tree::a"), on("send", "Tree::a"), on("permissions", "Tree::a")}, "a alice painter bob", "stopTurn withdrawMessage send permissions"},
@@ -170,15 +161,12 @@ func TestATreeLineHidesAndNarrows(t *testing.T) {
 func TestAForbidOnATree(t *testing.T) {
 	t.Parallel()
 	o := newOrg()
-	o.names["Alice"] = []string{"alice", "carol"}
 	for name, c := range map[string]struct {
 		forbid      Rule
 		alice, bobs string
 	}{
 		"by id":                   {on("read", "Tree::alice"), "no", "yes"},
-		"a name two keys have":    {on("read", "Tree::Alice"), "no", "yes"},
 		"all but her":             {on("read", "Tree::a", "Tree::alice"), "yes", "no"},
-		"all but a name of two":   {on("read", "Tree::a", "Tree::Alice"), "no", "no"},
 		"everything but her tree": {on("read", "", "Tree::alice"), "yes", "no"},
 	} {
 		o.lines["a"] = &Spec{Forbid: []Rule{c.forbid}}
@@ -194,56 +182,15 @@ func TestAForbidOnATree(t *testing.T) {
 	}
 	// It holds after its key has ended, and for the root.
 	o.lines["a"] = &Spec{Forbid: []Rule{on("read", "Tree::alice")}}
-	o.lines["root"].Forbid = []Rule{on("read", "Tree::Team B")}
+	o.lines["root"].Forbid = []Rule{on("read", "Tree::b")}
 	o.ended["alice"] = true
 	if got := o.may("a", "getTurn", "alice") + o.may("root", "getTurn", "carol"); got != "nono" {
 		t.Errorf("after her key ended, and the root: %s", got)
 	}
-}
-
-// A name that two live keys have gives nothing where the key above sees both.
-func TestATreeOfTwoKeys(t *testing.T) {
-	t.Parallel()
-	o := newOrg()
-	o.names["Alice"] = []string{"alice", "carol"}
-	o.lines["scout"], o.lines["bob"] = &Spec{Allow: []Rule{on("read", "Tree::Alice")}}, &Spec{Allow: []Rule{on("read", "Tree::Alice")}}
-	if got := o.may("scout", "getTurn", "alice") + " " + o.may("scout", "getTurn", "carol"); got != "hidden hidden" {
-		t.Errorf("two of a name: %s", got)
-	}
-	if got := o.may("bob", "getTurn", "alice") + " " + o.may("bob", "getTurn", "carol"); got != "yes hidden" {
-		t.Errorf("one of them his team sees: %s", got)
-	}
-	o.ended["carol"] = true
-	if got := o.may("scout", "getTurn", "alice") + " " + o.may("scout", "getTurn", "carol"); got != "yes hidden" {
-		t.Errorf("one of them ended: %s", got)
-	}
-}
-
-// An except of the key above never makes one key of two: the line gives nothing of either,
-// it is said to give nothing, and no row lists its key.
-func TestAnExceptPicksNoneOfTwoKeys(t *testing.T) {
-	t.Parallel()
-	o := newOrg()
-	o.names["Twin"] = []string{"alice", "carol"}
-	o.lines["scout"] = &Spec{Allow: []Rule{on("read", "Tree::a"), on("read", "Tree::carol", "Session::**")}}
-	o.lines["low"] = &Spec{Allow: []Rule{on("read", "Tree::Twin")}}
-	for _, of := range []string{"alice", "carol"} {
-		for _, typ := range []string{"Session", "Agent"} {
-			ask := Ask{Action: "getSession", On: typ + "::x", Made: &Made{By: of, Of: o.Up(of)}}
-			if got := o.asks("low", ask); got != "hidden" {
-				t.Errorf("a %s of %s: %s", typ, of, got)
-			}
-		}
-		if Given(o.chain("low"), of, o) {
-			t.Errorf("the row of %s lists it", of)
-		}
-	}
-	if got := GivesNothing(o.chain("low"), o); len(got) != 1 {
-		t.Errorf("gives nothing: %v", got)
-	}
-	o.ended["carol"] = true
-	if got := o.may("low", "getTurn", "alice"); got != "yes" || !Given(o.chain("low"), "alice", o) {
-		t.Errorf("one of them ended: %s", got)
+	// And so does what an except leaves: it is of that key's tree still.
+	o.lines["a"] = &Spec{Forbid: []Rule{on("read", "", "Tree::alice")}}
+	if got := o.may("a", "getTurn", "alice") + o.may("a", "getTurn", "bob"); got != "yesno" {
+		t.Errorf("all but hers, after her key ended: %s", got)
 	}
 }
 
@@ -278,16 +225,15 @@ func TestATreeIsGivenByWhoSeesIt(t *testing.T) {
 		do   func(o *org)
 		want string
 	}{
-		"nothing ends":              {func(*org) {}, "yes"},
-		"the line goes":             {func(o *org) { o.lines["low"] = nil }, "hidden"},
-		"the giver's line goes":     {func(o *org) { o.lines["scout"] = nil }, "hidden"},
-		"the giver ends":            {func(o *org) { o.ended["scout"] = true }, "hidden"},
-		"the named key ends":        {func(o *org) { o.ended["a"] = true }, "hidden"},
-		"a key in it ends":          {func(o *org) { o.ended["alice"] = true }, "yes"},
-		"the named key's name goes": {func(o *org) { delete(o.names, "Team A") }, "hidden"},
+		"nothing ends":          {func(*org) {}, "yes"},
+		"the line goes":         {func(o *org) { o.lines["low"] = nil }, "hidden"},
+		"the giver's line goes": {func(o *org) { o.lines["scout"] = nil }, "hidden"},
+		"the giver ends":        {func(o *org) { o.ended["scout"] = true }, "hidden"},
+		"the named key ends":    {func(o *org) { o.ended["a"] = true }, "hidden"},
+		"a key in it ends":      {func(o *org) { o.ended["alice"] = true }, "yes"},
 	} {
 		o := newOrg()
-		o.lines["scout"], o.lines["low"] = read("Tree::root"), read("Tree::Team A")
+		o.lines["scout"], o.lines["low"] = read("Tree::root"), read("Tree::a")
 		end.do(o)
 		if got := o.may("low", "getTurn", "alice"); got != end.want {
 			t.Errorf("%s: %s, want %s", name, got, end.want)
@@ -337,16 +283,15 @@ func TestAKeyGivesItselfNoTree(t *testing.T) {
 func TestCoveredTrees(t *testing.T) {
 	t.Parallel()
 	o := newOrg()
-	o.names["Two"] = []string{"alice", "carol"}
 	for _, c := range []struct {
 		name   string
 		has, n Rule
 		ok     bool
 	}{
-		{"a tree by a wider one", on("read", "Tree::root"), on("read", "Tree::Alice"), true},
+		{"a tree by a wider one", on("read", "Tree::root"), on("read", "Tree::alice"), true},
 		{"a wider by a smaller", on("read", "Tree::alice"), on("read", "Tree::a"), false},
-		{"a name of two, one outside", on("read", "Tree::a"), on("read", "Tree::Two"), false},
-		{"by a name of two", on("read", "Tree::Two"), on("read", "Tree::painter"), false},
+		{"a tree by one apart", on("read", "Tree::a"), on("read", "Tree::carol"), false},
+		{"one of no key", on("read", "Tree::root"), on("read", "Tree::nobody"), false},
 		{"every agent", on("read", "Tree::root"), on("read", "Agent::**"), false},
 		{"a tree by every agent", on("read", "Agent::**"), on("read", "Tree::a"), false},
 		{"a tree by every read", on("read", ""), on("read", "Tree::a"), true},
@@ -421,6 +366,8 @@ func TestWhoReadsByATreeLineIsListed(t *testing.T) {
 		"and that one is all it was given":    {nil, lines(on("read", "Tree::root", "getTurn")), lines(on("getTurn", "Tree::a")), false, false, true},
 		"another action than the giver's":     {nil, lines(on("stopTurn", "Tree::root")), low, false, false, true},
 		"the giver was given another tree":    {nil, lines(on("read", "Tree::b")), low, false, false, true},
+		"another tree for another act":        {nil, lines(on("read", "Tree::a", "getTurn"), on("getTurn", "Tree::b")), low, true, true, false}, // Codex, round three
+		"and the line is on that one":         {nil, lines(on("read", "Tree::a", "getTurn"), on("getTurn", "Tree::b")), lines(on("read", "Tree::b")), false, false, false},
 		"no line on a tree":                   {nil, wide, lines(every), false, false, false},
 	} {
 		o := newOrg()
@@ -505,22 +452,44 @@ func TestDecideInATree(t *testing.T) {
 	}
 }
 
-// How a tree is written: one key, with no pattern.
+// A tree is named by its key's id alone, in every place a line names one, and the refusal
+// says what it takes. An id of no key is no error: it is told.
 func TestATreesShape(t *testing.T) {
 	t.Parallel()
-	for _, bad := range []string{"Tree::", "Tree::*", "Tree::Team*", "Tree::**"} {
-		if r := (Spec{Allow: []Rule{on("read", bad)}}).Check(); r == nil || r.Field != "allow[0].on" {
-			t.Errorf("%s: %v", bad, r)
-		}
-		if r := (Spec{Allow: []Rule{on("read", "", bad)}}).Check(); r == nil {
-			t.Errorf("except %s is taken", bad)
+	const id = "Tree::key_00000000000000a1"
+	places := func(tree string) map[string]Spec {
+		return map[string]Spec{
+			"allow[0].on":         {Allow: []Rule{on("read", tree)}},
+			"allow[0].except[0]":  {Allow: []Rule{on("read", "", tree)}},
+			"forbid[0].on":        {Forbid: []Rule{on("read", tree)}},
+			"forbid[0].except[1]": {Forbid: []Rule{on("read", "", "getTurn", tree)}},
 		}
 	}
-	s := Spec{Allow: []Rule{on("read", "Tree::Team A")}}
-	if r := s.Check(); r != nil {
+	for _, bad := range []string{"Tree::", "Tree::*", "Tree::**", "Tree::Team A", `Tree::"Team A"`, "Tree::key_", "Tree::key_*", "Tree::key_00000000000000A1", id + "0", id + " ", "Tree::a_00000000000000a1"} {
+		for field, s := range places(bad) {
+			r := s.Check()
+			if r == nil || r.Field != field || !strings.Contains(r.Why, "takes a key's id") || !strings.Contains(r.Why, "GET /api/v0/keys") {
+				t.Errorf("%s in %s: %v", bad, field, r)
+			}
+			b, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if json.Unmarshal(b, new(Spec)) == nil {
+				t.Errorf("%s in %s is read", bad, field)
+			}
+		}
+	}
+	for field, s := range places(id) {
+		if r := s.Check(); r != nil {
+			t.Errorf("%s: %v", field, r)
+		}
+		if w := s.Warnings(func(string, string) (bool, bool) { return false, true }); len(w) != 1 || !strings.HasPrefix(w[0], field+": no key has the id key_00000000000000a1") {
+			t.Errorf("%s: warnings %q", field, w)
+		}
+	}
+	// The names of other types are as they were.
+	if r := (Spec{Allow: []Rule{on("read", "Key::ci"), on("read", "Agent::Writer", "Agent::*")}}).Check(); r != nil {
 		t.Error(r)
-	}
-	if w := s.Warnings(func(string, string) (bool, bool) { return false, true }); len(w) != 1 || !strings.Contains(w[0], `no key is named "Team A"`) {
-		t.Errorf("warnings %q", w)
 	}
 }

@@ -527,12 +527,13 @@ func (a *API) existsFor(c *caller) policy.Exists {
 			m, of, err := a.automationCalled(c, name)
 			return m != nil, err == nil && reads("getAutomation", of)
 		case policy.KeyType, policy.Tree:
-			typ = policy.KeyType
-			if a.cfg.Keys == nil || !reads("getKey", absent(typ, name)) {
+			if a.cfg.Keys == nil || !reads("getKey", absent(policy.KeyType, name)) {
 				return false, false
 			}
 			ks, err := a.cfg.Keys.Keys(queue.DefaultTeam)
-			return slices.ContainsFunc(ks, func(k queue.Key) bool { return (k.ID == name || k.Name == name) && c.readsKey(k) }), err == nil
+			return slices.ContainsFunc(ks, func(k queue.Key) bool {
+				return (k.ID == name || typ == policy.KeyType && k.Name == name) && c.readsKey(k)
+			}), err == nil
 		}
 		return false, false
 	}
@@ -613,7 +614,7 @@ func (a *API) warningsOf(c *caller, id string, spec policy.Spec) []string {
 		return out
 	}
 	for _, field := range policy.GivesNothing(chain, tree) {
-		out = append(out, field+": gives nothing now: of the trees the key above this one sees for this action, it names none, or names two of them. Use the id of one")
+		out = append(out, field+": gives nothing now: no live key has that id, or the key above this one does not see its tree for this action")
 	}
 	return out
 }
