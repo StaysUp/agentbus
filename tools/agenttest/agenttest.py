@@ -15,6 +15,8 @@ done, and keeps the turn's tool calls, model calls and tokens.
 
 See README.md for the method. Python 3 standard library only.
 """
+from __future__ import annotations
+
 import json, os, re, shutil, signal, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -55,6 +57,17 @@ SEED_ASK_REVIEW = "agentbus-api POST /api/v0/turns/{turn}/review '{{\"agent\":\"
 
 ENDED = ("completed", "failed", "canceled")
 LIVE = ("submitted", "working")
+MAX_PAGES = 1000  # the most pages read of one list
+
+
+def valid_event_page(page: object, trace: dict) -> bool:
+    """Whether page can follow the pages in trace: the same store, and a cursor that moves on."""
+    if not isinstance(page, dict) or not isinstance(page.get("events"), list) or "next_after" not in page:
+        return False
+    store, after, last = page.get("store"), page["next_after"], trace.get("next_after")
+    if not isinstance(store, str) or not store or store != trace.get("store", store):
+        return False
+    return after is None or (type(after) is int and after > (-1 if last is None else last))
 
 
 class Client:
@@ -120,44 +133,29 @@ class Client:
     def all_turns(self):
         return self.get("all_turns").get("turns", [])
 
-    def turn_events(self, session, tid, finalized):
+    def turn_events(self, session: str, tid: str, finalized: bool) -> dict:
         """Read every event page and say whether the trace was complete.
 
         A result made by an older agenttest does not carry trace_complete, so
-        its event-derived metrics remain explicitly unknown when shown.
+        its MCP counts remain explicitly unknown when shown.
         """
-        events, after, store = [], None, None
-
-        def result(complete):
-            out = {"events": events, "trace_complete": complete}
-            if store is not None:
-                out.update(store=store, next_after=None if complete else after)
-            return out
-
-        for _ in range(1000):
+        trace = {"events": [], "trace_complete": False}
+        for _ in range(MAX_PAGES):
             path = R["turn_events"].format(session=session, id=tid)
-            if after is not None:
-                path += "&" + urllib.parse.urlencode({"store": store, "after": after})
+            if trace.get("next_after") is not None:
+                path += "&" + urllib.parse.urlencode({"store": trace["store"], "after": trace["next_after"]})
             try:
                 page = self.call("GET", path)
             except (RuntimeError, OSError, ValueError):
-                return result(False)
-            if not isinstance(page, dict) or not isinstance(page.get("events"), list):
-                return result(False)
-            page_store = page.get("store")
-            if not isinstance(page_store, str) or not page_store or (store is not None and page_store != store):
-                return result(False)
-            page_after = page.get("next_after")
-            if "next_after" not in page or (page_after is not None and
-                                             (isinstance(page_after, bool) or not isinstance(page_after, int) or
-                                              page_after < 0 or (after is not None and page_after <= after))):
-                return result(False)
-            store = page_store
-            events.extend(page["events"])
-            after = page_after
-            if after is None:
-                return result(finalized)
-        return result(False)
+                break
+            if not valid_event_page(page, trace):
+                break
+            trace["events"] += page["events"]
+            trace.update(store=page["store"], next_after=page["next_after"])
+            if page["next_after"] is None:
+                trace["trace_complete"] = finalized
+                break
+        return trace
 
     def asked_by(self, session=None, turn=None):
         """The turns work in session, or turn, asked for: their origin says so."""
@@ -386,7 +384,7 @@ def _pages(c, key, tid):
     # first page is the newest items and next_before walks to earlier ones, so
     # prepend each page to keep the whole list in its original order.
     out, before = [], None
-    for _ in range(1000):
+    for _ in range(MAX_PAGES):
         path = R[key].format(id=tid) + (f"?before={before}" if before is not None else "")
         page = c.call("GET", path)
         out = page.get("calls", []) + out
@@ -452,11 +450,12 @@ def run(args):
 
 # Claude names AgentBus tools after the session's server name. Keep the old
 # bare name accepted for recorded runs made before per-session server names.
-TOOL_RE = re.compile(r"^mcp__agentbus(?:__[a-z0-9_]+|_[0-9a-f]{8}__[a-z0-9_]+)$")
-TOOL_IN_CODE_RE = re.compile(r"tools\.mcp__agentbus(?:__[a-z0-9_]+|_[0-9a-f]{8}__[a-z0-9_]+)")
+TOOL_NAME = r"mcp__agentbus(?:_[0-9a-f]{8})?__[a-z0-9_]+"
+TOOL_RE = re.compile(TOOL_NAME)
+TOOL_IN_CODE_RE = re.compile(r"tools\." + TOOL_NAME)
 
 
-def is_agentbus_tool(name):
+def is_agentbus_tool(name: str | None) -> bool:
     return bool(TOOL_RE.fullmatch(name or ""))
 
 
@@ -483,9 +482,8 @@ def api_calls(res):
             continue
         if x["name"] == "exec" and TOOL_IN_CODE_RE.search(tool_text(x)):
             n = len(TOOL_IN_CODE_RE.findall(tool_text(x)))
-            if n:
-                calls.append(dict(tool="exec", command=tool_text(x)[:200], n=n,
-                                  failed=bool(re.search(r"HTTP [45]\d\d|is required|takes no input", o)) if known else None, output=o[:300]))
+            calls.append(dict(tool="exec", command=tool_text(x)[:200], n=n,
+                              failed=bool(re.search(r"HTTP [45]\d\d|is required|takes no input", o)) if known else None, output=o[:300]))
             continue
         for cmd in x.get("commands") or []:
             n = len(re.findall(r"agentbus-api |agentbus api |curl ", cmd))
@@ -509,7 +507,7 @@ def first_tool(res):
     return "none"
 
 
-def mcp_metrics(res):
+def mcp_metrics(res: dict) -> tuple[int | str, int | str]:
     events = res.get("events") or {}
     if events.get("trace_complete") is not True:
         return "unknown", "unknown"
@@ -523,13 +521,21 @@ def mcp_metrics(res):
     return served, errors
 
 
+def api_failures(calls: list) -> int | str:
+    """How many calls failed: a number when every call has a recorded answer,
+    else the failures known so far, or unknown when there is none."""
+    failed = sum(1 for x in calls if x["failed"])
+    if all(x["failed"] is not None for x in calls):
+        return failed
+    return f"at least {failed}" if failed else "unknown"
+
+
 def summary(res):
     t, u = res.get("turn") or {}, (res.get("turn") or {}).get("usage") or {}
     calls = api_calls(res)
     mcp_served, mcp_errors = mcp_metrics(res)
-    failures = sum(1 for x in calls if x["failed"]) if (res.get("events") or {}).get("trace_complete") is True and all(x["failed"] is not None for x in calls) else "unknown"
     return dict(label=res["label"], task=res["task"], done=res["check"]["done"], first=first_tool(res),
-                api_calls=sum(x["n"] for x in calls), api_failed=failures,
+                api_calls=sum(x["n"] for x in calls), api_failed=api_failures(calls),
                 mcp_served=mcp_served, mcp_errors=mcp_errors,
                 tool_calls=len(res["tools"]["calls"]), model_calls=t.get("model_calls"),
                 tokens_in=(u.get("input_tokens") or 0) + (u.get("cache_read_tokens") or 0) + (u.get("cache_write_tokens") or 0),

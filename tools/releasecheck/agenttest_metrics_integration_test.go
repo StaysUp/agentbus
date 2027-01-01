@@ -123,8 +123,23 @@ assert client.turn_events("s", "t", True)["trace_complete"] is False
 	if err := os.WriteFile(legacy, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := string(show(legacy)); !strings.Contains(got, `"mcp_served": "unknown"`) || !strings.Contains(got, `"mcp_errors": "unknown"`) || !strings.Contains(got, `"api_failed": "unknown"`) {
-		t.Fatalf("legacy trace metrics were not marked unknown: %s", got)
+	if got := string(show(legacy)); !strings.Contains(got, `"mcp_served": "unknown"`) || !strings.Contains(got, `"mcp_errors": "unknown"`) || !strings.Contains(got, `"api_failed": 1`) {
+		t.Fatalf("legacy trace metrics were not marked unknown, or its recorded failure was not counted: %s", got)
+	}
+
+	result["events"] = map[string]any{"trace_complete": true, "events": []any{
+		map[string]any{"kind": "tool.completed", "tool_id": "current", "tool_output": "HTTP 400"},
+	}}
+	partial := filepath.Join(dir, "partial.json")
+	b, err = json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(partial, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(show(partial)); !strings.Contains(got, `"api_failed": "at least 1"`) {
+		t.Fatalf("a known failure was hidden while other answers were missing: %s", got)
 	}
 
 	result["events"] = map[string]any{"trace_complete": true, "events": []any{}}
