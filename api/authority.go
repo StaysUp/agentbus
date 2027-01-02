@@ -678,7 +678,7 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 		ask.of = c.machine(ids.MachineID(id))
 	case rt.res == policy.KeyType:
 		name := ""
-		if !policy.Everything(c.Chain) {
+		if !(policy.SeesAll(c.Chain) && policy.Everything(c.Chain)) {
 			var err error
 			if name, err = a.keyName(id); err != nil {
 				a.internal(w)
