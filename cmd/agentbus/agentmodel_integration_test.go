@@ -275,7 +275,8 @@ func TestAgentModelChangeKeepsOpencodeHistory(t *testing.T) {
 		`{"role":"system","content":"You are opencode."}`,
 		`{"role":"user","content":` + quoteJSON(toldGLM("one")) + `}`,
 		`{"role":"assistant","content":"Noted: kiwi."}`,
-		`{"role":"user","content":` + quoteJSON(toldGLM("which word?")) + `}`,
+		// The history holds what it is told, unchanged, so it is not told again.
+		`{"role":"user","content":"which word?"}`,
 	}
 	var got []string
 	for _, m := range req.Messages {

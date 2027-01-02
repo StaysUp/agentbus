@@ -164,7 +164,7 @@ func TestXProcPersonsLineRunsInTheSessionsFolder(t *testing.T) {
 	// first turn's, before its own prompt.
 	var carried string
 	for _, b := range seen() {
-		if strings.Contains(b, quoteJSON(toldGLM("go on"))) {
+		if strings.Contains(b, `{"role":"user","content":"go on"}`) {
 			carried = b
 		}
 	}
@@ -173,12 +173,16 @@ func TestXProcPersonsLineRunsInTheSessionsFolder(t *testing.T) {
 			t.Fatalf("the agent's request after the line lacks %q: %s", want, carried)
 		}
 	}
+	// What the agent is told is there once, with the first turn's prompt.
+	if told := quoteJSON(toldGLM("edit")); strings.Count(carried, told) != 1 || strings.Count(carried, "Only these rules and this role") != 1 {
+		t.Fatalf("the agent's request after the line does not tell its role once, in the first turn's message: %s", carried)
+	}
 	// By own replay: the first turn's reply is its own assistant message
 	// there, not text of a transcript.
 	if !strings.Contains(carried, `{"role":"assistant","content":"Noted: kiwi."}`) {
 		t.Fatalf("the agent's request after the line is not a replay: %s", carried)
 	}
-	if i, j := strings.Index(carried, "agentbus vars: 0"), strings.Index(carried, quoteJSON(toldGLM("go on"))); i > j {
+	if i, j := strings.Index(carried, "agentbus vars: 0"), strings.Index(carried, `{"role":"user","content":"go on"}`); i > j {
 		t.Fatalf("the line's output is not before the new prompt: %s", carried)
 	}
 	// The session's row names its agent, not the shell.
