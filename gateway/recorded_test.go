@@ -427,10 +427,12 @@ func TestRefusedUploadHoldsItsTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The call holds its turn open from the entrance: a settle gives up.
+		// Two holds, the entrance's and the refusal's own: the gateway also
+		// holds the turn for a moment while it asks whose login the call is on.
 		testwait.Until(t, how+": the call to hold its turn open", func() bool {
 			g.openMu.Lock()
 			defer g.openMu.Unlock()
-			return g.open[turnKey{"s1", "t_1"}] > 0
+			return g.open[turnKey{"s1", "t_1"}] > 1
 		})
 		if g.Settle("s1", "t_1", 50*time.Millisecond) {
 			t.Fatalf("%s: the turn settled while the refused call's upload was still coming", how)
