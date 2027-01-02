@@ -38,6 +38,29 @@ func (s *slowRewriter) now() time.Time {
 
 func (s *slowRewriter) Rewrite(string, string, []byte, Betas) Rewrite { return Rewrite{} }
 
+// failing refuses the first fails calls, each prepared as slowRewriter does,
+// as own replay does when a read of control fails.
+type failing struct {
+	*slowRewriter
+	fails int
+	// inside, when set, runs while a call is prepared, with its number.
+	inside func(call int)
+	calls  int
+}
+
+func (f *failing) RewriteContext(ctx context.Context, s, t string, b []byte, betas Betas) Rewrite {
+	f.calls++
+	n := f.calls
+	rw := f.slowRewriter.RewriteContext(ctx, s, t, b, betas)
+	if f.inside != nil {
+		f.inside(n)
+	}
+	if n <= f.fails {
+		rw.Refuse = &Refusal{Status: 503, ContentType: "application/json", Body: []byte(`{}`)}
+	}
+	return rw
+}
+
 func (s *slowRewriter) RewriteContext(ctx context.Context, _, _ string, _ []byte, _ Betas) Rewrite {
 	s.mu.Lock()
 	s.at = s.at.Add(s.took)
@@ -155,12 +178,7 @@ func TestARelayedFirstCallsStepsAreOnControlsRecord(t *testing.T) {
 		}
 	}
 	settled(t, control, "s1", "t_1")
-	var got [][]event.TurnStep
-	for _, e := range recorded.Events() {
-		if e.Kind == event.ModelRequested {
-			got = append(got, e.Steps)
-		}
-	}
+	got := stepsRecorded(recorded.Events())
 	want := event.TurnStep{Step: event.StepHistory, MS: 27 * 60 * 1000, Reads: 70_000, Bytes: 70_000_000}
 	if len(got) != 2 || len(got[0]) != 1 || got[0][0] != want || got[1] != nil {
 		t.Fatalf("control's record has the steps %+v; want %+v on the first call and none on the second", got, want)
@@ -183,4 +201,95 @@ func TestStepsOfReadsOnlyItsCounts(t *testing.T) {
 			t.Errorf("StepsOf(%q) = %+v, want %+v", v, got, want)
 		}
 	}
+}
+
+// stepsRecorded is the steps of each model.requested among evs.
+func stepsRecorded(evs []event.Event) (out [][]event.TurnStep) {
+	for _, e := range evs {
+		if e.Kind == event.ModelRequested {
+			out = append(out, e.Steps)
+		}
+	}
+	return out
+}
+
+// A first call own replay refused, as when a read of control failed, is not
+// recorded as a model call. The agent tries again, and the call that goes
+// says what all of them waited for. A call after it says nothing, and one the
+// agent makes meanwhile counts no wait twice.
+func TestACallAfterARefusedFirstCallCarriesItsWait(t *testing.T) {
+	sr := &slowRewriter{at: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC), took: 26 * time.Second, reads: 3}
+	f := &failing{slowRewriter: sr, fails: 2}
+	g, mem, _, _ := leftGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, okReply)
+	}), f)
+	g.now = sr.now
+	g.SetPrompts(promptsOf(map[string]string{"t_1": "hi"}))
+	post := func() int {
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, httptest.NewRequest("POST", "/s/s1/t/t_1/v1/messages", strings.NewReader(runBody)))
+		return rec.Code
+	}
+	// While the third call is prepared it has the wait, so the fourth, which
+	// goes first, carries none.
+	f.inside = func(n int) {
+		if n == 3 {
+			if code := post(); code != 200 {
+				t.Errorf("the call meanwhile: %d", code)
+			}
+		}
+	}
+	for i, want := range []int{503, 503, 200, 200} {
+		if code := post(); code != want {
+			t.Fatalf("call %d answered %d, want %d", i+1, code, want)
+		}
+	}
+	settled(t, g, "s1", "t_1")
+	// The third call's own time holds the fourth's, as the clock is one.
+	want := event.TurnStep{Step: event.StepHistory, MS: 26000 * 4, Reads: 9, Bytes: 9000}
+	got := stepsRecorded(mem.Events())
+	if len(got) != 3 || got[0] != nil || len(got[1]) != 1 || got[1][0] != want || got[2] != nil {
+		t.Fatalf("the recorded calls' steps %+v; want %+v on the second alone", got, want)
+	}
+}
+
+// A first call the agent leaves while it is prepared never reaches control's
+// relay, so the next call names its wait there. On the tool's own login this
+// gateway's record is control's, and the call left says it itself.
+func TestACallAfterALeftFirstCallCarriesItsWaitToTheRelay(t *testing.T) {
+	relay, control, recorded, _ := relayFor(t, answering(t), nil)
+	u, _ := url.Parse(relay.URL + "/relay/anthropic")
+	sr := &slowRewriter{at: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC), took: 26 * time.Second, reads: 3}
+	f := &failing{slowRewriter: sr}
+	runner := New(u, anthropic.Adapter{}, &event.Memory{})
+	defer runner.Close()
+	runner.now = sr.now
+	runner.SendExchange()
+	runner.SetRewriter(f)
+	runner.SetPrompts(promptsOf(map[string]string{"t_1": "hi"}))
+	ctx, leave := context.WithCancel(context.Background())
+	f.inside = func(n int) {
+		if n == 1 {
+			leave()
+		}
+	}
+	for _, c := range []context.Context{ctx, context.Background()} {
+		runner.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/s/s1/t/t_1/v1/messages", strings.NewReader(runBody)).WithContext(c))
+	}
+	settled(t, runner, "s1", "t_1")
+	settled(t, control, "s1", "t_1")
+	want := event.TurnStep{Step: event.StepHistory, MS: 52000, Reads: 6, Bytes: 6000}
+	if got := stepsRecorded(recorded.Events()); len(got) != 1 || len(got[0]) != 1 || got[0][0] != want {
+		t.Fatalf("control's record has the steps %+v, want %+v on its one call", got, want)
+	}
+}
+
+// answering is a vendor that answers every call.
+func answering(t *testing.T) string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, okReply)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
 }

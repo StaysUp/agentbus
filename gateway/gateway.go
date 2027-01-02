@@ -883,10 +883,10 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		// place (Codex review, 2026-12-15).
 		evs, evErr := g.adapter.RequestEvents(plain)
 		replaced := false
-		// firstOnLine: this call fixed its turn's line (offLine), so it is
-		// the turn's first on it, and its model.requested carries the steps
-		// of its preparing (ex.steps).
-		firstOnLine := false
+		// first, when set: this call is its turn's first on its line
+		// (lineOf), so its model.requested carries what it waited for, and
+		// what the calls before it that went nowhere did (ex.steps).
+		var first *waited
 		bare := false // a side call that offers no tools (sideCall)
 		for _, e := range evs {
 			bare = bare || (evErr == nil && sideCall(e))
@@ -897,7 +897,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		if rl != nil {
 			ex.offLine = rl.OffLine && !bare
 		} else {
-			ex.offLine, firstOnLine = g.lineOf(session, runTurn, evs, plain, evErr == nil && runTurn != "")
+			ex.offLine, first = g.lineOf(session, runTurn, evs, plain, evErr == nil && runTurn != "")
 		}
 		ex.side = bare || ex.offLine
 		// A call the guard refused earlier goes back to the model under its
@@ -934,10 +934,9 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			} else {
 				rw = g.rewrite.Rewrite(session, runTurn, plain, betasOf(r.Header))
 			}
-			if reads, n := m.Reads(); firstOnLine {
-				if st, ok := event.StepOf(event.StepHistory, g.now().Sub(began), reads, n); ok {
-					ex.steps = append(ex.steps, st)
-				}
+			if first != nil {
+				first.add(g.now().Sub(began), m)
+				ex.steps = first.steps()
 			}
 			if left = r.Context().Err() != nil; left {
 				// The agent left while its call was prepared: the call goes
@@ -951,9 +950,17 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 				if !rw.Left {
 					g.emit(ex, rw.Events)
 				}
+				if first != nil && g.sendExchange && !own {
+					// Control records this turn's calls as they reach its
+					// relay, and this one does not: the next says it.
+					g.owe(session, runTurn, first)
+				}
 			} else {
 				g.emit(ex, rw.Events)
 				if rw.Refuse != nil {
+					if first != nil {
+						g.owe(session, runTurn, first)
+					}
 					// The agent's own request is kept: it shows the layout the
 					// rewriter could not use.
 					g.keepBody(ex, plain)
@@ -1553,6 +1560,44 @@ const maxLines = 4096
 type turnLine struct {
 	sum [sha256.Size]byte
 	seq uint64
+	// owed is what the calls of the line that went nowhere waited for, until
+	// a call of it takes it (lineOf): the next one, which then carries it
+	// with its own. Nil while a call has it, and once one was recorded.
+	owed *waited
+}
+
+// waited is what a turn's first call waited for before it could be sent on:
+// its own preparing, and that of each call before it that went nowhere.
+type waited struct {
+	took         time.Duration
+	reads, bytes int64
+}
+
+// add counts one call's preparing.
+func (w *waited) add(took time.Duration, m *Meter) {
+	reads, n := m.Reads()
+	w.took, w.reads, w.bytes = w.took+took, w.reads+reads, w.bytes+n
+}
+
+// steps is w as the steps of a model.requested.
+func (w *waited) steps() []event.TurnStep {
+	if st, ok := event.StepOf(event.StepHistory, w.took, w.reads, w.bytes); ok {
+		return []event.TurnStep{st}
+	}
+	return nil
+}
+
+// owe leaves w to the turn's next call on its line, as the call that had it
+// went nowhere: own replay refused it, as when a read of control failed, and
+// the agent tries again. A turn whose line went meanwhile keeps nothing.
+func (g *Gateway) owe(session, turn string, w *waited) {
+	g.openMu.Lock()
+	defer g.openMu.Unlock()
+	k := turnKey{session, turn}
+	if l, ok := g.lines[k]; ok {
+		l.owed = w
+		g.lines[k] = l
+	}
 }
 
 // EndTurn lets the run turn (session, turn)'s line go (offLine): its agent
@@ -1595,13 +1640,15 @@ func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) 
 	return off
 }
 
-// lineOf is offLine for a call whose line is read (read), and first says
-// this call fixed its turn's line: it is the first request of the agent's
-// own line that the gateway has seen, as far as it keeps lines (a line let
-// go is fixed again by the next call, which then reads as first).
-func (g *Gateway) lineOf(session, turn string, evs []event.Event, body []byte, read bool) (off, first bool) {
+// lineOf is offLine for a call whose line is read (read). first, when set,
+// says the call is its turn's first as far as the record goes, and holds what
+// the calls before it waited for: this call fixed its turn's line, or every
+// call of the line before it went nowhere (owe). One call at a time has it,
+// so no wait is counted twice. (A line let go is fixed again by the next
+// call, which then reads as first.)
+func (g *Gateway) lineOf(session, turn string, evs []event.Event, body []byte, read bool) (off bool, first *waited) {
 	if !read {
-		return false, false
+		return false, nil
 	}
 	tools := false
 	for _, e := range evs {
@@ -1610,25 +1657,25 @@ func (g *Gateway) lineOf(session, turn string, evs []event.Event, body []byte, r
 		}
 	}
 	if !tools || g.prompts == nil {
-		return false, false
+		return false, nil
 	}
 	line := sha256.Sum256(g.adapter.Line(body))
 	k := turnKey{session, turn}
-	if off, known := g.onLine(k, line); known {
-		return off, false
+	if off, first, known := g.onLine(k, line); known {
+		return off, first
 	}
 	prompt, found := g.prompts(session, turn)
 	if !found || strings.TrimSpace(prompt) == "" {
-		return false, false
+		return false, nil
 	}
 	if !g.adapter.Prompted(body, prompt) {
-		return true, false
+		return true, nil
 	}
 	g.openMu.Lock()
 	defer g.openMu.Unlock()
 	if first, ok := g.lines[k]; ok {
 		// Another request fixed it meanwhile.
-		return first.sum != line, false
+		return first.sum != line, nil
 	}
 	if len(g.lines) >= maxLines {
 		seqs := make([]uint64, 0, len(g.lines))
@@ -1645,22 +1692,26 @@ func (g *Gateway) lineOf(session, turn string, evs []event.Event, body []byte, r
 	}
 	g.lineSeq++
 	g.lines[k] = turnLine{sum: line, seq: g.lineSeq}
-	return false, true
+	return false, &waited{}
 }
 
 // onLine compares line with turn k's line, when it is known: off says it is
-// another. Each call of the turn makes its line new again, so the bound lets
+// another. A call on the line takes what is owed on it (turnLine). Each call of the turn makes its line new again, so the bound lets
 // go of the lines least recently used.
-func (g *Gateway) onLine(k turnKey, line [sha256.Size]byte) (off, known bool) {
+func (g *Gateway) onLine(k turnKey, line [sha256.Size]byte) (off bool, owed *waited, known bool) {
 	g.openMu.Lock()
 	defer g.openMu.Unlock()
-	first, ok := g.lines[k]
+	l, ok := g.lines[k]
 	if !ok {
-		return false, false
+		return false, nil, false
 	}
 	g.lineSeq++
-	g.lines[k] = turnLine{sum: first.sum, seq: g.lineSeq}
-	return first.sum != line, true
+	l.seq = g.lineSeq
+	if off = l.sum != line; !off {
+		owed, l.owed = l.owed, nil
+	}
+	g.lines[k] = l
+	return off, owed, true
 }
 
 // admit says whether a schema.unexpected shape is new to the exchange and
