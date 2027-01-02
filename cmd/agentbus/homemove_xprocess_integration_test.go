@@ -175,7 +175,7 @@ func envOr(env []string, k string) string {
 // text and resumes nothing; a turn in the same home as the last resumes it.
 func TestXProcAgyMovesHomeBothWaysMidSession(t *testing.T) {
 	t.Parallel()
-	g := newHomeLoginRigEnv(t, "2000", []string{`ABTEST_FAKE_STDOUT={"conversation_id":"fake-conv-1","status":"SUCCESS","response":"pong"}` + "\n"})
+	g := newHomeLoginRigEnv(t, "2000", []string{`ABTEST_FAKE_STDOUT={"event":"result","result":{"conversation_id":"fake-conv-1","status":"SUCCESS","response":"pong"}}` + "\n"})
 	agent := g.agent(t, "Researcher", "agy", "agent")
 	home := filepath.Join(g.root, "work", "homes", "agents", agent)
 	g.waitHomeLogin(t, agent, "agy", "no")
@@ -187,14 +187,7 @@ func TestXProcAgyMovesHomeBothWaysMidSession(t *testing.T) {
 	if err := os.WriteFile(login, []byte("the home's own"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	prompt := func(rep fakeReport) string {
-		for _, a := range rep.Args {
-			if p, ok := strings.CutPrefix(a, "--print="); ok {
-				return p
-			}
-		}
-		return ""
-	}
+	prompt := func(rep fakeReport) string { return rep.Args[len(rep.Args)-1] }
 	st, rep := g.turn(t, agent, "remember the word fig")
 	session := st.Session
 	if v := envOr(rep.Env, "HOME"); v != home {

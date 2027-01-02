@@ -40,17 +40,16 @@ func TestRegistry(t *testing.T) {
 		if g, ok := Get(i.Name); !ok || g.Info().Name != i.Name {
 			t.Errorf("Get(%q) = %v %t", i.Name, g, ok)
 		}
-		// The prompt is last, after "--" or joined to its flag by "=", so
-		// it is never read as a flag; or on stdin (StdinPrompter), and then
-		// in no argument.
+		// The prompt is last, after "--", so it is never read as a flag; or
+		// on stdin (StdinPrompter), and then in no argument.
 		const prompt = "-zz-prompt"
 		a := h.Args(Turn{Prompt: prompt})
 		last := a[len(a)-1]
 		if in, ok := StdinPrompt(h, Turn{Prompt: prompt}); ok {
-			if in != prompt || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, prompt) }) {
+			if (in != prompt && i.Name != "agy") || !strings.Contains(in, prompt) || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, prompt) }) {
 				t.Errorf("%q: stdin %q and args %q: the prompt goes on stdin only", i.Name, in, a)
 			}
-		} else if !(len(a) >= 2 && last == prompt && a[len(a)-2] == "--") && !(strings.HasPrefix(last, "--") && strings.HasSuffix(last, "="+prompt)) {
+		} else if !(len(a) >= 2 && last == prompt && a[len(a)-2] == "--") {
 			t.Errorf("%q: args %q do not end in -- and the prompt", i.Name, a)
 		}
 	}

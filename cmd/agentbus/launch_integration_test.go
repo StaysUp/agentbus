@@ -58,7 +58,7 @@ func fakeLaunch(dir string) {
 	os.Rename(p+".tmp", p)
 	fmt.Printf(`{"type":"thread.started","thread_id":"tid-%d"}`+"\n", n)
 	fmt.Printf(`{"type":"result","session_id":"sid-%d"}`+"\n", n)
-	fmt.Printf(`{"conversation_id":"cid-%d","status":"SUCCESS"}`+"\n", n)
+	fmt.Printf(`{"event":"result","result":{"conversation_id":"cid-%d","status":"SUCCESS"}}`+"\n", n)
 	fmt.Printf(`{"type":"step_start","sessionID":"ses_%012xLaunchFake%04d"}`+"\n", n, n)
 	os.Exit(0)
 }
@@ -88,8 +88,8 @@ func fakeConversation(dir string, n int, args []string, stdin string) (c fakeMod
 			b, _ := os.ReadFile(a)
 			c.Instructions = string(b)
 		}
-		if v, ok := strings.CutPrefix(a, "--print="); ok {
-			message = v
+		if a == "--input-format" {
+			message = agyText(stdin)
 		}
 	}
 	if resumed != "" {

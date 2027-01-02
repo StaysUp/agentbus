@@ -685,8 +685,6 @@ make one of them worse is.
 - **MCP servers in the config an agent reads start with each turn,** reviews
   included. What a server does is outside AgentBus's record.
 - **Antigravity's own subagents cannot be turned off.** Claude Code's, Codex's and OpenCode's are off on every turn.
-- **An Antigravity turn's prompt is on its command line.** Other users of the
-  machine may see it in the process list while the turn runs.
 
 ### Processes a turn leaves
 

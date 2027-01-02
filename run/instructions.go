@@ -118,8 +118,8 @@ func toldFirst(h harness.Harness, rules []Rules, name, description, more, messag
 	if i.SlashCommands && strings.HasPrefix(message, "/") {
 		return "", ownCommand(i) + untold + "."
 	}
-	if !argsFit(h, harness.Turn{Prompt: first + message}) {
-		return "", "The message leaves no room for more in the one argument " + i.Label + " takes it in: " + untold + "."
+	if h.Refuse(harness.Turn{Prompt: first + message}) != "" {
+		return "", "The message leaves no room for more, as " + i.Label + " takes one of limited length: " + untold + "."
 	}
 	return first, ""
 }

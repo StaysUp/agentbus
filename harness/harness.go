@@ -614,9 +614,9 @@ type Turn struct {
 	// Subscription, OpenRouter or API. A harness whose flags differ by
 	// access reads it (agy's provider).
 	Access string
-	// Prompt is always last, after "--" or joined to its flag with "=", so
-	// it is never read as a flag; or, for a harness that reads it on stdin
-	// (StdinPrompter), on no command line at all.
+	// Prompt is always last, after "--", so it is never read as a flag; or,
+	// for a harness that reads it on stdin (StdinPrompter), on no command
+	// line at all.
 	Prompt string
 }
 
@@ -1019,9 +1019,6 @@ type stdoutLine struct {
 	Type      string `json:"type"`
 	SessionID string `json:"session_id"`
 	ThreadID  string `json:"thread_id"`
-	// agy's: the conversation and the turn's status.
-	ConversationID string `json:"conversation_id"`
-	Status         string `json:"status"`
 }
 
 func decodeLine(line []byte) (stdoutLine, bool) {

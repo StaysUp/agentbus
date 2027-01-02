@@ -4,6 +4,7 @@ package run
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,10 +70,24 @@ func got(t *testing.T, st *store.Store, turn, folder string) (given string, bega
 		if err != nil {
 			t.Fatalf("%v\n%s", err, turnRecord(t, st, turn))
 		}
+		if text, ok := agyText(b); ok {
+			b = []byte(text)
+		}
 		given += string(b) + "\n"
 	}
 	_, began, added = record(t, st, turn)
 	return given, began, added
+}
+
+// agyText is the message in the JSON line agy reads on its stdin, and whether in is one.
+func agyText(in []byte) (string, bool) {
+	var v struct {
+		Message struct{ Content []struct{ Text string } }
+	}
+	if json.Unmarshal(in, &v) != nil || len(v.Message.Content) != 1 {
+		return "", false
+	}
+	return v.Message.Content[0].Text, true
 }
 
 // record is a turn's own run.started, turn.started and context.added.
@@ -547,7 +562,7 @@ func TestAnAskedCommandOnAResume(t *testing.T) {
 // An Antigravity turn that goes without its role says too that rules told earlier may
 // seem to hold still, when its conversation had earlier turns.
 func TestAntigravityNotToldThatRulesEnded(t *testing.T) {
-	e, st := scriptEngine(t, `echo '{"conversation_id":"cid-1","status":"SUCCESS"}'`, func(c *Config) { c.Personal = true })
+	e, st := scriptEngine(t, `echo '{"event":"result","result":{"conversation_id":"cid-1","status":"SUCCESS"}}'`, func(c *Config) { c.Personal = true })
 	r := Request{NewSession: "s1", Harness: "agy", Folder: realDir(t), Access: harness.API, StandIn: "abs_test",
 		AgentID: "a_0123456789abcdef", AgentName: "B", AgentDescription: "Builds.", Prompt: "/plan it"}
 	const ended = "nor that any rules it was told earlier in this conversation have ended"
@@ -567,9 +582,44 @@ func TestAntigravityNotToldThatRulesEnded(t *testing.T) {
 	}
 }
 
+// The limit of agy's message counts all of it, the rules and the role ahead of the
+// prompt too: a turn at the limit gets it whole, and one byte more starts no agy.
+func TestAntigravityLimitCountsTheWholeMessage(t *testing.T) {
+	const limit = 190_000
+	c := toldTurn{harness: "agy", rules: []Rules{{"key_a", "Top rule."}}, role: "Builds."}
+	first := notice.Told(toldNow + "\n\n" + toldText(c.rules, "B", c.role))
+	for _, over := range []int{0, 1} {
+		e, st := toldEngine(t)
+		folder := realDir(t)
+		c.prompt = strings.Repeat("p", limit+over-len(first))
+		turn, err := c.start(t, e, "s1", folder)
+		if over == 0 {
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn.Ended()
+			b, err := os.ReadFile(filepath.Join(folder, "stdin"))
+			if text, _ := agyText(b); err != nil || text != first+c.prompt {
+				t.Errorf("at the limit agy got %d bytes, %v", len(text), err)
+			}
+			continue
+		}
+		var no *Refusal
+		if !errors.As(err, &no) || !strings.Contains(no.Msg, "190001 bytes") || !strings.Contains(no.Msg, "at most 190000") || !strings.Contains(no.Msg, "the rules") {
+			t.Errorf("a prompt of %d bytes, 190001 with what comes before it: %v", len(c.prompt), err)
+		}
+		if _, err := os.Stat(filepath.Join(folder, "args")); err == nil {
+			t.Error("the refused turn started agy")
+		}
+		if recs, err := st.After(0, store.Filter{}, 1); err != nil || len(recs) != 0 {
+			t.Errorf("the refused turn is in the record: %d, %v", len(recs), err)
+		}
+	}
+}
+
 // With no rules no turn stops for what it is told: an agent with a file
 // below AGENTS.md or GEMINI.md runs, its home holds its own files only, and a prompt
-// that leaves no room for the role in agy's one argument, or is a command of agy's own,
+// that leaves no room for the role in agy's message, or is a command of agy's own,
 // goes without it, which its record says.
 func TestNoRulesStopNoTurn(t *testing.T) {
 	for name, c := range map[string]toldTurn{
@@ -577,7 +627,7 @@ func TestNoRulesStopNoTurn(t *testing.T) {
 		"agy":                       {harness: "agy", files: map[string]string{"GEMINI.md/note.md": "x"}},
 		"agy, a large file":         {harness: "agy", files: map[string]string{"GEMINI.md": strings.Repeat("x", 30000)}},
 		"agy, a command of its own": {harness: "agy", role: "Builds.", prompt: "/plan it"},
-		"agy, a long prompt":        {harness: "agy", role: strings.Repeat("r", 16000), prompt: strings.Repeat("p", 120000)},
+		"agy, a long prompt":        {harness: "agy", role: strings.Repeat("r", 16000), prompt: strings.Repeat("p", 180000)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, st := toldEngine(t)

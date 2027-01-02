@@ -277,7 +277,7 @@ func fakeAgent() {
 		flags, msg := fakeOpencodeMessage(a)
 		os.Args = append(append([]string{os.Args[0]}, flags...), msg)
 	}
-	// Started as claude or codex: what they read from files and stdin goes
+	// Started as claude, codex or agy: what they read from files and stdin goes
 	// back into the arguments, the prompt last (fakeReadArgs).
 	fakeArgv, fakeFiles = slices.Clone(os.Args[1:]), argFiles(os.Args[1:])
 	os.Args = append([]string{os.Args[0]}, fakeReadArgs(os.Args[1:])...)
@@ -1006,11 +1006,23 @@ func argFiles(args []string) map[string]string {
 	return files
 }
 
-// fakeReadArgs is a with what claude and codex read from elsewhere put back:
+// agyText is the message in the JSON line agy reads on its stdin.
+func agyText(in string) string {
+	var v struct {
+		Message struct{ Content []struct{ Text string } }
+	}
+	if err := json.Unmarshal([]byte(in), &v); err != nil || len(v.Message.Content) != 1 {
+		panic(fmt.Sprintf("not agy's line: %.200q, %v", in, err))
+	}
+	return v.Message.Content[0].Text
+}
+
+// fakeReadArgs is a with what claude, codex and agy read from elsewhere put back:
 // claude's --settings, --mcp-config and --append-system-prompt-file read
 // from their files, and its prompt from stdin after "--"; codex's "-" read
-// from stdin. So every check below of the last argument, or of a
-// --settings value, reads them as before they left the command line.
+// from stdin; agy's prompt from its line on stdin. So every check below of
+// the last argument, or of a --settings value, reads them as before they
+// left the command line.
 func fakeReadArgs(a []string) []string {
 	claude := slices.Contains(a, "-p") && slices.Contains(a, "--output-format") && !slices.Contains(a, "--")
 	codex := slices.Contains(a, "exec") && len(a) > 0 && a[len(a)-1] == "-"
@@ -1033,6 +1045,9 @@ func fakeReadArgs(a []string) []string {
 	case codex:
 		in, _ := io.ReadAll(os.Stdin)
 		return append(slices.Clone(a[:len(a)-1]), string(in))
+	case slices.Contains(a, "--input-format"):
+		in, _ := io.ReadAll(os.Stdin)
+		return append(slices.Clone(a), agyText(string(in)))
 	}
 	return a
 }
