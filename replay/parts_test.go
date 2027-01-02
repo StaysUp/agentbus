@@ -21,7 +21,7 @@ import (
 // callers each had a check of their own (CodeRabbit, 2026-12-01 to 12-14).
 var shapeReaders = map[string]bool{
 	"freshLayout": true, "personsMessage": true, "personEnd": true, "chatPromptAt": true,
-	"hasPrompt": true, "identityOf": true, "threadOf": true, "chatIdentity": true,
+	"hasPrompt": true, "hasPromptBy": true, "identityOf": true, "threadOf": true, "chatIdentity": true,
 	"IsPrompt": true, "PromptText": true,
 }
 
@@ -30,7 +30,7 @@ var shapeReaders = map[string]bool{
 // its other rules (summarised, in order.go). isPrompt asks of one message of
 // a history, not of a request, whether it is a person's.
 var shapeCallers = map[string]bool{
-	"freshLayout": true, "personEnd": true, "chatPromptAt": true, "summarised": true, "isPrompt": true,
+	"freshLayout": true, "personEnd": true, "chatPromptAt": true, "hasPrompt": true, "summarised": true, "isPrompt": true,
 }
 
 func TestOnlyTheParserReadsARequestsShape(t *testing.T) {
