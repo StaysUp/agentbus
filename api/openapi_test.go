@@ -932,7 +932,7 @@ func TestOpenAPISignInListsOriginRefusal(t *testing.T) {
 	if resp == nil || resp.Value == nil || resp.Value.Description == nil {
 		t.Fatal("POST /api/v0/signin: no 403")
 	}
-	for _, want := range []string{"this service's own address", "Host header"} {
+	for _, want := range []string{"this service's own address", "Host header", "same-site", "same-origin"} {
 		if !strings.Contains(*resp.Value.Description, want) {
 			t.Errorf("POST /api/v0/signin 403 = %q, want it to contain %q", *resp.Value.Description, want)
 		}
