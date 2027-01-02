@@ -210,7 +210,7 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 				}
 			}
 			msgs := r.readCall(c, "").msgs
-			k := personAt(r.f, msgs, ti.prompt)
+			k := personAt(r.f, msgs, ti.forms()...)
 			if k >= 0 {
 				wc.Carrier = true
 				hm := r.laidOut(msgs)
@@ -248,10 +248,11 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 		full, err := r.history(session, t)
 		var own []json.RawMessage
 		var ownSrc []source
+		var opens []opening // where the turn opens in own, when it carries a history
 		ownAt := 0
 		if err == nil {
 			if !fresh {
-				ownAt = personAt(r.f, full.messages, ti.prompt)
+				ownAt = personAt(r.f, full.messages, ti.forms()...)
 			}
 			if ownAt < 0 {
 				w.Problem = "the turn's message is not in its history"
@@ -260,9 +261,7 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 				ownSrc = make([]source, len(own))
 				copy(ownSrc, full.src[min(ownAt, len(full.src)):])
 				if !fresh {
-					own = slices.Clone(own)
-					r.f.standing(own, openings(r.f, starts, t, own), nil, false)
-					own[0] = mapPrompt(own[0], func(s string) (string, bool) { return strings.CutPrefix(s, now.told) })
+					opens = openings(r.f, starts, t, own)
 				}
 			}
 		} else {
@@ -336,15 +335,21 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 				a.after[t] = arm{}
 				continue
 			}
-			sent, mine := carried.messages, own
-			if rl, ok := r.f.(relayer); ok {
-				sent, mine = rl.relay(carried.messages, own, whole)
+			sent, mine := carried.messages, slices.Clone(own)
+			for _, o := range opens {
+				words := o.text[len(o.told):]
+				if !carried.told {
+					words = now.told + words
+				}
+				mine[o.at] = setText(mine[o.at], o.n, o.text, words)
 			}
 			if !fresh {
-				mine = slices.Clone(mine)
-				if !carried.told {
-					mine[0] = mapPrompt(mine[0], func(s string) (string, bool) { return now.told + s, samePrompt(s, ti.prompt) })
-				}
+				r.f.standing(mine, opens, nil, false)
+			}
+			if rl, ok := r.f.(relayer); ok {
+				sent, mine = rl.relay(carried.messages, mine, whole)
+			}
+			if !fresh {
 				sent, mine[0] = r.f.beside(sent, mine[0], carried.lacks)
 			}
 			next := &history{model: full.model, prior: full.prior, thread: full.thread, tools: full.tools, header: full.header}
@@ -401,11 +406,11 @@ func holds(msgs, parts []json.RawMessage) bool {
 	return true
 }
 
-// personAt is the index of the person's message of the turn whose prompt is
-// prompt in msgs, searched from the end, or -1.
-func personAt(f format, msgs []json.RawMessage, prompt string) int {
+// personAt is the index of the person's message of the turn whose prompt is one
+// of prompts in msgs, searched from the end, or -1.
+func personAt(f format, msgs []json.RawMessage, prompts ...string) int {
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if f.isPrompt(msgs[i], prompt) {
+		if slices.ContainsFunc(prompts, func(p string) bool { return f.isPrompt(msgs[i], p) }) {
 			return i
 		}
 	}

@@ -162,7 +162,7 @@ func startsOf(f *fakeSource, session string) ([]Start, error) {
 	turns, _ := f.SessionTurns(session)
 	var out []Start
 	for _, t := range turns {
-		out = append(out, Start{Turn: t, Keys: PromptKeys(f.turns[t].prompt)})
+		out = append(out, Start{Turn: t, Context: f.turns[t].context, Keys: PromptKeys(f.turns[t].prompt, f.turns[t].context)})
 	}
 	return out, nil
 }

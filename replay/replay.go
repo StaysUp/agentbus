@@ -50,7 +50,6 @@ import (
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
-	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -569,7 +568,7 @@ func (r *Replayer) build(session, turn string) (*history, error) {
 			// Without its request the call cannot be classified.
 			return nil, &missing{why: "turn " + turn + "'s call " + a.Exchange + " has no stored request", kind: pendingCall}
 		}
-		calls = append(calls, call{a: a, c: c, req: r.readCall(c, ti.prompt)})
+		calls = append(calls, call{a: a, c: c, req: r.readCall(c, ti.forms()...)})
 	}
 	// The main thread's identity: the oldest request with the main layout.
 	// A compacted request never fixes it: its summary may carry the prompt,
@@ -1246,7 +1245,7 @@ func (r *Replayer) storedIdentity(calls []store.Call, ti turnInfo) (id string, f
 			unread = true
 			continue
 		}
-		req := r.readCall(c, ti.prompt)
+		req := r.readCall(c, ti.forms()...)
 		if req.main && !req.side() && !r.compacted(call{a: calls[i], c: c, req: req}, ti) {
 			if !r.f.recoverable() {
 				// The stored request is not the one the agent sent (codex:
@@ -1708,7 +1707,7 @@ func (r *Replayer) splice(session string, ti turnInfo, hd *held, data []byte, be
 		return gateway.Rewrite{}, errors.New("the history of turn " + ti.from + " cannot be laid out without its earlier tools: " + err.Error())
 	}
 	if h.told {
-		req = req.untold(ti.told())
+		req = req.untold(ti)
 	}
 	out, hdr, err := r.f.build(req, h, ti.prompt)
 	if err != nil {
@@ -1816,7 +1815,7 @@ func (r *Replayer) fit1(session string, ti turnInfo, req request, hd *held) (*fi
 		share = r.budgetShare()
 	}
 	bare := full
-	now := instructions{items: r.f.given(req.msgs, []opening{{at: req.at.at, text: textOf(req.at.text)}}), told: ti.told()}
+	now := instructions{items: r.f.given(req.msgs, []opening{{at: req.at.at, n: req.at.n}}), told: ti.told()}
 	full, h, step, err := r.prepare(session, ti.from, bare, now, model, share)
 	if err != nil {
 		return nil, err
@@ -2627,15 +2626,7 @@ func identityOf(blocks []json.RawMessage) string {
 	return b.String()
 }
 
-// samePrompt says text carries prompt: whole, or without what the turn was
-// told at its head, as it goes out while the history holds that (standing.go).
-func samePrompt(text, prompt string) bool {
-	text, prompt = strings.TrimSpace(text), strings.TrimSpace(prompt)
-	return text == prompt || text != "" && text == strings.TrimSpace(untold(prompt))
-}
-
-// untold is prompt without the notices AgentBus told at its head (notice.Told).
-func untold(prompt string) string { return prompt[len(notice.ToldIn(prompt)):] }
+func samePrompt(a, b string) bool { return strings.TrimSpace(a) == strings.TrimSpace(b) }
 
 // hasPrompt reports whether a user message carries the turn's prompt: its
 // content as a string, or one of its text blocks.
@@ -2660,8 +2651,8 @@ func hasPromptBy(msgs []json.RawMessage, prompt string, is func(text, prompt str
 }
 
 // userTexts are the texts of m that hasPrompt compares with a prompt: the
-// content of a user message when it is a string, or else each of its text
-// blocks.
+// content of a user message when it is a string, or else the text of each of
+// its blocks, "" for one that is no text.
 func userTexts(m json.RawMessage) []string {
 	if role(m) != "user" {
 		return nil
@@ -2675,9 +2666,10 @@ func userTexts(m json.RawMessage) []string {
 	blocks, _ := body.Elements(c)
 	for _, b := range blocks {
 		var s string
-		if body.Label(b, "type") == "text" && json.Unmarshal(field(b, "text"), &s) == nil {
-			out = append(out, s)
+		if body.Label(b, "type") == "text" {
+			_ = json.Unmarshal(field(b, "text"), &s)
 		}
+		out = append(out, s)
 	}
 	return out
 }

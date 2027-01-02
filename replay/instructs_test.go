@@ -298,29 +298,68 @@ func TestToldRulesThatDoNotChangeKeepTheHistory(t *testing.T) {
 	}
 }
 
-// A control from before 2027-01-02 gives no key for a prompt without what it
-// was told. A turn there is told again, whole, or its words would be lost in
-// the history's summary; the older copy goes all the same.
-func TestToldRulesUnderAnOlderControl(t *testing.T) {
+// A notice that a person pasted in front of their words is theirs: what the turn
+// was told ends where the record says. It stays in every turn, the real one is
+// there once, and the forecast is what was sent.
+func TestAPastedNoticeIsThePersons(t *testing.T) {
+	// A role may hold the line that ends what a turn is told.
+	end := strings.TrimPrefix(notice.Told("x"), notice.Of(notice.Context, "x"))
+	one := with(func(s *says) { s.told = "Told one." + end + "Its tail." })
+	two := with(func(s *says) { s.file, s.told = "File two.", "Told two." })
+	steps := []says{one, one, two, two, two, one, given}
 	for _, l := range instructedLayouts {
-		_, src, _ := l.playSrc(t, []says{with(func(s *says) { s.told = "Told one." })})
-		told := src.turns["t1"].prompt[:src.turns["t1"].context]
-		src.addTurn("t2", told+"and now?", "t1")
-		ft := src.turns["t2"]
-		ft.context = len(told)
-		src.turns["t2"] = ft
-		r := l.newR(src)
-		starts, err := r.starts("s")
-		if err != nil {
-			t.Fatal(err)
+		l.prompt = func(n int) string { return notice.Told("Pasted.") + turnPrompt(n) }
+		for i, sent := range l.alone(t, "pasted", steps) {
+			for k, b := range sent {
+				if n := strings.Count(b, "Pasted."); n != i+1 {
+					t.Errorf("%s, turn %d, request %d: %d pasted notices, want %d", l.name, i+1, k+1, n, i+1)
+				}
+				if n, want := strings.Count(b, "Its tail."), strings.Count(steps[i].told, "Its tail."); n != want {
+					t.Errorf("%s, turn %d, request %d: the end of the role is there %d times, want %d", l.name, i+1, k+1, n, want)
+				}
+			}
 		}
-		for i := range starts {
-			starts[i].Keys = starts[i].Keys[:1]
+		for _, share := range []float64{0.9, 0.004} {
+			l.share = share
+			_, src, fitted := l.playSrc(t, steps)
+			ws, err := l.newR(src).WhatIf("s", share)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, w := range ws {
+				if w.On.Tokens != fitted[i] {
+					t.Errorf("%s, budget %v, %s: %d tokens, its requests carried %d", l.name, share, w.Turn, w.On.Tokens, fitted[i])
+				}
+			}
 		}
-		r.src = readStarts{src, starts, map[string]string{"t1": src.turns["t1"].prompt}}
-		got := string(r.Rewrite("s", "t2", []byte(l.req(2, told+"and now?", given, false)), allBetas).Body)
-		q := jsonQuote(told + "and now?")
-		if strings.Count(got, "Told one.") != 1 || !strings.Contains(got, q[1:len(q)-1]) {
+	}
+}
+
+// What a turn was told goes out of the very text that holds its prompt, not out
+// of a later part of that message where the person quotes the same notice.
+func TestANoticeQuotedInALaterPartStays(t *testing.T) {
+	old := notice.Told("Told one.")
+	for i, part := range map[int]string{0: "text", 2: "text"} {
+		l := instructedLayouts[i]
+		src := newSource()
+		src.addTurn("t1", old+"p1", "")
+		ft := src.turns["t1"]
+		ft.context = len(old)
+		src.turns["t1"] = ft
+		req := json.RawMessage(l.req(1, old+"p1", given, true))
+		msgs := mustElements(t, field(req, l.key))
+		for k, m := range msgs {
+			if l.newR(src).f.isPrompt(m, old+"p1") {
+				msgs[k], _ = setField(m, "content", json.RawMessage(`[`+textPart(part, old+"p1")+`,`+textPart(part, old+"what is this?")+`]`))
+			}
+		}
+		req, _ = setField(req, l.key, joinArray(msgs))
+		l.add(t, src, "t1", "x1", string(req), 1)
+		src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+		src.addTurn("t2", "p2", "t1")
+		got := string(l.newR(src).Rewrite("s", "t2", []byte(l.req(2, "p2", given, false)), allBetas).Body)
+		plain := strings.NewReplacer(`\u003c`, "<", `\u003e`, ">").Replace
+		if !strings.Contains(plain(got), plain(textPart(part, "p1")+`,`+textPart(part, old+"what is this?"))) {
 			t.Errorf("%s: %s", l.name, got)
 		}
 	}

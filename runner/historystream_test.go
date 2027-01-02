@@ -41,7 +41,7 @@ func (h *hookReader) CallContext(x string, full bool) (store.CallContext, bool, 
 	return h.Store.CallContext(x, full)
 }
 
-func (h *hookReader) TurnStarts(session string, keys func(string) []string, each func(store.TurnStartRow) error) error {
+func (h *hookReader) TurnStarts(session string, keys func(string, int) []string, each func(store.TurnStartRow) error) error {
 	n := 0
 	return h.Store.TurnStarts(session, keys, func(r store.TurnStartRow) error {
 		n++

@@ -113,3 +113,17 @@ func TestWhileWorking(t *testing.T) {
 		t.Error("the old openings, or a text that is no notice")
 	}
 }
+
+// What a turn was told is all of its recorded context, or what comes before the
+// earlier turns given as text, whatever either of them quotes.
+func TestToldIn(t *testing.T) {
+	role := Told("A role with the line that ends it." + toldEnd + "And more.")
+	earlier := "[AgentBus: this conversation started before you joined it.]\n\n" + Told("Quoted.") + "[AgentBus: end of the earlier turns.]\n\n"
+	for context, want := range map[string]string{
+		"": "", role: role, role + Told("Who asked."): role + Told("Who asked."), role + earlier: role, earlier: "",
+	} {
+		if got := ToldIn(context); got != want {
+			t.Errorf("ToldIn(%q) = %q, want %q", context, got, want)
+		}
+	}
+}

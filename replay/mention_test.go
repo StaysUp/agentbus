@@ -1,6 +1,7 @@
 package replay
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -108,16 +109,43 @@ func TestFirstTurnThatNamesAFileIsNotCompacted(t *testing.T) {
 
 // What instructs the agent is found in the whole person's message, both its
 // user messages, and goes in with no cache_control: the Read call's own
-// breakpoint would take one of the request's four. The file's read is not
-// among it: it belongs to what the person said (standing.go).
+// breakpoint would take one of the request's four, and put an ephemeral one in
+// front of the 1h ones. A history that holds none gets it with the new prompt,
+// or at its head when it is over the budget. The file's read is not among it:
+// it belongs to what the person said (standing.go).
 func TestStandingContextFromAPersonsMessageInTwo(t *testing.T) {
 	in, ok := claude{}.split([]byte(namedFile("which word?", `{"role":"system","content":"`+sys2+`"}`)))
 	if !ok {
 		t.Fatal("the request does not parse")
 	}
 	req := claude{}.parts(in, "which word?")
-	got := claude{}.given(req.msgs, []opening{{at: req.at.at, text: "which word?"}})
-	if want := `[{"type":"text","text":"<system-reminder>ctx</system-reminder>"}]`; string(joinArray(got)) != want {
-		t.Fatalf("got %s\nwant %s", joinArray(got), want)
+	now := instructions{items: claude{}.given(req.msgs, []opening{{at: req.at.at, n: req.at.n}})}
+	const ctx = `{"type":"text","text":"<system-reminder>ctx</system-reminder>"}`
+	if got := string(joinArray(now.items)); got != `[`+ctx+`]` {
+		t.Fatalf("got %s\nwant [%s]", got, ctx)
+	}
+	src := newSource()
+	src.addTurn("t1", "hi", "")
+	h := &history{messages: []json.RawMessage{json.RawMessage(`{"role":"user","content":"hi"}`),
+		json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":"hello"}]}`)}}
+	head := `{"role":"user","content":[` + ctx + `,{"type":"text","text":"hi"}]}`
+	prompt := `{"type":"text","text":"which word?"}`
+	for share, want := range map[float64][2]string{
+		1:        {string(h.messages[0]), `{"role":"user","content":[` + ctx + `,` + prompt + `]}`},
+		0.000001: {head, `{"role":"user","content":"which word?"}`},
+	} {
+		full, _, _, err := New(src).prepare("s", "t1", h, now, "claude-x", share)
+		if err != nil {
+			t.Fatal(err)
+		}
+		full.sent = new(sentHistory)
+		out, _, err := claude{}.build(claude{}.parts(in, "which word?"), full, "which word?")
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs := mustElements(t, field(out, "messages"))
+		if string(msgs[0]) != want[0] || string(msgs[2]) != want[1] {
+			t.Errorf("budget %v: the history opens with %s\nand the prompt's message is %s\nwant %s\nand %s", share, msgs[0], msgs[2], want[0], want[1])
+		}
 	}
 }
