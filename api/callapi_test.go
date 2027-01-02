@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/docs"
 	"github.com/staysup/agentbus/event"
@@ -186,14 +187,14 @@ func TestCallRouteIsTheRoutersRoute(t *testing.T) {
 func TestCallReplyCut(t *testing.T) {
 	t.Parallel()
 	small := strings.Repeat("a", maxCallReply)
-	if callReplyCut(small, 0, true) != small {
+	if callReplyCut(small, 0, true, "") != small {
 		t.Error("a reply within the cap was cut")
 	}
 	big := strings.Repeat("é", maxCallReply+5) // two bytes each
 	var whole strings.Builder
 	from, parts := 0, 0
 	for ; parts < 10; parts++ {
-		got := callReplyCut(big, from, true)
+		got := callReplyCut(big, from, true, "page it")
 		head, note, ok := strings.Cut(got, "\n[part: ")
 		if !ok || len(head) > maxCallReply || !strings.Contains(note, strconv.Itoa(len(big))+" bytes") {
 			t.Fatalf("part %d: %d bytes, note %q", parts, len(head), note)
@@ -209,21 +210,71 @@ func TestCallReplyCut(t *testing.T) {
 		if !strings.Contains(note, "from "+strconv.Itoa(next)+" for the next part") {
 			t.Fatalf("part %d: note %q does not name from %d", parts, note, next)
 		}
+		if !strings.Contains(note, "or read less: page it, or read a turn's tool calls") {
+			t.Fatalf("part %d: note %q does not name the route's paging", parts, note)
+		}
 		from = next
 	}
 	if whole.String() != big {
 		t.Errorf("the parts join to %d bytes, want the reply's %d", whole.Len(), len(big))
 	}
 	// A from inside a rune starts at that rune; one past the end says so.
-	if got := callReplyCut(big, 1, true); !strings.HasPrefix(got, "é") {
+	if got := callReplyCut(big, 1, true, ""); !strings.HasPrefix(got, "é") {
 		t.Errorf("from inside a rune: %q", got[:4])
 	}
-	if got := callReplyCut("abc", 9, true); !strings.Contains(got, "past its end") {
+	if got := callReplyCut("abc", 9, true, ""); !strings.Contains(got, "past its end") {
 		t.Errorf("from past the end: %q", got)
 	}
-	// A write's cut reply never says to call it again.
-	if got := callReplyCut(big, 0, false); strings.Contains(got, "Call again") || !strings.Contains(got, "not called again") {
+	// A write's cut reply never says to call it again, nor names a paging cursor.
+	if got := callReplyCut(big, 0, false, "page it"); strings.Contains(got, "Call again") || strings.Contains(got, "page it") || !strings.Contains(got, "not called again") {
 		t.Errorf("a write's note: %q", got[len(got)-200:])
+	}
+}
+
+// The hint names the cursor the route's own query declares, and none for a route
+// without pages.
+func TestPagingHintFollowsTheRoutesCursor(t *testing.T) {
+	t.Parallel()
+	hint := func(path string) string {
+		for i := range routes {
+			if routes[i].method == http.MethodGet && routes[i].path == path {
+				return pagingHint(&routes[i])
+			}
+		}
+		t.Fatalf("no GET route for %s", path)
+		return ""
+	}
+	for _, c := range []struct{ path, want string }{
+		{"/api/v0/turns", "page this list with ?limit= and before set to the next_before of the page before"},
+		{"/api/v0/sessions", "page this list with ?limit=, before set to the next_before of the page before, and store and after set to the first page's store and seq"},
+		{"/api/v0/sessions/{id}/events", "page this list with ?limit=, and store and after set to the store and next_after of the page before"},
+		{"/api/v0/agents", ""},
+	} {
+		if got := hint(c.path); got != c.want {
+			t.Errorf("GET %s: hint %q, want %q", c.path, got, c.want)
+		}
+	}
+	if got := pagingHint(nil); got != "" {
+		t.Errorf("no route: hint %q, want none", got)
+	}
+}
+
+// A cut reply of the events route names store and after, and not before, which
+// that route lacks.
+func TestACutReplyNamesItsRoutesCursor(t *testing.T) {
+	t.Parallel()
+	e := mcpEnv(t)
+	if _, _, err := e.store.Append(event.Event{ID: "evt_large", Kind: "x.test.large", Time: time.Now().UTC(),
+		Session: "s1", Text: strings.Repeat("t", 70<<10)}); err != nil {
+		t.Fatal(err)
+	}
+	text := resultText(callAPI(t, e, mcpWriteTok, "GET", "/api/v0/sessions/s1/events?limit=1", ""))
+	end := text[max(0, len(text)-400):]
+	if !strings.Contains(text, "next_after of the page before") || !strings.Contains(text, "Call again with from ") {
+		t.Errorf("a cut events reply does not name its cursor: %q", end)
+	}
+	if strings.Contains(text, "before set to") {
+		t.Errorf("a cut events reply names a before cursor the route lacks: %q", end)
 	}
 }
 
