@@ -278,13 +278,13 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 		if err := root.MkdirAll(filepath.Dir(f.rel), 0o700); err != nil {
 			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
 		}
+		if err := copyFile(root, f.src, f.rel, f.size, f.mod); err != nil {
+			if old[f.rel] {
+				wrote = append(wrote, f.rel)
+			}
+			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
+		}
 		wrote = append(wrote, f.rel)
-		if err := copyFile(root, f.src, f.rel, f.size); err != nil {
-			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
-		}
-		if err := root.Chtimes(f.rel, f.mod, f.mod); err != nil {
-			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
-		}
 	}
 	return nil
 }
@@ -446,9 +446,10 @@ func underHome(rel string) bool {
 }
 
 // copyFile copies size bytes of src, a regular file when checked, to to in
-// root, readable by its owner only. A file that is no longer regular is
-// refused before it is read: never a wait on a pipe.
-func copyFile(root *os.Root, src, to string, size int64) error {
+// root with mod as its time, readable by its owner only, whole by rename. A
+// file that is no longer regular is refused before it is read: never a wait on
+// a pipe.
+func copyFile(root *os.Root, src, to string, size int64, mod time.Time) error {
 	if info, err := os.Lstat(src); err != nil || !info.Mode().IsRegular() {
 		return errors.New("not a file")
 	}
@@ -457,13 +458,26 @@ func copyFile(root *os.Root, src, to string, size int64) error {
 		return err
 	}
 	defer in.Close()
-	out, err := root.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	tmp := to + ".agentbus-tmp"
+	if err := root.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	out, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, io.LimitReader(in, size)); err != nil {
-		out.Close()
-		return err
+	_, err = io.Copy(out, io.LimitReader(in, size))
+	if cerr := out.Close(); err == nil {
+		err = cerr
 	}
-	return out.Close()
+	if err == nil {
+		err = root.Chtimes(tmp, mod, mod)
+	}
+	if err == nil {
+		err = root.Rename(tmp, to)
+	}
+	if err != nil {
+		_ = root.Remove(tmp)
+	}
+	return err
 }

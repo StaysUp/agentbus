@@ -392,3 +392,63 @@ func TestCopyGrantsPipe(t *testing.T) {
 		t.Errorf("a pipe: %v, want an Error", err)
 	}
 }
+
+// A copy that stops part way leaves no cut file in the session's home (and
+// keeps an earlier intact copy as the runner's), so the next turn copies the
+// whole file (#1084).
+func TestCopyGrantsStoppedHalfway(t *testing.T) {
+	user, dir := t.TempDir(), t.TempDir()
+	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	full := strings.Repeat("x", 8000)
+	write(t, filepath.Join(user, ".gitconfig"), full)
+
+	restore := limitFileSize(t, 4096)
+	if restore == nil {
+		t.Skip("no RLIMIT_FSIZE here")
+	}
+	first := CopyGrants(home, record, user, []string{"~/.gitconfig"}, signIns)
+	restore()
+	if first == nil {
+		t.Fatal("the first copy did not fail")
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".gitconfig")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf(".gitconfig exists after failed first copy: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".gitconfig.agentbus-tmp")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("temporary file left behind after failed copy: %v", err)
+	}
+	if err := CopyGrants(home, record, user, []string{"~/.gitconfig"}, signIns); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".gitconfig")); err != nil || string(b) != full {
+		t.Fatalf("got %d of %d bytes after second copy (err=%v)", len(b), len(full), err)
+	}
+
+	// An interrupted refresh of a newer source leaves the earlier copy intact
+	// and updates cleanly on the following turn.
+	age(t, filepath.Join(user, ".gitconfig"), time.Hour)
+	age(t, filepath.Join(home, ".gitconfig"), time.Hour)
+	newer := strings.Repeat("y", 9000)
+	write(t, filepath.Join(user, ".gitconfig"), newer)
+	restore2 := limitFileSize(t, 4096)
+	if restore2 == nil {
+		t.Fatal("could not limit file size on second pass")
+	}
+	refreshErr := CopyGrants(home, record, user, []string{"~/.gitconfig"}, signIns)
+	restore2()
+	if refreshErr == nil {
+		t.Fatal("the interrupted refresh copy did not fail")
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".gitconfig")); err != nil || string(b) != full {
+		t.Fatalf("earlier copy was overwritten by partial refresh: got %d bytes (err=%v)", len(b), err)
+	}
+	if err := CopyGrants(home, record, user, []string{"~/.gitconfig"}, signIns); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".gitconfig")); err != nil || string(b) != newer {
+		t.Fatalf("got %d of %d bytes after third copy (err=%v)", len(b), len(newer), err)
+	}
+}
