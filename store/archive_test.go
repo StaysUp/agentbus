@@ -19,7 +19,7 @@ func TestSetArchived(t *testing.T) {
 	base := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 	mustAppend(t, s, event.Event{ID: "t1", Kind: event.TurnStarted, Session: "s1", Turn: "t1", Text: "hi", Time: base})
 	find := func(id string) *Session {
-		snap, err := s.Sessions(-1, 0, 0)
+		snap, err := s.Sessions(-1, 0, 0, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

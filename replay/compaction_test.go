@@ -89,24 +89,14 @@ func TestFullMemoKeepsOpenTurnsHistory(t *testing.T) {
 	if first.Body == nil {
 		t.Fatal("the main thread's first request was not spliced")
 	}
-	for i := 0; i < memoMax; i++ {
-		id := "c" + strings.Repeat("x", i%7) + string(rune('a'+i%26)) + string(rune('a'+i/26))
-		src.turns[id] = fakeTurn{prompt: "p", closed: true}
-		r.mu.Lock()
-		r.carried[[2]string{"s", id}] = true
-		r.fits[[2]string{"s", id}] = &history{}
-		r.mu.Unlock()
-	}
+	r.fillHeld(src, memoMax)
 	src.addTurn("t3", "and again?", "t1")
 	if rw := r.Rewrite("s", "t3", []byte(t2First("and again?")), allBetas); rw.Body == nil {
 		t.Fatalf("t3's first request: %+v", rw)
 	}
-	r.mu.Lock()
-	_, fitted := r.fits[[2]string{"s", "t2"}]
-	nf, nc := len(r.fits), len(r.carried)
-	r.mu.Unlock()
-	if !fitted || nf != 2 || nc != 2 {
-		t.Errorf("t2 fitted %v; %d fits and %d carried left, want only the open turns", fitted, nf, nc)
+	fitted, n := r.fitOf("s", "t2") != nil, r.heldCount()
+	if !fitted || n != 2 {
+		t.Errorf("t2 fitted %v; %d turns' values left, want only the open turns'", fitted, n)
 	}
 	compacted := `{"model":"claude-x","messages":[{"role":"user","content":"Summary: ..."},{"role":"system","content":"` + sys2 + `"}],` + top + `}`
 	passedCompacted(t, r.Rewrite("s", "t2", []byte(compacted), allBetas))

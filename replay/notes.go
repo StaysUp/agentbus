@@ -55,13 +55,6 @@ type Notes interface {
 	ReturnNotes(session, turn string, notes []event.Added)
 	// GaveNotes says a call that carried these notes was accepted (a 2xx).
 	GaveNotes(session, turn string, notes []event.Added)
-	// Refused says the turn's agent read a refusal of the system
-	// (refusals.go), before the call takes its notes. It answers whether a
-	// note now waits for the turn because of it: the turn's wall's note,
-	// each kind of refusal at most once a turn. calls are the tool calls
-	// whose results hold it, for the note to name: none when the words came
-	// in the prompt or in a note.
-	Refused(session, turn string, calls []RefusedCall) bool
 }
 
 // SetNotes sets where the turns' notes come from. Call it before serving.
@@ -77,26 +70,26 @@ type noteCall struct {
 	// held says why the request went on without the turn's notes: with
 	// them it would break the vendor's order rules (format.sound).
 	held string
+	// unread: the notes the turn was given could not be read, so the
+	// request cannot carry them, and is refused (Rewrite).
+	unread bool
 }
 
 // withNotes lays out the turn's notes in data, the agent's request, when it is
 // the turn's main thread's: those its record holds, each at its place, then
 // the waiting ones, at the end.
-func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
+func (r *Replayer) withNotes(session string, ti turnInfo, hd *held, data []byte) noteCall {
 	nc := noteCall{data: data}
 	if r.notes == nil {
 		return nc
 	}
-	ti, err := r.turn(session, turn)
-	if err != nil || !ti.found {
-		return nc
-	}
+	turn := ti.turn
 	req, ok := r.parse(data, ti.prompt)
 	if !ok || req.side() {
 		return nc
 	}
 	fresh := req.fresh
-	main, known, err := r.mainIdentity(session, ti, req.id, fresh)
+	main, known, err := r.mainIdentity(session, ti, hd, req.id, fresh)
 	if err != nil || !isMain(req, main, known) {
 		return nc
 	}
@@ -105,21 +98,14 @@ func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
 	// The notes the turn was given still go in, after its first message as
 	// in a compacted one, so a history built from it keeps them.
 	placeable := fresh || req.summarised
-	given, err := r.given(session, turn)
+	given, err := r.given(session, turn, hd)
 	if err != nil {
+		// Sent on, the request would lack notes the turn was given.
+		nc.unread = true
 		return nc
 	}
 	if placeable {
-		// A refusal the agent read since it last spoke brings its wall's
-		// hint on this call (refusals.go); so does one in a note this call
-		// takes, a command's result sent while the turn ran.
-		if readRefusal(r.f, req.msgs) {
-			r.notes.Refused(session, turn, refusedCalls(r.f, data, req.msgs))
-		}
 		nc.taken = r.notes.TakeNotes(session, turn)
-		if notesRefusal(nc.taken) && r.notes.Refused(session, turn, nil) {
-			nc.taken = append(nc.taken, r.notes.TakeNotes(session, turn)...)
-		}
 	}
 	if len(given) == 0 && len(nc.taken) == 0 {
 		return nc
@@ -179,12 +165,11 @@ func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
 // given are the notes the turn was given, oldest first: those its record
 // holds, then those a 2xx gave whose context.added the store does not hold
 // yet.
-func (r *Replayer) given(session, turn string) ([]event.Added, error) {
+func (r *Replayer) given(session, turn string, hd *held) ([]event.Added, error) {
 	stored, err := r.src.TurnNotes(session, turn)
 	if err != nil {
 		return nil, err
 	}
-	k := [2]string{session, turn}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []event.Added
@@ -194,17 +179,13 @@ func (r *Replayer) given(session, turn string) ([]event.Added, error) {
 		out = append(out, n.Added)
 	}
 	var left []event.Added
-	for _, n := range r.placed[k] {
+	for _, n := range hd.placed {
 		if !seen[n.Note] {
 			left = append(left, n)
 			out = append(out, n)
 		}
 	}
-	if len(left) == 0 {
-		delete(r.placed, k)
-	} else {
-		r.placed[k] = left
-	}
+	hd.placed = left
 	return out, nil
 }
 
@@ -234,7 +215,7 @@ func (r *Replayer) notesAfter(session, turn string, mains []call, base *call) ([
 
 // replied is the call's Replied: a 2xx gives the notes it took, recorded with
 // their place; any other answer gives them back to the runner.
-func (r *Replayer) replied(session, turn string, nc noteCall) func(int) []event.Event {
+func (r *Replayer) replied(session, turn string, hd *held, nc noteCall) func(int) []event.Event {
 	if len(nc.taken) == 0 {
 		return nil
 	}
@@ -248,12 +229,10 @@ func (r *Replayer) replied(session, turn string, nc noteCall) func(int) []event.
 			n.At = nc.at
 			given[i] = n
 		}
-		k := [2]string{session, turn}
 		r.mu.Lock()
-		if len(r.placed) >= memoMax {
-			r.evictClosed()
+		if !hd.ended {
+			hd.placed = append(hd.placed, given...)
 		}
-		r.placed[k] = append(r.placed[k], given...)
 		r.mu.Unlock()
 		r.notes.GaveNotes(session, turn, given)
 		return []event.Event{{Kind: event.ContextAdded, Added: given}}

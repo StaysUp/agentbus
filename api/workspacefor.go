@@ -58,7 +58,7 @@ func (a *API) foldersOf(w http.ResponseWriter, r *http.Request, body *WorkspaceR
 		return false
 	}
 	// Its folders are read off it.
-	if !a.decideWorkspace(w, c, "getWorkspace", src) {
+	if !a.decideWorkspace(w, c, "getWorkspace", src, foldersOfMissing) {
 		return false
 	}
 	ws, found, err := a.cfg.Store.Workspace(src)
@@ -94,8 +94,8 @@ func (a *API) foldersOf(w http.ResponseWriter, r *http.Request, body *WorkspaceR
 // agentMode sets body's mode from its agent's. It has answered why not when it
 // returns false: a command has no mode, and an agent of any mode but direct
 // works on no folder (folderRefused).
-func (a *API) agentMode(w http.ResponseWriter, body *WorkspaceRequest) bool {
-	ag, err := a.resolveAgent(body.Agent)
+func (a *API) agentMode(w http.ResponseWriter, c *caller, body *WorkspaceRequest) bool {
+	ag, err := a.resolveAgent(c, body.Agent)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return false
@@ -128,7 +128,7 @@ func (a *API) agentKeyFirst(w http.ResponseWriter, r *http.Request, body *Worksp
 	if key == "" {
 		return false
 	}
-	if a.workspaceByKey(w, key, body.sentHash) {
+	if a.workspaceByKey(w, r, key, body.sentHash) {
 		return true
 	}
 	if a.cfg.Queue == nil {
@@ -148,7 +148,7 @@ func (a *API) agentKeyFirst(w http.ResponseWriter, r *http.Request, body *Worksp
 		writeError(w, http.StatusConflict, workspaceConflict)
 		return true
 	}
-	a.answerCheck(w, job, key)
+	a.answerCheck(w, r, job, key)
 	return true
 }
 

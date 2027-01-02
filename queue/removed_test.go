@@ -156,3 +156,87 @@ func TestRemovedRunnerMarksQueuedRemovalDue(t *testing.T) {
 		t.Fatalf("due: %v %v, want the removal", due, err)
 	}
 }
+
+// A turn whose workspace no turn has run in yet is on the machine it names (#650).
+// It ends with that machine's removal and is not run when the machine signs in
+// again, a turn made after the removal is refused, and one made once it is back
+// runs. One on another machine, on a machine control never saw, or on none waits on.
+func TestRemovedRunnerEndsAFirstTurn(t *testing.T) {
+	q, c := open(t)
+	r, err := q.RegisterRunner(DefaultTeam, "studio mac", nil, HashToken(NewID("tok_")), &Capabilities{Machine: conA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capsRunner(t, q, nil, &Capabilities{Machine: conB})
+	on := func(machine, session string) Spec {
+		return Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: machine,
+			Session: ids.SessionID(session), Workspace: ids.WorkspaceID("ws_" + session), Prompt: "hi"}
+	}
+	first, next := makeJob(t, q, on(conA, "s_a")), makeJob(t, q, on(conA, "s_a"))
+	others := []Job{makeJob(t, q, on(conB, "s_b")), makeJob(t, q, on("con_00000000000000ff", "s_c")), makeJob(t, q, on("", "s_d"))}
+
+	c.add(2 * RunnerFresh)
+	if err := q.RemoveRunner(DefaultTeam, r.MachineID()); err != nil {
+		t.Fatal(err)
+	}
+	why := RunnerRemovedWhy("studio mac")
+	ended := func(when string) {
+		t.Helper()
+		for _, j := range []Job{first, next} {
+			got, err := q.Get(DefaultTeam, j.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res, _ := ReadResult(got.Result); got.State != Failed || res.Refused != why || res.Status != 409 {
+				t.Errorf("%s: %s %s, want it failed with %q", when, got.State, got.Result, why)
+			}
+		}
+	}
+	ended("at the removal")
+	if _, err := q.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range others {
+		if got, err := q.Get(DefaultTeam, j.ID); err != nil || got.State != Queued {
+			t.Errorf("a turn on %q: %s %v, want it to wait on", j.Spec.Machine, got.State, err)
+		}
+	}
+	over, err := q.SessionsOver(DefaultTeam, map[ids.SessionID]Spec{"s_a": on(conA, "s_a"), "s_b": on(conB, "s_b"), "s_d": on("", "s_d")})
+	if err != nil || len(over) != 1 || over["s_a"] == nil || over["s_a"].Error() != why {
+		t.Errorf("the sessions that take no more turns: %v %v", over, err)
+	}
+	if _, _, err := q.Create(DefaultTeam, KindTurn, "", on(conA, "s_a"), Links{}); err == nil || err.Error() != why {
+		t.Errorf("a new turn: %v, want %q", err, why)
+	}
+
+	back := capsRunner(t, q, nil, &Capabilities{Machine: conA})
+	again := makeJob(t, q, on(conA, "s_a"))
+	took := map[string]bool{}
+	for {
+		j, _, ok, err := q.Take(back.ID, lease, LaneInteractive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			break
+		}
+		took[j.ID] = true
+	}
+	if len(took) != 2 || !took[again.ID] || !took[others[2].ID] {
+		t.Errorf("the machine that is back took %v, want the new turn %s and the one on no machine %s", took, again.ID, others[2].ID)
+	}
+	ended("once the machine is back")
+}
+
+// The reason told without the machine's name is the one that was given, whatever the name.
+func TestUnnamedRemovedKeepsTheReason(t *testing.T) {
+	const session = "this session belongs to a machine, which was removed, so the session takes no more turns; start a new session"
+	const asker = "the asking session's machine was removed"
+	for _, name := range []string{"attic", "the asking session's machine spare", `the asking session's machine "spare"`, "the asking session's machine ", `the asking session's machine "x" was removed`, `"`, `belongs to the machine "x", which was removed`} {
+		for text, want := range map[string]string{RunnerRemovedWhy(name): session, askerRemoved(name): asker} {
+			if !NamesRemoved(text) || UnnamedRemoved(text) != want {
+				t.Errorf("%q: named %v, told %q, want %q", text, NamesRemoved(text), UnnamedRemoved(text), want)
+			}
+		}
+	}
+}

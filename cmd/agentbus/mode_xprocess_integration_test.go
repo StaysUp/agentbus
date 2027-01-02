@@ -22,6 +22,7 @@ import (
 func TestXProcModeReachesTheRemoteTurn(t *testing.T) {
 	t.Parallel()
 	x := startServer(t, "claude")
+	x.sharesAll()
 	report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_STDOUT=done")
 	x.addRunner("far", t.TempDir())
@@ -93,7 +94,7 @@ func TestXProcModeReachesTheRemoteTurn(t *testing.T) {
 		})
 	}
 
-	builder, lead := saveAgentOf(t, x, "Builder", "boxed"), saveAgentOf(t, x, "Lead", "direct")
+	builder, lead := saveAgentOf(t, x, "Builder", "narrow"), saveAgentOf(t, x, "Lead", "direct")
 	directSession, _, directTok := turn(lead, true)
 	end(directSession)
 

@@ -16,7 +16,8 @@ import (
 // it writes on its stdout, was cut to the error's 300 bytes and its rest kept
 // nowhere (its stderr held nothing). Made up, in the shape claude 2.1 writes.
 func TestAnAgentsLongErrorIsKeptWhole(t *testing.T) {
-	const key = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2"
+	const key = "FAKElongError0123456789"
+	redact.Known.Remember(key)
 	var reason strings.Builder
 	reason.WriteString("API Error: 400 the request was refused.")
 	for i := range 12 {
@@ -25,7 +26,7 @@ func TestAnAgentsLongErrorIsKeptWhole(t *testing.T) {
 	reason.WriteString(" It named " + key + " and ended here.")
 	long := reason.String()
 	script := `printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"result":"` + long + `"}'; exit 1`
-	e, st := signInEngine(t, script, "", passWall, nil)
+	e, st := signInEngine(t, script, "")
 	got := endedTurn(t, e, st, Request{})
 	if got.State != store.RunFailed || len(got.Error) > event.ErrorLineMax || !strings.HasPrefix(got.Error, "API Error: 400") {
 		t.Fatalf("state %s, error %q", got.State, got.Error)

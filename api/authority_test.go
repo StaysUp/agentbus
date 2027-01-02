@@ -248,29 +248,30 @@ const (
 )
 
 // agentRefusals is every 403 this package answers, by the limit it keeps. A
-// new one fails TestAgentRefusalsAreTheThree until it is named here, and a
+// new one fails TestAgentTextusalsAreTheThree until it is named here, and a
 // refusal no limit covers does not belong: an agent may do what its owner may,
 // narrowed by the three only (his call, 2026-11-25).
 var agentRefusals = map[string]string{
-	`API.ServeHTTP: "no preflight is answered on this path"`:                                   limNoAgent,
-	`API.ServeHTTP: "the Host header must name this service on 127.0.0.1, localhost or [::1]"`: limNoAgent,
-	`API.ServeHTTP: "this origin is not allowed"`:                                              limNoAgent,
-	`API.signIn: "a sign-in code is taken only from this service's own address"`:               limNoAgent,
-	`API.runnerLogin: "a machine asks to join only with agentbus join, not from a web page"`:   limNoAgent,
-	`API.askOf: turnSessionTwice`:                                                              limNoAgent, // a turn named in two sessions at once
+	`API.ServeHTTP: "no preflight is answered on this path"`:                                limNoAgent,
+	`API.ServeHTTP: hostRefused`:                                                            limNoAgent,
+	`API.ServeHTTP: "this origin is not allowed"`:                                           limNoAgent,
+	`API.signIn: "a sign-in code is taken only from this service's own address"`:            limNoAgent,
+	`API.runnerJoin: "a machine asks to join only with agentbus join, not from a web page"`: limNoAgent,
+	`API.askOf: turnSessionTwice`:                                                           limNoAgent, // a turn named in two sessions at once
 	// A copy that is not the turn's own: where its edits land.
-	`API.mayWorkIn: why`:                    limWhere,
-	`agentLimits.watch: turnDeliverRefused`: limWhere,
+	`API.mayWorkIn: why`:                       limWhere,
+	`agentLimits.delivers: turnDeliverRefused`: limWhere,
 	// A key's policy, changed by a key that may not, or to more than there is
 	// to give (DESIGN_policy.md, section 6), a turn's too: its key's.
-	`API.updateKey: "a key only narrows itself: " + widens.Why`:                   limOwn,
-	`API.updateKey: gap.Error()`:                                                  limOwn,
-	`API.updateKey: "only the key itself, or a key above it, changes its policy"`: limOwn,
-	`API.updateKey: "only the root key changes its own policy"`:                   limOwn,
+	`API.updateKey: "a key only narrows itself: " + widens.Why`:           limOwn,
+	`API.updateKey: gap.Error()`:                                          limOwn,
+	`API.updateKey: "only the key itself, or a key above it, changes it"`: limOwn,
+	`API.updateKey: "only the root key changes its own policy"`:           limOwn,
 	// Asking and its results.
-	`API.askChecks: msg`:      limPass,
-	`API.askChecks: why`:      limPass, // sendRefusal's
-	`API.checkTimerTurn: why`: limPass, // sendRefusal's, on a timer a turn makes
+	`API.askChecks: msg`:        limPass,
+	`API.askChecks: why`:        limPass, // sendRefusal's
+	`API.checkTimerTurn: why`:   limPass, // sendRefusal's, on a timer a turn makes
+	`agentLimits.delivers: why`: limPass, // sendRefusal's, on an on a turn makes
 	// Its own session, and its key's (sendRefusal): each says the one rule.
 	`API.sendRefusal: turnSendRefused`:             limWhere,
 	`API.sendRefusal: turnSendNoSession`:           limWhere,
@@ -310,7 +311,7 @@ var agentRefusals = map[string]string{
 // 403 added anywhere in this package, a class withheld from agents that is not
 // admin, or a route an agent holds the class for but can never reach, fails
 // here until it names its limit, or goes.
-func TestAgentRefusalsAreTheThree(t *testing.T) {
+func TestAgentTextusalsAreTheThree(t *testing.T) {
 	t.Parallel()
 	sites := forbiddenSites(t)
 	for site, at := range sites {
@@ -423,7 +424,7 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 			{"POST", "/api/v0/agents", `{"from":{"package":"test_lead"},"with":{"harness":"claude"}}`},
 			{"DELETE", "/api/v0/agents/a1", ""},
 			{"POST", "/api/v0/tools", "{}"},
-			{"POST", "/api/v0/runners/r1/remove", ""},
+			{"POST", "/api/v0/runners/codes", ""},
 			{"PUT", "/api/v0/subscriptions/anthropic/key", "{}"},
 			{"GET", "/api/v0/subscriptions", ""},
 			{"PUT", "/api/v0/secrets/model/anthropic", `{"value":"FAKE-copy-turn-secret-0123456789"}`},

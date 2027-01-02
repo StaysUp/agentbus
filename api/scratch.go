@@ -31,18 +31,17 @@ const (
 	scratchAskerFolder   = "scratch asker is your turn's own scratch, and your turn works in a folder, not in a scratch: leave scratch out for an empty scratch of the new session's own, or name the folder (folder) for the agent to work on"
 	scratchNoMachine     = "your turn's machine is not known yet, so a scratch of its own cannot be put on it: send the machine to open it on"
 	scratchOtherMachine  = "a turn that works in no folder opens a scratch of its own only on its own machine: leave the machine out, or name your own"
-	scratchNoSuchMachine = "no machine has that id; GET /api/v0/runners lists them"
+	scratchNoSuchMachine = noSuchMachine
 )
 
 // scratchPlace is where a session with no folder works, as a workspace the
 // checks of a session's place read: its id is the owner's, the session whose
 // scratch it is, and it has no mode, since it is no folder of the person's: its
 // turns put work only in their own line (queue.InFolder). Its machine is the one its owner's session.created
-// names, "" when that left it to its first turn's runner, and own says that
-// session.created was asked for with scratch own. It is never stored, and no
-// route shows it.
-func scratchPlace(owner ids.SessionID, machine string, own bool) store.Workspace {
-	return store.Workspace{ID: string(owner), Machine: machine, ScratchOwn: own}
+// names, "" when that left it to its first turn's runner. It is never stored, and
+// no route shows it.
+func scratchPlace(owner ids.SessionID, machine string) store.Workspace {
+	return store.Workspace{ID: string(owner), Machine: machine}
 }
 
 // askScratch is the scratch of an ask by c that names no place and no scratch:
@@ -52,9 +51,9 @@ func scratchPlace(owner ids.SessionID, machine string, own bool) store.Workspace
 // and an API key, which gets a scratch of its own already. false once it has
 // answered why not. With own comes where the asking turn works, for the request's
 // hash: a default adds nothing to it.
-func (a *API) askScratch(w http.ResponseWriter, c *caller, agent ids.AgentID) (scratch string, home ids.WorkspaceID, ok bool) {
+func (a *API) askScratch(w http.ResponseWriter, c *caller, agent string) (scratch string, home ids.WorkspaceID, ok bool) {
 	l, asked := c.limits.(agentLimits)
-	if !asked || c.step != nil || agent == "" || agents.IsCommand(string(agent)) {
+	if !asked || c.step != nil || agent == "" || agents.IsCommand(agent) {
 		return "", "", true
 	}
 	if home, ok = l.home(a, w); !ok {
@@ -140,11 +139,11 @@ func (a *API) place(ws ids.WorkspaceID) (w store.Workspace, scratch ids.SessionI
 	if err != nil || !ok {
 		return w, "", "", "", false, err
 	}
-	machine, own, err := a.cfg.Store.ScratchMade(owner)
+	machine, err := a.cfg.Store.ScratchMade(owner)
 	if err != nil {
 		return w, "", "", "", false, err
 	}
-	return scratchPlace(owner, machine, own), owner, "", "", true, nil
+	return scratchPlace(owner, machine), owner, "", "", true, nil
 }
 
 // placeOn puts a turn job of spec in the place w: its workspace, or the scratch
@@ -154,7 +153,7 @@ func (a *API) place(ws ids.WorkspaceID) (w store.Workspace, scratch ids.SessionI
 func placeOn(spec *queue.Spec, w store.Workspace, owner ids.SessionID) {
 	spec.Workspace = ids.WorkspaceID(w.ID)
 	if owner != "" {
-		spec.Scratch, spec.Machine, spec.ScratchOwn = owner, w.Machine, w.ScratchOwn
+		spec.Scratch, spec.Machine = owner, w.Machine
 		return
 	}
 	spec.FolderRef, spec.Machine, spec.NotUsable = w.FolderRef, w.Machine, notUsable(w.Mode)

@@ -1,14 +1,17 @@
 package: codex
 kind: agent
-version: 3
+version: 5
 title: Codex
 description: |
   A general agent on the Codex CLI, with no special role.
+
+  It can manage AgentBus, as the key that makes it can: replace or remove any
+  saved secret (it never reads one), add or remove any integration, and any tool
+  that the agents on this control use, and make agents, keys, automations and
+  join codes of its own. The agents, keys, automations and machines you made, it
+  cannot change. To keep it from managing, put the line forbid permissions on its
+  key.
 needs:
-  policy:
-    forbid:
-      - action: permissions
-        except: [box]
   runner:
     - name: codex
       short: Install the Codex CLI

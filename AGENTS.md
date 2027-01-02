@@ -24,15 +24,7 @@ A source build prints `agentbus dev` and the commit Go read from git, with `, mo
 tree had changes. Release builds set the version and commit through the ldflags in
 `.goreleaser.yaml` (`main.version`, `main.commit`).
 
-Releases build with `CGO_ENABLED=0`; a plain `go build` with gcc installed uses cgo. Both must run
-`up` and `runner` in their own user namespace on Linux. The namespace child must clear its ambient
-capabilities on every thread before it starts an agent. Go's `AllThreadsSyscall` cannot do that in a
-cgo build, so `cmd/agentbus/userns_cgo_linux.go` clears them in a C constructor, before Go starts a
-second thread, and `clearAmbient` reads every thread's set back in both builds.
-
-As it starts on Linux, that child mounts one small overlay in a folder of its own under the
-runner's `work/`, to see that its namespace can mount, and takes it away again
-(`cmd/agentbus/overlayprobe_linux.go`). Nothing else mounts one.
+Releases build with `CGO_ENABLED=0`; a plain `go build` with gcc installed uses cgo.
 
 ## Tests and the gate
 
@@ -72,7 +64,7 @@ The principles behind these rules, one line each, are in `DESIGN_PRINCIPLES.md`.
 and every review checks against it. The rules below say how they apply to this code.
 
 - **The record on control is the only source of truth.** Anything one part needs to know about
-  another (machines that wait to join, a turn's state, costs, who decided what) it reads from the events
+  another (which machines joined, a turn's state, costs, who decided what) it reads from the events
   recorded on control. A gateway or runner keeps in memory only its own work in progress, and no
   other part reads that memory. Teams depend on one control while their runners are many machines.
   (2026-11-16: a list kept in one gateway's memory never showed a remote runner's request.)
@@ -95,7 +87,7 @@ and every review checks against it. The rules below say how they apply to this c
   runner only as a one-way hash (`harness.AccountKey`). The gateways' own headers from a runner
   to control's relay are no sign-in: `X-Agentbus-Exchange` is read only as an exchange id's shape,
   `X-Agentbus-Edited` only as words of a fixed list and counts under such words
-  (`gateway.EditedOf`, `gateway.ChangedOf`), and `X-Agentbus-Line`
+  (`gateway.EditedOf`, `gateway.ChangedOf`, `gateway.StepsOf`), and `X-Agentbus-Line`
   only as its one word (`gateway.OffLineOf`). A vendor gets none of them. `X-Agentbus-Reply` on a
   reply says control itself wrote it, and is read only as its one word. The gateway also reads
   whether a request's `anthropic-beta` header names the inline-tools beta and the per-turn-control
@@ -127,12 +119,12 @@ and every review checks against it. The rules below say how they apply to this c
   `machineTake`), so a session runs on the machine that holds its folder for its whole life. Folder jobs take places of their own
   (`queue.FolderCapacity`), never a turn's.
 - **Control never touches a folder.** Control (`api/`, `jobs/`, `queue/`, `agents/`, `packages/`,
-  `store/`, `gateway/`, `replay/`, `settings/`, `credentials/`, `models/`, `integration/`) knows a
-  person's folder by its reference only. The runner side (`runner/`, `run/`) knows its machine's
+  `store/`, `filestore/`, `gateway/`, `replay/`, `settings/`, `credentials/`, `models/`,
+  `integration/`) knows a person's folder by its reference only. The runner side (`runner/`, `run/`) knows its machine's
   folders by path. `runner/` checks, lists and makes one through `folders/` alone, and `run/` never
   imports `folders/`. The runner's own code writes in a person's folder nothing but the new, empty
   folder they asked for (`folders.Make`). Every other write there is the agent's, in a turn on that
-  folder. Three tests hold it: no control package imports `folders/`, `runner/` or `wall/`; no
+  folder. Three tests hold it: no control package imports `folders/` or `runner/`; no
   control package calls a function that touches files
   or starts a program (`os.Stat`, `os.OpenRoot`, `filepath.EvalSymlinks`, `exec.Command` and the
   like), but the few its own data folder needs, listed in `controlAllowed`; and
@@ -143,8 +135,9 @@ and every review checks against it. The rules below say how they apply to this c
     `folders/` below: `harness/`, `settings/`, `tokenshape/` (the shapes of AgentBus's tokens, which
     the gateway's guard and the secret store's Sender both check), `agentrow/`, `integrationrow/`,
     `folders/`, `runner/owndirs/` (the scratches and caches a runner makes for itself), `notice/`,
-    `models/`, `netjail/`, `homefiles/`, `proctag/`, `brand/`, `redact/`, `clock/`,
-    `needs/` (what a package needs of a machine, and the one rule that says whether it has it), and for tests
+    `models/`, `homefiles/`, `proctag/`, `brand/`, `redact/`, `clock/`,
+    `needs/` (what a package needs of a machine, and the one rule that says whether it has it),
+    `filestore/` (the files control keeps by their SHA-256, for control to use), and for tests
     `testwait/`, `proctest/`, `racetest/` and `testchild/`.
   - `gateway/`, `adapter/`, `event/`, `cost/`, `replay/`, `store/`, `body/` and `logfile/` import
     nothing from `run/`, `agents/`, `workspace/`, `api/`, `queue/`, `jobs/` or `runner/`.
@@ -156,8 +149,7 @@ and every review checks against it. The rules below say how they apply to this c
     queue side. `queue/` may use `run/` and `workspace/`, never the reverse.
   - `queue/` never uses `jobs/`, `runner/` or `api/`; `jobs/` never `runner/` or `api/`; `runner/`
     never `api/`.
-  - No control package imports `folders/`, `runner/` or `wall/`.
-  - `wall/` uses `proctag/` and nothing of control, the queue side, `run/` or `folders/`.
+  - No control package imports `folders/` or `runner/`.
   - `credentials/` uses `redact/`, `clock/` and `tokenshape/` only. `integration/` uses
     `credentials/`, `redact/` and `policy/`, and nothing of the turn, queue, record or folder side.
   - No package imports a library that reads git's formats. Only tests use `racetest/`.

@@ -234,10 +234,56 @@ func TestTurnTempRootOfATestBuild(t *testing.T) {
 	if got := turnTempRoot(given, true); got != "/tmp/abtest" {
 		t.Errorf("a test build given a root has %q, want it", got)
 	}
-	// A release build ignores the variable (review P2, 2026-12-21): no
-	// setting of the environment moves its turns' temp folders.
+	// A release build ignores the variable (review P2, 2026-12-21).
 	if got := turnTempRoot(given, false); got != "/tmp/ab-"+strconv.Itoa(os.Geteuid()) {
 		t.Errorf("a release build given the test's variable has %q, want the real root", got)
+	}
+}
+
+// A TMPDIR the person set for the runner holds its turns' temp folders: they
+// chose that disk. The one macOS gives each session, which nobody chose, and
+// one that is no whole path do not (review P2 of #947).
+func TestTurnTempRootInThePersonsTmpdir(t *testing.T) {
+	uid := strconv.Itoa(os.Geteuid())
+	for tmpdir, want := range map[string]string{
+		"/var/tmp":  "/var/tmp/ab-" + uid,
+		"/var/tmp/": "/var/tmp/ab-" + uid,
+		"/tmp":      "/tmp/ab-" + uid,
+		"tmp":       "/tmp/ab-" + uid,
+		"/var/folders/ab/0123456789abcdefghijklmnopqrst/T/":         "/tmp/ab-" + uid,
+		"/private/var/folders/ab/0123456789abcdefghijklmnopqrst/T/": "/tmp/ab-" + uid,
+	} {
+		env := func(k string) string {
+			if k == "TMPDIR" {
+				return tmpdir
+			}
+			return ""
+		}
+		if got := turnTempRoot(env, false); got != want {
+			t.Errorf("with TMPDIR=%s the root is %q, want %q", tmpdir, got, want)
+		}
+	}
+}
+
+// A GOTMPDIR the person set for the runner stays for a turn with no box, and
+// an outer turn's, which is its TMPDIR, does not (review P2 of #947).
+func TestTurnTempVarsKeepThePersonsGotmpdir(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"none", nil, "/t/a/"},
+		{"the person's", []string{"TMPDIR=/tmp", "GOTMPDIR=/var/tmp/go"}, "/var/tmp/go"},
+		{"an outer turn's", []string{"TMPDIR=/t/outer/", "GOTMPDIR=/t/outer/"}, "/t/a/"},
+	} {
+		got := turnTempVars(c.env, "/t/a")
+		if v := envValue(got, "GOTMPDIR"); v != c.want {
+			t.Errorf("%s: GOTMPDIR is %q, want %q", c.name, v, c.want)
+		}
+		if v := envValue(got, "TMPDIR"); v != "/t/a/" || len(got) != len(tempVars("/t/a")) {
+			t.Errorf("%s: the variables are %q", c.name, got)
+		}
 	}
 }
 
@@ -427,86 +473,6 @@ func TestTurnTempNoPaths(t *testing.T) {
 	}
 }
 
-// A turn's tools folder is made in its temp folder from the runner's held
-// folder, never by the runner's folder's path: with the root replaced by a
-// link after the turn's temp was made, the tools folder is refused and
-// nothing is written where the link leads (2026-12-21: toolsPlace opened
-// <root>/<8> by its path, through a link at the root).
-func TestToolsFolderRefusedWithTheRootALink(t *testing.T) {
-	base := t.TempDir()
-	root := filepath.Join(base, "ab")
-	e := pinnedEngine(t, root, t.TempDir())
-	own, err := e.newTurnTemp("t_x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmp := own.path
-	at := toolsPlace{base: filepath.Dir(tmp), sub: own.name, held: own.open}
-	// Another folder laid out as the runner's, with the turn's folder.
-	elsewhere := filepath.Join(base, "elsewhere")
-	target := filepath.Join(elsewhere, filepath.Base(e.TurnTemps()), filepath.Base(tmp))
-	if err := os.MkdirAll(target, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(root, filepath.Join(base, "ab.old")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(elsewhere, root); err != nil {
-		t.Fatal(err)
-	}
-	if f, err := newToolsFolder(at); err == nil {
-		t.Errorf("the turn's tools folder was made at %s with the root a link", f.path())
-	}
-	if left, _ := os.ReadDir(target); len(left) != 0 {
-		t.Errorf("the link's target holds %v", left)
-	}
-}
-
-// Every opener of a folder under a turn's temp folder goes from the held
-// runner's folder (openUnder): openSub is called by openUnder only, and
-// every toolsPlace, toolsFolder or cfgPlace that names a sub (a turn's temp
-// folder) carries held. The run package's own files are read.
-func TestTurnTempFoldersOpenHeld(t *testing.T) {
-	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi fs.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	places := map[string]bool{"toolsPlace": true, "toolsFolder": true, "cfgPlace": true}
-	for _, pkg := range pkgs {
-		for name, f := range pkg.Files {
-			for _, d := range f.Decls {
-				fn, _ := d.(*ast.FuncDecl)
-				ast.Inspect(d, func(n ast.Node) bool {
-					switch n := n.(type) {
-					case *ast.CallExpr:
-						if id, ok := n.Fun.(*ast.Ident); ok && id.Name == "openSub" && (fn == nil || fn.Name.Name != "openUnder") {
-							t.Errorf("%s: openSub called outside openUnder", fset.Position(n.Pos()))
-						}
-					case *ast.CompositeLit:
-						id, ok := n.Type.(*ast.Ident)
-						if !ok || !places[id.Name] {
-							return true
-						}
-						keys := map[string]bool{}
-						for _, el := range n.Elts {
-							if kv, ok := el.(*ast.KeyValueExpr); ok {
-								if k, ok := kv.Key.(*ast.Ident); ok {
-									keys[k.Name] = true
-								}
-							}
-						}
-						if keys["sub"] && !keys["held"] {
-							t.Errorf("%s: a %s names a sub without held (%s)", fset.Position(n.Pos()), id.Name, name)
-						}
-					}
-					return true
-				})
-			}
-		}
-	}
-}
-
 // The pick of the runner's folder runs under the pin's lock, from its mkdir
 // to its owner file: a second turn's pick cannot read a new folder before
 // it names its owner, and take the next name (Agy's case, 2026-12-21). A
@@ -538,34 +504,6 @@ func TestPickHoldsThePinsLock(t *testing.T) {
 // turn's are (a test that drops the engine stands for a crash).
 func asPath(o *ownTemp, err error) (string, error) {
 	return o.pathOf(), err
-}
-
-// A turn's temp opened at its start stays the turn's: with the root
-// removed and picked again mid-turn (a cleaner of /tmp, then another
-// turn), the turn's tools folder is not made in the new folder, and its
-// own folder is not made again there (review P2, 2026-12-21: openUnder
-// re-pinned and made both in the new folder, away from the turn's TMPDIR).
-func TestTurnsToolsFolderNotInANewPin(t *testing.T) {
-	root := testTurnTempRoot(t)
-	e := pinnedEngine(t, root, t.TempDir())
-	own, err := e.newTurnTemp("t_x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { e.endTurnTemp(own) })
-	if err := os.RemoveAll(root); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.openTurnTemps(); err != nil { // a later turn picks it again
-		t.Fatal(err)
-	}
-	at := toolsPlace{base: filepath.Dir(own.path), sub: own.name, held: own.open}
-	if f, err := newToolsFolder(at); err == nil {
-		t.Errorf("the tools folder was made at %s with the turn's folder gone", f.path())
-	}
-	if ents, _ := os.ReadDir(e.TurnTemps()); len(ents) != 1 || ents[0].Name() != ownerFile {
-		t.Errorf("the new runner's folder holds %v, want its owner file only", ents)
-	}
 }
 
 // The root replaced while a turn runs: the turn's end removes its own

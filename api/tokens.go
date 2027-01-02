@@ -30,7 +30,6 @@ import (
 	"slices"
 
 	"github.com/staysup/agentbus/ids"
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -157,7 +156,7 @@ func (a *API) askChecks(w http.ResponseWriter, g run.Grant, body *TurnRequest) (
 		writeError(w, http.StatusForbidden, msg)
 		return queue.Links{}, false
 	}
-	why, err := a.toldRefusal(g, g, body.Session)
+	why, err := a.toldRefusal(a.callerFor(g), g, body.Session)
 	if err != nil {
 		a.internal(w)
 		return queue.Links{}, false
@@ -172,14 +171,14 @@ func (a *API) askChecks(w http.ResponseWriter, g run.Grant, body *TurnRequest) (
 // own session or one reader may read (getSession), and turnSendRefused for any
 // other, whether that session is there or not, so a refusal tells nobody of a
 // session their key hides. reader is who asks, with its chain: the turn itself,
-// or, for a timer a turn made, the timer's key (jobs.TurnGrant has no chain).
+// or, for a timer a turn made, the timer's key.
 // Every refusal of a send goes through here.
-func (a *API) toldRefusal(reader, g run.Grant, session string) (string, error) {
+func (a *API) toldRefusal(reader *caller, g run.Grant, session string) (string, error) {
 	why, err := a.sendRefusal(g, session)
 	if err != nil || why == "" || session == g.Session {
 		return why, err
 	}
-	if !reader.Decide(policy.Ask{Action: "getSession", On: policy.Named(policy.Session, session)}).Allow {
+	if !reader.keepsIn("getSession", session) {
 		return turnSendRefused, nil
 	}
 	return why, nil

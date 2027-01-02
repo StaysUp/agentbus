@@ -281,7 +281,7 @@ func (s *Set) unorder(v string) {
 // PinHash pins a credential known only by its SHA-256 sum, in hex: a value
 // of 64 hex digits, a word on its own in the text, whose sum this is, is
 // hidden. Control keeps API keys as their sums; a key made before 0.6.15
-// has no prefix the shapes know it by (redact.go). Never forgotten. A sum
+// has no prefix that says what it is (ownShape). Never forgotten. A sum
 // that is not 64 hex digits is ignored.
 func (s *Set) PinHash(sumHex string) {
 	b, err := hex.DecodeString(strings.TrimSpace(sumHex))

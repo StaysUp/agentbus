@@ -1,7 +1,9 @@
 package replay
 
 import (
+	gocontext "context"
 	"encoding/json"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,6 +12,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // An earlier process's tool_addition and tool_removal blocks in the replayed
@@ -216,7 +219,7 @@ func TestEarlierToolsGoFromAFittedHistory(t *testing.T) {
 	r := New(src)
 	r.SetBudget(func() float64 { return 0.002 })
 	size := func() (n int) {
-		for _, m := range r.fits[[2]string{"s", "t2"}].messages {
+		for _, m := range r.fitOf("s", "t2").messages {
 			n += approxTokens(m)
 		}
 		return n
@@ -255,19 +258,35 @@ func (s *slowSource) TurnCalls(session, turn string) ([]store.Call, error) {
 	return s.fakeSource.TurnCalls(session, turn)
 }
 
-// Two requests at once: one with the beta is still building the history when
-// one without has taken the blocks out. The first never puts them
-// back.
+// Two requests at once: one with the beta is still building the history
+// when one without comes. The second waits for that one build (#1036), and
+// once the one without has its answer, no later answer holds the blocks it
+// took out: not the one that was building, which goes on only after it
+// (waited), nor a later one with the beta.
 func TestEarlierToolsStayOutOfARequestAtTheSameTime(t *testing.T) {
 	src := &slowSource{fakeSource: earlierToolsSource(t), reading: make(chan struct{}), release: make(chan struct{})}
 	r := New(src)
-	slow := make(chan string)
-	go func() { slow <- historyOf(t, r, t2Announcing, true) }()
+	slow, fast := make(chan string), make(chan string)
+	answered := make(chan struct{})
+	building := r.reading(gocontext.Background())
+	building.waited = func() { <-answered }
+	go func() { slow <- historyOf(t, building, t2Announcing, true) }()
 	<-src.reading
-	wantHistory(t, "the request without the beta", historyOf(t, r, t2Loop, false), historyWithout)
+	go func() { fast <- historyOf(t, r, t2Loop, false) }()
+	testwait.Until(t, "the request without the beta waits for the build", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		f := r.flightOf("s", "t2")
+		return f != nil && f.waiters == 2
+	})
 	close(src.release)
-	wantHistory(t, "the one that was still building", <-slow, historyWithout)
+	wantHistory(t, "the request without the beta", <-fast, historyWithout)
+	close(answered)
+	wantHistory(t, "the one that was building", <-slow, historyWithout)
 	wantHistory(t, "a later one with the beta", historyOf(t, r, t2Announcing, true), historyWithout)
+	if n := src.reads.Load(); n != 1 {
+		t.Errorf("turn 1's calls were read %d times, want once", n)
+	}
 }
 
 // Many at once, for the race detector: a request without the beta never
@@ -407,5 +426,46 @@ func TestTwoRequestsLackingDifferentBetasBothTakeOut(t *testing.T) {
 			wantHistory(t, "the one that stored last", <-later, want)
 			wantHistory(t, "a later one with both betas", send(allBetas), want)
 		})
+	}
+}
+
+// Requests with and without the betas at once, once the history is fitted: each
+// reads it under the lock another changes it under (-race), and all end on the
+// history without the blocks.
+func TestRequestsAtOnceReadTheHistoryUnderItsLock(t *testing.T) {
+	for range 20 {
+		r := New(earlierToolsSource(t))
+		wantHistory(t, "the first request", historyOf(t, r, t2Announcing, true), historyWith)
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Go(func() {
+				if got := historyOf(t, r, t2Loop, i%2 == 0); got != historyWithout && (i%2 != 0 || got != historyWith) {
+					t.Errorf("request %d sent %s", i, got)
+				}
+			})
+		}
+		wg.Wait()
+		wantHistory(t, "a request after them", historyOf(t, r, t2Announcing, true), historyWithout)
+	}
+}
+
+// A turn that ends (Forget) as soon as a request has taken blocks out of the
+// history: the request read whether it had ended under the lock that ends it
+// (-race), and sends the history without the blocks.
+func TestATurnEndsAsARequestChangesTheHistory(t *testing.T) {
+	for range 20 {
+		r := New(earlierToolsSource(t))
+		wantHistory(t, "the first request", historyOf(t, r, t2Announcing, true), historyWith)
+		hd := r.held[[2]string{"s", "t2"}]
+		fit := hd.fit
+		sent := make(chan string)
+		go func() { sent <- historyOf(t, r, t2Loop, false) }()
+		for changed := false; !changed; runtime.Gosched() {
+			r.mu.Lock()
+			changed = hd.fit != fit
+			r.mu.Unlock()
+		}
+		r.Forget("s", "t2")
+		wantHistory(t, "the request", <-sent, historyWithout)
 	}
 }

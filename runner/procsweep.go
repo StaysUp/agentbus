@@ -7,12 +7,13 @@ package runner
 // runner reads the tags of its machine's running processes, asks control
 // which of their turns ended on it (POST /api/v0/runner/ended; the record is
 // the only source of truth), and stops what still runs of those. It does so
-// at start, which covers a restart, and every SweepEvery after.
+// at start, which covers a restart, every SweepEvery after, and before each
+// turn starts (sweepBefore).
 //
-// On Linux the runner runs in a user namespace it makes again at each
-// start, from which no tag of another namespace can be read: its parent,
-// outside it, reads them (proctag.Through, cmd/agentbus/userns_procs_linux.go).
-// The saved trees need only /proc/<pid>/stat, which any namespace reads.
+// On Linux a runner of 0.7.8 ran in a user namespace it made again at each
+// start. A runner makes none now, so it reads the tags of what such a runner
+// left in its namespace too (proctag). The saved trees need only
+// /proc/<pid>/stat, which any namespace reads.
 //
 // The tag misses Apple's own programs on macOS, whose environment the kernel
 // does not give back. The turns' saved process trees (run.SavedTree) are the
@@ -23,6 +24,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/staysup/agentbus/jobs"
@@ -49,11 +51,20 @@ func (r *Runner) sweepLoop(ctx context.Context) {
 }
 
 // sweepEnded stops what still runs of every turn the record says ended on
-// this runner, and says how many processes it signalled. A turn this runner
-// runs now is never swept, whatever control says: a job taken again after
-// control answered is this runner's again. A control that does not know the
-// route (older than 0.6.16) sweeps nothing.
-func (r *Runner) sweepEnded(ctx context.Context) int {
+// this runner, and says how control answered (verdictOf): not heard, it swept
+// nothing. A turn this runner runs now is never swept, whatever control says:
+// a job taken again after control answered is this runner's again. A control
+// that does not know the route (older than 0.6.16) sweeps nothing.
+//
+// One sweep runs at a time: two would load the same saved trees, and one could
+// save again a tree the other had ended. The next reads what runs once it is
+// its turn, so it never asks for what the one before stopped.
+func (r *Runner) sweepEnded(ctx context.Context) verdict {
+	leave, ok := r.sweeps.enter(ctx)
+	if !ok {
+		return noAnswer
+	}
+	defer leave()
 	ps, _ := proctag.List() // none readable: the saved trees still count
 	saved := r.savedTrees()
 	// The turns some process still runs for (run.LiveTurns), the same
@@ -69,7 +80,7 @@ func (r *Runner) sweepEnded(ctx context.Context) int {
 			for _, s := range saved {
 				s.Keep() // what the load found is kept, whatever control says
 			}
-			return 0
+			return verdictOf(status, err)
 		}
 		for _, t := range rep.Ended {
 			ended[t] = true
@@ -91,7 +102,7 @@ func (r *Runner) sweepEnded(ctx context.Context) int {
 		r.cfg.Logf("runner.sweep saved=%d ended=%d", len(saved), stopped)
 	}
 	if len(ended) == 0 {
-		return 0
+		return heard
 	}
 	st := proctag.Stop(func(p proctag.Proc) bool {
 		if r.runsAny(p) {
@@ -107,7 +118,46 @@ func (r *Runner) sweepEnded(ctx context.Context) int {
 	if st.Signalled > 0 {
 		r.cfg.Logf("runner.sweep stopped=%d turns=%d left=%d", st.Signalled, len(ended), st.Left)
 	}
-	return st.Signalled
+	return heard
+}
+
+// sweepBefore sweeps before the turn of at starts, so no agent of an ended
+// turn still works in the folder beside it. The sweep at a runner's start
+// leaves the turns a crash cut off, since the record says they run until
+// their lease runs out, and the session's next turn starts at that moment,
+// not a minute later. It waits for control as a setup's reads do, and says
+// false when control did not say which turns ended.
+func (r *Runner) sweepBefore(ctx context.Context, at *attempt) bool {
+	said := false
+	return at.await(ctx, forSetup, func(ctx context.Context) verdict {
+		v := r.sweepEnded(ctx)
+		if v == noAnswer && ctx.Err() == nil && !said {
+			said = true
+			r.cfg.Logf("runner.sweep_waits attempt=%s", at.a.ID)
+		}
+		return v
+	}) == awaitHeard
+}
+
+// single lets one in at a time. Unlike a mutex's, its wait ends with ctx, so a
+// turn that waits for a sweep can still be stopped. The zero value is ready.
+type single struct {
+	once sync.Once
+	slot chan struct{}
+}
+
+// enter waits for the one inside to leave, or for ctx, and then says false.
+func (s *single) enter(ctx context.Context) (leave func(), ok bool) {
+	s.once.Do(func() { s.slot = make(chan struct{}, 1) })
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	select {
+	case s.slot <- struct{}{}:
+		return func() { <-s.slot }, true
+	case <-ctx.Done():
+		return nil, false
+	}
 }
 
 // runsAny says whether this runner runs p's turn, or a turn p runs inside, now.

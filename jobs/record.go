@@ -160,6 +160,7 @@ var RunnerKinds = map[event.Kind]bool{
 	// history beside its turn.started, in the batch that starts the turn
 	// (run/run.go): a kind left off here refused the turn's start.
 	event.HistoryMissing: true,
+	event.ToolOutside:    true,
 	event.ToolRefused:    true, event.CallRefused: true, event.VendorCalled: true,
 	// A runner reads the writes a turn's wall refused once its command ends
 	// and records each before run.ended (run/run.go); a kind left off here
@@ -359,6 +360,14 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 			p := *e.Plan
 			p.Runner, p.Connection = rn.MachineID(), ""
 			e.Plan = &p
+		}
+		// Steps a runner measured (event.TurnStep) that fail the one check
+		// are left out, and the event is kept: they are a measure beside
+		// the event, as Folder and AgentID are fields control sets itself,
+		// and a batch refused for them would cost the turn its record.
+		if why := event.CheckSteps(e.Kind, e.Steps); why != "" {
+			e.Steps = nil
+			s.stepsLeftOut("turn", turn, why)
 		}
 		if late && e.Exchange == "" {
 			continue
@@ -906,4 +915,13 @@ func closeLostRuns(rec lostRecord, turn string, now time.Time) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// stepsLeftOut says in the service log that a runner's steps failed
+// event.CheckSteps and were left out: of the turn or the attempt (of, a fixed
+// word) with id, control's own, and the check's fixed words.
+func (s *Server) stepsLeftOut(of, id, why string) {
+	if s.Logf != nil {
+		s.Logf("record.steps_left_out %s=%s why=%q", of, id, why)
+	}
 }

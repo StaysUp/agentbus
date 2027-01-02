@@ -316,3 +316,51 @@ func TestXProcGapInControlsRecordIsSaid(t *testing.T) {
 		return false
 	})
 }
+
+// Continuing a session reads control a few times, however many calls its
+// last turn made (#1035), across processes: control (agentbus server), and a
+// runner (agentbus runner) in front of which a proxy counts the runner's reads
+// of control's record. The turn after one call and the turn after twenty read it
+// as many times, and the second one's first model call carries the earlier
+// turn's last call whole. (Twenty: the fake agent's calls go in one
+// environment variable, at most 128 KiB.)
+func TestXProcContinuingReadsControlAFewTimes(t *testing.T) {
+	t.Parallel()
+	folder := t.TempDir()
+	v := newXVendor(t)
+	x := startServerUpstream(t, v.srv.URL, "claude")
+	var many []string
+	var extra []string
+	for i := 1; i <= 20; i++ {
+		many = append(many, xFresh(extra...))
+		extra = append(extra,
+			fmt.Sprintf(`{"role":"assistant","content":[{"type":"tool_use","id":"tu_%d","name":"Bash","input":{"command":"echo %d"}}]}`, i, i),
+			fmt.Sprintf(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_%d","content":"output %d"}]}`, i, i))
+	}
+	bodies, _ := json.Marshal(map[string][]string{"twenty calls": many, "*": {xFresh()}})
+	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))
+	c := newReadCounter(t, x.base)
+	x.addRunnerVia(c.srv.URL, "far", folder)
+	fs := x.folders()
+	session := x.runTurns(fs[0].Ref, fs[0].Machine, "one call")
+
+	c.take()
+	x.runTurnIn(session, "after one call")
+	afterOne, oneBytes := c.take()
+	x.runTurnIn(session, "twenty calls")
+	c.take()
+	// Its words are in no other prompt, and no other prompt is in them.
+	x.runTurnIn(session, "what came out last?")
+	afterTwenty, twentyBytes := c.take()
+	t.Logf("after one call: %d reads, %d bytes; after twenty: %d reads, %d bytes", afterOne, oneBytes, afterTwenty, twentyBytes)
+	// The turn's start reads how it continues the session (continuation,
+	// three times), then own replay its session's turns and the turn it
+	// continues, whole (turn_record).
+	if afterTwenty != afterOne || afterTwenty > 5 {
+		t.Errorf("the turn after one call read control %d times, the turn after twenty %d times: want the same few", afterOne, afterTwenty)
+	}
+	got := v.with("what came out last?")
+	if len(got) == 0 || !strings.Contains(got[0], `"output 19"`) || !strings.Contains(got[0], `"twenty calls"`) {
+		t.Fatal("the turn after twenty calls does not carry that turn's history")
+	}
+}

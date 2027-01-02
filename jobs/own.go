@@ -27,8 +27,12 @@ package jobs
 // start check slice 5 needs; the runner does not yet check its own probe.
 
 import (
+	"time"
+
+	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 )
@@ -70,12 +74,12 @@ func (s *Server) loginChoice(rn queue.Runner, j queue.Job) queue.LoginChoice {
 // report by its own clock (queue.Runner.HomeLogin, ReadCLI).
 //
 // One rule for every harness: a turn of an agent whose home is its own runs
-// on the home's login or not at all, never on the person's. A home whose row
-// reads no is refused, saying where the tool's own login line is (the row's
-// line). Read yes or unknown, or not probed yet, the turn goes to the
-// runner, which makes the home, and starts the tool only when the home holds
-// a login of its own (run's setUpAgentHome): else it ends the turn with the
-// same words, and its next probe reports the home.
+// on the home's login or not at all, never on the person's. A home that was
+// logged in and whose row reads no is refused, saying where the tool's own
+// login line is (the row's line). Any other turn goes to the runner, which
+// starts the tool only when the home holds a login of its own (run's
+// setUpAgentHome), else ends the turn saying the same. So a home the person
+// logged in since the last probe, up to a minute ago, runs its first message.
 //
 // On the person's login, rn's row for the tool says whether it is logged in
 // there; unknown lets it start, and the tool's own error then says what
@@ -85,23 +89,26 @@ func (s *Server) loginOf(rn queue.Runner, j queue.Job) (home bool, why string) {
 	if bad != "" {
 		return false, ""
 	}
+	return LoginOn(rn, sp, s.cfg.Queue.Now())
+}
+
+// LoginOn is loginOf's rule for a turn of sp on its tool's own login on rn, read
+// at now: the one rule a turn's start and the answer to an edit of its agent's
+// home (api's loginsMissing) both ask.
+func LoginOn(rn queue.Runner, sp queue.Spec, now time.Time) (home bool, why string) {
 	h, ok := harness.Get(sp.Harness)
 	if !ok {
 		return false, ""
 	}
-	now := s.cfg.Queue.Now()
 	// An agent made from 0.7.8 on with login machine runs on the machine's
 	// login, its config in its own home: as for the person's config, the
 	// machine's row says whether the tool is logged in there.
 	if sp.AgentHome == queue.HomeAgent && sp.AgentLogin != harness.AgentLoginMachine {
 		row, _ := rn.HomeLogin(sp.AgentID, sp.Harness, now)
-		switch {
-		case row.Login != harness.LoginNo:
-			return true, ""
-		case row.Own:
+		if row.Login == harness.LoginNo && row.Own {
 			return true, run.SignedOutHome(h.Info(), rn.Name)
 		}
-		return true, run.NotSignedInHome(h.Info(), rn.Name)
+		return true, ""
 	}
 	switch rn.ReadCLI(sp.Harness, now).Login {
 	case harness.LoginNo:
@@ -125,12 +132,8 @@ func NotEligible(info harness.Info, machine string) string {
 // says the tool is not logged in there (design 4.4): it names the tool, the
 // machine and the tool's own login command (harness.Info.LoginCommand).
 func NotLoggedIn(info harness.Info, machine string) string {
-	how := "Log in to " + info.Label + " there"
-	if info.LoginCommand != "" {
-		how = "Run `" + info.LoginCommand + "` there"
-	}
 	return event.Named(machine, run.UnnamedMachine, func(machine string) string {
-		return info.Label + " isn't logged in on " + machine + ". " + how + ", or give this agent a key."
+		return info.Label + " isn't logged in on " + machine + ". " + run.LogInThere(info) + ", or give this agent a key."
 	})
 }
 
@@ -142,7 +145,7 @@ func (s *Server) inOwnHome(j queue.Job) bool {
 
 // OlderBuilds is the sentence a turn of an agent made from 0.7.8 on
 // (queue.Spec.AgentLogin) ends with on a runner older than BuildsHomes,
-// which reads neither its login nor its memory files and would run it as
+// which reads neither its login nor its files and would run it as
 // an agent saved before. Asked at every start, as OlderLends is.
 func OlderBuilds(machine string) string {
 	return event.Named(machine, run.UnnamedMachine, func(machine string) string {
@@ -153,6 +156,57 @@ func OlderBuilds(machine string) string {
 // BuildsHomes is the first runner protocol that builds the home of an
 // agent made from 0.7.8 on (ProtocolVersion, 27).
 const BuildsHomes = 27
+
+// TellsRules is the first runner protocol that tells a turn the rules of the keys
+// above its agent's (ProtocolVersion, 29).
+const TellsRules = 29
+
+// OlderRules is the sentence a turn under rules ends with on a runner older than
+// TellsRules, which would run it and tell it none.
+func OlderRules(machine string) string {
+	return event.Named(machine, run.UnnamedMachine, func(machine string) string {
+		return "The AgentBus on " + machine + " is older than control's and cannot tell this agent the rules of the keys above it. Update AgentBus there, then send again."
+	})
+}
+
+// FetchesFiles is the first runner protocol that fetches its agent's files by their
+// hash (ProtocolVersion, 29).
+const FetchesFiles = 29
+
+// OlderFiles is the sentence a turn of an agent that has files ends with on a
+// runner older than FetchesFiles, which would run it without them.
+func OlderFiles(machine string) string {
+	return event.Named(machine, run.UnnamedMachine, func(machine string) string {
+		return "The AgentBus on " + machine + " is older than control's and cannot fetch this agent's files. Update AgentBus there, then send again."
+	})
+}
+
+// filesWhy is why a turn of agent may not start on machine, whose runner speaks
+// protocol, for the files it has, or "".
+func filesWhy(agent *TurnAgent, machine string, protocol int) string {
+	if len(agent.Files) > 0 && protocol < FetchesFiles {
+		return OlderFiles(machine)
+	}
+	return ""
+}
+
+// rulesWhy is why a turn of agent may not start on machine, whose runner speaks
+// protocol, for the rules it is under, or "".
+func rulesWhy(agent *TurnAgent, machine string, protocol int) string {
+	if len(agent.Rules) > 0 && protocol < TellsRules {
+		return OlderRules(machine)
+	}
+	return run.ToldTooMuch(RulesTold(agent.Rules), agent.Name, agent.Description)
+}
+
+// RulesTold are rules as a turn is told them.
+func RulesTold(rules []queue.KeyRules) []run.Rules {
+	var out []run.Rules
+	for _, r := range rules {
+		out = append(out, run.Rules{Key: r.Key, Text: r.Rules})
+	}
+	return out
+}
 
 // OlderLends is the sentence a turn of an agent whose home is its own ends
 // with, on its tool's own login, on a runner that took it before control was
@@ -169,4 +223,17 @@ func OlderLends(machine string) string {
 // subscription, or marks it not usable (harness.Offers).
 func NotOwnLogin(info harness.Info) string {
 	return info.Label + " can't use its own login through AgentBus yet. Give this agent a key."
+}
+
+// filesOf are the files a turn of sp on ag is given: ag's, when sp runs in a home
+// of the agent's own that the runner builds from its fields (queue.Spec.AgentLogin),
+// else none. The home is sp's, as the turn was asked; the files are ag's as it is
+// now. An agent moved to home person keeps its files, and a turn asked before the
+// move still runs in its own home with them; one asked in the person's home gets
+// none whatever the agent holds, since that home is never written.
+func filesOf(sp queue.Spec, ag agents.Agent) map[string]homefiles.File {
+	if sp.AgentHome != queue.HomeAgent || sp.AgentLogin == "" {
+		return nil
+	}
+	return ag.Files
 }

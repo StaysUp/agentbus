@@ -34,19 +34,45 @@ type Ask struct {
 	// Also is the object's other name, for a key: a line names one by its id
 	// or its name. "" for none.
 	Also string
+	// Made is who made the object, for one of a type that is held: nil
+	// is refused to every key but a root (sight.go).
+	Made *Made
+	// Keys is the tree of keys, for a line on a Tree: with none such a line gives nothing.
+	Keys Keys
 }
 
 // Decision is Decide's answer: yes or no; the line that decided, with the key
-// that holds it, such as "key_ab12 forbid send"; and that key alone.
+// that holds it, such as "key_ab12 forbid send"; and that key alone. Hidden is a no
+// because the key does not see the object: it is answered as one that is not there.
 type Decision struct {
-	Allow bool
-	Rule  string
-	Key   string
+	Allow  bool
+	Rule   string
+	Key    string
+	Hidden bool
 }
 
-// Line is Rule without the key that holds it, for a text that is kept: who reads that
-// may not read the key.
-func (d Decision) Line() string { return strings.TrimLeft(strings.TrimPrefix(d.Rule, d.Key), ": ") }
+// Line is Rule without the key that holds it, for a text that is kept of what key acting
+// did. Who reads that text may read acting, and not a key above it: the line of one is not
+// quoted.
+func (d Decision) Line(acting string) string {
+	rule := d.Rule
+	if d.Key != acting {
+		rule = d.Unquoted()
+	}
+	return strings.TrimLeft(strings.TrimPrefix(rule, d.Key), ": ")
+}
+
+// Unquoted is Rule for who may not read the key that holds it: that key's id, and not the
+// words of its line.
+func (d Decision) Unquoted() string { return Unquoted(d.Rule, d.Key) }
+
+// Unquoted is rule, a Decision's or as the record keeps it, without the line of key.
+func Unquoted(rule, key string) string {
+	if key != "" && strings.HasPrefix(rule, key+" forbid ") {
+		return key + " forbids it"
+	}
+	return rule
+}
 
 // Root is the root key's lines: every level, on anything. Every action has a
 // level, so it holds everything. up writes the person's first key with it.
@@ -92,15 +118,18 @@ func Everything(chain []Link) bool {
 	return len(chain) > 0
 }
 
-// Decide says whether ask may happen. chain is the keys from the root down to
+// Decide says whether what it is asked about may happen. chain is the keys from the root down to
 // the acting key (made_by).
+//
+// First, whether the acting key sees the object at all (sight.go). Then the lines.
 //
 // For each key from the top: a matching forbid ends it with no, and so does
 // an allow list, empty or not, of which no line matches. An absent allow
 // keeps every line of the key above, so it stops nothing. If every key
 // passes, the answer is yes, and the rule is the matching allow nearest the
 // acting key. An empty chain is no.
-func Decide(chain []Link, ask Ask) Decision {
+func Decide(chain []Link, about Ask) Decision {
+	ask := whose(chain, about)
 	level := ask.Level
 	if ask.Action == Use {
 		if !level.Known() || level == Permissions {
@@ -115,8 +144,11 @@ func Decide(chain []Link, ask Ask) Decision {
 	if len(chain) == 0 {
 		return Decision{Rule: "no key: the request traces back to no key"}
 	}
+	if d, ok := unseen(chain, ask, level); !ok {
+		return d
+	}
 	var yes Decision
-	for _, k := range chain {
+	for i, k := range chain {
 		if k.Spec == nil {
 			return Decision{Rule: k.Key + " holds no policy that can be read", Key: k.Key}
 		}
@@ -130,7 +162,7 @@ func Decide(chain []Link, ask Ask) Decision {
 		}
 		found := false
 		for _, r := range k.Spec.Allow {
-			if found = r.allows(ask, level); found {
+			if found = r.allows(chain[:i+1], ask, level); found {
 				yes = Decision{Rule: k.Key + " allow " + r.String(), Key: k.Key}
 				break
 			}
@@ -178,34 +210,37 @@ func (r Rule) names(action string, level Level) bool {
 	return true
 }
 
-// allows says allow r matches: it names the action, its on matches the
-// object (for Every(type), it can match some item), and it skips neither.
-func (r Rule) allows(ask Ask, level Level) bool {
+// allows says allow r, of the last key of chain, matches: it names the action, its on
+// matches the object (for Every(type), it can match some item), and it skips neither.
+func (r Rule) allows(chain []Link, ask asked, level Level) bool {
 	if !r.names(ask.Action, level) {
 		return false
 	}
 	if typ, every := everyOf(ask.On); every {
-		return r.On == "" || typeOf(r.On) == typ
+		return r.On == "" || typeOf(r.On) == typ && typ != Machine || isTree(r.On) && held[typ]
 	}
-	return r.onMatches(ask)
+	if isTree(r.On) {
+		return !r.skipsThing(ask) && slices.Contains(ask.of, ask.given(chain, r.On))
+	}
+	return r.onMatches(ask, true)
 }
 
 // forbids says forbid r matches: it names the action, its on matches the
 // object (for Every(type), every item of it, none skipped), and it skips
 // neither.
-func (r Rule) forbids(ask Ask, level Level) bool {
+func (r Rule) forbids(ask asked, level Level) bool {
 	if !r.names(ask.Action, level) {
 		return false
 	}
 	typ, every := everyOf(ask.On)
 	if !every {
-		return r.onMatches(ask)
+		return r.onMatches(ask, false)
 	}
 	if r.On != "" && !wholeType(r.On, typ) {
 		return false
 	}
 	for _, x := range r.Except {
-		if isObject(x) && typeOf(x) == typ {
+		if isObject(x) && (typeOf(x) == typ || isTree(x)) {
 			return false
 		}
 	}
@@ -213,20 +248,21 @@ func (r Rule) forbids(ask Ask, level Level) bool {
 }
 
 // onMatches says r's on names ask's object, by either of its names, and no
-// object r skips does.
-func (r Rule) onMatches(ask Ask) bool {
-	names := func(pattern string) bool {
-		return matches(pattern, ask.On) || ask.Also != "" && matches(pattern, ask.Also)
-	}
-	if r.On != "" && !names(r.On) {
-		return false
-	}
-	for _, x := range r.Except {
-		if isObject(x) && names(x) {
-			return false
-		}
-	}
-	return true
+// object r skips does. allow says r is an allow line: one on a tree is asked by allows.
+func (r Rule) onMatches(ask asked, allow bool) bool {
+	return (r.On == "" || ask.named(r.On) || isTree(r.On) && !allow && ask.in(r.On)) && !r.skipsThing(ask)
+}
+
+// named says pattern names ask's object itself, by either of its names. None names a machine.
+func (ask asked) named(pattern string) bool {
+	return typeOf(ask.On) != Machine && (matches(pattern, ask.On) || ask.Also != "" && matches(pattern, ask.Also))
+}
+
+// skipsThing says an object in r's except is ask's, or a tree it is in.
+func (r Rule) skipsThing(ask asked) bool {
+	return slices.ContainsFunc(r.Except, func(x string) bool {
+		return isObject(x) && (ask.named(x) || isTree(x) && ask.in(x))
+	})
 }
 
 // isObject says x, an entry of except, names an object and not an action.

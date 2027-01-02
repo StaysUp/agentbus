@@ -5,7 +5,6 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -18,21 +17,21 @@ import (
 
 // TurnStart reads the turn.started of (session, turn): the prompt its agent
 // got and the earlier turn it replays, if any. The prompt is the person's
-// words, after the earlier turns' transcript when the turn got one (its
-// context; transcript says its continuity is transcript). found is false
-// when there is none.
-func (s *Store) TurnStart(session, turn string) (prompt, replayFrom string, transcript, found bool, err error) {
+// words, after what the turn was told and the earlier turns' transcript when it
+// got them (its context, the first context bytes of prompt; transcript says its
+// continuity is transcript). found is false when there is none.
+func (s *Store) TurnStart(session, turn string) (prompt string, context int, replayFrom string, transcript, found bool, err error) {
 	var p, r, c, k sql.NullString
 	err = s.r.QueryRow(`SELECT json_extract(data, '$.text'), json_extract(data, '$.replay_from'), json_extract(data, '$.context'),
 		json_extract(data, '$.continuity')
 		FROM events WHERE session = ? AND turn = ? AND kind = 'turn.started' ORDER BY seq LIMIT 1`, session, turn).Scan(&p, &r, &c, &k)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", false, false, nil
+		return "", 0, "", false, false, nil
 	}
 	if err != nil {
-		return "", "", false, false, fmt.Errorf("store: read a turn: %w", err)
+		return "", 0, "", false, false, fmt.Errorf("store: read a turn: %w", err)
 	}
-	return c.String + p.String, r.String, k.String == "transcript", true, nil
+	return c.String + p.String, len(c.String), r.String, k.String == "transcript", true, nil
 }
 
 // TurnBudget reads the history budget (session, turn) started under, from its
@@ -455,6 +454,78 @@ func (s *Store) SessionTurns(session string) ([]string, error) {
 	return out, nil
 }
 
+// TurnStartRow is a turn's start as TurnStarts reads it: its id, whether it
+// got the earlier turns as text, and the keys of its prompt (TurnStarts' keys).
+type TurnStartRow struct {
+	Turn       string
+	Transcript bool
+	Context    int // how many bytes of its prompt come before the person's own words
+	Keys       []string
+}
+
+// turnStartsBatch is how many turns TurnStarts reads in one statement.
+var turnStartsBatch = 512
+
+// TurnStarts walks every turn of the session once, in SessionTurns' order
+// (newest first, one for each turn.started), each with the values of its
+// turn's first turn.started: whether it got the earlier turns as text, and
+// the keys of its prompt (as TurnStart reads it: the context, then the
+// text). It holds one prompt at a time: keys is called on each as it is
+// read, and only what it returns is kept. The walk is of the record as it
+// was at its start, and in batches: each is read by a statement of its own,
+// which has ended before each is called on its rows, so a slow each holds
+// nothing of the store.
+func (s *Store) TurnStarts(session string, keys func(prompt string) []string, each func(TurnStartRow) error) error {
+	var below int64
+	if err := s.r.QueryRow(`SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session = ?`, session).Scan(&below); err != nil {
+		return fmt.Errorf("store: read turns: %w", err)
+	}
+	for {
+		batch, last, err := s.turnStarts(session, below, keys)
+		if err != nil {
+			return err
+		}
+		for _, row := range batch {
+			if err := each(row); err != nil {
+				return err
+			}
+		}
+		if len(batch) < turnStartsBatch {
+			return nil
+		}
+		below = last
+	}
+}
+
+// turnStarts is one batch of TurnStarts: the turn.started rows of session
+// below seq below, newest first, and the seq of the last.
+func (s *Store) turnStarts(session string, below int64, keys func(string) []string) ([]TurnStartRow, int64, error) {
+	rows, err := s.r.Query(`SELECT e.seq, e.turn, json_extract(f.data, '$.text'), json_extract(f.data, '$.context'),
+		json_extract(f.data, '$.continuity')
+		FROM events e JOIN events f ON f.seq = (SELECT MIN(g.seq) FROM events g INDEXED BY events_by_turn
+			WHERE g.turn = e.turn AND g.session = e.session AND g.kind = 'turn.started')
+		WHERE e.session = ? AND e.kind = 'turn.started' AND e.turn <> '' AND e.seq < ?
+		ORDER BY e.seq DESC LIMIT ?`, session, below, turnStartsBatch)
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: read turns: %w", err)
+	}
+	defer rows.Close()
+	var out []TurnStartRow
+	var last int64
+	for rows.Next() {
+		var t string
+		var p, c, k sql.NullString
+		if err := rows.Scan(&last, &t, &p, &c, &k); err != nil {
+			return nil, 0, fmt.Errorf("store: read turns: %w", err)
+		}
+		out = append(out, TurnStartRow{Turn: t, Transcript: k.String == "transcript", Context: len(c.String), Keys: keys(c.String + p.String)})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("store: read turns: %w", err)
+	}
+	return out, last, nil
+}
+
 // Call is one model call of a turn, from its model.requested, and what its
 // model.responded says, if one is stored.
 type Call struct {
@@ -512,6 +583,32 @@ func (s *Store) TurnCalls(session, turn string) ([]Call, error) {
 		return nil, fmt.Errorf("store: read a turn's calls: %w", err)
 	}
 	return out, nil
+}
+
+// LastAnswer is how the vendor answered the last call a turn's agent tried, a
+// model call or another to its vendor (vendor.called, such as agy's
+// loadCodeAssist): its HTTP status, and its words when it gave any. status is 0
+// for no call, one with no answer, and one AgentBus answered in the vendor's
+// place, such as control's relay for a turn that has ended.
+func (s *Store) LastAnswer(session, turn string) (status int, why string, err error) {
+	var author string
+	err = s.r.QueryRow(`WITH last AS (SELECT seq, kind, data FROM events WHERE session = ?1 AND turn = ?2
+			AND kind IN ('model.requested', 'vendor.called') ORDER BY seq DESC LIMIT 1),
+		answer AS (SELECT data FROM last WHERE kind = 'vendor.called'
+			UNION ALL SELECT r.data FROM last JOIN events r ON r.session = ?1 AND r.turn = ?2 AND r.kind = 'model.responded'
+				AND COALESCE(json_extract(r.data, '$.exchange'), '') = COALESCE(json_extract(last.data, '$.exchange'), '')
+			WHERE last.kind = 'model.requested')
+		SELECT COALESCE(json_extract(data, '$.status'), 0), COALESCE(json_extract(data, '$.error'), ''),
+			COALESCE(json_extract(data, '$.error_of.author'), '') FROM answer LIMIT 1`, session, turn).Scan(&status, &why, &author)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, "", nil
+	case err != nil:
+		return 0, "", fmt.Errorf("store: read a turn's last answer: %w", err)
+	case why != "" && author != event.ErrorService:
+		return 0, "", nil // AgentBus's own words
+	}
+	return status, why, nil
 }
 
 // FailedCalls is the model calls of a turn that failed the same way.
@@ -575,7 +672,7 @@ type GivenNote struct {
 // were given: the note pieces of its context.added events that name a call
 // (replay/notes.go).
 func (s *Store) TurnNotes(session, turn string) ([]GivenNote, error) {
-	rows, err := s.r.Query(`SELECT data FROM events WHERE session = ? AND turn = ? AND kind = 'context.added'
+	rows, err := s.r.Query(`SELECT data, beside FROM events WHERE session = ? AND turn = ? AND kind = 'context.added'
 		AND COALESCE(json_extract(data, '$.exchange'), '') <> '' ORDER BY seq`, session, turn)
 	if err != nil {
 		return nil, fmt.Errorf("store: read a turn's notes: %w", err)
@@ -583,12 +680,12 @@ func (s *Store) TurnNotes(session, turn string) ([]GivenNote, error) {
 	defer rows.Close()
 	var out []GivenNote
 	for rows.Next() {
-		var data string
-		if err := rows.Scan(&data); err != nil {
+		var form eventForm
+		if err := rows.Scan(&form.data, &form.beside); err != nil {
 			return nil, fmt.Errorf("store: read a turn's notes: %w", err)
 		}
 		var e event.Event
-		if json.Unmarshal([]byte(data), &e) != nil {
+		if form.decode(&e) != nil {
 			continue
 		}
 		for _, a := range e.Added {

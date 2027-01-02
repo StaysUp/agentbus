@@ -3,11 +3,14 @@
 package releasecheck
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/api"
 )
 
 // launchCheckFuncs is the text of the named shell functions of
@@ -51,44 +54,78 @@ func runSh(t *testing.T, dir, path, body string) (string, bool) {
 	return string(out), err == nil
 }
 
-// joinOutput is what agentbus join prints, in the shape of
-// cmd/agentbus/login.go, with the code BCDF-GHJK.
+// joinOutput is what agentbus join -add-only prints, in the shape of
+// cmd/agentbus/login.go. It shows no join code.
 const joinOutput = `Note: http://host.lima.internal:8961 is plain http: the runner's token crosses the network unencrypted. Use it only on a network you trust.
-
-To let this machine (launch-check-vm) work for http://host.lima.internal:8961, open its cockpit's Runners page and approve it with this code:
-
-    BCDF-GHJK
-
-Waiting for approval, up to 15m0s. Ctrl-C stops waiting.
-Approved: this machine is runner run_0123456789abcdef of http://host.lima.internal:8961. Its credential is in /tmp/x/data/runner.json (mode 0600).
-Start the runner with: AGENTBUS_HOME=/tmp/x/data /tmp/x/bin/agentbus runner -server http://host.lima.internal:8961 -name launch-check-vm -folder /tmp/x/folder
+This machine has joined http://host.lima.internal:8961. Its credential is in /tmp/x/data/state/runner.json (mode 0600).
+Start the runner with: AGENTBUS_RUNNER_HOME=/tmp/x/data /tmp/x/bin/agentbus runner -server http://host.lima.internal:8961 -name launch-check-vm -folder /tmp/x/folder
+To keep it running, make a service of that command: https://github.com/staysup/agentbus#keep-a-runner-running
 `
 
-// The remote runner step reads join's code and its runner command from
-// join's output, and masks the code in any log it quotes.
+// joinCode has a join code's shape. A log that holds one, whatever wrote it, is
+// quoted and kept with it masked.
+const joinCode = "abe_00112233445566778899aabbccddeeff"
+
+// The remote runner step reads the runner command from join's output, and masks a
+// code in any log it quotes.
 func TestLaunchCheckJoinOutput(t *testing.T) {
 	dir := t.TempDir()
-	write(t, filepath.Join(dir, "join.log"), joinOutput)
-	fn := launchCheckFuncs(t, "join_code", "hide_codes", "runner_command")
+	write(t, filepath.Join(dir, "join.log"), joinOutput+"code "+joinCode+", said twice: "+joinCode+"\n")
+	fn := launchCheckFuncs(t, "hide_codes", "runner_command")
 	out, ok := runSh(t, dir, os.Getenv("PATH"), fn+`
-printf 'code=%s\n' "$(join_code < join.log)"
 printf 'cmd=%s\n' "$(runner_command < join.log)"
 hide_codes < join.log`)
 	if !ok {
 		t.Fatalf("the functions failed:\n%s", out)
 	}
-	if !strings.Contains(out, "code=BCDF-GHJK\n") {
-		t.Errorf("join_code did not read the code:\n%s", out)
-	}
-	if !strings.Contains(out, "cmd=AGENTBUS_HOME=/tmp/x/data /tmp/x/bin/agentbus runner -server http://host.lima.internal:8961 -name launch-check-vm -folder /tmp/x/folder\n") {
+	if !strings.Contains(out, "cmd=AGENTBUS_RUNNER_HOME=/tmp/x/data /tmp/x/bin/agentbus runner -server http://host.lima.internal:8961 -name launch-check-vm -folder /tmp/x/folder\n") {
 		t.Errorf("runner_command did not read the command:\n%s", out)
 	}
-	masked := out[strings.Index(out, "Note:"):]
-	if strings.Contains(masked, "BCDF-GHJK") || !strings.Contains(masked, "****-****") {
-		t.Errorf("hide_codes left the code:\n%s", masked)
+	if strings.Contains(out, joinCode) || !strings.Contains(out, joinOutput+"code ****, said twice: ****\n") {
+		t.Errorf("hide_codes left the code, or changed more than it:\n%s", out)
 	}
-	if out, _ := runSh(t, dir, os.Getenv("PATH"), fn+`printf 'code=%s\n' "$(echo 'Waiting for approval' | join_code)"`); out != "code=\n" {
-		t.Errorf("join_code read a code from output with none: %q", out)
+}
+
+// vm-join makes a code and hands it to agentbus join on standard input alone: it is on
+// no command line, in no file and in nothing the step says. Then it finds the machine in
+// the list as control writes it. A join that fails says so.
+func TestLaunchCheckVMJoin(t *testing.T) {
+	// A row's first fields, in the order and the spacing control writes them.
+	row, err := json.Marshal(api.RunnerList{Runners: []api.RunnerInfo{{ID: "con_00000000000000aa", Name: "other"}, {ID: "con_00000000000000bb", Name: "launch-check-vm"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, exit := range []string{"0", "1"} {
+		t.Run("join exits "+exit, func(t *testing.T) {
+			dir := t.TempDir()
+			bin, vmdir := filepath.Join(dir, "bin"), filepath.Join(dir, "vm")
+			for name, body := range map[string]string{
+				filepath.Join(bin, "limactl"):           "#!/bin/sh\necho \"$*\" >> \"$HOME/args\"\nshift 4\nexec \"$@\"\n",
+				filepath.Join(bin, "curl"):              "#!/bin/sh\necho \"$*\" >> \"$HOME/args\"\nprintf '{\"code\": \"" + joinCode + "\"}\\n'\n",
+				filepath.Join(vmdir, "bin", "agentbus"): "#!/bin/sh\necho \"$*\" >> \"$HOME/args\"\nread -r got\n[ \"$got\" = " + joinCode + " ] && echo ok > \"$HOME/got\"\necho joined\nexit " + exit + "\n",
+			} {
+				write(t, name, body)
+				if err := os.Chmod(name, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(t, filepath.Join(dir, "row"), string(row))
+			out, ok := runSh(t, dir, bin+":"+os.Getenv("PATH"), `rvm=agentbus-dev tmp=. port=8961 base=http://127.0.0.1:8961 vmname=launch-check-vm why= vmdir=$HOME/vm
+api() { code=200; resp=$(cat row); }
+`+launchCheckFuncs(t, "in_vm", "hide_codes", "vm_tail", "step_vm_join")+`
+if step_vm_join; then echo "PASS $vm_runner"; else echo "FAIL $why"; fi`)
+			if want := map[string]string{"0": "PASS con_00000000000000bb", "1": "FAIL agentbus join failed in agentbus-dev: joined"}[exit]; !ok || strings.TrimSpace(out) != want {
+				t.Errorf("step_vm_join = %q, want %q", out, want)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "got")); err != nil {
+				t.Error("join was not given the code on standard input")
+			}
+			args, _ := os.ReadFile(filepath.Join(dir, "args"))
+			log, _ := os.ReadFile(filepath.Join(vmdir, "join.log"))
+			if !strings.Contains(string(args), "-code-stdin -add-only") || strings.Contains(string(args)+string(log)+out, joinCode) {
+				t.Errorf("the code is on a command line, in the log or said:\n%s\n%s\n%s", args, log, out)
+			}
+		})
 	}
 }
 
@@ -242,7 +279,7 @@ esac
 	}
 	vmdir := filepath.Join(dir, "agentbus-launch-vm.abcdef")
 	write(t, filepath.Join(vmdir, "runner.log"), "runner log\n")
-	write(t, filepath.Join(vmdir, "join.log"), joinOutput)
+	write(t, filepath.Join(vmdir, "join.log"), joinOutput+"code "+joinCode+"\n")
 	path := bin + ":" + os.Getenv("PATH")
 	// Started by a shell that exits, so neither is this test's child: once
 	// stopped, nothing keeps it as a zombie that kill -0 still finds.
@@ -294,7 +331,7 @@ if vm_stop; then echo PASS; else echo "FAIL $why"; fi`)
 		t.Errorf("the scratch folder is still there: %v", err)
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "vm-join.log"))
-	if err != nil || strings.Contains(string(b), "BCDF-GHJK") || !strings.Contains(string(b), "****-****") {
+	if err != nil || strings.Contains(string(b), joinCode) || !strings.Contains(string(b), joinOutput+"code ****\n") {
 		t.Errorf("the kept join log is missing or shows the code: %v\n%s", err, b)
 	}
 }

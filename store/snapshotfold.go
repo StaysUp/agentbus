@@ -125,22 +125,23 @@ type sessionFold struct {
 	// The activity bounds: activity is every event but a rename, a stored
 	// preview, an archive and the session's agent; all is every event. A session with no activity
 	// takes all's.
-	firstAct, firstAll, lastAct, lastAll sql.NullInt64 // times
-	lastActSeq, lastAllSeq               sql.NullInt64
-	turns                                int
-	withUsage, usageMissing, costMissing int
-	usage                                event.Usage
-	outputIncomplete                     bool
-	cost                                 float64
-	client                               atSeq[string]            // the latest that named one
-	agent                                atSeq[[2]string]         // the latest model turn's harness and folder; only the folder is read
-	own                                  atSeq[[2]string]         // the session's agent (session.agent): its id, its harness
-	ran                                  map[string]atSeq[string] // by saved agent id: the harness of the latest turn on it
-	turnOrigin                           atSeq[string]            // the first turn.started's
-	createdOrigin                        atSeq[*event.Origin]
-	owners                               atSeq[[]string] // the first session.created's
-	firstText, createdTitle, rename      atSeq[string]
-	archived                             atSeq[[2]int64] // archived flag, time
+	firstAct, firstAll, lastAct, lastAll       sql.NullInt64 // times
+	lastActSeq, lastAllSeq                     sql.NullInt64
+	turns                                      int
+	withUsage, usageMissing, costMissing       int
+	usage                                      event.Usage
+	outputIncomplete                           bool
+	cost                                       float64
+	client                                     atSeq[string]            // the latest that named one
+	agent                                      atSeq[[2]string]         // the latest model turn's harness and folder; only the folder is read
+	own                                        atSeq[[2]string]         // the session's agent (session.agent): its id, its harness
+	ran                                        map[string]atSeq[string] // by saved agent id: the harness of the latest turn on it
+	turnOrigin                                 atSeq[string]            // the first turn.started's
+	createdOrigin                              atSeq[*event.Origin]
+	owners                                     atSeq[[]string] // the first session.created's
+	opener                                     atSeq[string]   // the same one's key_id
+	firstText, firstTurn, createdTitle, rename atSeq[string]
+	archived                                   atSeq[[2]int64] // archived flag, time
 	// continues: AgentBus made the session (a session.created that names
 	// a workspace), or a run.ended gave it a resume_id. Either way its
 	// next turn can run (Session.Resumable).
@@ -216,7 +217,9 @@ func (f *fold) merge(g *fold) *fold {
 		x.turnOrigin.earlier(y.turnOrigin)
 		x.createdOrigin.earlier(y.createdOrigin)
 		x.owners.earlier(y.owners)
+		x.opener.earlier(y.opener)
 		x.firstText.earlier(y.firstText)
+		x.firstTurn.earlier(y.firstTurn)
 		x.createdTitle.later(y.createdTitle)
 		x.rename.later(y.rename)
 		x.archived.later(y.archived)
@@ -364,7 +367,7 @@ func (f *fold) snapshot(store string) Snapshot {
 		if y.createdOrigin.v != nil {
 			x.OpenedBy = y.createdOrigin.v.Session
 		}
-		x.OwnerKeys = y.owners.v
+		x.OwnerKeys, x.OpenerKey, x.Opening = y.owners.v, y.opener.v, y.createdOrigin.v
 		if x.Origin == nil && y.createdOrigin.v != nil {
 			o := *y.createdOrigin.v
 			x.Origin = &o
@@ -379,6 +382,7 @@ func (f *fold) snapshot(store string) Snapshot {
 		case y.firstText.seq != 0:
 			x.Title = titleOf(true, y.firstText.v)
 			x.TitleFromTurn = true
+			x.TitleTurn = y.firstTurn.v
 		}
 		if y.archived.seq != 0 && y.archived.v[0] != 0 {
 			t := time.Unix(0, y.archived.v[1]).UTC()
@@ -652,18 +656,21 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		return nil, err
 	}
 	// The keys the session belongs to, as its first session.created says
-	// (SessionOpening reads the same one): empty before 0.7.6.
-	if err := each(`SELECT session, COALESCE(json_extract(data, '$.owners'), '[]'), MIN(seq) FROM events
+	// (SessionOpening reads the same one): empty before 0.7.6. And the key that
+	// opened it.
+	if err := each(`SELECT session, COALESCE(json_extract(data, '$.owners'), '[]'), COALESCE(json_extract(data, '$.key_id'), ''), MIN(seq) FROM events
 		WHERE `+inRange+` AND kind = 'session.created' GROUP BY session`, func(rows *sql.Rows) error {
 		var id, keys string
 		var v atSeq[[]string]
-		if err := rows.Scan(&id, &keys, &v.seq); err != nil {
+		var opener atSeq[string]
+		if err := rows.Scan(&id, &keys, &opener.v, &v.seq); err != nil {
 			return err
 		}
+		opener.seq = v.seq
 		if json.Unmarshal([]byte(keys), &v.v) != nil {
 			v.v = nil
 		}
-		f.session(id).owners = v
+		f.session(id).owners, f.session(id).opener = v, opener
 		return nil
 	}); err != nil {
 		return nil, err
@@ -691,6 +698,7 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		set func(*sessionFold, atSeq[string])
 	}{
 		{firstText, func(x *sessionFold, v atSeq[string]) { x.firstText = v }},
+		{firstTextTurn, func(x *sessionFold, v atSeq[string]) { x.firstTurn = v }},
 		{createdTitle, func(x *sessionFold, v atSeq[string]) { x.createdTitle = v }},
 		{latestRename, func(x *sessionFold, v atSeq[string]) { x.rename = v }},
 	} {

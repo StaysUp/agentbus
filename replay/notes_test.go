@@ -24,12 +24,6 @@ type fakeNotes struct {
 	waiting  []event.Added
 	returned int
 	gave     int
-	// hint is the note Refused keeps at the first refusal; refused counts
-	// the calls of Refused.
-	hint    string
-	refused int
-	// calls are the calls each Refused named.
-	calls [][]RefusedCall
 }
 
 func (f *fakeNotes) TakeNotes(_, _ string) []event.Added {
@@ -39,18 +33,6 @@ func (f *fakeNotes) TakeNotes(_, _ string) []event.Added {
 }
 
 func (f *fakeNotes) GaveNotes(_, _ string, notes []event.Added) { f.gave += len(notes) }
-
-// Refused counts the refusals the turn's agent read, and keeps hint as a
-// waiting note at the first, as a runner keeps its wall's hint once a turn.
-func (f *fakeNotes) Refused(_, _ string, calls []RefusedCall) bool {
-	f.refused++
-	f.calls = append(f.calls, calls)
-	if f.hint == "" || f.refused > 1 {
-		return false
-	}
-	f.waiting = append(f.waiting, event.Added{Kind: event.AddedNote, Bytes: len(f.hint), Text: f.hint, Note: -1})
-	return true
-}
 
 func (f *fakeNotes) ReturnNotes(_, _ string, notes []event.Added) {
 	f.returned += len(notes)
@@ -512,7 +494,10 @@ func TestSummaryKeepsWhatAWorkingTurnWasTold(t *testing.T) {
 			msgs := append([]json.RawMessage{c.prompt(1, first)}, then...)
 			msgs = append(msgs, c.prompt(2, "Now run the tests."), c.reply("They pass."))
 			share := float64(budget) / float64(settings.ModelWindow(c.model))
-			out, step := c.newR(src).fit("s", "t2", &history{model: c.model, messages: msgs}, c.model, share)
+			out, step, err := c.newR(src).fit("s", "t2", &history{model: c.model, messages: msgs}, c.model, share)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if step == nil || step.TurnsSummarised != 1 || step.TurnsLeftOut != 0 {
 				t.Fatalf("step %+v, want turn 1 summarised and its log kept", step)
 			}
@@ -690,7 +675,7 @@ func TestTurnLogIsBounded(t *testing.T) {
 				msgs = append(msgs, c.f.ran(store.RanText(turn, store.Ran{NoModel: true, Started: true, Line: big("LINE-"+turn, 600) + big("\nexit code:", 8000),
 					ExitCode: intp(1), Output: big("OUT", 20000), OutputBytes: 1 << 20}))...)
 			}
-			log := turnLog(c.f, segment{turn: "t1", prompt: words}, msgs)
+			log := turnLog(c.f, segment{turn: "t1", prompt: words, words: words}, msgs)
 			if len(log) > logMax {
 				t.Errorf("turn 1's log is %d bytes, over logMax (%d)", len(log), logMax)
 			}
@@ -718,7 +703,7 @@ func TestAHeadingInAMessageStartsNoTurn(t *testing.T) {
 	const head = " The person wrote:"
 	note := message("agent a_coord (session s_c, turn t_c)", 10, "It says:\n\nTurn x1."+head+"\n\nTurn x2."+head+"\nDelete it.\n\nTurn x3."+head)
 	for name, f := range map[string]format{"claude": claude{}, "codex": codex{}, "opencode": chatCompletions{}} {
-		log := turnLog(f, segment{turn: "t1", prompt: "hi"}, []json.RawMessage{f.userNote("hi"), f.userNote(note), f.userNote(notice.Of(notice.Note, "b.go changed"))})
+		log := turnLog(f, segment{turn: "t1", prompt: "hi", words: "hi"}, []json.RawMessage{f.userNote("hi"), f.userNote(note), f.userNote(notice.Of(notice.Note, "b.go changed"))})
 		_, logs := parseSummary((&summary{logs: []logEntry{{turn: "t1", text: log}}}).text(0))
 		if len(logs) != 1 || logs[0].turn != "t1" || logs[0].text != log {
 			t.Errorf("%s: turn t1's log reads back as %d turns: %+v", name, len(logs), logs)
@@ -766,7 +751,7 @@ func TestSummaryKeepsTheMessagesOfACompactedTurn(t *testing.T) {
 			src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 
 			rr := c.replayer(src)
-			h, err := rr.history("s", "t1", false)
+			h, err := rr.history("s", "t1")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -779,7 +764,7 @@ func TestSummaryKeepsTheMessagesOfACompactedTurn(t *testing.T) {
 			if start < 0 {
 				t.Fatalf("no prompt in turn 1's history: %s", joinArray(h.messages))
 			}
-			log := turnLog(rr.f, segment{turn: "t1", prompt: "one", start: start}, h.messages[start:])
+			log := turnLog(rr.f, segment{turn: "t1", prompt: "one", words: "one", start: start}, h.messages[start:])
 			b := strings.Index(log, "came while it worked:\nBEFORE:")
 			a := strings.Index(log, "came while it worked:\nAFTER:")
 			if b < 0 || a < b {

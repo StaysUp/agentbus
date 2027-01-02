@@ -450,3 +450,25 @@ func TestShortHeaderAfterAnySchemeIsHidden(t *testing.T) {
 		}
 	}
 }
+
+// An AgentBus key glued to other text is hidden whole in every process, one that
+// never handled it too, and the text before it stays: after an underscore (#570), an
+// escaped = or / (#828), the letter a colour code ends with (#345), or a word. A turn's
+// token starts with the runner's id. Names and shorter ids of the same look stay
+// as they are. Made up.
+func TestHidesAnAgentBusKeyGluedToOtherText(t *testing.T) {
+	var s Set
+	sum := strings.Repeat("0123456789abcdef", 4)
+	for _, key := range []string{"abp_" + sum, "abs_" + sum + sum, "abr_run_abcdefabcdefabcd.att_0123456789abcdef.1." + sum} {
+		for _, before := range []string{"refused_", "key%3D", "key%2F", `key\u003d`, `key\u005f`, "\x1b[31m", "[31m", `\u001b[31m`, `\x1b[31m`, "key"} {
+			if got, want := s.Hide(before+key+" here"), before+Marker+" here"; got != want {
+				t.Errorf("Hide(%q) = %q, want %q", before+key+" here", got, want)
+			}
+		}
+	}
+	for _, text := range []string{"mean_abs_error_v2_of_the_model", "tabs_0123456789abcdef", "labs_run_the_nightly_checks", "grabs_" + sum[:40]} {
+		if got := s.Hide(text); got != text {
+			t.Errorf("Hide(%q) = %q", text, got)
+		}
+	}
+}

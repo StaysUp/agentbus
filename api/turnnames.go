@@ -48,32 +48,33 @@ const (
 	badAgentName         = "agent must be a saved agent's id or name, at most 100 bytes; GET /api/v0/agents lists them"
 )
 
-// namedAgentID is the id of the saved agent v names on POST /api/v0/turns
-// and POST /api/v0/sessions.
+// agentOf is the id of the saved agent v names, wherever a request or a file names one:
+// the one place that reads an agent's name as an id.
 // An id is used as it is, so ids keep working: an id always wins over another
 // agent's name, and a removed agent's id stays that id (resolveAgent then
 // says it was removed), never another agent's name. Else v is a saved
 // agent's name, ignoring case. A value that names neither and has no id's
 // shape is refused here, in the turn's own words (msg); one of an id's shape
 // goes on to resolveAgent, which says it is not a saved agent, as for every
-// route that takes an agent's id.
-func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
+// route that takes an agent's id. The name of one c does not see names none.
+func (a *API) agentOf(c *caller, v ids.AgentText) (id ids.AgentID, msg string) {
+	id = ids.AgentID(v)
 	if v == "" || a.cfg.Agents == nil {
-		return v, ""
+		return id, ""
 	}
 	if len(v) > agents.MaxName {
-		return v, badAgentName
+		return id, badAgentName
 	}
-	if a.isAgentID(v) {
-		return v, ""
+	if a.isAgentID(id) {
+		return id, ""
 	}
-	if ag, ok := a.cfg.Agents.Named(string(v)); ok {
+	if ag, ok := a.cfg.Agents.Named(string(v)); ok && c.sees(c.agent(ag.ID)) {
 		return ag.ID, ""
 	}
 	if !sessionID.MatchString(string(v)) {
-		return v, "agent " + strconv.Quote(string(v)) + " is not a saved agent's id or name; GET /api/v0/agents lists them"
+		return id, "agent " + strconv.Quote(string(v)) + " is not a saved agent's id or name; GET /api/v0/agents lists them"
 	}
-	return v, ""
+	return id, ""
 }
 
 // isAgentID says v is a saved agent's id, a removed one's too, and no name.
@@ -150,34 +151,34 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 		writeError(w, http.StatusBadRequest, commandBadTimeout)
 		return
 	}
-	var msg string
-	if body.Agent, msg = a.namedAgentID(body.Agent); msg != "" {
+	who := callerOf(r)
+	agent, msg := a.agentOf(who, body.Agent)
+	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	// Who asks: a turn token's turn asks for work in its tree (askedLinks).
-	who := callerOf(r)
 	var links queue.Links
 	asker, asked := who.limits.(agentLimits)
 	if asked {
 		links = askedLinks(asker.g)
 	}
 	links.KeyID, links.KeyName, links.SignIn = who.KeyID, who.KeyName, who.SignIn
-	ag, ok := a.turnAgent(w, body.Agent, "", k)
+	ag, ok := a.turnAgent(w, who, agent, "", k)
 	if !ok {
 		return
 	}
 	// The agent is decided here, before the session is made.
-	if !who.decideTurn(a, w, "", ag) {
+	if !who.decideTurn(a, w, "", agent) {
 		return
 	}
 	// A turn that opens a session where it works needs what POST
 	// /api/v0/sessions asks of its key. One that names a folder has needed
 	// startTurn alone since 0.7.1, and goes on so.
-	if asked && !named && !who.decide(a, w, "createSession", policy.New(policy.Session)) {
+	if asked && !named && !who.decide(a, w, "createSession", fresh(policy.Session)) {
 		return
 	}
-	req := SessionRequest{Agent: body.Agent, Report: body.Report, Scratch: body.Scratch}
+	req := SessionRequest{Agent: ids.AgentText(agent), Report: body.Report, Scratch: body.Scratch}
 	if k.Key != "" {
 		req.IdempotencyKey = "turn/" + k.Scoped()
 	}
@@ -375,7 +376,7 @@ var errPlanTaken = errors.New("api: the planned session is taken")
 // /api/v0/runners lists it: an id first, as namedFolder reads on. No such
 // machine is 400, and a name two machines share 409, naming both.
 func (a *API) namedMachine(r *http.Request, on string) (machine string, status int, msg string, err error) {
-	reports, _, err := a.runnerReports(r)
+	reports, view, err := a.runnersThere(r, "listRunners")
 	if err != nil {
 		return "", 0, "", err
 	}
@@ -394,20 +395,23 @@ func (a *API) namedMachine(r *http.Request, on string) (machine string, status i
 	case 1:
 		return byName[0], 0, "", nil
 	}
+	if slices.ContainsFunc(byName, func(id string) bool { return !view.names(id) }) {
+		return "", http.StatusConflict, "more than one machine is named " + strconv.Quote(on) + ": send on with the machine's id", nil
+	}
 	slices.Sort(byName)
 	return "", http.StatusConflict, "machines " + strings.Join(byName, " and ") + " are both named " + strconv.Quote(on) + ": send on with the machine's id", nil
 }
 
 // namedFolder is the folder a turn names, by its name or its reference, and
-// its machine, read from the machines' reports (runnerReports, the rows GET
-// /api/v0/runners lists, with only the folders the caller may reach). on,
+// its machine, read from the reports of the machines there for the caller (runnersThere,
+// with only the folders it may reach). on,
 // when sent, is a machine's id or, when no machine has that id, its name: an
 // id always wins over another machine's name, as an agent's id does. Only
 // on's machines' folders count. A folder its machine reports missing is
 // never picked. None is 400 and two or more are 409, each naming what was
 // asked and, for 409, every match and how to pick one.
 func (a *API) namedFolder(r *http.Request, name, ref, on string) (folderRef, machine string, status int, msg string, err error) {
-	reports, _, err := a.runnerReports(r)
+	reports, view, err := a.runnersThere(r, "listFolders")
 	if err != nil {
 		return "", "", 0, "", err
 	}
@@ -458,6 +462,9 @@ func (a *API) namedFolder(r *http.Request, name, ref, on string) (folderRef, mac
 		})
 		parts := make([]string, len(ms))
 		for i, f := range ms {
+			if !view.names(f.machine) {
+				return "on machines your key may not list"
+			}
 			parts[i] = f.ref + " on machine " + strconv.Quote(f.machineName) + " (" + f.machine + ")"
 		}
 		return strings.Join(parts, ", ")

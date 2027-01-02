@@ -1,4 +1,4 @@
-.PHONY: test gate gate-fast gate-rest gate-group gate-groups launch-check real-box-list
+.PHONY: test gate gate-fast gate-rest gate-group gate-groups launch-check
 
 # Unit tests: seconds. Tests that start child processes or wait on real time
 # carry the integration build tag and run in the gate.
@@ -72,10 +72,7 @@ gate-fast: gate
 # 2026-12-23: gate-rest took 20 to 24 minutes on Ubuntu CI, each group 3 to
 # 6, so the packages that held most of gate-rest's tests joined cmd/agentbus
 # (alone, with -p 1 -parallel 2: api 416s, queue 374s, runner 235s, store
-# 196s, replay 195s, jobs 116s; every other package 50s or less). wall and
-# run stay in gate-rest, which macos.yml runs with AGENTBUS_WALL_REQUIRED=1.
-# Every part runs the real-box tests too, where srt is missing and they skip;
-# REAL_BOX below is where they run with srt.
+# 196s, replay 195s, jobs 116s; every other package 50s or less).
 # tools/gatecheck runs these targets and checks every test runs exactly once.
 TEST_GROUPS := 8
 GROUPED := ./cmd/agentbus ./api ./runner ./queue ./store ./replay ./jobs
@@ -106,28 +103,11 @@ gate-groups:
 	@failed=; for g in $$(seq 1 $(TEST_GROUPS)); do $(MAKE) --no-print-directory gate-group G=$$g || failed="$$failed $$g"; done; \
 		if [ -n "$$failed" ]; then echo "make gate-groups: group(s)$$failed failed"; exit 1; fi
 
-# The tests that need the real box (srt, and on Linux bwrap in a user
-# namespace), the one list of them: ci.yml's wall job runs each entry through
-# tools/ci-realbox.sh with srt and AGENTBUS_WALL_REQUIRED=1, so a missing srt
-# or a skip fails it. An entry is a package, all its tests, or
-# package=pattern, the tests -run selects. tools/gatecheck fails when a test
-# that reads AGENTBUS_WALL_REQUIRED is in no entry, when a test skips naming
-# srt without reading it, and when a pattern selects another test or none.
-# (2026-12-28: cmd/agentbus's three TestXProcRealWall* ran nowhere with srt,
-# and one had been wrong on Linux for a while.)
-REAL_BOX := ./wall ./run ./cmd/agentbus=^TestXProcRealWall
-
-real-box-list:
-	@printf '%s\n' $(REAL_BOX)
-
 # The launch check (tools/launch-check.sh) on this checkout: a release folder
 # packed from it, installed with its own install.sh, then a first Direct
 # session, a review of its turn, and a Copy workspace refused (Copy is retired,
 # 0.7.7) through the public API, with a fake claude. CI runs it in
-# its wall job, so a changed route or flag fails the change that made it. The
-# wall's tools must be on PATH (tools/ci-srt.sh installs srt), or this
-# platform's tools bundle in build/tools (tools/pack-tools.sh). Not from an
-# agent's turn in the box: its wall cannot start inside another.
+# its wall job, so a changed route or flag fails the change that made it.
 LAUNCH_CHECK_VERSION := 0.0.0-checkout
 launch-check:
 	sh tools/pack-checkout.sh build/launch-check $(LAUNCH_CHECK_VERSION)

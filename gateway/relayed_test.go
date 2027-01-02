@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // relayFor serves calls as control's relay does: each through g.ServeRelayed,
@@ -39,7 +40,7 @@ func relayWith(t *testing.T, a adapter.Adapter, upstream string, refuse *Refusal
 	g.SetLog(logs.printf)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rl := Relayed{Session: "s1", Turn: "t_1", Exchange: r.Header.Get(ExchangeHeader), Path: strings.TrimPrefix(r.URL.Path, "/relay/anthropic"), Refuse: refuse,
-			Edited: EditedOf(r.Header.Get(EditedHeader)), Changed: ChangedOf(r.Header.Get(EditedHeader)),
+			Edited: EditedOf(r.Header.Get(EditedHeader)), Changed: ChangedOf(r.Header.Get(EditedHeader)), Steps: StepsOf(r.Header.Get(EditedHeader)),
 			Header: func(h http.Header) {
 				h.Del("X-Api-Key")
 				h.Set("Authorization", "Bearer "+secret)
@@ -214,10 +215,7 @@ func TestARefusalSaysWhoWroteIt(t *testing.T) {
 // turn and no credential; the runner gets a 502 that says it plainly; the
 // call is recorded as failed.
 func TestRelayedUpstreamFailureLoggedAndRecorded(t *testing.T) {
-	upstream := httptest.NewServer(http.NotFoundHandler())
-	addr := upstream.URL
-	upstream.Close()
-	srv, _, mem, logs := relayFor(t, addr, nil)
+	srv, _, mem, logs := relayFor(t, testwait.NoServer, nil)
 	resp := relayedPost(t, srv.URL)
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -451,7 +449,7 @@ func TestEditedOf(t *testing.T) {
 // passes.
 func TestChangedOf(t *testing.T) {
 	c := &event.ReplayChanged{ReferencesDropped: 1, AnnouncementsDropped: 2, EffortsDropped: 3, ThinkingDropped: 4}
-	v := editedValue([]string{EditedNotes, EditedHistory}, c)
+	v := editedValue([]string{EditedNotes, EditedHistory}, c, nil)
 	if v != "notes,history,references_dropped=1,announcements_dropped=2,efforts_dropped=3,thinking_dropped=4" {
 		t.Errorf("header %q", v)
 	}

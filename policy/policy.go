@@ -6,10 +6,8 @@
 //     chain (DESIGN_policy.md, sections 3 to 6).
 //
 // The package imports nothing of the module, so every package may use it:
-// the queue (which keeps the keys and decides a turn's box) and the API (which decides at its door).
+// the queue (which keeps the keys) and the API (which decides at its door).
 package policy
-
-import "strings"
 
 // The modes, the same words as settings.ModeDirect and ModeCopy.
 const (
@@ -28,36 +26,4 @@ func StoredMode(mode string) string {
 		return Copy
 	}
 	return mode
-}
-
-// BoxNone is an agent's ask for no box (box: none), and the one object of type
-// Box: Box::none. Any other word, and none, is the box.
-const BoxNone = "none"
-
-// BoxAsker is an agent that runs in the box of whoever asks it (box: asker):
-// in the box when the turn that asks is in it, with none when that turn or the
-// person has none. The queue reads it once, as the turn is made (queue/box.go),
-// so no job holds the word.
-const BoxAsker = "asker"
-
-// BoxAsk is the question of a turn that asks for no box: may it run without
-// one. Holding the line drops no box by itself; the agent must ask too.
-func BoxAsk() Ask { return Ask{Action: "box", On: Named(Box, BoxNone)} }
-
-// BoxCure is what to change in the line that refused BoxAsk (Decision.Line), in
-// words for the person: a level skips box by its except, a line on box itself goes,
-// and an allow list names it.
-func BoxCure(line string) string {
-	action, rest, _ := strings.Cut(line, " ")
-	if action == "forbid" {
-		action, rest, _ = strings.Cut(rest, " ")
-		switch _, level := LevelOf(action); {
-		case level && strings.Contains(" "+rest, " except "):
-			return `Add "box" to the except of that line`
-		case level:
-			return `Add "except": ["box"] to that line`
-		}
-		return "Take that line off the key"
-	}
-	return `Add {"action": "box", "on": "Box::none"} to its allow list`
 }

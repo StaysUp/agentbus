@@ -62,14 +62,9 @@ func (q *Queue) TurnMachine(team, turn string) (machine string, ok bool, err err
 }
 
 // fixedMachinesSQL reads the machine that alone may take each turn of a JSON
-// list of turn ids, as Take holds it: its workspace's copy's once there is a
-// copy row (copyHeldBy), else its fork source's open copy's (forkTake), else
-// the one its job names (machineTake).
-var fixedMachinesSQL = `SELECT j.turn, CASE WHEN s.id IS NOT NULL THEN ` + copyMachine("s") + ` WHEN f.id IS NOT NULL THEN ` + copyMachine("f") + `
-		ELSE COALESCE(json_extract(j.spec, '$.machine'), '') END
-	FROM json_each(?) t CROSS JOIN jobs j INDEXED BY jobs_turn ON j.turn = t.value AND j.team = ?
-	LEFT JOIN copies s ON s.id = ` + jobCopyKey("j") + ` AND s.team = j.team
-	LEFT JOIN copies f ON f.id = json_extract(j.spec, '$.fork.workspace') AND f.team = j.team AND f.closed IS NULL`
+// list of turn ids, as Take holds it (jobMachine).
+var fixedMachinesSQL = `SELECT j.turn, COALESCE(` + jobMachine("j") + `, '')
+	FROM json_each(?) t CROSS JOIN jobs j INDEXED BY jobs_turn ON j.turn = t.value AND j.team = ?`
 
 // FixedMachines is the machine that will run each of turns, by turn id, for
 // those only one machine may take. A turn any machine may take is not in it.

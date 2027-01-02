@@ -3,7 +3,9 @@
 # first session through the public API only. One PASS or FAIL line per step.
 #
 #   tools/launch-check.sh              install with install.sh (the GitHub release)
-#   tools/launch-check.sh --brew       install with Homebrew (staysup/tap), macOS
+#   tools/launch-check.sh --brew       install with Homebrew (staysup/tap), macOS, or upgrade
+#                                      the one it has; it updates Homebrew and trusts the
+#                                      formula first, as the README says to
 #   tools/launch-check.sh --vm         run it in the Lima VM agentbus-dev (--vm=NAME for another);
 #                                      the VM must be running: this never starts it
 #   tools/launch-check.sh --real       real agents: claude on your Claude subscription,
@@ -26,7 +28,7 @@
 # Everything goes in one scratch folder: the install (install.sh), the data
 # folder and the runner's folder (its own AGENTBUS_HOME and
 # AGENTBUS_RUNNER_HOME, never yours), the project folder and the
-# logs. Homebrew installs where Homebrew does, and the install stays. The check
+# logs. Homebrew installs where Homebrew does, and the install and the trust stay. The check
 # stops what it started and checks that nothing of it still runs. It needs sh,
 # curl and tar; --real also needs claude on PATH, and --remote-runner limactl.
 #
@@ -52,8 +54,8 @@
 # the VM's own agentbus-runner or its data. Do not run it beside a gate on
 # this machine: the VM takes much of its CPU.
 #   vm-install    the VM installs AgentBus, the same version as this machine
-#   vm-join       agentbus join on the VM; the check approves it with the code
-#                 join shows (POST /api/v0/runners/pending/{id}/approve)
+#   vm-join       agentbus join -add-only on the VM, with a code the check makes
+#                 (POST /api/v0/runners/codes) and gives on standard input
 #   vm-runner     the runner command join prints is started, and the runner
 #                 is online with a Linux machine of its own (GET /api/v0/runners/{id})
 #   vm-action     a folder.list machine action on that machine is done
@@ -337,11 +339,29 @@ get_install_sh() {
   esac
 }
 
+# brew_install puts the tap's newest agentbus in place. Homebrew 7 loads a
+# formula of a tap only once it is trusted; an older one has no brew trust. A
+# formula already there is upgraded: brew install may leave it as it is, and a tap
+# not updated still names the last release. brew_step is what ran last.
+brew_step=
+brew_install() {
+  formula=staysup/tap/agentbus
+  brew_step=update
+  brew update || return 1
+  if brew help trust > /dev/null 2>&1; then
+    brew_step=trust
+    brew trust --formula "$formula" || return 1
+  fi
+  brew_step=install
+  if brew list --formula "$formula" > /dev/null 2>&1; then brew_step=upgrade; fi
+  brew "$brew_step" "$formula"
+}
+
 step_install() {
   case "$install" in
     brew)
       command -v brew >/dev/null 2>&1 || { why="brew is not installed"; return 1; }
-      brew install staysup/tap/agentbus > "$tmp/install.log" 2>&1 || { why="brew install failed; see $tmp/install.log"; return 1; }
+      brew_install > "$tmp/install.log" 2>&1 < /dev/null || { why="brew $brew_step failed; see $tmp/install.log"; return 1; }
       ab="$(brew --prefix)/bin/agentbus" ;;
     script)
       get_install_sh || return 1
@@ -352,6 +372,19 @@ step_install() {
   v=$("$ab" version 2>&1) || { why="$ab version failed: $v"; return 1; }
   ab_version=$v
   say "  $v"
+  # The one-time upgrades come beside it: agentbus names one when it refuses older
+  # data. Here each is given a folder that holds none.
+  mkdir -p "$tmp/nodata"
+  up=$("$(dirname "$ab")/upgrade080" "$tmp/nodata" 2>&1) || :
+  case "$up" in
+    *"holds no record"*) ;;
+    *) why="upgrade080 is not installed beside agentbus, or does not run: $up"; return 1 ;;
+  esac
+  up=$("$(dirname "$ab")/upgrade083" "$tmp/nodata" 2>&1) || :
+  case "$up" in
+    *"holds no jobs.db"*) ;;
+    *) why="upgrade083 is not installed beside agentbus, or does not run: $up"; return 1 ;;
+  esac
   # With AGENTBUS_VERSION set, the build installed must be that one: a tap or
   # a release that still names the last version would pass every step.
   if [ -n "${AGENTBUS_VERSION:-}" ]; then
@@ -514,16 +547,10 @@ vmname=launch-check-vm
 # in_vm COMMAND...: runs COMMAND in the VM, from /.
 in_vm() { limactl shell --workdir / "$rvm" "$@"; }
 
-# join_code reads agentbus join's output and prints the code it shows, the
-# letters of jobs.codeLetters as XXXX-XXXX.
-join_code() {
-  grep -o '[BCDFGHJKLMNPQRSTVWXZ]\{4\}-[BCDFGHJKLMNPQRSTVWXZ]\{4\}' | head -n 1
-}
-
 # hide_codes copies its input with every join code masked, so a log quoted
 # in a FAIL line never shows one.
 hide_codes() {
-  sed 's/[BCDFGHJKLMNPQRSTVWXZ]\{4\}-[BCDFGHJKLMNPQRSTVWXZ]\{4\}/****-****/g'
+  sed 's/abe_[0-9a-zA-Z_]*/****/g'
 }
 
 # runner_command reads agentbus join's output and prints the runner command
@@ -596,32 +623,20 @@ step_vm_install() {
 }
 
 step_vm_join() {
-  # join waits for approval, so it runs on in the VM after limactl returns.
-  in_vm sh -c 'cd "$1" && (AGENTBUS_RUNNER_HOME="$1/data" nohup "$1/bin/agentbus" join "$2" -name "$3" -folder "$1/folder" > "$1/join.log" 2>&1 < /dev/null & echo $! > "$1/join.pid")' \
-    sh "$vmdir" "http://host.lima.internal:$port" "$vmname" 2>>"$tmp/vm.log" || { why="could not start agentbus join in $rvm"; return 1; }
-  # The code join shows; read into a variable only, never printed.
+  # The code is read into a variable and handed on by standard input only: never
+  # printed, in no file (api writes one) and on no command line.
+  jcode=$(curl -sS -X POST -H @"$tmp/auth" "$base/api/v0/runners/codes" 2>>"$tmp/curl.log" | sed -n 's/.*"code": *"\([^"]*\)".*/\1/p')
+  [ -n "$jcode" ] || { why="control made no join code"; return 1; }
+  printf '%s\n' "$jcode" | in_vm sh -c 'cd "$1" && AGENTBUS_RUNNER_HOME="$1/data" "$1/bin/agentbus" join "$2" -code-stdin -add-only -name "$3" -folder "$1/folder" > "$1/join.log" 2>&1' \
+    sh "$vmdir" "http://host.lima.internal:$port" "$vmname" 2>>"$tmp/vm.log"
+  joined=$?
   jcode=
-  n=0
-  while [ "$n" -lt 30 ]; do
-    jcode=$(in_vm cat "$vmdir/join.log" 2>/dev/null | join_code)
-    [ -z "$jcode" ] || break
-    in_vm sh -c 'kill -0 "$(cat "$1/join.pid")"' sh "$vmdir" 2>/dev/null || { why="agentbus join stopped in $rvm: $(vm_tail join.log)"; return 1; }
-    sleep 1
-    n=$((n + 1))
-  done
-  [ -n "$jcode" ] || { why="agentbus join in $rvm showed no code in 30s: $(vm_tail join.log)"; return 1; }
-  # The check's control is its own: the one machine waiting is the VM.
+  [ "$joined" = 0 ] || { why="agentbus join failed in $rvm: $(vm_tail join.log)"; return 1; }
+  # The check's control is its own: the machine of that name is the VM.
   api GET /api/v0/runners
   [ "$code" = 200 ] || { why="GET /api/v0/runners answered $code: $resp"; return 1; }
-  pend=$(printf '%s' "$resp" | grep -o 'lgn_[0-9a-f]\{16\}' | sort -u)
-  [ "$(printf '%s\n' "$pend" | grep -c .)" = 1 ] || { why="want one machine waiting for approval, have: $(echo $pend)"; return 1; }
-  # The machine's id, which join sends with its request: the runner is listed
-  # by it once approved.
-  vm_runner=$(printf '%s' "$resp" | grep -o "\"id\": *\"$pend\", *\"machine\": *\"con_[0-9a-f]*\"" | grep -o 'con_[0-9a-f]*')
-  [ -n "$vm_runner" ] || { why="$pend names no machine: $resp"; return 1; }
-  api POST "/api/v0/runners/pending/$pend/approve" "{\"code\":\"$jcode\"}"
-  jcode=
-  [ "$code" = 204 ] || { why="approving $pend answered $code: $(printf '%s' "$resp" | hide_codes)"; return 1; }
+  vm_runner=$(printf '%s' "$resp" | grep -o "\"id\": *\"con_[0-9a-f]*\", *\"name\": *\"$vmname\"" | grep -o 'con_[0-9a-f]*' | head -n 1)
+  [ -n "$vm_runner" ] || { why="no machine named $vmname is listed: $resp"; return 1; }
 }
 
 step_vm_runner() {

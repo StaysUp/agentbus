@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -80,19 +79,19 @@ func identitySeed(x execer, session, turn string) (event.Event, bool, error) {
 	if turn == "" {
 		return e, false, nil
 	}
-	var raw string
+	var form eventForm
 	query, args := identitySeedAnySQL, []any{turn}
 	if session != "" {
 		query, args = identitySeedSQL, []any{session, turn, session}
 	}
-	err := x.QueryRow(query, args...).Scan(&raw)
+	err := x.QueryRow(query, args...).Scan(&form.data, &form.beside)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, false, nil
 	}
 	if err != nil {
 		return e, false, err
 	}
-	if err := json.Unmarshal([]byte(raw), &e); err != nil {
+	if err := form.decode(&e); err != nil {
 		return e, false, fmt.Errorf("%w: read turn %s: %w", ErrNeverStored, turn, err)
 	}
 	return e, true, nil
@@ -102,12 +101,12 @@ const identitySeedOrder = ` ORDER BY CASE kind WHEN 'turn.started' THEN 0 WHEN '
 
 // identitySeedSQL is a turn's seed within its session, or control's
 // turn.ended of no session. Arguments: session, turn, session.
-const identitySeedSQL = `SELECT data FROM events WHERE session IN (?, '') AND turn = ?
+const identitySeedSQL = `SELECT data, beside FROM events WHERE session IN (?, '') AND turn = ?
 	AND kind IN ('turn.started', 'run.started', 'turn.ended')
 	AND (session = ? OR kind = 'turn.ended')` + identitySeedOrder
 
 // identitySeedAnySQL is a turn's seed in any session. Argument: turn.
-const identitySeedAnySQL = `SELECT data FROM events WHERE turn = ?
+const identitySeedAnySQL = `SELECT data, beside FROM events WHERE turn = ?
 	AND kind IN ('turn.started', 'run.started', 'turn.ended')` + identitySeedOrder
 
 func (s *Store) messageCaller(x execer, origin *event.Origin, seen map[string]bool) (*event.Caller, error) {

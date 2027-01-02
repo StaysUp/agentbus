@@ -33,7 +33,6 @@ var wallAllowed = map[string]int{
 	// Slowness the test makes on purpose, as input: a slow link, a slow
 	// store, a slow reader. A slower machine only makes it slower.
 	"cmd/agentbus/command_integration_test.go": 1, // a link that holds each record 700 ms
-	"wall/launch_integration_test.go":          2, // a reader that reads late and slowly
 	// A pause that gives the system time to do a wrong thing (deliver twice,
 	// wake twice). A slow machine can only hide the wrong thing, never fail a
 	// right run. No event marks "the loop ticked again".
@@ -51,10 +50,6 @@ var wallAllowed = map[string]int{
 	// A ratio of two timings of the same text, best of three each: a slow
 	// machine slows both.
 	"redact/match_integration_test.go": 2,
-	// Limits on ways out that must be closed: running out of time is the
-	// "no" the test wants, and slowness cannot make it a "yes". The ways
-	// that must be open have no limit.
-	"netjail/netjail_linux_test.go": 3,
 	// Another builder's area (harness/), left as it was.
 	"harness/opencode_integration_test.go": 1,
 }

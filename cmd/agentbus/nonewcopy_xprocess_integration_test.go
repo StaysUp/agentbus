@@ -32,6 +32,9 @@ type leftByEarlier struct {
 	// beforeLogin are saved agents to save as before 0.7.8, with no login
 	// (agentstest.SavedBefore).
 	beforeLogin []ids.AgentID
+	// boxed are saved agents to save with the box, as releases before 0.8
+	// did for a request that named none (agentstest.SavedBoxed).
+	boxed []ids.AgentID
 	// byHand are agents to save with no package, as releases before 0.7.8 did
 	// for a create that named none. byHandIDs is filled in.
 	byHand    []agents.Fields
@@ -80,7 +83,7 @@ func (x *xproc) leaveAsEarlier(left *leftByEarlier) {
 				oldcopytest.Make(t, newCopies(c.runnerRoot), c.ws, oldcopytest.Folder{Path: c.folder, Ref: c.ref})
 			}
 		}
-		if len(left.copyAgents) == 0 && len(left.beforeLogin) == 0 && len(left.byHand) == 0 {
+		if len(left.copyAgents) == 0 && len(left.beforeLogin) == 0 && len(left.boxed) == 0 && len(left.byHand) == 0 {
 			return
 		}
 		q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, ids.OwnerID(st.Owner()))
@@ -97,6 +100,9 @@ func (x *xproc) leaveAsEarlier(left *leftByEarlier) {
 		}
 		for _, id := range left.beforeLogin {
 			_, saved = agentstest.SavedBefore(t, q, saved, id)
+		}
+		for i, id := range left.boxed { // the box, then the asker's
+			_, saved = agentstest.SavedBoxed(t, q, saved, id, []string{"", "asker"}[i%2])
 		}
 		for _, f := range left.byHand {
 			a, err := saved.Create(f)

@@ -19,7 +19,8 @@ import (
 func TestXProcScratchOwnOpensOnTheAskersMachine(t *testing.T) {
 	t.Parallel()
 	x := startServerEnv(t, nil, "claude")
-	lead, helper := boxAgent(t, x, "Lead", ""), boxAgent(t, x, "Helper", "")
+	x.sharesAll()
+	lead, helper := claudeAgent(t, x, "Lead"), claudeAgent(t, x, "Helper")
 	args, _ := json.Marshal(map[string]any{"name": "ask_agent", "arguments": map[string]any{"agent": helper, "prompt": "help", "scratch": "own"}})
 	out := filepath.Join(t.TempDir(), "mcp-out")
 	x.setAgentEnv("ABTEST_FAKE_MARK=made.txt", "ABTEST_FAKE_MCP_PROMPT=ask it", "ABTEST_FAKE_MCP="+string(args), "ABTEST_FAKE_MCP_OUT="+out)

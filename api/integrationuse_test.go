@@ -25,6 +25,7 @@ type useService struct {
 	*httptest.Server
 	tools atomic.Value // []any
 	calls atomic.Int64
+	form  atomic.Pointer[http.HandlerFunc] // what answers its HTTP form, {} when not set
 }
 
 func newUseService(t *testing.T, tools ...any) *useService {
@@ -35,6 +36,10 @@ func newUseService(t *testing.T, tools ...any) *useService {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path != "/mcp" {
 			s.calls.Add(1)
+			if f := s.form.Load(); f != nil {
+				(*f)(w, r)
+				return
+			}
 			io.WriteString(w, `{}`)
 			return
 		}

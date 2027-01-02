@@ -28,7 +28,9 @@ type route struct {
 	// gets 404. The handler reads {call} and {n} with r.PathValue.
 	path  string
 	idDoc string // what {id} names, for the description; empty means a session id
-	op    string // the operationId
+	// pathDoc is what {path}, a path of several parts, names, for the description.
+	pathDoc string
+	op      string // the operationId
 	// level is what the route's action can do (policy.Level): read, write,
 	// delete, send or permissions, shown in the description as
 	// x-agentbus-level. Every route names one, public ones too; New refuses
@@ -63,6 +65,10 @@ type route struct {
 	// TestEveryRouteAsksItsSession refuse one that does not, or that names a
 	// way its handler does not take.
 	in inSession
+	// open says why a route is of no agent, session or automation, whose maker the
+	// door or the handler asks (sight.go): each other route has one in res or a
+	// session in in. A row that says neither is refused (checkOpen).
+	open string
 	// perCall marks a transport: a route that carries calls of their own,
 	// such as the tool server's tools or a machine action's kinds. Its level
 	// is the least, read, what the door asks; the handler decides each call
@@ -80,7 +86,9 @@ type route struct {
 	headers []param
 	body    any  // a zero value of the request body's type; nil for none
 	bodyOpt bool // the body is optional (an empty request is valid)
-	replies []reply
+	// bodyBytes: the body is a file's bytes as they are, and no JSON.
+	bodyBytes bool
+	replies   []reply
 	// public routes need no token. The router skips them: public answers
 	// them before the token check.
 	public bool
@@ -128,8 +136,10 @@ type reply struct {
 	body    any    // a zero value of the JSON type; nil means Error
 	stream  bool   // text/event-stream
 	raw     bool   // application/json of any shape, sent as stored
+	bytes   bool   // application/octet-stream: a file's bytes
 	empty   bool   // no body, such as a 204
 	example string // for a stream: what it sends, so the docs show a sample
+	lines   any    // with body: a zero value of the JSON type of each line of the application/x-ndjson answer the same status may be
 }
 
 func ok(status int, body any, doc string) reply { return reply{status: status, doc: doc, body: body} }
@@ -206,7 +216,7 @@ var tags = []struct {
 	{name: "Sessions", doc: "A session is one line of work with one agent: its turns, in order. The first turn opens one by itself (POST /api/v0/turns). Read its history, search it, name it, or archive it, which archives the sessions it opened too."},
 	{name: "Workspaces", doc: "A workspace is where the turns of a session on a folder run: it holds the folder, the machine and the mode (direct: the folder as it is; copy, only on one from before 0.7.7). A session with no folder has none. You rarely make one: a first turn that names a folder gets one from its agent's mode."},
 	{name: "Agents", doc: "A saved agent is who does the work: a name, a role, a harness, how it reaches its model, the model, and a key of its own that says what it may do. A turn names one, by its id or its name. GET /api/v0/packages?kind=agent lists ready-made ones."},
-	{name: "Machines", doc: "The machines turns run on. Each machine's runner reports what it has in one report, read at GET /api/v0/runners/{id} and in each row of GET /api/v0/runners: its harnesses, its wall, its storage, its inventory, its folders and its traits. GET /api/v0/harnesses and GET /api/v0/folders are views of the same report. A machine is asked to act through one route, POST /api/v0/machine-actions, with the kind of action as data."},
+	{name: "Machines", doc: "The machines turns run on. Each machine's runner reports what it has in one report, read at GET /api/v0/runners/{id} and in each row of GET /api/v0/runners: its harnesses, its wall, its storage, its load, its inventory, its folders and its traits. GET /api/v0/harnesses and GET /api/v0/folders are views of the same report. A machine is asked to act through one route, POST /api/v0/machine-actions, with the kind of action as data."},
 	{name: "Packages", doc: "A package is a named, versioned definition: a shortcut for the fields of one kind's create request. It runs nothing, holds no credential and grants nothing: the lines an agent package needs only narrow what its maker holds. Adding one is that kind's own create call with from, such as POST /api/v0/agents with from and with, under that call's own rules. An agent and an automation also take a package of your own, as text, in file. The built-in packages come from the public registry repository, StaysUp/agentbus-registry, bundled into each release."},
 	{name: "Tools", doc: "The tools control serves to agents: the built-in ones and the person's own, in one stored format. List, add and remove them. Adding or removing one is at permissions."},
 	{name: "Automations", doc: "An automation is a file of steps, each one call of one tool: a tool package, an integration's tool or call_api. Each starts once the steps it needs have ended, by default the one written before it. Add one from its file, run it with its inputs or let a schedule or an event start it, and read each step of a run. It belongs to the key that added it, and ends with that key."},
@@ -230,12 +240,12 @@ var routes = slices.Concat([]route{
 		tag:     "Turns",
 		summary: "Start a turn",
 		doc: "Start a turn: send agent and prompt. That opens a new session, and the reply names the session and the turn at once. Every event of the turn carries its id. A folder is optional. To go on in a session, send session and prompt: the turn runs where the session works, on the session's agent.\n\n" +
-			"A session with no folder runs in scratch, a folder of its own that its runner makes: the first free runner that has the agent's harness, and all its package needs, takes its first turn, and the session stays on that runner. The turn runs in the box, unless its agent has box none and its key allows that. The scratch goes once every session that works in it is archived. " +
+			"A session with no folder runs in scratch, a folder of its own that its runner makes: the first free runner that has the agent's harness, and all its package needs, takes its first turn, and the session stays on that runner. The scratch goes once every session that works in it is archived. " +
 			"A turn token's first turn that names no folder opens its session where POST /api/v0/sessions from that turn would, and so its key must allow createSession too. From a turn that works in a folder or in a scratch, it opens in a new, empty scratch of its own on the asking turn's machine, as with scratch own: the asked agent sees none of the asker's files, and none it has not pushed. To share them, name the folder (folder), share the asker's scratch (scratch asker), or push a branch first. A command, and a step of an automation's run, open where the asking turn works, as before. The asking session hears its result, as report says.\n\n" +
-			"scratch chooses that place for a new session with no folder. own: a new, empty scratch of its own, for a turn token too; opened by a turn, it is on the asking turn's machine (or the machine on names: a turn that works in no folder may name only its own, 403), recorded on session.created as the session is made, so only that machine runs its turns: they wait while it is offline or busy, and end failed with what is missing when it cannot run the agent (its tool not installed or not signed in, or no wall). An API key's own with no on is the scratch it gets without scratch. asker: the asking turn's own scratch, refused when it works in a folder (409) and for an API key (400). It goes with no session, folder or folder_ref (400). Left out: a scratch of its own, for a turn token and an API key.\n\n" +
+			"scratch chooses that place for a new session with no folder. own: a new, empty scratch of its own, for a turn token too; opened by a turn, it is on the asking turn's machine (or the machine on names: a turn that works in no folder may name only its own, 403), recorded on session.created as the session is made, so only that machine runs its turns: they wait while it is offline or busy, and end failed with what is missing when it cannot run the agent (its tool not installed or not signed in). An API key's own with no on is the scratch it gets without scratch. asker: the asking turn's own scratch, refused when it works in a folder (409) and for an API key (400). It goes with no session, folder or folder_ref (400). Left out: a scratch of its own, for a turn token and an API key.\n\n" +
 			"To work on a folder, a first turn names it too (folder, its name, or folder_ref): that opens the new session as POST /api/v0/sessions with the agent and the folder would, where the agent's mode picks the workspace: the folder itself for a direct agent; an agent of any other mode, as releases before 0.7.7 saved some, is refused on a folder with 409. A command that names a folder is refused with 400: send the session it runs in. Nothing is made. Those calls can also be made one by one: POST /api/v0/sessions, then this one, or first a workspace with POST /api/v0/workspaces.\n\n" +
 			"Nothing is made unless the turn is queued, so a refused one leaves no workspace, session or on and its idempotency_key unused; only a fault (a store or disk error, answered 500) can leave the session, with no turn and nothing queued or watching it, which the same request sent again with its key then uses. " +
-			"The caller's policy decides startTurn on the agent, as Agent::<name>, in a session that goes on too (a command is runShell for a key and runCommand on its session for a turn). What the turn then does is decided by its agent's own key, whoever asked. " +
+			"The caller's policy decides startTurn on the agent, as Agent::<name>, in a session that goes on too. A session of another key must also be shared for the same act: startTurn, or write, for a turn, and runShell, or permissions, for a command (403). A forbid of either that names a session holds in a shared one, and does nothing in one of the key's own (a command is runShell for a key and runCommand on its session for a turn). What the turn then does is decided by its agent's own key, whoever asked. " +
 			"agent is a saved agent's id or its name, and folder a folder's name as GET /api/v0/folders lists it; both are read from the record, never from a disk, so a name resolves at once and never waits for a runner, and the turn and its session record the ids it names. " +
 			"Two folders of one name are 409, naming each folder_ref and its machine, until on names the machine (its name or id, as GET /api/v0/runners lists it). An agent, a folder or a machine no name or id matches is 400, naming what was not found. " +
 			"A turn token may send a turn to its own session and to the sessions that belong to its agent's key: those its agent's turns opened, in any session, and those opened by the work they asked for (owners, on session.created), but none that works in a folder from a turn that works in none; any other is 403, even one its key may read, and one opened before 0.7.6 (ask_agent with session sends one this way). The 403 says the one rule that refused it; a session opened before 0.7.6 has no owner, so no agent may send it work, and the 403 says to open a new session. Whoever sends it, a turn to a session whose turn is running is a message to that turn first: when that turn runs on the same agent and its harness takes notes, it is offered to it as a note (steer offered) and runs as no turn of its own; otherwise, or if that turn ends first, it is queued and runs as the next turn, in the same workspace with the earlier work (steer, below, says which). In an idle session it is the next turn at once. " +
@@ -243,7 +253,7 @@ var routes = slices.Concat([]route{
 			"In a session whose workspace is still being made (its typed folder is being checked), the turn waits until the workspace is made, and no runner takes it before; if the check is refused, the turn ends failed with the check's reason.\n\n" +
 			"A session on a folder runs on its workspace's machine for its whole life, and only that machine's runner takes its work: " +
 			"the machine is picked, and the folder typed or named, when the workspace is made. One with no folder stays on the machine whose runner started its first turn, or on the machine its scratch own was put on as it was made. A runner of a release before 0.7.5 takes no turn of such a session, which waits for one that does.\n\n" +
-			"An agent made from a package keeps what that package needs of a machine (from.needs): a system, or a tool with a range of versions. Its turns run only on a machine that has all of it, by what the machine's runner reported and the labels on it. When no machine the turn may run on has it, the turn is refused with 409: error says what is missing and how to get it, and names the machine and what is on it only to a key that may list machines, and what an agent made from a package file needs only to a key that may read the agent. It waits instead, and its wait_reason says needs_unmet, while a machine that has it is offline, while a machine has not said yet, while no machine has joined, and when the machine loses it after the turn was queued. A result AgentBus delivers is never refused for it: it waits. An agent whose package lists none has no needs, and neither has one made before AgentBus 0.7.8.\n\n" +
+			"An agent made from a package keeps what that package needs of a machine (from.needs): a system, or a tool with a range of versions. Its turns run only on a machine that has all of it, by what the machine's runner reported and the labels on it. When no machine the turn may run on has it, the turn is refused with 409: error says what is missing and how to get it, and names the machine and what is on it only to a key that may list machines, and what an agent made from a package file needs, or one with needs of its own, only to a key that may read the agent. It waits instead, and its wait_reason says needs_unmet, while a machine that has it is offline, while a machine has not said yet, while no machine has joined, and when the machine loses it after the turn was queued. A result AgentBus delivers is never refused for it: it waits. An agent whose package lists none has no needs, and neither has one made before AgentBus 0.7.8. An agent may also have needs of its own (needs on the agent), set when it is made or by an edit: its turns run only on a machine that has all of from.needs and all of needs, read by the same rule, refused and held as above. A sentence names the package only for a need the package lists.\n\n" +
 			"The reply comes at once, once the turn is recorded; it never waits for a runner. It answers 202 with state submitted, even when a runner takes the turn at once: " +
 			"the turn runs once no job is ahead of it in its workspace's lane (a workspace runs one turn at a time, but a turn does not wait for a command another session runs there; a turn still holds that lane after its process exits, until its job ends on control) and a runner can take it, and GET /api/v0/turns/{id} follows it. A retry of a turn already running answers working; one of a turn that has ended answers how it ended.\n\n" +
 			"A turn an API key sends is the person's: it is not counted against any limit, and it goes ahead of delegated turns of its workspace that are still queued in the scheduler, except one whose session has a queued person turn after it. A delegated turn a runner has taken stays ahead. No job passes an archive's removal in the workspace. A turn a turn token sends is delegated work: " +
@@ -252,10 +262,10 @@ var routes = slices.Concat([]route{
 			"A session whose turn runs, or has turns waiting, is never refused: the new turn queues and runs once the workspace lane lets it. " +
 			"ahead says how many jobs are ahead of this turn in that lane. A turn counts until its job ends on control, including after its process exits, and another session's turn counts when it is ahead. A command another session runs does not count for a turn, but in scratch: the turn runs beside it. An archive's removal the lane is waiting on counts too, running or queued. A delegated turn a runner has taken is in ahead even though its turn has not started. One still queued in the scheduler is in a person's turn's ahead only when it was queued before that turn and either a workspace action the lane is waiting on is queued between them, or its session has a queued person turn after it, which keeps its queue position against person turns queued later. Otherwise a person's turn goes ahead of it, so it is not in ahead. Zero ahead does not promise a start: a runner must also be free to take it, and delegated work also waits for a place.\n\n" +
 			"A session made by POST /api/v0/sessions can take its next turn whatever its turns ran (a shell turn alone too), unless it takes no more turns, and then its why says so in the words this call refuses with: AgentBus builds each turn's context from its own record, by own replay or with the earlier turns as text before the prompt, never only from a vendor's resume id. The session's resumable says whether it can. Its next turn can still end failed, with the reason: for one, when own replay waits for a model call of an earlier turn whose request or reply is not stored yet. " +
-			"A session first seen from a terminal (no POST /api/v0/sessions made it) continues only by the vendor's resume, once a run gave it a resume id, and not by a Claude Code or OpenCode turn in the box, which cannot add to the vendor's session. Otherwise its turn is still queued, and ends failed with the reason (this session cannot be continued from here), so the record says what was tried. A delivered result (an on) into such a session ends the same way.\n\n" +
+			"A session first seen from a terminal (no POST /api/v0/sessions made it) continues only by the vendor's resume, once a run gave it a resume id. Otherwise its turn is still queued, and ends failed with the reason (this session cannot be continued from here), so the record says what was tried. A delivered result (an on) into such a session ends the same way.\n\n" +
 			"A session a turn token opened reports to the opening turn's session, whoever starts the turn: by default once, when the session has nothing of its own in flight, with its latest turn's reply (POST /api/v0/sessions, report); the opener's own later turns here add no second delivery. " +
 			"Whoever asks hears: a turn token's turn into a session its own session did not open also reports to the asking session, as report done would, once per asking session however many turns it sends there; once removed, that on is not made again (an on the asker registered itself, reporting every, stands in for it while live). To have the reply delivered to another session too, register an on over its session first (POST /api/v0/ons, event turn.completed, filter.session). The delivery field was removed in 0.6.8: a body that sends it is 410.\n\n" +
-			"Send command in place of agent and prompt to run a command: a turn with no model, which names no agent. (Its harness is shell, there on every install; no agent can be saved on it or called shell, and a turn that names agent shell with a prompt is the same command.) It runs the line, and nothing else, as one shell command line (/bin/sh -c), from 1 byte to 16 KiB, in the session's workspace, with the runner's environment and home and no AgentBus variables, so no turn token. In a workspace it runs in the folder as it is, and in a session with no folder in its scratch: there it is in the box unless the turn that asked runs with none, and a line an API key sends runs with no box, when that key allows the action box on Box::none, and in the box when it does not. A command acts with its caller's key, the asking turn's agent's or the API key, and has none of its own, so it can do nothing its caller could not. When it exits, whatever it left running is ended too. The turn's output is the end of what it wrote (16 KiB) and the turn's exit_code how it ended; a non-zero exit ends it failed with reason exit. " +
+			"Send command in place of agent and prompt to run a command: a turn with no model, which names no agent. (Its harness is shell, there on every install; no agent can be saved on it or called shell, and a turn that names agent shell with a prompt is the same command.) It runs the line, and nothing else, as one shell command line (/bin/sh -c), from 1 byte to 16 KiB, in the session's workspace, with the runner's environment and home and no AgentBus variables, so no turn token. In a workspace it runs in the folder as it is, and in a session with no folder in its scratch, with no box. A command acts with its caller's key, the asking turn's agent's or the API key, and has none of its own, so it can do nothing its caller could not. When it exits, whatever it left running is ended too. The turn's output is the end of what it wrote (16 KiB) and the turn's exit_code how it ended; a non-zero exit ends it failed with reason exit. " +
 			"It gets no earlier turn (its turn.started says continuity none), and the session's agent stays the one its model turns ran on. It is still one of the session's turns: the session's next model turn is shown the line, its exit code and the end of its output (at most 4 KiB, with a note naming GET /api/v0/turns/{id} when that was cut), whatever its continuity: in its replayed history, or as text before its prompt when it is the agent's first turn or would resume a vendor conversation that lacks the line. Its time limit is 30 minutes unless timeout_minutes says otherwise.\n\n" +
 			"Two callers may send one. An API key, in any session: the person's own line (a \"!\" in a chat), queued in its workspace's lane like any turn: the workspace's next turn waits for it, and the session's is shown it; no command rule decides it, since the person typed it. " +
 			"An agent's turn token, with no session, folder, folder_ref or on (400), as the tool run_command sends it: no workspace is made. It runs in a new session where the asking turn works, its folder or its scratch, on the same files. It takes its place in that workspace's lane as any turn does: it starts once the asking turn has ended, on the files as they are then, and never beside another command there. A later turn of that workspace, the asking session's too, does not wait for it and may edit the files under it; in scratch it waits. An archive's removal waits for it. Its result, delivered by an on, is the command, how it ended, its exit code and the end of its output. It never gets more than its asking turn may do (403, saying why). Its key decides it by runCommand; no rule reads the line. " +
@@ -270,7 +280,7 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(202, Started{}, "The turn: working, or submitted and waiting behind jobs in its workspace's lane (ahead says how many), or, for delegated work, for a place."), turnRefused,
 			fail(403, "A turn token's request is refused: error says why, such as a cap on asked work. Or a key the turn needs has ended: the agent's own, one above it, or the asking turn's; error names that key to a caller that may read it (getKey). Or the agent was removed."),
 			fail(404, "This service keeps no queue, or the session sent has no events."),
-			fail(409, "A folder name names two or more folders, or with folder_ref or scratch own a machine name names two or more machines: error names each, and nothing is made. Or a scratch of its own (scratch own, or a turn's ask that names no place) from a turn no runner has taken, whose machine is not known, or scratch asker from a turn that works in a folder. Or the session sent is closed, it already has turns and an agent's turn token sent a command, its machine was removed, or the idempotency key names another turn; or the turn names another agent than the session's; or no machine it may run on has what its agent's package needs (from.needs on the agent): error says what is missing and how to get it. Or the session's workspace, or its agent on a folder, is of a mode this version does not run (any but direct), and nothing is made. A session whose turn is working is not refused: the new turn waits in the workspace lane (submitted)."),
+			fail(409, "A folder name names two or more folders, or with folder_ref or scratch own a machine name names two or more machines: error names each, and nothing is made. Or a scratch of its own (scratch own, or a turn's ask that names no place) from a turn no runner has taken, whose machine is not known, or scratch asker from a turn that works in a folder. Or the session sent is closed, it already has turns and an agent's turn token sent a command, its machine was removed, or the idempotency key names another turn; or the turn names another agent than the session's; or no machine it may run on has what its agent needs (from.needs and needs on the agent): error says what is missing and how to get it. Or the session's workspace, or its agent on a folder, is of a mode this version does not run (any but direct), and nothing is made. A session whose turn is working is not refused: the new turn waits in the workspace lane (submitted)."),
 			fail(http.StatusGone, "The body sent delivery, removed in 0.6.8: register an on over the session (POST /api/v0/ons) instead."),
 			fail(http.StatusTooManyRequests, "Too many turns are waiting; wait for some to end."), turnFailed, stopping},
 		serve: plain((*API).run)},
@@ -336,7 +346,7 @@ var routes = slices.Concat([]route{
 			"every: each turn of the watched session that ends after it is registered is delivered, however it ended. " +
 			"A message offered to a working turn as a note (steer offered) ends no turn when that turn is given it, or when it is withdrawn: only a message that runs as a turn of its own is a turn here, and an on over its turn id fires only then. " +
 			"Either way it stays until DELETE /api/v0/ons/{id} removes it. " +
-			"A turn token may watch any session its key lets it, its own too, and the replies go to its own session when it leaves session out. Each reply starts a turn where it goes, so a turn that works in no folder names only a session of its own scratch or of a workspace its session made. " +
+			"A turn token may watch any session its key lets it, its own too, and the replies go to its own session when it leaves session out. Each reply starts a turn where it goes, so it names only a session it may send a turn to (403), and one that works in no folder only a session of its own scratch or of a workspace its session made. That is asked again each time it delivers, and so is whether its key may still watch the session (registerOn): when not, nothing more is delivered, but for a session that key, or one below it, opened. " +
 			"An API key may watch any session and names the session to deliver to. " +
 			"Registering an on costs nothing. Each turn it delivers is a turn the registering turn asked for, in its request tree. It stays at the registering turn's level (level 1 for the person's own turn), since depth counts asking, not hearing back. One delivery is free: the person's own turn hearing back in the session it started. A delivery that cannot be made is recorded: delivery.refused in the session it was for says why. " +
 			"An on may not deliver in a circle: the session it delivers to may not be the one it watches, nor one whose replies already reach the watched session through other ons (409). " +
@@ -481,7 +491,7 @@ var routes = slices.Concat([]route{
 			"With idempotency_key a retry returns the same workspace (201) once made, the same check (202) while it runs, or its refusal (400), and makes nothing new.\n\n" +
 			"Send folders_of instead of a folder to make a new workspace of another workspace's folder (your own turn's by default). With agent, the workspace takes that saved agent's mode; start_agent sends both. An agent of any mode but direct is refused with 409, and a command with 410.",
 		body: WorkspaceRequest{},
-		replies: createReplies(ok(201, store.Workspace{}, "The workspace."), ok(202, MachineAction{}, "The check of the typed folder (kind folder.check), queued: the workspace is made once it registers it."),
+		replies: createReplies(ok(201, Workspace{}, "The workspace."), ok(202, MachineAction{}, "The check of the typed folder (kind folder.check), queued: the workspace is made once it registers it."),
 			jobKeyEnded, fail(404, "This service keeps no queue, or no such machine."), tooMany,
 			fail(503, "The service is stopping, or a typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")),
 		serve: plain((*API).createWorkspace)},
@@ -497,7 +507,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "A workspace id (ws_ and 16 hex digits), as POST /api/v0/workspaces named it. Another shape gets 404.",
 		doc: "One workspace: its folder, folder reference, machine, mode and when it was created. What was applied or discarded of one that was a copy, made before 0.7.7, is in its sessions' events. " +
 			"A workspace POST /api/v0/workspaces named while its typed folder is checked is 404 until the check makes it, and the 404 says it is still being made and names that check, the folder.check machine action to wait on; if the check is refused, the 404 says why.",
-		replies: []reply{ok(200, store.Workspace{}, "The workspace."), fail(404, "No such workspace. One still being made says so and names its folder check (GET /api/v0/machine-actions/{id}); one whose check was refused says why."), storeFailed},
+		replies: []reply{ok(200, Workspace{}, "The workspace."), fail(404, "No such workspace. One still being made says so and names its folder check (GET /api/v0/machine-actions/{id}); one whose check was refused says why."), storeFailed},
 		at:      atWorkspace,
 		serve:   (*API).getWorkspace},
 	{method: "POST", path: "/api/v0/sessions", op: "createSession", level: policy.Write, in: inBody, fresh: true, res: policy.Session,
@@ -506,13 +516,14 @@ var routes = slices.Concat([]route{
 		doc: "Create a session on a folder, with no turn yet. To start work, POST /api/v0/turns alone is enough: it opens the session with its first turn, by the same rules as here.\n\nSend agent and the folder (folder_ref, or folder with idempotency_key), and optionally title. With agent and no folder, an API key's session works in a scratch of its own, and so does a turn's. scratch says which: own, a new empty scratch of the session's own, which a turn token's opens on the asking turn's machine (or on machine), recorded as the session is made, so only that machine runs its turns; asker, the asking turn's scratch. It goes with no workspace or folder (POST /api/v0/turns, scratch). AgentBus picks the workspace from the agent's mode: a direct agent gets the folder itself, an agent of any other mode is refused with 409, and a command with 410. A direct agent works in the folder's direct workspace (the oldest, or one made the first time). The reply names the session and its workspace; run its turns with POST /api/v0/turns. " +
 			"A typed folder is checked by its machine's runner first: the answer is 202 with the folder check, a folder.check machine action, until it is registered, and the same request sent again then makes the session.\n\n" +
 			"Or name the workspace yourself (workspace, from POST /api/v0/workspaces). A workspace that answer named while its typed folder is still being checked (202) takes the session at once: its turns wait for the workspace, then run there, or end failed with the check's own reason. Once the check was refused, the session is refused with that reason (400). With agent too, an agent of any mode but direct is refused there with 409, and nothing is recorded.\n\n" +
+			"However its place is named, a session does not open on a machine that lacks what its agent needs (from.needs and needs on the agent): it is refused with 409 in the words a turn there is refused with, and nothing is made. cannot_run_on on the agent (GET /api/v0/agents/{id}) names those machines before you ask. A machine that has what is needed and is away, or has not said yet what it has, refuses none: its turns wait.\n\n" +
 			"A session owns only its title and its archived view; its folder and mode are its workspace's. With idempotency_key a retry returns the same session and makes nothing new.\n\n" +
 			"A session a turn token opens reports to that turn, whoever starts its turns (an ask, a follow-up POST /api/v0/turns, a result AgentBus delivers into it): a reply is delivered to the opening turn's session as its next turn. report chooses when. done, the default: once the session's work is done, the reply of its latest turn; a turn that ends while the session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) sends nothing, and a turn that fails or is stopped with nothing in flight is delivered too. every: each turn's reply as it ends. none: nothing; read the record or register an on yourself. An agent that wants to say something midway sends it itself. " +
 			"It is an on over the session (GET /api/v0/ons lists it, by the opening turn), as POST /api/v0/ons would make it, and that turn may remove it with DELETE /api/v0/ons/{id}. A retry with idempotency_key makes no second one. A session an API key opens reports to no session.",
 		body: SessionRequest{},
 		// Its 409 says more than createReplies' does.
 		replies: []reply{ok(201, CreateSessionResponse{}, "The session."), badRequest,
-			fail(409, "idempotency_key already made this with other fields; send a new key. Or a scratch of its own (scratch own, or a turn's session that names no place) from a turn no runner has taken, whose machine is not known, or scratch asker from a turn that works in a folder."),
+			fail(409, "idempotency_key already made this with other fields; send a new key. Or a scratch of its own (scratch own, or a turn's session that names no place) from a turn no runner has taken, whose machine is not known, or scratch asker from a turn that works in a folder. Or its machine lacks what its agent needs (from.needs and needs on the agent): error says what is missing and how to get it."),
 			storeFailed, ok(202, MachineAction{}, "A session made from a typed folder: its check (kind folder.check) is queued, and its machine's runner has not registered the folder yet. Send the same request again."), fail(404, "No such workspace (none made, and no folder check of this service makes it), or this service keeps no queue."),
 			fail(403, "A turn token with no workspace to create a session in, or, for a turn that works in no folder, a workspace its session did not make, a folder, or a scratch own on a machine not its own. Or the asking turn's agent's key, or one above it, has ended: error names that key to a caller that may read it (getKey)."), tooMany,
 			fail(503, "A typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")},
@@ -524,8 +535,10 @@ var routes = slices.Concat([]route{
 		doc: "A page of sessions, newest activity first, and the seq they were computed at.\n\n" +
 			"Page older sessions with before set to the next_before of the page before, and store and after set to the first page's store and seq: those pin the snapshot, so a session that gains activity meanwhile keeps its place and no page skips it. Stream from the list's store and seq to follow new events.\n\n" +
 			"Each session's state is its latest turn's state (the turn asked for last), read when the page is read: a session stores no state of its own. One read of the queue serves the whole page, never one per row, and store and after do not pin it. Follow a turn's events, or read the list again, to see it change.\n\n" +
-			"Until a turn starts, a session shows its first message as the default title, and the folder of that first turn, when you can read them. A retry keeps those. A rename still wins. A missing folder is left out.\n\n" +
-			"Each session's last is the time of its last activity, so a screen can show which sessions are old. AgentBus itself calls none old, and archives none by itself.",
+			"Until a turn starts, a session shows its first message as the default title, and the folder of that first turn, when you can read them. A retry keeps those. A rename still wins. Once a turn starts, the title is the one the record kept. A folder is left out when its machine reports it missing or no longer lists it.\n\n" +
+			"Each session's agent_name is its agent's name, kept after the agent is removed, for a caller that may read that agent (listAgents). It is read when the page is read, once for the whole page, and store and after do not pin it.\n\n" +
+			"Each session's last is the time of its last activity, so a screen can show which sessions are old. AgentBus itself calls none old, and archives none by itself.\n\n" +
+			sightDoc,
 		query: []param{
 			{name: "before", doc: "The previous page's next_before: it names that page's last session, and this page is the sessions after it.", integer: true, min: 1},
 			{name: "limit", doc: "Sessions per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit},
@@ -625,8 +638,9 @@ var routes = slices.Concat([]route{
 	{method: "GET", path: "/api/v0/agents", op: "listAgents", level: policy.Read, in: inNone, res: policy.Agent,
 		tag:     "Agents",
 		summary: "List agents",
-		doc: "The saved agents, in the order they were made. A turn names one in agent, by its id or its name. " +
-			"ready says whether all that the package an agent was made from needs is met, and why names the first need that is not, with how to meet it. No turn is refused or held for it: one on a machine without its program ends failed, and says how to install it.\n\n" +
+		doc: "The saved agents, in the order they were made. A turn names one in agent, by its id or its name. " + sightDoc + " " +
+			"An agent's files are not in the list: GET /api/v0/agents/{id} names them. Each carries its version, which an edit or a removal from this list sends back quoted in If-Match. " +
+			"ready says whether all that the package an agent was made from needs is met, and why names the first need that is not, with how to meet it. An agent that keeps from.needs, or has needs of its own, runs only on a machine that has all of both: cannot_run_on names each that lacks something, with why, and a turn or a new session there is refused. For an agent with neither, no turn is refused or held for it: one on a machine without its program ends failed, and says how to install it.\n\n" +
 			"A new data folder starts with none, under agentbus up as under agentbus server: make one from a package (GET /api/v0/packages?kind=agent lists them, claude and codex among them), or from a package file of your own. A harness's name alone is no agent. " +
 			"A data folder that already had agents keeps them.",
 		replies:   []reply{ok(200, AgentList{}, "The agents."), badRequest},
@@ -636,16 +650,14 @@ var routes = slices.Concat([]route{
 		tag:     "Agents",
 		summary: "Make an agent",
 		doc: "Make a new agent from a package, and only from one: from names a package GET /api/v0/packages?kind=agent lists, such as {\"from\": {\"package\": \"claude\"}}, and file sends the text of one of your own. A body with neither, or with both, is refused with 400, and nothing is saved. " +
-			"The package gives the agent's name, harness, access, model, mode, role and memory files, and what its turns need of a machine. It gets a new id.\n\n" +
+			"The package gives the agent's name, harness, access, model, mode, role and files, and what its turns need of a machine. It gets a new id.\n\n" +
 			"with gives the package's inputs. Every other field of the body goes over the package's, such as name, description, model, access and policy. harness does not: what a package needs belongs to its tool, so a body with another harness than the package gives is refused with 400, and error says which package or which input to use. The same harness is taken.\n\n" +
 			"file is a package of kind agent, YAML or JSON, at most 64 KiB, with the check of POST /api/v0/packages/check. A file that fails it is refused with 400 and the field named after file. It is used as a listed package is: its needs decide which machines take the agent's turns, its needs.policy is held to the same rule, and it gives nothing that a create by name with the same fields would not. It is not kept as a package. The agent's from then says source file, also when its name is a listed package's.\n\n" +
 			"It gets a key of its own too, made with it in one write: key_id names it. The key is made by the caller's: the API key that asks (through a cockpit sign-in of it too), or, for a turn, the key of that turn's agent. So it ends when that key does, and may do no more than it. policy takes away from it, as POST /api/v0/keys takes one, and is held to the same rule. PATCH /api/v0/keys/{key_id} changes it later. No request names or attaches a key for an agent.\n\n" +
 			"mode is direct, from the package or the body. It says where the agent's edits land when it works on a folder, in the folder as it is, and nothing else of what it may do; there is no default. " +
 			"A create where neither the package nor the body gives it, or one with another word, is refused with 400 and the error mode must be direct, and nothing is saved.\n\n" +
-			"box says whether the agent's turns run in the box, a wall round their processes. Absent, a new agent runs without it: box is none. It has the box in two cases, and warnings in the reply says why: its key does not allow running without it, or the agent is made by a turn that runs in the box. box \"\" gives it the box. The box goes in 0.7.9: from then on every agent runs without it. What limits an agent is the machine it runs on, and what its key may do on control. Work you do not trust belongs on a machine that holds none of your keys.\n\n" +
-			"A new agent with no box can edit any file the user account of its runner can: its tool's own sandbox and permission checks are off too. Made with home person, it keeps them, and a codex agent then cannot use run_command.\n\n" +
-			"box: none is granted by the agent's key: it must allow the action box on Box::none. The root key does, and so does every key that nobody narrowed. A line forbid permissions takes it away too, unless it has except: [box]. " +
-			"The key is read as each turn starts. When it says no, the turn ends failed and its error names the line: it never runs in the box instead. Whoever asks makes no difference: a turn in the box that starts an agent of box none starts it with no box. What decides whether it may start it is startTurn on that agent, by the asking turn's own key. box: asker asks for the box of whoever asks the agent: in the box when that is a turn in it, else as none.\n\n" +
+			"Every agent runs without a box since 0.8: AgentBus builds no wall round its turns. It can edit any file the user account of its runner can, and its tool's own sandbox and permission checks are off too, but in a folder that holds AgentBus's own data, and for Claude Code on a runner that runs as root. What limits an agent is the machine it runs on, and what its key may do on control. Work you do not trust belongs on a machine that holds none of your keys.\n\n" +
+			"box is no field any more: a request that sends it is refused with 400. An agent saved with the box before keeps its id, its key, its sessions and its home, and runs without it.\n\n" +
 			"access subscription uses the tool's own login on the machine that runs the turn (GET /api/v0/runners shows each login). access openrouter needs a model in OpenRouter's naming. Control's relay adds the OpenRouter key, the secret model/openrouter (PUT /api/v0/secrets/model/openrouter), to the agent's model calls. " +
 			"key_env names the variable the agent's CLI reads its key from: it holds only a placeholder, never the key, and control reads no key from its own environment. " +
 			"The key itself is never sent to a runner or an agent, and never shown or logged. " +
@@ -655,7 +667,8 @@ var routes = slices.Concat([]route{
 			"Its key gets the lines the package lists under needs.policy (GET /api/v0/packages shows them), held to the same rule: a key above that does not cover one refuses the create with 403 and names the line. policy in the body takes their place, whole; the two are never joined. A package that lists none leaves the agent every line of its maker. " +
 			"The agent records once what it was made from: the reply and every later read carry from {package, version, needs}, with source file for one made from file, read-only, and the create's settings.changed event carries the same under package. " +
 			"Nothing compares it with a newer package, or updates the agent or its key from it; a newer package is a new agent to make.\n\n" +
-			"home agent, the default when the body sends none, gives the agent a home of its own on each machine, built from its own fields: its memory files (memory, from the body or the package's spec) and nothing of yours. The reply's login, read-only, says which login its turns use there: machine, home or none. memory is refused with 400 on an agent whose home is person.",
+			"home agent, the default when the body sends none, gives the agent a home of its own on each machine, built from its own fields: its files and nothing of yours. Its first files are its package's (files in the package's spec); each later one is written with PUT /api/v0/agents/{id}/files/{path}, and no body of this route holds them. The reply's login, read-only, says which login its turns use there: machine, home or none. A package with files is refused with 400 for an agent whose home is person.\n\n" +
+			"The reply's ETag is the new agent's version, as GET /api/v0/agents/{id} sends it.",
 		body:    NewAgent{},
 		replies: []reply{ok(201, SavedAgent{}, "Made."), badRequest, fail(403, "The caller's policy refuses createAgent, or a key above does not cover a line of policy, or of the package's needs.policy: rule names it. Or the caller is a turn whose agent's key has ended: error names that key to a caller that may read it (getKey)."), fail(404, "This service keeps no saved agents."), fail(409, "Too many agents."), storeFailed},
 		serve:   plain((*API).createSaved)},
@@ -663,29 +676,35 @@ var routes = slices.Concat([]route{
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Get an agent",
-		doc:     "One saved agent.",
+		doc:     "One saved agent, with its files by path, size and hash. ETag is its version, the version field quoted: send it back in If-Match to edit or remove the agent. It does not cover the policy of the agent's key, which has a version of its own (GET /api/v0/keys/{key_id}).",
 		replies: []reply{ok(200, SavedAgent{}, "The agent."), badRequest, fail(404, "No such agent.")},
 		serve:   (*API).getSaved},
 	{method: "PUT", path: "/api/v0/agents/{id}", op: "updateAgent", level: policy.Permissions, in: inNone, res: policy.Agent,
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Edit an agent",
-		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one, but mode and box may be left out: then the agent keeps its own. Its mode is never changed: another than its own is refused with 400. box \"\" puts it back in the box, until 0.7.9, when the box goes. An agent whose key is neither the caller's own nor below it is refused with 403. " +
+		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one, but mode may be left out: then the agent keeps its own. Its mode is never changed: another than its own is refused with 400. box is no field any more, as at a create. An agent whose key is neither the caller's own nor below it is refused with 403. " +
 			"Every session of the agent runs its next turn on the agent as edited. The record keeps what each past turn ran on. " +
-			"An edit that changes harness or access of an agent with login sets login again; an agent saved before 0.7.8 has none and never gets one, and memory is refused on it with 400.",
+			"An edit that changes harness or access of an agent with login sets login again; an agent saved before 0.7.8 has none and gets none that way, and may have no files. " +
+			"An edit may change home, either way, with the same If-Match: the agent keeps its id, key, sessions and record, and login is set as a create sets it (none for person). Its next turns run in the new home, and their conversation comes from the record: by own replay, or as text where the tool's own resume is in the other home. A turn asked before the edit, a running one too, runs in the home it was asked in, on every attempt. Its own home stays on each machine as it was, with its login and what it wrote there, and is used again when it goes back: undo is the same edit back. Files stay with an agent moved to person, unused, and no turn writes them in the person's home. A move to person is decided as a create of an agent of that name is (createAgent), as it gives the agent your own setup of its tool on each machine: a caller whose policy may not make one is refused with 403. Its reply's warnings name each machine where a turn would lack a login now. The agent keeps its files: each is written and removed by itself (PUT and DELETE /api/v0/agents/{id}/files/{path}). An edit to a harness that takes no file at one of their paths is refused with 400. " +
+			"An edit of needs places the agent's next turns by them: a queued turn whose machine lacks a need it adds waits, and says why in wait_why, a new turn there is refused with 409, and neither goes to another machine. A turn already running ends where it is.\n\n" +
+			agentVersionDoc + "The reply's ETag is the agent's new version.",
 		body:    AgentRequest{},
-		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(404, "No such agent."), storeFailed},
+		headers: agentWriteHeaders,
+		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(404, "No such agent."), agentChanged, agentNoMatch, storeFailed},
 		serve:   (*API).updateSaved},
 	{method: "DELETE", path: "/api/v0/agents/{id}", op: "removeAgent", level: policy.Permissions, in: inNone, res: policy.Agent,
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Remove an agent",
 		doc: "Remove a saved agent and end its key, with every key made below it, in one write. One whose key is neither the caller's own nor below it is refused with 403. Its sessions stay in the record, and take no more turns: a turn that waits is cancelled when a runner would take it, and one that runs may finish, and sends nothing more through AgentBus. An agent it made stays in the list, and takes no more turns either. " +
-			"An agent with a home of its own (home agent) has it removed from every machine it ran on, with the login it holds there, once its running turns end; a machine that is off does it when it is back. Its build cache goes from each machine the same way, whatever its home. Each records files.removed with removed.agent. " +
-			"A turn that names it afterwards is refused with 403, \"was removed; pick another\", and one in a session of it says to start a new session. No body is read.",
-		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No such agent."), storeFailed},
+			"An agent with a home of its own (home agent) has it removed from every machine that holds one, with the login in it, once its running turns end; a machine that is off does it when it is back. Its build cache goes from each machine the same way, whatever its home. Each records files.removed with removed.agent. " +
+			"A turn that names it afterwards is refused with 403, \"was removed; pick another\", and one in a session of it says to start a new session. No body is read.\n\n" +
+			agentVersionDoc,
+		headers: agentWriteHeaders,
+		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No such agent."), agentChanged, agentNoMatch, storeFailed},
 		serve:   (*API).removeSaved},
-	{method: "GET", path: "/api/v0/tools", op: "listTools", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/tools", op: "listTools", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Tools",
 		summary: "List tools",
 		doc: "The tools control serves to agents, in a stable order: the built-in ones first, then the person's own. " +
@@ -694,7 +713,7 @@ var routes = slices.Concat([]route{
 			"object and what it runs) is read from GET /api/v0/tools/{id}.",
 		replies: []reply{ok(200, ToolList{}, "The tools."), badRequest},
 		serve:   plain((*API).listTools)},
-	{method: "POST", path: "/api/v0/tools", op: "addTool", level: policy.Permissions, in: inNone,
+	{method: "POST", path: "/api/v0/tools", op: "addTool", level: policy.Permissions, in: inNone, open: openShared,
 		tag:     "Tools",
 		summary: "Add a tool",
 		doc: "Add a custom tool in the stored format. A tool whose run kind is api names an AgentBus route by method and path; " +
@@ -704,7 +723,7 @@ var routes = slices.Concat([]route{
 		body:    NewTool{},
 		replies: []reply{ok(201, toolreg.Tool{}, "Added."), badRequest, fail(409, "A tool of that name already exists, an integration has the name, or there are too many."), storeFailed},
 		serve:   plain((*API).createTool)},
-	{method: "GET", path: "/api/v0/tools/{id}", op: "getTool", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/tools/{id}", op: "getTool", level: policy.Read, in: inNone, open: openShared,
 		idDoc:   "A tool's name.",
 		tag:     "Tools",
 		summary: "Get a tool",
@@ -712,7 +731,7 @@ var routes = slices.Concat([]route{
 			"what it runs and where it runs. A tool carries no effect. The list (GET /api/v0/tools) carries facts only; this is where a tool's whole definition is read.",
 		replies: []reply{ok(200, toolreg.Tool{}, "The tool."), badRequest, fail(404, "No such tool.")},
 		serve:   (*API).getTool},
-	{method: "DELETE", path: "/api/v0/tools/{id}", op: "removeTool", level: policy.Permissions, in: inNone,
+	{method: "DELETE", path: "/api/v0/tools/{id}", op: "removeTool", level: policy.Permissions, in: inNone, open: openShared,
 		idDoc:   "A tool's name. Another shape gets 404.",
 		tag:     "Tools",
 		summary: "Remove a tool",
@@ -720,7 +739,7 @@ var routes = slices.Concat([]route{
 			"A removed built-in can be re-added as a custom tool. No body is read.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No such tool."), storeFailed},
 		serve:   (*API).removeTool},
-	{method: "GET", path: "/api/v0/harnesses", op: "listHarnesses", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/harnesses", op: "listHarnesses", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Machines",
 		summary: "List harnesses",
 		doc: "The harnesses an agent can run on: whether a runner finds each, its version, whether it is logged in there (yes, no, ineligible or unknown), " +
@@ -730,16 +749,16 @@ var routes = slices.Concat([]route{
 			"Just after a runner starts, the answer waits for its first report, up to 15 seconds.",
 		replies: []reply{ok(200, HarnessList{}, "The harnesses."), badRequest, storeFailed},
 		serve:   plain((*API).listHarnesses)},
-	{method: "GET", path: "/api/v0/runners", op: "listRunners", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/runners", op: "listRunners", level: policy.Read, in: inNone, open: openShared, at: atMachine,
 		tag:     "Machines",
 		summary: "List runners",
-		doc: "The runners control knows, one per machine, for a person: each one's name, id, role, labels (its runner's -labels and those set through the API, PUT /api/v0/runners/{id}/labels/{label}; labels_set lists the latter), whether it is online, " +
+		doc: "The runners control knows, one per machine, for a person. A caller that may read only the machines of a tree (on Tree::key_...) gets those alone, and record is null. Each one's name, id, role, labels (its runner's -labels and those set through the API, PUT /api/v0/runners/{id}/labels/{label}; labels_set lists the latter), whether it is online, " +
 			"when it was last seen, and its report. A machine is named by one id, con_ and 16 hex digits, which the machine makes once and keeps in its data folder: id and machine both hold it, and every route, event and field that names a machine uses it. " +
-			"A machine is listed once control knows its id: from its approval, as agentbus join sends it, or else from its runner's first report. One that signs in again with the same data folder (agentbus join again) keeps its one row: its id, its turns at once and its sessions. " +
-			"Its report: each CLI installed or not, its version and its login (yes, no, ineligible or unknown, with since and, for unknown, reason), its inventory, its storage, its logins (each agent home's own sign-in, as its runner's probe read it), and its traits. Online means it asked for work in the last minute. " +
+			"A machine is listed once control knows its id: from the moment it joins, or for the runner of agentbus up from its first report. One that signs in again with the same data folder (agentbus join again) keeps its one row: its id, its turns at once and its sessions. " +
+			"Its report: each CLI installed or not, its version and its login (yes, no, ineligible or unknown, with since and, for unknown, reason), its inventory, its storage, its load (the memory it has left and how busy its CPUs are), its logins (each agent home's own sign-in, as its runner's probe read it), and its traits. A turn that ends failed because its agent has no login on a machine says so in a sentence for a person, which names no route: the line that logs the agent in there is line, on that agent's row of that machine's logins. Online means it asked for work in the last minute. While it is not online, not_running says why and what to run on it: a machine that joined and whose runner has not run since (never_connected) reads otherwise than one that ran and went away. An agent's why, a waiting turn's wait_why and a typed folder's refusal say it in the same words, in place of what no connected machine has. " +
 			"finishing, set while its runner was asked to stop (as at an upgrade), says it finishes the turns it runs first and takes no new ones, and how many it still runs; turns that wait for the machine meanwhile say so in wait_reason and wait_why. " +
 			"storage is what the runner's own folder holds, which the runner measures and control only reads: measured_at, when its walk found these figures; disk_free and disk_total, the bytes free and in all on that folder's disk; bytes, the folder whole; and kinds, one row each, in this order: " +
-			"store (its own record), caches (each agent's build and package cache, one folder on this machine that all its turns in the box use), temps (the turns' private temp folders), agent_homes (homes of agents whose home is their own, with count; never removed by the runner), session_homes (with count; never removed by the runner, since a home can hold a conversation the record cannot rebuild), scratch (the scratch folders of sessions with no folder, with count), logs, " +
+			"store (its own record), caches (each agent's build and package cache, one folder on this machine, left by a runner before 0.8: no turn uses one now), temps (the turns' private temp folders), agent_homes (homes of agents whose home is their own, with count; never removed by the runner), session_homes (with count; never removed by the runner, since a home can hold a conversation the record cannot rebuild), scratch (the scratch folders of sessions with no folder, with count), logs, " +
 			"and unrecorded (with count: what is in its work folder that it has no record of, such as a folder made there by hand, which it never uses and never removes). " +
 			"On macOS a file counts only its own bytes, those it does not share. disk_free is the true figure. The runner walks at start, after each job and once a probe interval, measuring again only what a job touched and the rest every 30 minutes. " +
 			"The runner manages its own disk, and says how in storage. It works out two marks from the disk's size: tight_mark, 15% of disk_total or 20 GB, whichever is less, and full_mark, 5% or 5 GB. state is ok, tight or full, and low is true when it is tight or full. " +
@@ -749,8 +768,9 @@ var routes = slices.Concat([]route{
 			"Under full_mark it also asks for no new turns: taking is false, and control hands it no turn, so a turn waits, queued, until free space is back above the mark. Turns already running carry on, and commands still run. A turn held this way holds no place in its workspace's order: a command made after it runs first. The runner reports the state it read before it starts clearing, and again when the clear ends. why says in words what state and taking come from. " +
 			"outside_bytes is what else uses the disk: the person's caches, vendor transcripts, other programs. The runner never touches it. A runner before protocol 17 reports no state and takes turns whatever its disk holds; one before 16 reports no storage. " +
 			"The report's age is read by control's clock: once reported_at is 3 probe intervals old, every login reads unknown (reason stale) and the runner has no traits, whatever it said last. " +
-			"A machine that runs an older AgentBus is listed with older_protocol, and its logins read unknown (reason older_agentbus): update AgentBus there. " +
-			"pending lists the machines that ran agentbus join and wait for the person's approval. " +
+			"version is the AgentBus release its runner runs, absent from one of 0.7.8 or before. " +
+			"A machine that runs an older AgentBus than control takes is listed with older_protocol, and its logins read unknown (reason older_agentbus): update AgentBus there. " +
+			"pending is retired and always empty: a machine joins with a code made ahead (POST /api/v0/runners/codes), and none waits. " +
 			"capacity is each machine's turns at once: how many delegated turns it runs at once, set on its row (PUT /api/v0/runners/{id}/turns-at-once) or, when nobody set it, the default its runner reports (half its CPUs, 2 to 8). " +
 			"delegated says how delegated turns stand: how many are busy and how many wait for a place, in all and on each runner. " +
 			"Turns the person sends are not counted and start at once; only a turn running in their workspace, or their session's own earlier turn, holds one back. " +
@@ -759,7 +779,7 @@ var routes = slices.Concat([]route{
 			"No token is in the answer. No body is read.",
 		replies: []reply{ok(200, RunnerList{}, "The runners."), badRequest, storeFailed},
 		serve:   plain((*API).listRunners)},
-	{method: "GET", path: "/api/v0/runners/{id}", op: "getRunner", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/runners/{id}", op: "getRunner", level: policy.Read, in: inNone, open: openShared, at: atMachine,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Get a runner",
@@ -768,48 +788,44 @@ var routes = slices.Concat([]route{
 			"A connector of a build before 0.5 whose machine a runner reports is not listed, and is 404 here too. No token is in the answer. No body is read.",
 		replies: []reply{ok(200, RunnerInfo{}, "The runner."), badRequest, fail(404, "No machine by that id."), storeFailed},
 		serve:   (*API).getRunner},
-	{method: "POST", path: "/api/v0/runners/pending/{id}/approve", op: "approveMachine", level: policy.Permissions, in: inNone,
-		idDoc:   "A waiting machine's id (lgn_ and 16 hex digits), from pending in GET /api/v0/runners. Another shape gets 404.",
+	{method: "POST", path: "/api/v0/runners/codes", op: "newJoinCode", action: "approveMachine", level: policy.Permissions, in: inNone, open: openShared,
 		tag:     "Machines",
-		summary: "Approve a machine",
-		doc: "Let a machine that ran agentbus join become a runner of this control. Type the code the machine shows: the list never holds it, " +
-			"so only the person in front of that machine can approve it. Until approved, a machine takes no job and its token works for nothing else. " +
-			"Within 2 seconds the machine gets its runner credential and starts. It is listed in GET /api/v0/runners by its machine id, which agentbus join sends from the machine's data folder, and a runner.enrolled event is stored; a request that named no machine is listed once its runner's first report names it. " +
-			"When the request names a machine already listed (machine in pending), approving moves that machine to this sign-in: it keeps its row, its turns at once and its sessions, and its old sign-in's token stops working at once. Only an approval moves a machine: a runner's report that names another machine than its sign-in's is refused. It is at permissions, for an API key and a turn alike.",
-		body: Approval{},
-		replies: []reply{{status: 204, doc: "Approved.", empty: true}, badRequest, fail(404, "No machine waits by that id."),
-			fail(409, "It was approved or refused already, or waited longer than 15 minutes."), storeFailed},
-		serve: (*API).approveMachine},
-	{method: "POST", path: "/api/v0/runners/pending/{id}/refuse", op: "refuseMachine", level: policy.Permissions, in: inNone,
-		idDoc:   "A waiting machine's id (lgn_ and 16 hex digits), from pending in GET /api/v0/runners. Another shape gets 404.",
-		tag:     "Machines",
-		summary: "Refuse a machine",
-		doc:     "Refuse a machine that ran agentbus join: it never becomes a runner, and agentbus join on it says so. It is at permissions, for an API key and a turn alike. No body is read.",
-		replies: []reply{{status: 204, doc: "Refused.", empty: true}, badRequest, fail(404, "No machine waits by that id."),
-			fail(409, "It was approved or refused already, or waited longer than 15 minutes."), storeFailed},
-		serve: (*API).refuseMachine},
-	{method: "POST", path: "/api/v0/runners/{id}/remove", op: "removeRunner", level: policy.Permissions, in: inNone,
+		summary: "Make a join code",
+		doc: "Make a code that lets one machine join. The code is the approval, and the only way a machine joins. " +
+			"On the machine, run agentbus join URL -code-stdin and give it the code on standard input, or run agentbus join URL with the code in AGENTBUS_JOIN_CODE. That one command adds the machine and goes on as its runner; with -add-only it starts none. When control was started with -url, the reply's command is that line with its address. " +
+			"The code works once, for 10 minutes. A restart of control ends every code not yet used: make a new one. At most 32 wait at once, and one more ends the oldest. " +
+			"Who may approve a machine (approveMachine) may make one, an API key and a turn alike, and that is asked again when the code is used: a code whose maker's key was revoked, or may no longer approve a machine, joins nothing. " +
+			"The machine gets a runner's token and nothing more: the code is no sign-in, and POST /api/v0/signin refuses it. " +
+			machineDoc +
+			"So only those may make a code for a machine (machine), and it joins again with it, listed or removed. A code that names no machine adds a new one, and takes back a removed one that is its maker's. It never takes over one that is joined, nor tells of another key's removed one: the join is refused (409) in the same words for both. " +
+			"A machine that joins again is the same machine: its sessions take turns there again, and the labels set on it stand. Turns that waited when it was removed have ended and do not run. After a removal its turns at once is its default. It then belongs to the key that made this code. " +
+			"The runner.enrolled event of the machine names who made its code (by). The code itself is never in the record: a turn that makes one uses it in that turn.",
+		body: JoinCodeRequest{}, bodyOpt: true,
+		replies: []reply{ok(200, JoinCode{}, "The new code."), badRequest, fail(404, "No machine by that id that you may make a code for."), storeFailed},
+		serve:   plain((*API).newJoinCode)},
+	{method: "POST", path: "/api/v0/runners/{id}/remove", op: "removeRunner", level: policy.Permissions, res: policy.Machine, in: inNone,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Remove a runner",
 		doc: "Remove a machine that is offline: its runner token works no more, so it never takes work again, and it leaves the list. " +
 			"Its sessions, jobs and their events stay in the record, but its sessions take no more turns or reviews: a turn or review of one waiting now ends failed, and a new one gets 409, each saying the machine was removed, until the same machine joins again with its data folder. A runner.removed event is stored. " +
-			"An online runner is refused: stop it on its machine first. To add the machine again, run agentbus join on it. It is at permissions, for an API key and a turn alike. No body is read.",
+			"An online runner is refused: stop it on its machine first. To add the machine again, run agentbus join on it, with a code its key or one above makes. " + machineDoc + "It is at permissions, for an API key and a turn alike. No body is read.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No machine by that id."),
-			fail(409, "It is online."), storeFailed},
+			fail(409, "It is online. Or it changed hands as this was asked, so nothing changed: ask again."), storeFailed},
 		serve: (*API).removeRunner},
-	{method: "PUT", path: "/api/v0/runners/{id}/turns-at-once", op: "setTurnsAtOnce", level: policy.Permissions, in: inNone,
+	{method: "PUT", path: "/api/v0/runners/{id}/turns-at-once", op: "setTurnsAtOnce", level: policy.Permissions, res: policy.Machine, in: inNone,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Set turns at once",
 		doc: "Set how many delegated turns (turns agents started, and replies delivered into sessions agents started) this machine runs at once, 1 to 64, " +
 			"or send null to return to its default, which its runner works out (half its CPUs, at least 2 and at most 8) and reports. Nobody has to set it. " +
 			"The value is stored once, on the machine's row on control: a runner's beat never changes it, it stays when the machine signs in again with the same data folder, and the runner needs no restart. The next turn it takes holds to it. " +
-			"Delegated turns past it wait in the queue, oldest first; none is refused. Turns the person sends are not counted. It is at permissions, for an API key and a turn alike.",
-		body:    TurnsAtOnce{},
-		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its new capacity."), badRequest, fail(404, "No machine by that id."), storeFailed},
-		serve:   (*API).setTurnsAtOnce},
-	{method: "PUT", path: "/api/v0/runners/{id}/labels/{label}", op: "setMachineLabel", level: policy.Permissions, in: inNone,
+			"Delegated turns past it wait in the queue, oldest first; none is refused. Turns the person sends are not counted. " + machineDoc + "It is at permissions, for an API key and a turn alike.",
+		body: TurnsAtOnce{},
+		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its new capacity."), badRequest, fail(404, "No machine by that id."),
+			fail(409, "The machine changed hands as this was asked, so nothing changed: ask again."), storeFailed},
+		serve: (*API).setTurnsAtOnce},
+	{method: "PUT", path: "/api/v0/runners/{id}/labels/{label}", op: "setMachineLabel", level: policy.Permissions, res: policy.Machine, in: inNone,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Set a machine label",
@@ -817,20 +833,21 @@ var routes = slices.Concat([]route{
 			"The label is kept on control, on the machine: a beat of its runner never removes it (a beat replaces only the labels its runner's -labels gives), and it stays when the runner restarts or the machine signs in again with the same data folder. " +
 			"A job that asks for labels goes to a machine that holds every one, from its runner's -labels or set here; a label is matched as written, so claude@2.1.358 matches only a job asking for exactly that. " +
 			"Each set is recorded as a runner.label_set event with the machine, the label and who set it. Setting a label the machine already holds through the API changes nothing and records nothing, so it is safe to repeat. At most 64 labels are set on one machine. " +
-			"It is at permissions, for an API key and a turn alike. No body is read.",
+			machineDoc + "It is at permissions, for an API key and a turn alike. No body is read.",
 		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its labels."), badRequest, fail(404, "No machine by that id."),
-			fail(409, "The machine holds 64 labels set through the API."), storeFailed},
+			fail(409, "The machine holds 64 labels set through the API. Or it changed hands as this was asked, so nothing changed: ask again."), storeFailed},
 		serve: (*API).setMachineLabel},
-	{method: "DELETE", path: "/api/v0/runners/{id}/labels/{label}", op: "removeMachineLabel", level: policy.Permissions, in: inNone,
+	{method: "DELETE", path: "/api/v0/runners/{id}/labels/{label}", op: "removeMachineLabel", level: policy.Permissions, res: policy.Machine, in: inNone,
 		idDoc:   "A machine's id (con_ and 16 hex digits), as id in GET /api/v0/runners names it. Any other shape gets 404, a runner's sign-in id (run_...) of a build before 0.7.1 among them.",
 		tag:     "Machines",
 		summary: "Remove a machine label",
 		doc: "Remove a label set on the machine through the API (PUT /api/v0/runners/{id}/labels/{label}), as when what it names was uninstalled. It is recorded as a runner.label_removed event with the machine, the label and who removed it. " +
-			"A label its runner's -labels gives is the runner's own: it cannot be removed here, and the 404 says so; change -labels on the machine. It is at permissions, for an API key and a turn alike. No body is read.",
+			"A label its runner's -labels gives is the runner's own: it cannot be removed here, and the 404 says so; change -labels on the machine. " + machineDoc + "It is at permissions, for an API key and a turn alike. No body is read.",
 		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its labels."), badRequest,
-			fail(404, "No machine by that id, or no such label set on it through the API."), storeFailed},
+			fail(404, "No machine by that id, or no such label set on it through the API."),
+			fail(409, "The machine changed hands as this was asked, so nothing changed: ask again."), storeFailed},
 		serve: (*API).removeMachineLabel},
-	{method: "GET", path: "/api/v0/folders", op: "listFolders", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/folders", op: "listFolders", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Machines",
 		summary: "List folders",
 		doc: "The folders the runners hold, each by its name and its reference: a first turn names one as folder or folder_ref, with on for the machine when two match, and runs on that machine. " +
@@ -841,7 +858,7 @@ var routes = slices.Concat([]route{
 			"A copy a release before 0.7.7 made is never listed. No body is read.",
 		replies: []reply{ok(200, FolderList{}, "The folders."), badRequest, storeFailed},
 		serve:   plain((*API).listFolders)},
-	{method: "POST", path: "/api/v0/machine-actions", op: "startMachineAction", level: policy.Read, in: inNone, perCall: true,
+	{method: "POST", path: "/api/v0/machine-actions", op: "startMachineAction", level: policy.Read, in: inNone, open: openCarries, perCall: true,
 		tag:     "Machines",
 		summary: "Ask a machine to act",
 		doc:     machineActionsDoc(),
@@ -851,7 +868,7 @@ var routes = slices.Concat([]route{
 			fail(404, "This service keeps no queue."), fail(409, "idempotency_key already asked for another action, or on another machine."),
 			tooMany, fail(503, "The machine named, or every machine, is offline."), storeFailed},
 		serve: plain((*API).startMachineAction)},
-	{method: "GET", path: "/api/v0/machine-actions/{id}", op: "getMachineAction", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/machine-actions/{id}", op: "getMachineAction", level: policy.Read, in: inNone, open: openShared,
 		idDoc:   "A machine action's id (job_ and 16 hex digits), from the 202 of POST /api/v0/machine-actions, or of POST /api/v0/workspaces or POST /api/v0/sessions with a typed folder. Another shape gets 404.",
 		tag:     "Machines",
 		summary: "Get a machine action",
@@ -861,7 +878,7 @@ var routes = slices.Concat([]route{
 			"A turn token may read an action only when its own workspace works in that machine's folders as they are; any other is 404 to it. No body is read.",
 		replies: []reply{ok(200, MachineAction{}, "The action."), fail(404, "No such machine action."), storeFailed},
 		serve:   (*API).machineAction},
-	{method: "GET", path: "/api/v0/folders/{id}/home-files", op: "folderHomeFiles", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/folders/{id}/home-files", op: "folderHomeFiles", level: policy.Read, in: inNone, open: openShared,
 		idDoc:   "A folder's reference (fld_ and 16 hex digits), from GET /api/v0/folders. Another shape gets 404.",
 		tag:     "Machines",
 		summary: "List the usual config files",
@@ -885,8 +902,8 @@ var routes = slices.Concat([]route{
 		doc: "A live stream of the record's events: every session's, or one session's. A cockpit follows it; an export reads it from the start. " +
 			"turn.asked, turn.taken, turn.ended, on.registered and on.removed belong to no session, so one session's stream leaves them out: job_session names theirs. " +
 			"With them a client follows GET /api/v0/turns and GET /api/v0/ons without polling either. " +
-			"An event of a session is sent to a caller whose policy lets it read that session. One of no session is sent to a caller that may read what it holds: a key's to one that may read the key, a turn's to one that may read its session, a setting's, a secret's or a machine's to one that may list them. The rest is left out, with no notice. " + byDoc + "A key's lines hold on its open streams from the next event; a stream whose key has ended closes. " +
-			"So it follows GET /api/v0/runners with runner.asked, runner.declined, runner.enrolled, runner.gone, runner.back, runner.reported, runner.removed, runner.label_set and runner.label_removed, which belong to no session either.\n\n" + streamDoc,
+			"An event of a session is sent to a caller whose policy lets it read that session. One of no session is sent to a caller that may read what it holds: a key's to one that may read the key, a turn's to one that may read its session, a setting's, a secret's or a machine's to one that may list them. The rest is left out, with no notice. " + byDoc + "A key's lines hold on its open streams from the next event; a stream whose key has ended closes. A stream opened with a turn's token keeps the lines the turn started with, and closes once the turn has ended. " +
+			"So it follows GET /api/v0/runners with runner.enrolled, runner.gone, runner.back, runner.reported, runner.removed, runner.label_set and runner.label_removed, which belong to no session either.\n\n" + streamDoc,
 		query: []param{qStore, qAfter,
 			{name: "session", doc: "Only this session's events, plus the drops that name it. Sent twice, empty or not a session id, it is refused (400), whoever asks."}},
 		replies: []reply{streamReply("The stream.", eventsExample), badRequest, mismatch, tooMany,
@@ -900,33 +917,33 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(201, Written{}, "Stored."), badRequest, noSession, storeFailed},
 		serve:   plain((*API).writeEvent)},
 
-	{method: "POST", path: "/api/v0/mcp", op: "mcp", level: policy.Read, in: inNone, perCall: true,
+	{method: "POST", path: "/api/v0/mcp", op: "mcp", level: policy.Read, in: inNone, open: openCarries, perCall: true,
 		tag:     "Service",
 		summary: "Call the API as tools",
 		doc: "AgentBus as a tool server, over the Model Context Protocol: stateless Streamable HTTP, one JSON-RPC message per POST, answered as JSON. An assistant connects with an API key, as Authorization: Bearer; a turn's harness is connected with the turn's own token.\n\n" +
 			"Both get two tools that reach the whole API with the caller's own rights. read_api makes one GET and is marked read-only. call_api makes any one call, by method, path and body. Both also read the guide, /docs/llms.txt, which says how to start and follow work: read it first. " +
 			"The tools of the ready integrations the key may use are listed too; one whose server runs on a runner is listed to a turn only. ask_agent, run_command, the other tools of several calls and any tool added from a package are for a turn, so only a turn gets them.\n\n" +
 			"Each call's own route decides it, as over HTTP. The reply of read_api or call_api is cut at 64 KiB, with a note naming, for a GET, the from argument that reads the next part; a write is never called again.\n\n" +
-			"tools/list answers the tools the token's key lets it call. " +
+			"tools/list answers the tools the token's key lets it call. A tool that a refusal can name, such as run_command, has _meta with anthropic/alwaysLoad true, so Claude Code loads it with no search first. " +
 			"The list is discovery only. tools/call sends the operation it names through this API with the same token, so it is refused, limited and answered exactly as that HTTP call is. " +
 			"A tool's answer is the operation's JSON; one that failed is an error result that starts with its HTTP status. " +
 			"Each operation's tools are in its x-agentbus-tools. No session is kept: a token that has stopped working gets 401.",
 		body:    map[string]any{},
 		replies: []reply{{status: 200, doc: "The JSON-RPC answer.", raw: true}, {status: 202, doc: "A notification or a response, taken.", empty: true}, badRequest},
 		serve:   plain((*API).mcp)},
-	{method: "GET", path: "/api/v0/version", op: "getVersion", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/version", op: "getVersion", level: policy.Read, in: inNone, open: openNothing,
 		tag:     "Service",
 		summary: "Get the version",
 		doc:     "Which build of AgentBus this service is: the values agentbus version prints. No body is read.",
 		replies: []reply{ok(200, Version{}, "The version."), badRequest},
 		serve:   plain((*API).version)},
-	{method: "GET", path: "/api/v0/openapi.json", op: "openapi", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/openapi.json", op: "openapi", level: policy.Read, in: inNone, open: openNothing,
 		tag:     "Service",
 		summary: "Get this description",
 		doc:     "This description. The runner protocol's is at /api/v0/runner/openapi.json.",
 		replies: []reply{ok(200, map[string]any{}, "This document.")},
 		public:  true},
-	{method: "POST", path: SignInPath, op: "signIn", level: policy.Permissions, in: inNone,
+	{method: "POST", path: SignInPath, op: "signIn", level: policy.Permissions, in: inNone, open: openNothing,
 		tag:     "Service",
 		summary: "Sign in with a code",
 		doc: "Trade a one-time sign-in code for a sign-in: how the cockpit that agentbus up serves signs in. " +
@@ -943,15 +960,15 @@ var routes = slices.Concat([]route{
 			fail(http.StatusUnsupportedMediaType, "The body is not application/json."),
 			fail(http.StatusServiceUnavailable, "Sign-in is not available here, or the sign-in could not be made.")},
 		public: true},
-	{method: "POST", path: SignInCodesPath, op: "newSignInCode", level: policy.Permissions, in: inNone,
+	{method: "POST", path: SignInCodesPath, op: "newSignInCode", level: policy.Permissions, in: inNone, open: openNothing,
 		tag:     "Service",
 		summary: "Make a sign-in code",
 		doc: "Make a new one-time sign-in code for the cockpit, with no restart: what agentbus open calls. " +
 			"The link is http://<this service's address>/?t=<code>; it works once, for 10 minutes, through POST /api/v0/signin. " +
-			"It trades for a sign-in of the key that makes the code, or, made by a turn, of that turn's agent's key. It is at permissions, for an API key and a turn alike. agentbus open does not call this: it asks the service through its socket in the data folder, which only the person's OS user can open, with a proof read from the data folder that no turn in the box can read, and which needs no key, so the person gets back in with every key revoked. A turn whose agent's key forbids permissions gets 403, since the code trades for a sign-in that acts as a key; any other turn may make one, as it may make a key. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
+			"It trades for a sign-in of the key that makes the code, or, made by a turn, of that turn's agent's key. It is at permissions, for an API key and a turn alike. agentbus open does not call this: it asks the service through its socket in the data folder, which only the person's OS user can open, with a proof read from that folder, and which needs no key (an agent on the same machine runs as that user, so it can too), so the person gets back in with every key revoked. A turn whose agent's key forbids permissions gets 403, since the code trades for a sign-in that acts as a key; any other turn may make one, as it may make a key. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
 		replies: []reply{ok(200, SignInCode{}, "The new code."), badRequest},
 		serve:   plain((*API).newSignInCode)},
-}, packageRoutes, commandRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, automationRoutes, integrationRoutes, integrationHTTPRoutes, apiKeyRoutes, []route{modelsRoute})
+}, packageRoutes, commandRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, automationRoutes, integrationRoutes, integrationHTTPRoutes, apiKeyRoutes, agentFileRoutes(), []route{modelsRoute})
 
 // wholePaths are the routes' paths that hold no parameter.
 var wholePaths = map[string]bool{}
@@ -1061,6 +1078,9 @@ func (a *API) route(w http.ResponseWriter, r *http.Request, g run.Grant) {
 			if a.beforeServe != nil {
 				a.beforeServe(r)
 			}
+			if rt.op != "streamEvents" { // it asks of each event, and needs the connection
+				w = a.tellingTo(w, r)
+			}
 			rt.serve(a, w, r, id)
 			return
 		}
@@ -1115,7 +1135,7 @@ func plannedRefused() string {
 // served are the built-ins this binary carries; adding one is
 // POST /api/v0/agents with from, and one of the caller's own goes there as file.
 var packageRoutes = []route{
-	{method: "GET", path: "/api/v0/packages", op: "listPackages", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/packages", op: "listPackages", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Packages",
 		summary: "List packages",
 		doc: "The packages control serves, by kind and then name: facts only, with the first line of each description as summary, and needs, what it needs to work: a secret, something a runner must have, each with how to get it and whether it is met now, and for an agent the policy lines its role needs. They can be read before anything is added, and an unmet one stops no add. The whole package is read from GET /api/v0/packages/{kind}/{id}.\n\n" +
@@ -1127,7 +1147,7 @@ var packageRoutes = []route{
 		replies:   []reply{ok(200, PackageList{}, "The packages."), badRequest},
 		wrappable: true,
 		serve:     plain((*API).listPackages)},
-	{method: "GET", path: "/api/v0/packages/{kind}/{id}", op: "getPackage", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/packages/{kind}/{id}", op: "getPackage", level: policy.Read, in: inNone, open: openShared,
 		idDoc:   "The package's name, such as founder.",
 		tag:     "Packages",
 		summary: "Get a package",
@@ -1135,15 +1155,15 @@ var packageRoutes = []route{
 			"kind is the singular word, agent, while the registry repository's folder is plural: agents/founder.yaml is GET /api/v0/packages/agent/founder.",
 		replies: []reply{ok(200, packages.Package{}, "The package."), badRequest, fail(404, "No such package.")},
 		serve:   (*API).getPackage},
-	{method: "POST", path: "/api/v0/packages/check", op: "checkPackage", level: policy.Read, in: inNone,
+	{method: "POST", path: "/api/v0/packages/check", op: "checkPackage", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Packages",
 		summary: "Check a package",
 		doc: "Check a package, sent as the body in YAML or JSON, as a file of the registry repository holds it. Nothing is stored. " +
 			"It is the one check: the same code checks the built-ins this binary carries, the registry repository's pull requests (agentbus packages check), and every package read. " +
 			"The reply says whether it is valid and, when it is not, the field and why: one refusal, the first found. " +
-			"It refuses any field that could hold a secret (by its name, such as api_key or token, or a value shaped like a key), a value that holds $inputs other than as the whole value $inputs.<name>, and an input no field uses. " +
+			"It refuses any field that could hold a secret (by its name, such as api_key or token, or a value that holds a key or a token of AgentBus), a value that holds $inputs other than as the whole value $inputs.<name>, and an input no field uses. " +
 			"An agent's spec is checked as POST /api/v0/agents checks its body, with each input's default, first enum value or a fitting sample in its place. " +
-			"An agent package may have needs, with policy only: the lines its role needs, checked as the policy of POST /api/v0/keys is, with no $inputs. Another field there, such as a harness or a server it depends on, is refused: this release matches no runner to them. " +
+			"An agent package may have needs, with runner and policy. runner lists what a machine must have to run the agent's turns: each entry has a name, such as a tool, and optionally a version range, or an os, and says in how what a person does to meet it. The agent's turns run only on a machine that has all of it. policy is the lines its role needs, checked as the policy of POST /api/v0/keys is, with no $inputs. Any other field there is refused. " +
 			"A tool's call is checked against this API: refused are a route that does not exist or that no turn may call, a body field the route does not take, an input the package does not have or does not use, an input in the path that may be absent, and more than one call. " +
 			"An automation is checked as POST /api/v0/automations with dry_run checks it. " +
 			"A policy's spec (allow, forbid) is checked by its shape: each line has an action, and optionally on and except; on, present, and each object of except must be written Type::name, never empty; " +

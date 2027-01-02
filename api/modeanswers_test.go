@@ -145,16 +145,18 @@ func TestAScratchTurnsEventsAreGuarded(t *testing.T) {
 	if err != nil || !found {
 		t.Fatal(err)
 	}
+	other := e.newSession(t, folder, false)
+	made := keyWith(t, e, token, "k", "")
 	for _, c := range []struct {
 		name string
 		ev   event.Event
 		c, o bool
 	}{
 		{"a secret", event.Event{Kind: event.SecretSet}, false, true},
-		{"a key", event.Event{Kind: event.KeyCreated, KeyID: "key_1", KeyName: "k"}, false, true},
+		{"a key", event.Event{Kind: event.KeyCreated, KeyID: made.ID, KeyName: made.Name}, false, true},
 		{"another folder", event.Event{Kind: event.FolderRegistered, FolderRef: "fld_0000000000000000", Machine: ws.Machine}, false, false},
 		{"a folder a session has", event.Event{Kind: event.FolderRegistered, FolderRef: ws.FolderRef, Machine: ws.Machine}, false, false},
-		{"another session's", event.Event{Kind: event.TurnCompleted, Session: "s_other"}, true, true},
+		{"another session's", event.Event{Kind: event.TurnCompleted, Session: other}, true, true},
 	} {
 		data, err := json.Marshal(c.ev)
 		if err != nil {

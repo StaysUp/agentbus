@@ -55,8 +55,8 @@ func addLifeRunner(t *testing.T, x *xproc, name string) *lifeRunner {
 	return &lifeRunner{x: x, name: name, root: real, folder: folderWith(t)}
 }
 
-// agyOnKey is a saved agent of agy on control's key: its turns run in the
-// session's own home (harness.Info.WallHome), and continue by agy's own resume.
+// agyOnKey is a saved agent of agy on control's key: its turns continue by
+// agy's own resume.
 func agyOnKey(t *testing.T, x *xproc) string {
 	t.Helper()
 	agentBody := map[string]any{"home": "person", "mode": "direct", "name": "agy on its key", "harness": "agy", "access": "api"}

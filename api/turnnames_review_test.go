@@ -177,9 +177,9 @@ func TestTurnAgentIDBeatsAName(t *testing.T) {
 	withAgents(t, e)
 	first := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"First","harness":"claude","access":"subscription","mode":"direct"}`))
 	gone := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Gone","harness":"claude","access":"subscription","mode":"direct"}`))
-	// Agents named after the other two's ids.
-	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(fmt.Sprintf(`{"name":%q,"harness":"claude","access":"subscription","mode":"direct"}`, first.ID)))
-	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(fmt.Sprintf(`{"name":%q,"harness":"claude","access":"subscription","mode":"direct"}`, gone.ID)))
+	// Agents of 0.7.8 named after the other two's ids.
+	e.nameAs078(t, saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"As first","harness":"claude","access":"subscription","mode":"direct"}`)).ID, string(first.ID))
+	e.nameAs078(t, saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"As gone","harness":"claude","access":"subscription","mode":"direct"}`)).ID, string(gone.ID))
 	if resp, raw := do(t, e.req(t, "DELETE", "/api/v0/agents/"+string(gone.ID), nil)); resp.StatusCode >= 300 {
 		t.Fatalf("remove: %d %s", resp.StatusCode, raw)
 	}

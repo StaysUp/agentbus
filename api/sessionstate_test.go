@@ -148,7 +148,7 @@ func TestSessionRetryKeepsTheFirstMessageAndFolder(t *testing.T) {
 	wantSession(t, e, id, "Fix the cart bug", ref, "failed")
 
 	now := time.Now().UTC()
-	if _, _, err := e.store.Append(event.Event{ID: "ts_retry", Kind: event.TurnStarted, Time: now, Session: id, Turn: "t_retry", Text: "Please try again", Harness: "claude", Folder: t.TempDir(), FolderRef: ref, Machine: machine}); err != nil {
+	if _, _, err := e.store.Append(event.Event{ID: "ts_retry", Kind: event.TurnStarted, Time: now, Session: id, Turn: retry.Turn, Text: "Please try again", Harness: "claude", Folder: t.TempDir(), FolderRef: ref, Machine: machine}); err != nil {
 		t.Fatal(err)
 	}
 	list, one := sessionViews(t, e, id)
@@ -204,6 +204,65 @@ func TestSessionKeepsFolderWhenReportIsStale(t *testing.T) {
 	wantSession(t, e, id, "Fix the cart bug", ref, "submitted")
 }
 
+// After the first turn starts, the title is the text the record kept.
+// The queued prompt must not replace a credential the record hid.
+func TestSessionKeepsTheRecordedTitleAfterTheTurnStarts(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	ref, machine := e.folderRef(t, t.TempDir())
+	r := e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine})
+	id := e.makeSession(t, e.makeWorkspace(t, ref, machine, false))
+	code, first, raw := postTurnBody(t, e, `{"session":"`+id+`","agent":"claude","prompt":"use key SECRETVALUE"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("first turn: %d %s", code, raw)
+	}
+	j, a, ok, err := e.q.Take(r.ID, time.Minute, queue.LaneInteractive)
+	if err != nil || !ok || j.Turn != first.Turn {
+		t.Fatalf("take: ok=%v turn=%s err=%v", ok, j.Turn, err)
+	}
+	if _, _, err := e.q.Start(r.ID, a.ID, a.Number, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.q.AddEvents(r.ID, a.ID, a.Number, 1, []queue.AttemptEvent{{
+		Seq: 1, Time: time.Now().UTC(), Kind: "turn.created",
+		Data: json.RawMessage(`{"session":"` + j.Session + `","turn":"` + j.Turn + `"}`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.store.Append(event.Event{ID: "ts_hidden", Kind: event.TurnStarted, Time: time.Now().UTC(), Session: id, Turn: first.Turn, Text: "use key [hidden]", Harness: "claude", FolderRef: ref, Machine: machine}); err != nil {
+		t.Fatal(err)
+	}
+	list, one := sessionViews(t, e, id)
+	for _, s := range []Session{list, one} {
+		if s.Title != "use key [hidden]" || strings.Contains(s.Title, "SECRETVALUE") {
+			t.Errorf("title %q, want the recorded text", s.Title)
+		}
+	}
+}
+
+// A session first seen from a terminal already has a title. A later
+// continuation that is still waiting must not replace it.
+func TestTerminalSessionKeepsItsTitleWhenAContinuationWaits(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	folder := t.TempDir()
+	ref, machine := e.folderRef(t, folder)
+	now, no := time.Now().UTC(), false
+	for _, ev := range []event.Event{
+		{ID: "wc_term", Kind: event.WorkspaceCreated, Time: now, Workspace: "term", Folder: folder, FolderRef: ref, Machine: machine, Sandbox: &no},
+		{ID: "ts_term", Kind: event.TurnStarted, Time: now, Session: "term", Turn: "t_term", Text: "From the terminal", Harness: "claude", Folder: folder, FolderRef: ref, Machine: machine},
+	} {
+		if _, _, err := e.store.Append(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, _, raw := postTurnBody(t, e, `{"session":"term","agent":"claude","prompt":"Please continue"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("continuation: %d %s", code, raw)
+	}
+	wantSession(t, e, "term", "From the terminal", "", "submitted")
+}
+
 // A folder its machine reports missing is left out. The title stays.
 func TestSessionHidesAMissingFolder(t *testing.T) {
 	t.Parallel()
@@ -216,6 +275,29 @@ func TestSessionHidesAMissingFolder(t *testing.T) {
 	}
 	wantSession(t, e, id, "Fix the cart bug", ref, "submitted")
 	reportMissing(t, e)
+	wantSession(t, e, id, "Fix the cart bug", "", "submitted")
+}
+
+// After a missing folder leaves the report, the reference stays hidden.
+// An absent report is not a sign the folder is there.
+func TestSessionHidesAFolderTheReportDropped(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	ref, machine := e.folderRef(t, t.TempDir())
+	id := e.makeSession(t, e.makeWorkspace(t, ref, machine, false))
+	code, _, raw := postTurnBody(t, e, `{"session":"`+id+`","agent":"claude","prompt":"Fix the cart bug"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("post turn: %d %s", code, raw)
+	}
+	wantSession(t, e, id, "Fix the cart bug", ref, "submitted")
+	c := &queue.Capabilities{Machine: machine}
+	if r, err := e.q.GetRunner(queue.DefaultTeam, e.reporter); err == nil {
+		e.gen = max(e.gen, r.Generation)
+	}
+	e.gen++
+	if _, err := e.q.RunnerBeat(e.reporter, queue.Beat{Generation: e.gen, Report: c, Probed: true}); err != nil {
+		t.Fatal(err)
+	}
 	wantSession(t, e, id, "Fix the cart bug", "", "submitted")
 }
 

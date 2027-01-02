@@ -98,10 +98,7 @@ func TestXProcATurnNamesItsMachine(t *testing.T) {
 
 	_ = far.Process.Signal(syscall.SIGTERM)
 	_, _ = far.Process.Wait()
-	moveClockOn(t, clock, 2*time.Minute)
-	if code, b := x.do("POST", "/api/v0/runners/"+f.Machine+"/remove", nil); code != 204 {
-		t.Fatalf("remove the machine: %d %s", code, b)
-	}
+	x.removeStopped(clock, f.Machine, 2*time.Minute)
 	for _, turn := range []string{runs.Turn, waits.Turn} {
 		if s, m := x.turnMachine(turn); s != "completed" || m != f.Machine {
 			t.Fatalf("turn %s once its machine is removed: %s, machine %q, want completed, %q", turn, s, m, f.Machine)

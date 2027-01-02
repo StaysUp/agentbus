@@ -164,7 +164,13 @@ func TestEndSaysWhenNothingCouldBeListed(t *testing.T) {
 	}{{"no answer", false}, {"an error", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			asked, never := make(chan struct{}, 1), make(chan struct{})
-			proctag.Through(func() ([]proctag.Proc, error) {
+			t.Cleanup(func() { close(never) })
+			var log endLog
+			exited := make(chan struct{})
+			close(exited)
+			turn := testTurn()
+			d := newEnding(noTree(), turn, "turn="+turn, 0, log.logf, exited)
+			d.listed = func() ([]proctag.Proc, error) {
 				select {
 				case asked <- struct{}{}:
 				default:
@@ -173,14 +179,7 @@ func TestEndSaysWhenNothingCouldBeListed(t *testing.T) {
 					<-never
 				}
 				return nil, errors.New("unread")
-			})
-			t.Cleanup(func() { proctag.Through(nil) })
-			t.Cleanup(func() { close(never) })
-			var log endLog
-			exited := make(chan struct{})
-			close(exited)
-			turn := testTurn()
-			d := newEnding(noTree(), turn, "turn="+turn, 0, log.logf, exited)
+			}
 			limit := make(chan time.Time)
 			var limits atomic.Int32
 			d.after = func(time.Duration) <-chan time.Time { limits.Add(1); return limit }
@@ -220,7 +219,11 @@ func TestEndListsAgainAfterAFailure(t *testing.T) {
 		return len(self) == 1
 	})
 	var asks atomic.Int32
-	proctag.Through(func() ([]proctag.Proc, error) {
+	var log endLog
+	exited := make(chan struct{})
+	close(exited)
+	d := newEnding(noTree(), turn, "turn="+turn, 0, log.logf, exited)
+	d.listed = func() ([]proctag.Proc, error) {
 		if asks.Add(1) <= 2 {
 			return nil, errors.New("unread")
 		}
@@ -228,12 +231,8 @@ func TestEndListsAgainAfterAFailure(t *testing.T) {
 			return nil, nil
 		}
 		return slices.Clone(self), nil
-	})
-	t.Cleanup(func() { proctag.Through(nil) })
-	var log endLog
-	exited := make(chan struct{})
-	close(exited)
-	newEnding(noTree(), turn, "turn="+turn, 0, log.logf, exited).finish()
+	}
+	d.finish()
 	s := log.String()
 	if proctest.Alive(pid) {
 		t.Errorf("the stray (pid %d) outlived an end whose later listings answered:\n%s", pid, s)
@@ -255,8 +254,6 @@ func TestDeadlineWaitsOnNoListing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			answer := make(chan struct{})
 			release := sync.OnceFunc(func() { close(answer) })
-			proctag.Through(func() ([]proctag.Proc, error) { <-answer; return nil, errors.New("unread") })
-			t.Cleanup(func() { proctag.Through(nil) })
 			t.Cleanup(release)
 			dir := t.TempDir()
 			cmd := exec.Command("/bin/sh", "-c", tc.script)
@@ -277,6 +274,7 @@ func TestDeadlineWaitsOnNoListing(t *testing.T) {
 			var log endLog
 			turn := testTurn()
 			d := newEnding(tree, turn, "turn="+turn, 50*time.Millisecond, log.logf, exited)
+			d.listed = func() ([]proctag.Proc, error) { <-answer; return nil, errors.New("unread") }
 			if tc.name == "begin" {
 				d.begin(endStop)
 			}
@@ -308,17 +306,17 @@ func TestEndWaitsForWhatNoLongerShowsItsTag(t *testing.T) {
 		t.Fatalf("the stray is listed %d times", len(ps))
 	}
 	var once atomic.Bool
-	proctag.Through(func() ([]proctag.Proc, error) {
+	var log endLog
+	exited := make(chan struct{})
+	close(exited)
+	d := newEnding(noTree(), turn, "turn="+turn, 50*time.Millisecond, log.logf, exited)
+	d.listed = func() ([]proctag.Proc, error) {
 		if once.Swap(true) {
 			return nil, nil
 		}
 		return slices.Clone(ps), nil
-	})
-	t.Cleanup(func() { proctag.Through(nil) })
-	var log endLog
-	exited := make(chan struct{})
-	close(exited)
-	newEnding(noTree(), turn, "turn="+turn, 50*time.Millisecond, log.logf, exited).finish()
+	}
+	d.finish()
 	if proctest.Alive(pid) {
 		t.Errorf("the stray (pid %d) outlived the end:\n%s", pid, log.String())
 	}

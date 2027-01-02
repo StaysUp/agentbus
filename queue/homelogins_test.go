@@ -1,10 +1,14 @@
 package queue
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/policy"
 )
 
 // P3 (2026-12-21): an agent home's login row has its own age: the last beat
@@ -67,5 +71,55 @@ func TestHomeLoginHasItsOwnAge(t *testing.T) {
 	}
 	if got, why := read(); got.Login != harness.LoginUnknown || why != ReasonOlderAgentBus {
 		t.Fatalf("a refused runner: %+v %s", got, why)
+	}
+}
+
+// The homes to make ahead are those of saved agents with login home whose key is
+// live: none for one on a key or on the machine's login, one saved before 0.7.8,
+// one removed, or one whose key ended with the key above it.
+func TestWantedHomes(t *testing.T) {
+	q := keysQueue(t)
+	maker := madeKey(t, q, "maker", "", policy.Spec{})
+	add := func(id, login string, c agentrow.Change) {
+		t.Helper()
+		c.Keys = []string{id}
+		if _, err := q.AddAgent(id, json.RawMessage(`{"id":"`+id+`","harness":"codex","home":"agent","login":"`+login+`"}`), policy.Spec{}, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("a_home", "home", agentrow.Change{})
+	add("a_key", "none", agentrow.Change{})
+	add("a_machine", "machine", agentrow.Change{})
+	add("a_before", "", agentrow.Change{})
+	add("a_removed", "home", agentrow.Change{})
+	add("a_ended", "home", agentrow.Change{Asker: byRef(maker.ID)})
+	wanted := func() (int64, []string) {
+		t.Helper()
+		mark, homes, err := q.WantedHomes(DefaultTeam, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, h := range homes {
+			out = append(out, string(h.Agent))
+		}
+		return mark, out
+	}
+	before, got := wanted()
+	if !slices.Equal(got, []string{"a_home", "a_removed", "a_ended"}) {
+		t.Fatalf("wanted %q", got)
+	}
+	if err := q.RemoveAgent("a_removed", agentrow.Change{Keys: []string{"a_removed"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.RevokeKey(DefaultTeam, maker.ID); err != nil {
+		t.Fatal(err)
+	}
+	mark, got := wanted()
+	if !slices.Equal(got, []string{"a_home"}) || mark == before {
+		t.Errorf("wanted %q at %d (was %d), want a_home alone at a new mark", got, mark, before)
+	}
+	if _, homes, err := q.WantedHomes(DefaultTeam, mark); err != nil || homes != nil {
+		t.Errorf("with nothing changed: %v %v", homes, err)
 	}
 }

@@ -67,7 +67,6 @@ import (
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/notice"
-	"github.com/staysup/agentbus/policy"
 )
 
 // RetryPolicy is how a turn whose vendor could not be reached is continued.
@@ -305,21 +304,7 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		if as.Harness != spec.Harness || as.Access != spec.Access {
 			spec.Model = ""
 		}
-		// An agent of box: asker keeps the box that ask gave it, and never
-		// leaves one: no turn asks for a retry, so who asked is read off the
-		// turn it continues.
-		box := spec.AgentBox
-		if as.AgentBox != policy.BoxAsker {
-			box = as.AgentBox
-		} else if box != "" {
-			asked := j.Links
-			asked.Retry = nil
-			if box, err = askedBox(tx, j.Team, as, asked); err != nil {
-				return "", err
-			}
-		}
 		spec.RunsOn(as)
-		spec.AgentBox = box
 	}
 	// A session whose agent is shell (a command session) runs prompts as
 	// command lines: the go-on prompt is none, and a command line runs only
@@ -376,6 +361,7 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	} else if err != nil {
 		return "", err
 	}
+	spec = unboxed(KindTurn, spec)
 	sb, _ := json.Marshal(spec)
 	lb, _ := json.Marshal(stored(links))
 	at := nanos(now)

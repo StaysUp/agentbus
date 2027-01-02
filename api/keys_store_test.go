@@ -18,6 +18,7 @@ import (
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/queue/queuetest"
+	"github.com/staysup/agentbus/run"
 )
 
 // memKeys is a KeyStore in memory, for an API a test builds with no queue.
@@ -45,11 +46,45 @@ type memSignIn struct {
 // API built on a real queue keeps its keys there, as control does, so the
 // walk up a job's keys (queue.Live) finds them.
 func keysIn(q *queue.Queue, key string) queueKeys {
-	k, err := q.CreateKey(queue.DefaultTeam, "test", policy.Root(), nil, HashOf(key), time.Now())
+	k, err := q.CreateKey(queue.DefaultTeam, "test", sharesAll(), nil, HashOf(key), time.Now())
 	if err != nil {
 		panic(err)
 	}
 	return queueKeys{q, k.ID}
+}
+
+// sharesAll is a root's lines that share all it makes with every key below it. Most
+// tests are of what a line takes from a key below, so their first key holds it. Of
+// what a key sees with no such line, see sight_test.go.
+func sharesAll() policy.Spec {
+	s := policy.Root()
+	for _, l := range policy.Levels() {
+		for _, typ := range []string{policy.Agent, policy.Session, policy.Automation, policy.KeyType} {
+			s.Allow = append(s.Allow, policy.Rule{Action: l.String(), On: typ + "::**"})
+		}
+	}
+	return s
+}
+
+func sharesAllJSON() string {
+	b, _ := json.Marshal(sharesAll())
+	return string(b)
+}
+
+// automationOf records an automation of e's first key, with an empty file.
+func (e *env) automationOf(t *testing.T, id ids.AutomationID, name string) {
+	t.Helper()
+	if _, err := e.store.AppendOnce(event.Event{ID: automationAddedID(id), Kind: event.AutomationAdded,
+		Automation: &event.Automation{ID: id, Name: name, KeyID: e.api.cfg.Keys.(queueKeys).first, File: json.RawMessage(`{}`)}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readerOf is a caller of a key with lines, below e's first key, which shares all.
+func readerOf(t *testing.T, e *env, lines policy.Spec) *caller {
+	t.Helper()
+	first, all := e.api.cfg.Keys.(queueKeys).first, sharesAll()
+	return &caller{Grant: run.KeyGrant("own_x", "key_00000000000000aa", "k", []policy.Link{{Key: first, Spec: &all}, {Key: "k", Spec: &lines}}), limits: noLimits{}, sight: e.api.newSight()}
 }
 
 // savedIn is q's saved agents, with the general ones (queuetest.General) saved
@@ -89,7 +124,7 @@ func (k queueKeys) Chain(team, ref string) ([]policy.Link, error) {
 // keysOf is a key store whose one key, named test, is key.
 func keysOf(key string) *memKeys {
 	m := &memKeys{keys: map[string]*memKey{}}
-	if _, err := m.CreateKey(queue.DefaultTeam, "test", policy.Root(), nil, HashOf(key), time.Now()); err != nil {
+	if _, err := m.CreateKey(queue.DefaultTeam, "test", sharesAll(), nil, HashOf(key), time.Now()); err != nil {
 		panic(err)
 	}
 	return m
@@ -124,7 +159,7 @@ func (m *memKeys) CreateKeyBy(_, name string, spec policy.Spec, asker *queue.By,
 	if err != nil {
 		return queue.Key{}, err
 	}
-	if gap := policy.Covered(m.chain(maker), spec); gap != nil {
+	if gap := policy.Covered(m.chain(maker), spec, nil); gap != nil {
 		return queue.Key{}, gap
 	}
 	m.n++
@@ -326,7 +361,7 @@ func (m *memKeys) Key(_, id string) (queue.Key, error) {
 
 // UpdateKey, MadeBelow and OpenWork need the queue's rows: a test of them runs
 // on one (newJobsEnv).
-func (m *memKeys) UpdateKey(string, string, *queue.By, int, policy.Spec, json.RawMessage, time.Time) (queue.Key, error) {
+func (m *memKeys) UpdateKey(string, string, *queue.By, int, queue.KeyChange, json.RawMessage, time.Time) (queue.Key, error) {
 	return queue.Key{}, errors.New("memKeys changes no key: use newJobsEnv")
 }
 

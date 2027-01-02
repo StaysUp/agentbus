@@ -914,7 +914,7 @@ func (a *API) runCaller(of *event.Automation) (c *caller, err error) {
 	if err != nil {
 		return nil, err
 	}
-	c = &caller{Grant: run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain), limits: noLimits{}}
+	c = &caller{Grant: run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain), limits: noLimits{}, sight: a.newSight()}
 	if of.Turn != "" {
 		j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, of.Turn)
 		if err != nil {

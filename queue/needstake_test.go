@@ -30,7 +30,7 @@ func TestTheNeedsFunctionIsOnEveryConnection(t *testing.T) {
 			QueryRow(string, ...any) *sql.Row
 		}, goos string) (got bool) {
 			t.Helper()
-			if err := c.QueryRow(`SELECT agentbus_needs('[{"os":"linux"}]', 'claude', ?, '[{"name":"claude","installed":true}]', '[]', '[]', 1, 0, NULL, 1)`, goos).Scan(&got); err != nil {
+			if err := c.QueryRow(`SELECT agentbus_needs('[{"os":"linux"}]', NULL, 'claude', ?, '[{"name":"claude","installed":true}]', '[]', '[]', 1, 0, NULL, 1)`, goos).Scan(&got); err != nil {
 				t.Fatalf("%s: %v", when, err)
 			}
 			return got
@@ -69,7 +69,7 @@ func needingAgent(t *testing.T, q *Queue, id string, list ...needs.RunnerNeed) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.AddAgent(id, data, policy.Spec{}, agentrow.Change{Keys: []string{id}}, nil); err != nil {
+	if _, err := q.AddAgent(id, data, policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -173,21 +173,25 @@ func TestHasNeedsReadsTheReportAsItStands(t *testing.T) {
 	old := nanos(needClock.Add(-24 * time.Hour))
 	claude, linux := `[{"name":"claude","version":">=2.1.358"}]`, `[{"os":"linux"}]`
 	for _, c := range []struct {
-		name               string
-		list, clis, labels any
-		reported, protocol any
-		want               bool
+		name                    string
+		list, own, clis, labels any
+		reported, protocol      any
+		want                    bool
 	}{
-		{"now", claude, string(clis), "[]", now, nil, true},
-		{"from its enroll, no report yet", claude, string(clis), "[]", nil, nil, true},
-		{"stale", claude, string(clis), "[]", old, nil, false},
-		{"stale, with a label", claude, string(clis), `["claude@3"]`, old, nil, true},
-		{"refused by protocol", claude, string(clis), "[]", now, now, false},
-		{"no probe yet", claude, nil, "[]", now, nil, false},
-		{"no harness for a system's need", linux, `[{"name":"codex","installed":true}]`, "[]", now, nil, false},
-		{"no list", `{"os":"linux"}`, string(clis), "[]", now, nil, false},
+		{"now", claude, nil, string(clis), "[]", now, nil, true},
+		{"from its enroll, no report yet", claude, nil, string(clis), "[]", nil, nil, true},
+		{"stale", claude, nil, string(clis), "[]", old, nil, false},
+		{"stale, with a label", claude, nil, string(clis), `["claude@3"]`, old, nil, true},
+		{"refused by protocol", claude, nil, string(clis), "[]", now, now, false},
+		{"no probe yet", claude, nil, nil, "[]", now, nil, false},
+		{"no harness for a system's need", linux, nil, `[{"name":"codex","installed":true}]`, "[]", now, nil, false},
+		{"no list", `{"os":"linux"}`, nil, string(clis), "[]", now, nil, false},
+		{"its own need, met by a label", nil, `[{"name":"always_on","how":"h"}]`, string(clis), `["always_on"]`, now, nil, true},
+		{"its own need, not met", nil, `[{"name":"always_on","how":"h"}]`, string(clis), "[]", now, nil, false},
+		{"its package's met, its own not", claude, `[{"os":"darwin","how":"h"}]`, string(clis), "[]", now, nil, false},
+		{"its own not a list", claude, `{"os":"linux"}`, string(clis), "[]", now, nil, false},
 	} {
-		if got := hasNeeds([]driver.Value{c.list, "claude", "linux", c.clis, c.labels, "[]", c.reported, int64(0), c.protocol, now}); got != c.want {
+		if got := hasNeeds([]driver.Value{c.list, c.own, "claude", "linux", c.clis, c.labels, "[]", c.reported, int64(0), c.protocol, now}); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}

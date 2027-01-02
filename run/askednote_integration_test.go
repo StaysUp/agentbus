@@ -20,9 +20,8 @@ import (
 func TestAskedLineGoesAsANote(t *testing.T) {
 	for _, h := range []string{"claude", "codex", "opencode"} {
 		d := t.TempDir()
-		var walls []Wall
-		e, _ := toolsEngine(t, d, &walls)
-		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
+		e, _ := toolsEngine(t, d)
+		e.cfg.ReplayBase = func(string, string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 		var notes []string
 		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames,
 			Origin: &event.Origin{Kind: event.OriginAsked, Session: "s0000001", Turn: "t_asker"},
@@ -46,9 +45,8 @@ func TestAskedLineGoesAsANote(t *testing.T) {
 func TestAskedLineInScratch(t *testing.T) {
 	const own, asker = "s0000002", "s0000001"
 	for scratch, want := range map[string]string{asker: "You work in the same scratch folder as that agent", own: "You work in a scratch folder of your own, which started empty."} {
-		var walls []Wall
-		e, _ := toolsEngine(t, t.TempDir(), &walls)
-		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
+		e, _ := toolsEngine(t, t.TempDir())
+		e.cfg.ReplayBase = func(string, string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 		var notes []string
 		turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Scratch: scratch, NewSession: own, Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL,
 			Origin: &event.Origin{Kind: event.OriginAsked, Session: asker, Turn: "t_asker"},
@@ -67,8 +65,7 @@ func TestAskedLineInScratch(t *testing.T) {
 // instructions, as before.
 func TestAskedLineStaysWithoutReplay(t *testing.T) {
 	d := t.TempDir()
-	var walls []Wall
-	e, _ := toolsEngine(t, d, &walls)
+	e, _ := toolsEngine(t, d)
 	var notes []string
 	turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL,
 		Origin: &event.Origin{Kind: event.OriginAsked, Session: "s0000001", Turn: "t_asker"},

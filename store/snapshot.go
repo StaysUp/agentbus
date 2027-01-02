@@ -54,6 +54,12 @@ type Session struct {
 	// empty for a session from before 0.7.6. Never sent: who started a
 	// session is told only as the API's mine, worked out for each caller.
 	OwnerKeys []string `json:"-"`
+	// OpenerKey is the key that opened it, by the same event's key_id: "" before that
+	// was recorded. Never sent.
+	OpenerKey string `json:"-"`
+	// Opening is that event's origin, what opened it: nil for a key by its own hand.
+	// Never sent (Origin).
+	Opening *event.Origin `json:"-"`
 	// Usage sums the model.responded events that carried usage. It is nil when
 	// none did: absent usage is unknown, never zero.
 	Usage *event.Usage `json:"usage" doc:"Sums the replies that carried usage. Null when none did: unknown, never zero."`
@@ -78,9 +84,11 @@ type Session struct {
 	// cut to TitleRunes. Absent with neither.
 	Title string `json:"title,omitempty" doc:"The latest rename, then the name given at creation, then the first message with text, cut to 120 characters. If no turn has started, the API shows the first turn's prompt instead, when you can read that turn. A retry keeps that first prompt."`
 	// TitleFromTurn is true when Title came from a turn.started, not a rename
-	// or a title given at creation. The API uses it to keep the first prompt
-	// after a later turn starts. Never sent.
-	TitleFromTurn bool `json:"-"`
+	// or a title given at creation. TitleTurn is that turn. The API uses them
+	// to keep the first prompt after a later turn starts, and to leave a
+	// title that a turn outside the queue already set. Never sent.
+	TitleFromTurn bool   `json:"-"`
+	TitleTurn     string `json:"-"`
 	// Archived is when the session's latest session.archived set it archived,
 	// nil when it is not archived (never archived, or the latest un-archived
 	// it). An archive hides the session from the default list, and each
@@ -126,8 +134,10 @@ func (s *Store) Snapshot() (Snapshot, error) {
 // paging would skip it. before is the previous page's next_before, naming its
 // last session by its unique last seq; the page is the sessions after it in the
 // order. next_before is set to the last one shown when an older one was left
-// out. The whole snapshot is still computed; the page bounds the answer.
-func (s *Store) Sessions(at, before int64, limit int) (Snapshot, error) {
+// out. The whole snapshot is still computed; the page bounds the answer. keep, unless
+// it is nil, is handed all of it once and gives those the caller may be told of: the
+// page is of these, so it is full however many others there are.
+func (s *Store) Sessions(at, before int64, limit int, keep func([]Session) ([]Session, error)) (Snapshot, error) {
 	// A pin above the latest seq would let later events in, which is what the
 	// pin is for keeping out, so it is capped to the latest; the API rejects it
 	// outright so a caller cannot page against a snapshot that never existed.
@@ -140,6 +150,11 @@ func (s *Store) Sessions(at, before int64, limit int) (Snapshot, error) {
 		return snap, err
 	}
 	all := snap.Sessions
+	if keep != nil {
+		if all, err = keep(all); err != nil {
+			return snap, err
+		}
+	}
 	if before > 0 {
 		// before is the last session of the previous page, named by its unique
 		// LastSeq. The next page is the sessions after it in the stable order,
@@ -175,6 +190,12 @@ const TitleRunes = 120
 // to finish with more conditions and GROUP BY session.
 const (
 	firstText = `SELECT session, json_extract(data, '$.text'), MIN(seq) FROM events
+		WHERE kind = 'turn.started'
+			AND COALESCE(json_extract(data, '$.probe'), 0) <> 1
+			AND COALESCE(json_extract(data, '$.text'), '') <> ''`
+	// firstTextTurn is the turn of that same first text: the bare turn comes
+	// from the row MIN(seq) picked, as firstText's text does.
+	firstTextTurn = `SELECT session, COALESCE(json_extract(data, '$.turn'), ''), MIN(seq) FROM events
 		WHERE kind = 'turn.started'
 			AND COALESCE(json_extract(data, '$.probe'), 0) <> 1
 			AND COALESCE(json_extract(data, '$.text'), '') <> ''`

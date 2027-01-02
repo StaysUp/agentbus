@@ -15,7 +15,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -235,6 +234,11 @@ func (q *Queue) SessionFolder(team, session string) (ref, machine string, err er
 // that turn was asked. guard is
 // createAt's: a delivery it refuses is not made, and its error is returned.
 func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, guard func(*sql.Tx) error) (string, string, error) {
+	if j.Kind == KindTurn {
+		if why, err := q.onMayHear(team, maker, j.Session); err != nil || why != "" {
+			return "", why, err
+		}
+	}
 	reply, err := q.replyOf(j)
 	if err != nil {
 		return "", "", err
@@ -287,7 +291,7 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		if ferr != nil {
 			return "", "", ferr
 		}
-		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Machine: first.Machine, NotUsable: first.NotUsable, Scratch: first.Scratch, ScratchOwn: first.ScratchOwn}
+		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Machine: first.Machine, NotUsable: first.NotUsable, Scratch: first.Scratch}
 		if dt.Workspace == "" {
 			// The delivery session's first turn named no workspace, so the session
 			// is its own workspace: take that from the resolver (workspaceID), never
@@ -296,7 +300,7 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		}
 	}
 	spec := Spec{Session: ids.SessionID(toSession), Workspace: ids.WorkspaceID(dt.Workspace), FolderRef: dt.FolderRef, Machine: dt.Machine,
-		NotUsable: dt.NotUsable, Scratch: dt.Scratch, ScratchOwn: dt.ScratchOwn, Prompt: d.prompt}
+		NotUsable: dt.NotUsable, Scratch: dt.Scratch, Prompt: d.prompt}
 	// A session whose place runs no turns hears nothing more: said before its agent
 	// is read, so none is made the session's for it.
 	if no, err := q.turnRefusal(q.db, team, KindTurn, Spec{Workspace: spec.Workspace, NotUsable: spec.NotUsable, Scratch: spec.Scratch}, ids.SessionID(toSession)); err != nil {
@@ -344,8 +348,8 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		// session's workspace), so it can refuse an agent that workspace gives
 		// more room than its mode before it becomes the session's.
 		where := from
-		where.Workspace, where.FolderRef, where.Machine, where.NotUsable, where.Scratch, where.ScratchOwn =
-			spec.Workspace, spec.FolderRef, spec.Machine, spec.NotUsable, spec.Scratch, spec.ScratchOwn
+		where.Workspace, where.FolderRef, where.Machine, where.NotUsable, where.Scratch =
+			spec.Workspace, spec.FolderRef, spec.Machine, spec.NotUsable, spec.Scratch
 		where.Folder = ""
 		as, why, err := agent(ids.SessionID(toSession), where)
 		if err != nil {
@@ -421,7 +425,7 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 	var removed *RunnerRemovedError
 	switch {
 	case errors.As(err, &removed):
-		return "", "the asking session's machine " + strconv.Quote(removed.Machine) + " was removed", nil
+		return "", askerRemoved(removed.Machine), nil
 	case err == nil:
 		return made.ID, "", nil
 	case errors.Is(err, ErrTreeRevoked):

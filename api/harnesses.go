@@ -74,8 +74,8 @@ type AccessOption struct {
 
 // RunnerHarness is one runner's report of one harness.
 type RunnerHarness struct {
-	Runner   string `json:"runner" doc:"The machine's id (con_ and 16 hex digits), as GET /api/v0/runners names it."`
-	Name     string `json:"name" doc:"The runner's name."`
+	Runner   string `json:"runner" names:"machine,leave" doc:"The machine's id (con_ and 16 hex digits), as GET /api/v0/runners names it."`
+	Name     string `json:"name" names:"machine,leave" doc:"The runner's name."`
 	Found    bool   `json:"found" doc:"The binary is on that runner's PATH."`
 	Version  string `json:"version,omitempty" doc:"From <bin> --version there."`
 	SignedIn *bool  `json:"signed_in,omitempty" doc:"Login as a yes or no: true for yes, false for no, absent for unknown. Kept beside login through 0.6.x; it goes in 0.7.0."`
@@ -98,7 +98,7 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	reports, _, err := a.runnerReports(r)
+	reports, _, _, err := a.runnersFor(r, "listHarnesses")
 	if err != nil {
 		a.internal(w)
 		return
@@ -216,7 +216,7 @@ func (a *API) listFolders(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
-	reports, _, err := a.runnerReports(r)
+	reports, _, _, err := a.runnersFor(r, "listFolders")
 	if err != nil {
 		a.internal(w)
 		return

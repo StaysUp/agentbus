@@ -34,7 +34,7 @@ func TestReplaceKeySecretClosesItsStream(t *testing.T) {
 	}
 	tell := func(kind string) {
 		t.Helper()
-		if _, _, err := e.store.Append(event.Event{ID: "evt_" + kind, Kind: event.Kind(kind), Time: time.Now().UTC()}); err != nil {
+		if _, _, err := e.store.Append(event.Event{ID: "evt_" + kind, Kind: event.RunnerGone, Time: time.Now().UTC()}); err != nil {
 			t.Fatal(err)
 		}
 	}

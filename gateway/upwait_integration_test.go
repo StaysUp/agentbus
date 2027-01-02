@@ -25,7 +25,6 @@ func TestUpstreamWaitHoldsRefusedCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	ln.Close() // nothing listens: each dial is refused
 
 	got := make(chan string, 1)
 	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,18 +36,8 @@ func TestUpstreamWaitHoldsRefusedCall(t *testing.T) {
 	u, _ := url.Parse("http://" + addr)
 	body := `{"model":"claude-x","messages":[{"role":"user","content":"hello"}]}`
 
-	// No wait: refused at once.
 	plain := httptest.NewServer(New(u, anthropic.Adapter{}, &event.Memory{}))
 	defer plain.Close()
-	resp, err := http.Post(plain.URL+"/v1/messages", "application/json", strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode < 500 {
-		t.Fatalf("without a wait: %d", resp.StatusCode)
-	}
-
 	g := New(u, anthropic.Adapter{}, &event.Memory{})
 	// The wait is set past any test's run: the hop comes back once a dial was
 	// refused, so the wait never runs out.
@@ -58,6 +47,20 @@ func TestUpstreamWaitHoldsRefusedCall(t *testing.T) {
 	g.proxy.Transport = rememberReply{refuser{waitUp{g: g, next: dialTold{g.proxy.Transport.(rememberReply).next.(refuser).next.(waitUp).next, refused}}}}
 	gw := httptest.NewServer(g)
 	defer gw.Close()
+	// Closed once both are open: one that opens after may be given its port. From
+	// here nothing listens, and each dial is refused.
+	ln.Close()
+
+	// No wait: refused at once.
+	resp, err := http.Post(plain.URL+"/v1/messages", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode < 500 {
+		t.Fatalf("without a wait: %d", resp.StatusCode)
+	}
+
 	go func() {
 		<-refused
 		l, err := net.Listen("tcp", addr)

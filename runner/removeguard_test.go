@@ -73,13 +73,13 @@ var engineAllowed = map[string]string{
 	"Start":           "a turn job starts its turn",
 	"Stop":            "a turn job stops its turn when control cancels it",
 	"Interrupt":       "a turn job interrupts its turn when control asks",
-	"WallNote":        "the words a turn's refused call is told",
 	"Models":          "the models the runner reports",
 	"ReadOwnModels":   "the models the runner reports",
 	"UserHome":        "a home job reads the machine user's home",
 	"HomeFolders":     "where the homes are, to measure and probe them",
 	"HomeMade":        "whether the runner made a home, to measure and probe it",
 	"MarkSignedIn":    "the probe notes an agent home's sign-in",
+	"MakeAgentHome":   "makeHomes makes the home of an agent that needs a login there before its first turn: it makes a folder and its record, and removes nothing",
 	"HoldsOwnLogin":   "the probe reads whether an agent home holds its own login",
 	"UnlinkPerson":    "the probe removes links to the person's login from an agent home: symbolic links only, by name through an os.Root at the home, never a file, a folder, a home or a link's target (run.AgentHomes.UnlinkPerson)",
 	"SavedTrees":      "the sweep reads the saved process trees",
@@ -90,6 +90,7 @@ var engineAllowed = map[string]string{
 	"RemoveHome":      "reclaimHome alone (homeRemovals), on an archive control recorded",
 	"RemoveAgentHome": "reclaimRecorded alone (homeRemovals), on an agent's removal control recorded",
 	"ClearIdleTemps":  "reclaimTurnTemps, the one function's turns' temp folders; a removal, so the funnel alone calls it",
+	"Now":             "the clock a turn's start is timed by (run.Steps); it reads the time and removes nothing",
 }
 
 func TestOnlyReclaimRemoves(t *testing.T) {

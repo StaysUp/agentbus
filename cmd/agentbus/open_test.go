@@ -27,7 +27,7 @@ func fakeOpen(t *testing.T) (home string, codes *int) {
 	n := new(int)
 	var log sockLog
 	self := func(net.Conn) (int, error) { return os.Getuid(), nil }
-	s, say := listenOpenSocket(home, self, true, func() string { *n++; return "http://127.0.0.1:1/?t=abc" }, log.logf)
+	s, say := listenOpenSocket(home, self, true, false, func() string { *n++; return "http://127.0.0.1:1/?t=abc" }, log.logf)
 	if say != "" {
 		t.Fatalf("no socket: %s", say)
 	}

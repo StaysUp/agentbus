@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,11 +26,13 @@ func xFresh(extra ...string) string {
 }
 
 // xVendor is a fake Anthropic that answers every call with streamedReply and
-// keeps every body it got, and the anthropic-beta it came with.
+// keeps every body it got, the anthropic-beta it came with, and the names of
+// AgentBus's own headers, which no vendor should get.
 type xVendor struct {
 	mu     sync.Mutex
 	bodies []string
 	betas  []string
+	own    []string
 	srv    *httptest.Server
 }
 
@@ -40,12 +43,24 @@ func newXVendor(t *testing.T) *xVendor {
 		v.mu.Lock()
 		v.bodies = append(v.bodies, string(b))
 		v.betas = append(v.betas, strings.Join(r.Header.Values("anthropic-beta"), "\n"))
+		for h := range r.Header {
+			if strings.HasPrefix(h, "X-Agentbus-") {
+				v.own = append(v.own, h)
+			}
+		}
 		v.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, streamedReply)
 	}))
 	t.Cleanup(v.srv.Close)
 	return v
+}
+
+// ownHeaders is the names of AgentBus's own headers the vendor got.
+func (v *xVendor) ownHeaders() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.own)
 }
 
 // with is the bodies the vendor got that hold s.

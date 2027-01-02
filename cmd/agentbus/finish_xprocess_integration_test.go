@@ -356,7 +356,7 @@ func fileThere(path string) bool { _, err := os.Lstat(path); return err == nil }
 // says finishing. It holds because a process's first report, sent in Enroll
 // before any take, replaces the last process's whole report: with that report
 // taken out, control read the old finishing and answered 15 takes 204 in
-// 12 ms, until the wall probe's beat replaced it.
+// 12 ms, until the runner's next beat replaced it.
 func TestXProcNextRunnerIsNotFinishing(t *testing.T) {
 	t.Parallel() // its own control, runner and data folders
 	f := startFinishRunner(t, "3h")

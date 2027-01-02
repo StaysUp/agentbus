@@ -146,7 +146,7 @@ func TestGuardRefusesClaudeStream(t *testing.T) {
 	}
 	e := refusedEvents(t, mem, 1)[0]
 	if e.ToolID != "toolu_push" || e.ToolName != "Bash" || e.Rule != bashReplaced || e.Turn != "t_1" ||
-		!strings.Contains(string(e.ToolInput), "git push origin main") || !strings.Contains(e.Text, "Bash with run_in_background=true is replaced by run_command") {
+		!strings.Contains(string(e.ToolInput), "git push origin main") || !strings.Contains(e.Text, "Bash with run_in_background=true did not run. ") {
 		t.Errorf("tool.refused %+v", e)
 	}
 
@@ -197,7 +197,7 @@ func TestGuardFixesClaudeHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(m.Messages[1].Content), `"name":"Bash"`) ||
-		!strings.Contains(string(m.Messages[2].Content), "replaced by run_command") {
+		!strings.Contains(string(m.Messages[2].Content), "Bash with run_in_background=true did not run. Long commands go to run_command.") {
 		t.Errorf("history %s", sent)
 	}
 	// The adapter reads the fixed request: the call completes, with the
@@ -253,7 +253,7 @@ func TestGuardRefusesCodexStream(t *testing.T) {
 	post(t, srv.URL+codexPath, next)
 	sent := upstream()[1]
 	if strings.Contains(sent, "AgentBusRefused_") || strings.Contains(sent, "unsupported") ||
-		!strings.Contains(sent, `"output":"Refused by the AgentBus gateway: exec_bg is replaced by run_command here.`) ||
+		!strings.Contains(sent, `"output":"Refused by the AgentBus gateway: exec_bg did not run. `) ||
 		!strings.Contains(sent, `"output":"a b"`) {
 		t.Errorf("history not fixed: %s", sent)
 	}

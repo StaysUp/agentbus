@@ -45,8 +45,8 @@ var runnerRoutes = []route{
 	{method: "POST", path: "/api/v0/runner/register", op: "registerRunner",
 		tag:     "Runners",
 		summary: "Register a runner",
-		doc: "Add the built-in runner of agentbus up, with the enrollment token that agentbus up makes at each start, keeps in memory and never writes. The token adds one runner: once a runner has enrolled with it, every enroll is refused (401) until agentbus up makes a new one, which it does at each start of its runner. Every other machine joins by agentbus join (POST /api/v0/runner/login). " +
-			"An enroll whose machine id names a machine with a runner seen in the last minute is refused (409) and adds nothing; a machine moves to a new runner while its runner is there only by agentbus join, which the person approves. " +
+		doc: "Add the built-in runner of agentbus up, with the enrollment token that agentbus up makes at each start, keeps in memory and never writes. The token adds one runner: once a runner has enrolled with it, every enroll is refused (401) until agentbus up makes a new one, which it does at each start of its runner. Every other machine joins by agentbus join (POST /api/v0/runner/join). " +
+			"An enroll whose machine id names a machine with a runner seen in the last minute is refused (409) and adds nothing; a machine moves to a new runner while its runner is there only by agentbus join, with a code made for it. " +
 			"The body is the runner's name, labels, capacity, protocol (control takes " + strconv.Itoa(jobs.MinProtocol) + " to " + strconv.Itoa(jobs.ProtocolVersion) + "; a runner of another gets 400; one of 26 gets no turn of an agent made from 0.7.8 on, which ends failed saying to update AgentBus there) and capabilities: its machine's id (machine: con_ and 16 hex digits, kept in folders.json in the state folder of the runner's own folder) and its folders, by reference. " +
 			"A capabilities.role is refused (400): agentbus connector was retired in 0.5. The machine's id has one key, machine, here and in a job's spec. " +
 			"The reply holds the runner's own token, this once, control's release, so a runner newer than control refuses to start, and the runner protocol control speaks (protocol), so a runner of 15 knows whether control serves its sessions' history.",
@@ -55,32 +55,29 @@ var runnerRoutes = []route{
 			fail(http.StatusUnauthorized, "No enrollment token, another one, or one a runner has already enrolled with."),
 			fail(http.StatusConflict, "The machine named has a runner now."), storeFailed},
 		self: true, serve: jobsRoute},
-	{method: "POST", path: "/api/v0/runner/login", op: "startLogin",
+	{method: "GET", path: "/api/v0/runner/join", op: "whoIsControl",
 		tag:     "Runners",
-		summary: "Ask to join a machine",
-		doc: "agentbus join (agentbus login does the same): a machine asks to become a runner, with no token. The reply holds a code for the machine to show and its runner token, this once. " +
-			"The token works for nothing but GET /api/v0/runner/login until the person types the code to approve the machine (POST /api/v0/runners/pending/{id}/approve). " +
-			"A request to join waits 15 minutes; at most 20 wait at once (429). The body is the same as register's, as application/json. " +
-			"It is taken only from a program: a request that carries Origin, or a Sec-Fetch-Site other than none, as a web page's does, is refused (403), and the reply never carries Access-Control-Allow-Origin. " +
-			"When it names a machine whose runner is online, its waiting row says so (machine_online).",
-		body: jobs.EnrollRequest{Protocol: jobs.ProtocolVersion},
-		replies: []reply{ok(201, jobs.LoginStarted{}, "Waiting for the person."), badRequest,
-			fail(415, "The body is not application/json."), fail(429, "Too many machines wait."), storeFailed},
+		summary: "Ask which control this is",
+		doc: "Control's id, before a machine joins or its runner starts, with no token. A machine keeps one runner folder for each control it joins, and finds the right one by this id, whatever address it reaches control by. " +
+			"A runner folder from before 0.8.1 does not say whose it is, so its machine asks with a proof that it holds the token of a runner this control let in. The proof is a hash made of this control's id and of the token's own hash: it is no credential, and another control can do nothing with it. Nobody is told whether control knows a machine by its id. " +
+			"It is refused (403) from a web page and never carries Access-Control-Allow-Origin.",
+		query:   []param{{name: "proof", doc: "The proof, 64 hex digits. Another shape is refused (400)."}},
+		replies: []reply{ok(200, jobs.ControlAnswer{}, "Which control this is."), badRequest, storeFailed},
+		public:  true, self: true, serve: jobsRoute},
+	{method: "POST", path: "/api/v0/runner/join", op: "joinMachine",
+		tag:     "Runners",
+		summary: "Join a machine",
+		doc: "agentbus join (agentbus login does the same): a machine becomes a runner, with no token but a join code made ahead (join_code, POST /api/v0/runners/codes). The reply holds its runner token, this once. Nothing waits and nobody approves it: whoever made the code did. " +
+			"The body is register's, as application/json, with the code and the machine's id (capabilities.machine). " +
+			"The code is used up by the request, whatever comes of it. A code that names no machine adds a new one only; a machine control knows needs a code made for it, and then keeps its row, its turns at once and its sessions, and its old runner token stops working. " +
+			"It is taken only from a program: a request that carries Origin, or a Sec-Fetch-Site other than none, as a web page's does, is refused (403), and the reply never carries Access-Control-Allow-Origin.",
+		body: jobs.JoinRequest{EnrollRequest: jobs.EnrollRequest{Protocol: jobs.ProtocolVersion}},
+		replies: []reply{ok(201, jobs.Enrolled{}, "The machine has joined: its runner and its token."), badRequest,
+			fail(401, "The join code is wrong, used or expired, or its maker may no longer approve a machine."),
+			fail(403, "The join code was made for another machine, or a web page asked."),
+			fail(409, "Control knows the machine, and the join code was not made for it."),
+			fail(415, "The body is not application/json."), storeFailed},
 		public: true, self: true, serve: jobsRoute},
-	{method: "GET", path: "/api/v0/runner/login", op: "loginState",
-		tag:     "Runners",
-		summary: "Read a sign-in",
-		doc:     "How a machine's sign-in stands, with the token POST /api/v0/runner/login gave: pending, approved (with the runner), refused, withdrawn, expired or removed. As that route, it is refused (403) from a web page and never carries Access-Control-Allow-Origin.",
-		replies: []reply{ok(200, jobs.LoginState{}, "The sign-in."), fail(401, "The token of a sign-in is required."), storeFailed},
-		self:    true, serve: jobsRoute},
-	{method: "DELETE", path: "/api/v0/runner/login", op: "withdrawLogin",
-		tag:     "Runners",
-		summary: "Withdraw a request to join",
-		doc: "The machine stops waiting, with the token POST /api/v0/runner/login gave: agentbus join sends it on Ctrl-C. The request leaves the pending list, its token works for nothing, and the record says runner.declined with reason withdrawn. " +
-			"It still counts toward the 20 requests that may wait at once until it would have expired. As that route, it is refused (403) from a web page and never carries Access-Control-Allow-Origin.",
-		replies: []reply{{status: 204, doc: "Withdrawn.", empty: true}, fail(401, "The token of a sign-in is required."),
-			fail(409, "The request waits no more: approved, refused, withdrawn or expired."), storeFailed},
-		self: true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/take", op: "takeWork",
 		tag:     "Runners",
 		summary: "Take work",
@@ -93,9 +90,10 @@ var runnerRoutes = []route{
 			"A job of a kind the runner does not run ends as a setup failure with a one-sentence refused. " +
 			"A folder job (spec.folder) names a path a person typed for that machine: the runner checks it is a directory it can read, registers it, and answers its reference in result.folder_ref, or refused. " +
 			"The server never stores the path: it hands it out with the job from memory, so a job taken after the server restarted has none and is refused. A folder job no runner took within 15 seconds ends. " +
-			"Control never reads or writes a folder; it knows one by its reference.",
+			"Control never reads or writes a folder; it knows one by its reference. " +
+			"A take that names agents, the mark of the last homes it got (0 for none), is also answered 200 with no job when the saved agents have changed since: agents is the new mark, and homes every agent that needs a login of its own on the machine. The runner makes each one's home where the tool is installed, and reports it in logins with the line that logs it in.",
 		body:    jobs.TakeRequest{Protocol: jobs.ProtocolVersion},
-		replies: []reply{ok(200, jobs.TakenWork{}, "A job."), {status: 204, doc: "Nothing to do.", empty: true}, badRequest, noAttempt, storeFailed},
+		replies: []reply{ok(200, jobs.TakenWork{}, "A job, or the homes to make."), {status: 204, doc: "Nothing to do.", empty: true}, badRequest, noAttempt, storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/heartbeat", op: "runnerHeartbeat",
 		tag:     "Runners",
@@ -103,7 +101,7 @@ var runnerRoutes = []route{
 		doc: "Mark the runner seen and set its capacity, and say which report generation it holds. A restarted runner sends it with generation 0 to check the identity it saved, and counts on from the generation in the reply. " +
 			"The runner probes its CLIs every probe_ms (from register and from every reply) and beats after each probe. It sends capabilities, its whole report, when the report changed, when the reply asks (report), and at least every 5 probe intervals; each whole report is a new generation, 1 more than the last, and a report the reply asked for is the body of the generation its beat named. " +
 			"A restarted runner sends its first report, with no wall and no CLIs yet, before it takes any work. " +
-			"A report replaces the one control holds; control stamps it reported by its own clock, and moves each row's since only when its login changed. Only a beat marked probed, sent right after the runner probed its CLIs, stamps the report reported; a report the wall loop or a folder job sends replaces it and leaves its age, so a stuck probe goes stale. " +
+			"A report replaces the one control holds; control stamps it reported by its own clock, and moves each row's since only when its login changed. Only a beat marked probed, sent right after the runner probed its CLIs, stamps the report reported; a report another loop or a folder job sends replaces it and leaves its age, so a stuck probe goes stale. " +
 			"A report not newer than control's, or a beat of an older generation, gets 409 with the generation control holds, and nothing of it is kept. " +
 			"A row named neither from the harness registry nor CUSTOM_ gets 400, and so does a known login (yes or no) for a harness whose entry has no status command. " +
 			"A runner of an older protocol is answered 200 and kept seen; its take and register are refused, and the take keeps the refusal on its row (GET /api/v0/runners older_protocol).",
@@ -196,14 +194,14 @@ var runnerRoutes = []route{
 		doc: "A runner of a server sends its own record of the attempt's turn, while it runs and at its end, so the server's record holds the turn: " +
 			"its session, prompt, model calls and how it ended. Each event keeps its id, and one already held is not stored again. " +
 			"An event's folder (its path on the runner) is dropped; folder_ref stays. " +
-			"Only the kinds a runner writes for a turn are taken: turn.started, model.*, tool.requested, tool.completed, tool.refused, turn.completed, " +
+			"Only the kinds a runner writes for a turn are taken: turn.started, model.*, tool.requested, tool.completed, tool.refused, tool.outside, turn.completed, " +
 			"run.started, run.ended, context.added, history.missing, network.refused, schema.unexpected, replay.failed, call.refused and vendor.called; " +
 			"and plan.usage, only for an attempt on its tool's own login (attempt.own_login from start), with plan.account absent or 64 hex digits: control sets plan.runner to the sending runner and drops plan.connection. " +
 			"A batch with any other kind (control's own, such as tools.listed or session.renamed, a plan.usage of any other attempt, or a program's x.*) is refused whole with 400; so are turn.changed and turn.applied, which control writes from a finish. " +
 			"Each event names the job's turn as turn, or, only on a probe (the harness's own check, such as Claude Code's quota call), no turn and the job's turn as run. " +
 			"At most 500 events a call. One rule decides who records a call: the gateway that sends it to the vendor. " +
 			"For an attempt on its tool's own login, the runner's gateway sent every call, so the runner sends every event of them, plan readings and probes included. " +
-			"For any other attempt, control's relay carried the calls and recorded them, so a runner that holds no secret leaves out every event of a model call (one with an exchange) except the few only its own gateway makes: tool.refused, replay.failed, history.shortened, history.compacted and call.refused. " +
+			"For any other attempt, control's relay carried the calls and recorded them, so a runner that holds no secret leaves out every event of a model call (one with an exchange) except the few only its own gateway makes: tool.refused, tool.outside, replay.failed, history.shortened, history.compacted and call.refused. " +
 			"A runner keeps sending the attempt's record until control holds it all, after the attempt ended too (a call that outlasted the turn's end, or a runner that stopped mid-turn and started again): control takes a batch from the runner that ran the attempt, current or ended; another runner's gets 404, a wrong number 409. " +
 			"Once the attempt ended, control holds the turn's run and its end, so it stores only a call's events (those with an exchange) and leaves the rest of the batch out: a run.ended sent after the end is not stored. " +
 			"Every event must be of the session control assigned the job: a turn job's session, or for a review the one control named when it made the job. " +
@@ -222,9 +220,24 @@ var runnerRoutes = []route{
 			"and a turn start's (continuation, used_replay, transcript). It reads the turn it runs now from its own store, which records it first. " +
 			"A read of another session, or of a call (exchange) of another session, gets 403; an attempt that is no longer current gets 409. " +
 			"Each answer holds the field of its op; a call's request and its pieces, and a reply's message, go base64, byte for byte as control keeps them. " +
-			"Control's record keeps no folder of another machine: a continuation's folder is the runner's, from the job it placed the turn in.",
+			"Control's record keeps no folder of another machine: a continuation's folder is the runner's, from the job it placed the turn in.\n\n" +
+			"Protocol 29: three reads answer with a stream, application/x-ndjson, one HistoryEntry a line, written as control walks its record once: " +
+			"turn_record (a turn's values and calls, and the turns before it that the replay needs), turn_starts (every turn's start, newest first) and turn_prompts (at most 10,000 turns' prompts, each text once). " +
+			"A piece reference (n) names a piece sent earlier in the same stream. The last line is {\"end\":true}; a stream without it is not whole, and the runner reads it again. " +
+			"One line keeps a single read's size limit; the stream has none. Control holds no lock or transaction of its store while it writes. " +
+			"An error before the first line is a status as for any read; after it, control cuts the stream.",
 		body:    jobs.HistoryRead{},
-		replies: []reply{ok(200, jobs.HistoryAnswer{}, "The read."), badRequest, fail(403, "Another session than the attempt's."), noAttempt, staleReply, storeFailed},
+		replies: []reply{{status: 200, doc: "The read, or the stream of a stream read, such as the end of a turn_record:\n\n" + historyStreamExample, body: jobs.HistoryAnswer{}, lines: jobs.HistoryEntry{}}, badRequest, fail(403, "Another session than the attempt's."), noAttempt, staleReply, storeFailed},
+		self:    true, serve: jobsRoute},
+	{method: "POST", path: "/api/v0/runner/attempts/{id}/file", op: "getAttemptFile",
+		idDoc:   "The attempt id, from take. Another shape gets 404.",
+		tag:     "Attempts",
+		summary: "Fetch an agent's file",
+		doc: "Protocol 29: the bytes of one file of the turn's agent, by the hash the attempt's start named in agent.files. The runner checks them against the hash, writes them into the agent's home, and asks only for what the home does not hold as control has it. " +
+			"Only the files this attempt's start named are given: any other hash gets 403 in the same words, held by control or not. " +
+			"410: control's file store does not hold the file whole any more, and no try again gives it; the turn ends failed before its agent starts.",
+		body:    jobs.FileAsk{},
+		replies: []reply{{status: http.StatusOK, doc: "The file's bytes.", bytes: true}, badRequest, fail(403, "The attempt's start named no file of that hash."), noAttempt, staleReply, fail(410, "Control's file store does not hold the file whole any more."), storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/record/held", op: "heldOfTurn",
 		tag:     "Attempts",
@@ -252,3 +265,11 @@ var runnerRoutes = []route{
 		replies: []reply{ok(200, queue.Job{}, "The job, ended."), badRequest, cutOff, noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},
 }
+
+// historyStreamExample is the end of a turn_record stream: a call's pieces,
+// the call that names them, and the last line.
+const historyStreamExample = "```\n" + `{"piece":{"hash":"4322c668…","json":"eyJ0eXBlIjoidGV4dCIsInRleHQiOiJzeXMifQ=="}}
+{"piece":{"hash":"d9351668…","json":"eyJyb2xlIjoidXNlciIsImNvbnRlbnQiOiJjYWxsIDEifQ=="}}
+{"turn":"t1","call":{"exchange":"x-0001","found":true,"session":"s","vendor":"anthropic","request":"eyJtb2RlbCI6Im0ifQ==","pieces":[{"k":"system","n":0},{"k":"message","l":"user","n":1}]},"reply":{"status":200,"stop":"tool_use","n":2}}
+{"end":true}
+` + "```"

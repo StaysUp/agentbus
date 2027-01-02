@@ -43,7 +43,7 @@ func TestPolicyVocabularyIsTheRoutes(t *testing.T) {
 	}
 	// addAutomation: POST /automations is checkAutomation for a dry run, and
 	// decides an add in its handler.
-	for _, name := range []string{"refreshModels", "runShell", "box", "addAutomation", "workspaceChanges"} { // box: 0.7.4 decides it; workspaceChanges guards old events
+	for _, name := range []string{"refreshModels", "runShell", "addAutomation", "workspaceChanges"} { // workspaceChanges guards old events
 		seen[name] = true
 	}
 	if vocab["refreshModels"] != policy.Write || vocab["runShell"] != policy.Permissions || vocab["addAutomation"] != policy.Permissions {

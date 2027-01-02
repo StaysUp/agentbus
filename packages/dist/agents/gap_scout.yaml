@@ -1,6 +1,6 @@
 package: gap_scout
 kind: agent
-version: 3
+version: 4
 title: Gap Scout
 description: |
   Reads AgentBus's record for work your agents had to go around.
@@ -9,6 +9,9 @@ description: |
   replies, and does nothing else: its key lets it read turns and workspaces,
   and no more. It cannot use an integration, ask an agent, run a command
   through AgentBus, or change anything.
+
+  It reads the sessions that the key which made it opened, and its own. It does
+  not see sessions that your other agents opened themselves.
 
   The record holds your private work, so know this limit: its key closes every
   way out through AgentBus, not the shell of the program it runs on. Run it on a
@@ -33,8 +36,6 @@ needs:
       - action: callContext
       - action: callPiece
       - action: listWorkspaces
-      - action: box
-        on: "Box::none"
 spec:
   name: Scout
   description: |

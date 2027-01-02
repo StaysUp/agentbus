@@ -34,11 +34,8 @@ func (r *Runner) execWork(ctx context.Context, at *attempt) (f queue.Finish, ok 
 		return refuse("the workspace has no folder on this runner yet")
 	}
 	dir := r.workspaceDir(*w)
-	switch {
-	case dir == "":
+	if dir == "" {
 		return refuse("the workspace's folder is not known on this runner")
-	case r.inScratch(dir): // it runs with no box
-		return refuse(scratchAsFolder)
 	}
 	timeout := time.Duration(sp.CommandTimeout) * time.Second
 	at.event("command.started", map[string]any{"command": at.job.Turn})

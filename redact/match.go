@@ -269,7 +269,7 @@ func skipQuote(s string, k int) int {
 func (m *matcher) Replace(s string) string {
 	var sp spans
 	m.find(s, sp.add)
-	return sp.apply(s, nil)
+	return sp.apply(s)
 }
 
 // find calls add with the place of each value in s, however JSON spells it
@@ -297,7 +297,7 @@ func (m *matcher) lookPairs(s string, add func(i, j int)) {
 func (m *matcher) look(s string, add func(i, j int)) {
 	// Every reading of s (readings): an AgentBus key right after a line
 	// break a tool's output wrote as an escape is found here too, so in a
-	// kept body and an event, not only in error text (String). A pinned
+	// kept body and an event. A pinned
 	// sum's key is too: the hex digits of \u000a or %20 right before it
 	// make its run longer than 64.
 	texts, n := readings(s)

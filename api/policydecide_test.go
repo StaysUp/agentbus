@@ -117,7 +117,7 @@ func TestTheRefusalsShape(t *testing.T) {
 	jobTurnTokens(e)
 	mid := keyWith(t, e, token, "mid", `"policy":{"forbid":[{"action":"startTurn","on":"Agent::Poster"}]}`)
 	low := keyWith(t, e, mid.Key, "low", "")
-	saveAgentBody(t, e, `{"name":"Poster","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	saveAgentBody(t, e, `{"name":"Poster","harness":"claude","access":"subscription","mode":"direct"}`)
 	drafter := saveWorker(t, e, `{"name":"Drafter","harness":"claude","access":"subscription","mode":"direct"}`).ID
 	sess := e.newSession(t, t.TempDir(), false)
 	root := low.Inherits[1]
@@ -150,7 +150,8 @@ func TestTheRefusalsShape(t *testing.T) {
 }
 
 // startTurn is decided on the agent, with the asker's key, in a session that
-// goes on too, and on nothing else: a line on the session does not decide it.
+// goes on too, and on nothing else: a line on the session does not decide it in one of
+// the asker's own. In one that another key shares, see TestASessionSharedToReadTakesNoTurn.
 // The turn's own acts are its agent's key's (TestTheAgentsKeyDecides).
 func TestStartTurnIsDecidedOnTheAgent(t *testing.T) {
 	t.Parallel()
@@ -158,8 +159,17 @@ func TestStartTurnIsDecidedOnTheAgent(t *testing.T) {
 	withAgents(t, e)
 	writer := saveWorker(t, e, `{"name":"Writer","harness":"claude","access":"subscription","mode":"direct"}`).ID
 	other := saveWorker(t, e, `{"name":"Other","harness":"claude","access":"subscription","mode":"direct"}`).ID
-	mine, theirs := e.newSession(t, t.TempDir(), false), e.newSession(t, t.TempDir(), false)
-	k := keyWith(t, e, token, "asks the writer", `"policy":{"allow":[{"action":"startTurn","on":"Agent::Writer"}],"forbid":[{"action":"startTurn","on":"Session::`+mine+`"}]}`)
+	theirs := e.newSession(t, t.TempDir(), false)
+	k := keyWith(t, e, token, "asks the writer", "")
+	code, raw := with(t, e, k.Key, "POST", "/api/v0/turns", `{"agent":"Writer","prompt":"hi"}`)
+	var st Started
+	if code != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.Session == "" {
+		t.Fatalf("a session of its own: %d %s", code, raw)
+	}
+	mine := st.Session
+	if code, raw := with(t, e, token, "PATCH", "/api/v0/keys/"+k.ID, `{"version":1,"policy":{"allow":[{"action":"startTurn","on":"Agent::Writer"}],"forbid":[{"action":"startTurn","on":"Session::`+mine+`"}]}}`); code != http.StatusOK {
+		t.Fatalf("its lines: %d %s", code, raw)
+	}
 	startTurnAs(t, e, k.Key, mine, writer)
 	startTurnOf(t, e, theirs, other)
 	ask := func(session, agent string) (int, string) {
@@ -188,7 +198,7 @@ func TestPatchAKey(t *testing.T) {
 	}
 	code, raw := patch(token, mid.ID, `{"version":1,"policy":{"allow":[{"action":"read"},{"action":"permissions"},{"action":"startTurn","on":"Agent::Nobody"}]}}`)
 	var v KeyView
-	if code != http.StatusOK || json.Unmarshal([]byte(raw), &v) != nil || v.Version != 2 || len(v.Warnings) != 1 || !strings.HasPrefix(v.Warnings[0], "allow[2].on: ") {
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &v) != nil || v.Version != 2 || len(v.Warnings) != 2 || !strings.HasPrefix(v.Warnings[0], "allow[2].on: ") || !strings.HasPrefix(v.Warnings[1], "allow: this key had no list") {
 		t.Fatalf("the root narrows mid: %d %s", code, raw)
 	}
 	if code, raw := with(t, e, low.Key, "POST", "/api/v0/sessions", `{}`); code != http.StatusForbidden || !strings.Contains(raw, mid.ID+": no allow matches") {
@@ -204,12 +214,14 @@ func TestPatchAKey(t *testing.T) {
 	}{
 		"itself, wider":               {mid.Key, mid.ID, `{"version":2,"policy":{}}`, "a key only narrows itself"},
 		"above, past the key between": {token, low.ID, `{"version":1,"policy":{"allow":[{"action":"write"}]}}`, mid.ID + " does not cover write"},
-		"the root, by another":        {mid.Key, low.Inherits[1], `{"version":1,"policy":{}}`, "only the root key"},
 		"one above, by one below":     {low.Key, mid.ID, `{"version":2,"policy":{}}`, "or a key above it"},
 	} {
 		if code, raw := patch(c.who, c.id, c.body); code != http.StatusForbidden || !strings.Contains(raw, c.rule) || !strings.Contains(raw, `"action":"updateKey"`) || !strings.Contains(raw, `"chain":[`) {
 			t.Errorf("%s: %d %s, want 403 saying %q", name, code, raw, c.rule)
 		}
+	}
+	if code, raw := patch(mid.Key, low.Inherits[1], `{"version":1,"policy":{}}`); code != http.StatusNotFound || raw != noKeyBody {
+		t.Errorf("the root, by another: %d %s", code, raw)
 	}
 	if code, raw := patch(mid.Key, mid.ID, `{"version":2,"policy":{"allow":[{"action":"read"}]}}`); code != http.StatusOK {
 		t.Errorf("mid narrows itself: %d %s", code, raw)
@@ -300,7 +312,7 @@ func TestReadingKeysAndAgents(t *testing.T) {
 	if code, raw := with(t, e, k.Key, "GET", "/api/v0/keys/"+a.ID, ""); code != http.StatusOK {
 		t.Errorf("a by its name: %d %s", code, raw)
 	}
-	if code, raw := with(t, e, k.Key, "GET", "/api/v0/keys/"+b.ID, ""); code != http.StatusForbidden {
+	if code, raw := with(t, e, k.Key, "GET", "/api/v0/keys/"+b.ID, ""); code != http.StatusNotFound {
 		t.Errorf("b: %d %s", code, raw)
 	}
 	none := keyWith(t, e, a.Key, "none", `"policy":{"allow":[]}`)
@@ -333,6 +345,15 @@ func TestEveryRouteIsDecided(t *testing.T) {
 	t.Parallel()
 	x := newSessionRuleEnv(t)
 	none := keyWith(t, x.env, token, "none", `"policy":{"allow":[]}`)
+	x.automationOf(t, "am_1", "shared")
+	if _, err := x.store.AppendOnce(event.Event{ID: runStartedID("ar_1"), Kind: event.AutomationRunStarted, Time: time.Now(), Automation: &event.Automation{ID: "am_1", Name: "shared", Run: "ar_1"}}); err != nil {
+		t.Fatal(err)
+	}
+	key := keyWith(t, x.env, token, "shared", "").ID
+	if _, err := x.q.RegisterRunner(queue.DefaultTeam, "box", nil, queue.HashToken("tok-box1"), &queue.Capabilities{Machine: box1}); err != nil {
+		t.Fatal(err)
+	}
+	giveMachine(t, x.env, box1, none.ID)
 	n := 0
 	for _, rt := range routes {
 		if rt.public || rt.self {
@@ -347,6 +368,18 @@ func TestEveryRouteIsDecided(t *testing.T) {
 			id = x.t1
 		case inWorkspace:
 			id = x.ws1
+		}
+		switch { // one the first key shares: another is not there, whatever the lines
+		case rt.res == policy.Agent:
+			id = "claude"
+		case rt.res == policy.Automation && rt.at != atRun:
+			id = "shared"
+		case rt.at == atRun:
+			id = "ar_1"
+		case rt.res == policy.KeyType:
+			id = key
+		case rt.res == policy.Machine:
+			id = box1
 		}
 		code, raw := with(t, x.env, none.Key, rt.method, pathOf(rt, id), "")
 		if rt.always && rt.op != "endSignIn" {
@@ -374,8 +407,8 @@ func TestTheAgentsKeyDecides(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	jobTurnTokens(e)
-	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
-	reader := saveAgentBody(t, e, `{"name":"Reader","harness":"claude","access":"subscription","mode":"direct","box":"none","policy":{"allow":[{"action":"read"}]}}`)
+	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	reader := saveAgentBody(t, e, `{"name":"Reader","harness":"claude","access":"subscription","mode":"direct","policy":{"allow":[{"action":"read"}]}}`)
 	narrow := keyWith(t, e, token, "narrow", `"policy":{"allow":[{"action":"startTurn","on":"Agent::Lead"}]}`)
 	sess := func() string { return e.newSession(t, t.TempDir(), false) }
 
@@ -436,8 +469,8 @@ func TestAnAgentIsMadeWithItsLines(t *testing.T) {
 	}
 	code, raw := post(maker.Key, `{"allow":[{"action":"read","on":"Agent::Nobody"}]}`)
 	var a SavedAgent
-	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &a) != nil || len(a.Warnings) != 2 || !strings.HasPrefix(a.Warnings[0], "allow[0].on: ") || !strings.HasPrefix(a.Warnings[1], "box: ") {
-		t.Fatalf("a line on an agent that is not there: %d %s, want 201, a warning of it and one of the box", code, raw)
+	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &a) != nil || len(a.Warnings) != 1 || !strings.HasPrefix(a.Warnings[0], "allow[0].on: ") {
+		t.Fatalf("a line on an agent that is not there: %d %s, want 201, and a warning of it", code, raw)
 	}
 	_, raw = with(t, e, token, "GET", "/api/v0/keys/"+a.KeyID, "")
 	var k KeyView
@@ -460,7 +493,7 @@ func TestARunningTurnKeepsItsLines(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	jobTurnTokens(e)
-	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
 	own := agentKeyID(t, e, lead)
 	sess := e.newSession(t, t.TempDir(), false)
 	turn := startTurnOf(t, e, sess, lead)
@@ -768,7 +801,7 @@ func TestWhatAKeyMadeInTwoGroups(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	jobTurnTokens(e)
-	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
+	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
 	s1, s2, s3 := e.newSession(t, t.TempDir(), false), e.newSession(t, t.TempDir(), false), e.newSession(t, t.TempDir(), false)
 	k := keyWith(t, e, token, "leaked", "")
 	t1, t2 := startTurnAs(t, e, k.Key, s1, lead), startTurnAs(t, e, k.Key, s2, lead)
@@ -855,16 +888,20 @@ func TestKeyPolicyByNameHoldsAfterRevoke(t *testing.T) {
 	lead := saveAgentBody(t, e, `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
 	s := e.newSession(t, t.TempDir(), false)
 
-	parent := keyWith(t, e, token, "parent", "")
 	leaked := keyWith(t, e, token, "leaked", "")
-	child := keyWith(t, e, parent.Key, "child", "")
 	startTurnAs(t, e, leaked.Key, s, lead)
-	startTurnAs(t, e, child.Key, s, lead)
 
 	forbidLeaked := keyWith(t, e, token, "no leaked", `"policy":{"forbid":[{"action":"getKey","on":"Key::leaked"}]}`)
 	allowLeaked := keyWith(t, e, token, "only leaked", `"policy":{"allow":[{"action":"read"},{"action":"getKey","on":"Key::leaked"}]}`)
+	// A key two below is seen by the one above it, whose lines name it.
 	forbidChild := keyWith(t, e, token, "no child", `"policy":{"forbid":[{"action":"getKey","on":"Key::child"}]}`)
-	allowChild := keyWith(t, e, token, "only child", `"policy":{"allow":[{"action":"read"},{"action":"getKey","on":"Key::child"}]}`)
+	allowChild := keyWith(t, e, token, "only child", `"policy":{"allow":[{"action":"read"},{"action":"createKey"},{"action":"getKey","on":"Key::child"}]}`)
+	below := func(top MadeKey) (parent, child MadeKey) {
+		parent = keyWith(t, e, top.Key, "parent", "")
+		return parent, keyWith(t, e, parent.Key, "child", "")
+	}
+	forbidParent, forbidden := below(forbidChild)
+	allowParent, allowed := below(allowChild)
 	forbidLeakedAll := keyWith(t, e, token, "no leaked any", `"policy":{"forbid":[{"action":"permissions","on":"Key::leaked"}]}`)
 	allowLeakedAll := keyWith(t, e, token, "only leaked any", `"policy":{"allow":[{"action":"permissions","on":"Key::leaked"}]}`)
 
@@ -879,21 +916,23 @@ func TestKeyPolicyByNameHoldsAfterRevoke(t *testing.T) {
 	// Baseline while both keys are live.
 	check("live forbid leaked", forbidLeaked.Key, leaked.ID, http.StatusForbidden)
 	check("live allow leaked", allowLeaked.Key, leaked.ID, http.StatusOK)
-	check("live forbid child", forbidChild.Key, child.ID, http.StatusForbidden)
-	check("live allow child", allowChild.Key, child.ID, http.StatusOK)
+	check("live forbid child", forbidChild.Key, forbidden.ID, http.StatusForbidden)
+	check("live allow child", allowChild.Key, allowed.ID, http.StatusOK)
 
 	// Direct revoke of leaked, and ancestor revoke ending child.
 	if _, err := e.q.RevokeKey(queue.DefaultTeam, leaked.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.q.RevokeKey(queue.DefaultTeam, parent.ID); err != nil {
-		t.Fatal(err)
+	for _, parent := range []MadeKey{forbidParent, allowParent} {
+		if _, err := e.q.RevokeKey(queue.DefaultTeam, parent.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	check("revoked forbid leaked", forbidLeaked.Key, leaked.ID, http.StatusForbidden)
 	check("revoked allow leaked", allowLeaked.Key, leaked.ID, http.StatusOK)
-	check("ancestor-revoked forbid child", forbidChild.Key, child.ID, http.StatusForbidden)
-	check("ancestor-revoked allow child", allowChild.Key, child.ID, http.StatusOK)
+	check("ancestor-revoked forbid child", forbidChild.Key, forbidden.ID, http.StatusForbidden)
+	check("ancestor-revoked allow child", allowChild.Key, allowed.ID, http.StatusOK)
 
 	// A revoked key's GET, PATCH and DELETE routes keep name-based policies too.
 	patchBody := `{"version":1,"policy":{}}`

@@ -66,8 +66,8 @@ func TestXProcAnAutomationRuns(t *testing.T) {
 	t.Parallel()
 	v := newAwayVendor(t, "")
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + v.url()}, "claude")
-	boxAgent(t, x, "Scout", "")
-	boxAgent(t, x, "Steward", "")
+	claudeAgent(t, x, "Scout")
+	claudeAgent(t, x, "Steward")
 	x.setAgentEnv("ABTEST_FAKE_BODY="+retryBody, "ABTEST_FAKE_CALL=1",
 		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
 	if code, raw := x.post("/api/v0/automations", map[string]any{"file": scanAndFile}); code != 201 {
@@ -122,8 +122,9 @@ func TestXProcAStoppedRunEndsTurnsOnARunner(t *testing.T) {
 	dir := t.TempDir()
 	deep, held := filepath.Join(dir, "deep"), filepath.Join(dir, "held")
 	x := startServerEnv(t, nil, "claude")
+	x.sharesAll()
 	for _, name := range []string{"Scout", "Steward", "Helper"} {
-		boxAgent(t, x, name, "")
+		claudeAgent(t, x, name)
 	}
 	never := filepath.Join(dir, "never")
 	ask := func(prompt string) string { return `/api/v0/turns {"agent":"Helper","prompt":"` + prompt + `"}` }
@@ -184,8 +185,8 @@ func TestXProcAKeyEndsBeforeControlHearsOfIt(t *testing.T) {
 	dir := t.TempDir()
 	asked, never := filepath.Join(dir, "asked"), filepath.Join(dir, "never")
 	x := startServerEnv(t, nil, "claude")
-	boxAgent(t, x, "Scout", "")
-	boxAgent(t, x, "Steward", "")
+	claudeAgent(t, x, "Scout")
+	claudeAgent(t, x, "Steward")
 	steps, err := json.Marshal(map[string][]map[string]string{
 		// In the step's scratch (scratch asker), so it waits behind the step's turn.
 		"scan the record": {{"post": `/api/v0/turns {"agent":"Scout","prompt":"below","scratch":"asker"}`, "out": asked}, {"wait": never}},
@@ -272,7 +273,7 @@ func TestXProcStepsSideBySide(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_PACKAGES=" + registryAt(t, srv.URL), "AGENTBUS_TEST_INTEGRATION_ROOTS=" + certFile(t, srv)}, "claude")
-	boxAgent(t, x, "Scout", "")
+	claudeAgent(t, x, "Scout")
 	x.setAgentEnv(`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
 	if code, raw := x.post("/api/v0/integrations", map[string]any{"from": map[string]any{"package": "github"}}); code != 201 {
 		t.Fatalf("add the integration: %d %s", code, raw)
@@ -329,8 +330,8 @@ func TestXProcAnAutomationStartsByItself(t *testing.T) {
 	t.Parallel()
 	clock := filepath.Join(t.TempDir(), "clock")
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_CLOCK_SKEW_FILE=" + clock}, "claude")
-	boxAgent(t, x, "Scout", "")
-	boxAgent(t, x, "Steward", "")
+	claudeAgent(t, x, "Scout")
+	claudeAgent(t, x, "Steward")
 	x.setAgentEnv(`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
 	file := func(name, agent, on string) string {
 		return "package: " + name + "\nkind: automation\nversion: 1\ntitle: T\ndescription: D.\ninputs: {type: object, properties: {in: {type: string}}, required: [in]}\nneeds: {agents: [" + agent + "]}\non:\n  " + on +
@@ -441,6 +442,7 @@ func TestXProcWhoRefusedAStepsModelCall(t *testing.T) {
 	dir := t.TempDir()
 	report, release := filepath.Join(dir, "report"), filepath.Join(dir, "release")
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + vendor.URL}, "claude")
+	x.sharesAll()
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_CALL_AFTER="+freshClaudeBody("scan"),
 		"ABTEST_FAKE_STDERR=Error: the agent's own line", "ABTEST_FAKE_EXIT=1")
 	x.setModelKey("openrouter", testORKey)
@@ -520,8 +522,9 @@ func TestXProcAnAutomationEndsWithItsAddersKey(t *testing.T) {
 	dir := t.TempDir()
 	clock, release := filepath.Join(dir, "clock"), filepath.Join(dir, "release")
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_CLOCK_SKEW_FILE=" + clock}, "claude")
-	adder := boxAgent(t, x, "Adder", "")
-	boxAgent(t, x, "Scout", "")
+	x.sharesAll()
+	adder := claudeAgent(t, x, "Adder")
+	claudeAgent(t, x, "Scout")
 	const file = "package: timed\nkind: automation\nversion: 1\ntitle: T\ndescription: D.\nneeds: {agents: [Scout]}\non: {schedule: {every: 2h}}\nsteps:\n  - id: ask\n    uses: ask_agent\n    with: {agent: Scout, prompt: look}\n"
 	body, _ := json.Marshal(map[string]any{"file": file})
 	steps, _ := json.Marshal(map[string]any{"add it": []any{map[string]any{"Post": "/api/v0/automations " + string(body), "Out": filepath.Join(dir, "added")}}, "look": []any{map[string]any{"Wait": release}}})
@@ -630,7 +633,7 @@ func TestXProcACommandStep(t *testing.T) {
 		}
 	}
 	session, _ := sessionIn(t, x, x.folders()[0])
-	lead := boxAgent(t, x, "Lead", "")
+	lead := claudeAgent(t, x, "Lead")
 	x.waitTurnEnd(startAs(t, x, x.tok, session, lead, "add it").Turn, queue.TurnCompleted)
 	if b, err := os.ReadFile(filepath.Join(dir, "added")); err != nil || !strings.HasPrefix(string(b), "201 ") {
 		t.Fatalf("the turn's add: %s %v", b, err)
@@ -720,7 +723,7 @@ func TestXProcACommandsOutputGoesOn(t *testing.T) {
 	clock := filepath.Join(t.TempDir(), "clock")
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_CLOCK_SKEW_FILE=" + clock}, "claude")
 	x.setAgentEnv(`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
-	boxAgent(t, x, "Scout", "")
+	claudeAgent(t, x, "Scout")
 	x.addRunner("far")
 	head := func(name, on string) string {
 		return "package: " + name + "\nkind: automation\nversion: 1\ntitle: T\ndescription: D.\non:\n  " + on + "\n"

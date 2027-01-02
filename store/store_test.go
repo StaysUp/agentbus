@@ -800,12 +800,12 @@ func TestSessionsPaging(t *testing.T) {
 		return strings.Join(out, ",")
 	}
 	// The whole snapshot, newest activity first by time.
-	all, err := s.Sessions(-1, 0, 0)
+	all, err := s.Sessions(-1, 0, 0, nil)
 	if err != nil || ids(all.Sessions) != "s3,s2,s1" || all.NextBefore != nil {
 		t.Fatalf("all: %q next %v err %v", ids(all.Sessions), all.NextBefore, err)
 	}
 	// Page one: the newest two, with next_before naming the second.
-	p1, err := s.Sessions(-1, 0, 2)
+	p1, err := s.Sessions(-1, 0, 2, nil)
 	if err != nil || ids(p1.Sessions) != "s3,s2" || p1.NextBefore == nil {
 		t.Fatalf("page one: %q next %v err %v", ids(p1.Sessions), p1.NextBefore, err)
 	}
@@ -815,13 +815,13 @@ func TestSessionsPaging(t *testing.T) {
 	mustAppend(t, s, event.Event{ID: "t1b", Kind: event.TurnStarted, Session: "s1", Turn: "t1b", Text: "y", Time: min(5)})
 	// A fresh snapshot is by time: s1 (10:05) is newest, s4 (10:00:30) oldest,
 	// so s4 sorts last though it arrived at the highest seq.
-	fresh, _ := s.Sessions(-1, 0, 0)
+	fresh, _ := s.Sessions(-1, 0, 0, nil)
 	if ids(fresh.Sessions) != "s1,s3,s2,s4" {
 		t.Fatalf("buffered event out of chronological order: %q", ids(fresh.Sessions))
 	}
 	// Page two, pinned to page one's seq, still has s1 and does not see the
 	// two later events: the pin holds the snapshot from before them.
-	p2, err := s.Sessions(p1.Seq, *p1.NextBefore, 2)
+	p2, err := s.Sessions(p1.Seq, *p1.NextBefore, 2, nil)
 	if err != nil || ids(p2.Sessions) != "s1" || p2.NextBefore != nil {
 		t.Fatalf("page two pinned: %q next %v err %v", ids(p2.Sessions), p2.NextBefore, err)
 	}

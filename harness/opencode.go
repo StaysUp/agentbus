@@ -68,25 +68,16 @@ func (opencode) Info() Info {
 		// fall back under its HOME. No variable of its own moves the config
 		// folder (OPENCODE_CONFIG_DIR adds one; it does not replace it).
 		ConfigDir: ".config/opencode",
-		// Its state, per session in a wall (StateDir.Session): opencode
-		// 2.1.1 keeps it in $XDG_DATA_HOME/opencode (opencode.db with its
-		// sessions, permission rules and any login it imported from
-		// auth.json; log, repos, snapshots, tool output) and
-		// $XDG_STATE_HOME/opencode (its locks), each ~/.local/... when the
-		// variable is unset (packages/util/src/global-roots.ts and
-		// global.ts, cli/src/database-path.ts, read at v2.1.1 on 2026-12-07).
-		// Both folders hold state only: its config is in XDG_CONFIG_HOME, and
-		// on a key it has no login file. So a walled turn sets both to the
-		// session's own state folder, and the person's opencode.db, which
-		// their own opencode trusts, is never written. Its cache is moved
-		// already (XDG_CACHE_HOME, run's cacheEnv).
-		State: []StateDir{
-			{Env: "XDG_DATA_HOME", Default: ".local/share", Paths: []string{"opencode"}, Session: true},
-			{Env: "XDG_STATE_HOME", Default: ".local/state", Paths: []string{"opencode"}, Session: true},
-		},
+		// OpenCode 2.1.1 reads both there.
+		Instructions: "AGENTS.md", Skills: "skills",
 		// The tool server comes in as a remote MCP server of the run's own
 		// config (TurnEnv), its key read from ToolsKeyEnv.
 		ToolServer: true,
+		// Its tools that write a file: write and edit, or patch in their place
+		// for a GPT model. opencode 2.1.1, 2026-12-30, on a local stand-in
+		// model: a relative path landed in the turn's folder, "~/x" in HOME.
+		FileTools: FileTools{Home: true, Relative: true, Tools: []FileTool{
+			{Tool: "write", Field: "path"}, {Tool: "edit", Field: "path"}, {Tool: "patch", Field: "patchText", Holds: PatchPaths}}},
 	}
 }
 
@@ -194,9 +185,9 @@ func (opencode) TurnEnv(t Turn, env []string) []string {
 // config shape.
 //
 //   - bash: allow, every command.
-//   - edit: allow with an edit rule (Writes.Edit), else deny. It covers
-//     OpenCode's write, edit and apply_patch tools. Outside its folder
-//     OpenCode asks (external_directory), which opencode run refuses.
+//   - edit: with an edit rule (Writes.Edit) allow in the folder it works in and
+//     deny outside, else deny. It covers OpenCode's write, edit and patch
+//     tools (opencodeEdits).
 //   - task: deny, on every turn: its own subagents are off in every mode
 //     (Info.AlwaysOff).
 //   - With its limits off (Turn.LimitsOff): every action allow, and task as above.
@@ -213,9 +204,9 @@ func opencodePermission(t Turn) orderedRules {
 	if t.LimitsOff() {
 		return orderedRules{"*": "allow", "task": "deny"}
 	}
-	edit := "deny"
+	var edit any = "deny"
 	if len(t.Writes.Edit) > 0 {
-		edit = "allow"
+		edit = opencodeEdits(t.Writes.Edit)
 	}
 	r := orderedRules{"bash": orderedRules{"*": "allow"}, "edit": edit, "task": "deny"}
 	// The tool server's tools run without asking: opencode run refuses what
@@ -232,6 +223,38 @@ func opencodePermission(t Turn) orderedRules {
 			if opencodeToolName.MatchString(n) {
 				r[ToolServer+"_"+n] = "allow"
 			}
+		}
+	}
+	return r
+}
+
+// opencodeEdits lets OpenCode's file tools write in folders, the names of the
+// turn's one folder, and nowhere else.
+// OpenCode asks its rules about a file by its path from the folder, or, outside
+// the folder and the git repository around it, by its whole path. So an outside
+// file starts with "/", or with "../" in the same repository. Seen on opencode
+// 2.1.1, 2026-12-30, with a local stand-in model
+// (TestOpenCodeFileToolsStayInTheFolder).
+//
+// It knows the folder by its real path only. A file in it named through a link
+// (/tmp on macOS) is an outside one to it, so each name is allowed too, after the
+// denies: its last rule that fits decides. It takes .. off a path first. A name
+// with a * or a ? would allow more than the folder, and gets no rule. By any
+// other link to the folder a write is refused: the runner cannot know them all,
+// and the refusal names the path.
+//
+// With edit allow alone it wrote outside and asked nothing. Its
+// external_directory rule is not the one to use: denied, it also refuses to read
+// outside and a command that starts with cd to there, and it lets ../ through in
+// a repository. (Edit gives a folder below a repository's root no edit rule at
+// all, so no turn needs the ../ line today: it keeps the rule right by itself.)
+// Two ways stay open: a command can write anywhere, and a file
+// tool follows a link that is in the folder.
+func opencodeEdits(folders []string) orderedRules {
+	r := orderedRules{"*": "allow", "../*": "deny", "/*": "deny"}
+	for _, f := range folders {
+		if !strings.ContainsAny(f, "*?") {
+			r[strings.TrimSuffix(f, "/")+"/*"] = "allow"
 		}
 	}
 	return r
@@ -324,7 +347,9 @@ func gitAbove(dir string) bool {
 // OwnInstructions: OpenCode has no flag or setting that adds to its system
 // prompt for one run: an agent's prompt replaces OpenCode's own, and its
 // instructions setting takes files. What it reads by itself is the AGENTS.md
-// of its folder (Native). A turn's hint is left out.
+// of its folder (Native), and the one of its config folder, which every session of an
+// agent shares. So a turn is told its rules and role in its message (run's
+// toldFirst), and the rest of its hint is left out.
 func (opencode) OwnInstructions([]string, string) string { return "opencode_no_instruction_flag" }
 
 // Native: OpenCode reads the first of AGENTS.md, CLAUDE.md and CONTEXT.md it

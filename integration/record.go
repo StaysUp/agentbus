@@ -266,7 +266,7 @@ func Check(in Input) (Record, error) {
 				return Record{}, bad(field, "a header's value is one line of at most 4096 bytes")
 			}
 			if redact.String(v) != v {
-				return Record{}, bad(field, "looks like it holds a secret; control adds the secret")
+				return Record{}, bad(field, "holds a key or a token of AgentBus; control adds the secret")
 			}
 		}
 		if len(m.Tools) == 0 {

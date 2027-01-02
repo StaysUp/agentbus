@@ -102,7 +102,7 @@ func (a *API) updateSession(w http.ResponseWriter, r *http.Request, id string) {
 	// Check it before any archive, so a request carrying both does not change
 	// archived and then fail the rename.
 	if body.Title != nil && !known {
-		writeError(w, http.StatusNotFound, "no such session")
+		writeError(w, http.StatusNotFound, noSuchSession)
 		return
 	}
 	var out Renamed
@@ -122,7 +122,7 @@ func (a *API) updateSession(w http.ResponseWriter, r *http.Request, id string) {
 			exists = hasWork
 		}
 		if !exists {
-			writeError(w, http.StatusNotFound, "no such session")
+			writeError(w, http.StatusNotFound, noSuchSession)
 			return
 		}
 	}

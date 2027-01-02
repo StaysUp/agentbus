@@ -91,7 +91,7 @@ func TestPlanUsageOneAccountOnTwoRunnersShowsOnce(t *testing.T) {
 
 // planUsageBefore is PlanUsage's read before plan_latest (dc9c0ed): every
 // plan.usage stored, grouped. The tests hold the kept readings to it.
-const planUsageBefore = `SELECT data, MAX(seq) FROM events WHERE kind = 'plan.usage'
+const planUsageBefore = `SELECT data, beside, MAX(seq) FROM events WHERE kind = 'plan.usage'
 	GROUP BY json_extract(data, '$.vendor'), json_extract(data, '$.plan.subscription'),
 		json_extract(data, '$.plan.connection'),
 		COALESCE(NULLIF(json_extract(data, '$.plan.account'), ''), 'runner:' || COALESCE(json_extract(data, '$.plan.runner'), '')),
@@ -108,9 +108,13 @@ func planRows(t *testing.T, s *Store, query string) []string {
 	defer rows.Close()
 	var out []string
 	for rows.Next() {
-		var data string
+		var form eventForm
 		var seq int64
-		if err := rows.Scan(&data, &seq); err != nil {
+		if err := rows.Scan(&form.data, &form.beside, &seq); err != nil {
+			t.Fatal(err)
+		}
+		data, err := form.whole()
+		if err != nil {
 			t.Fatal(err)
 		}
 		out = append(out, fmt.Sprintf("%d %s", seq, data))

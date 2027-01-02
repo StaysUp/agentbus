@@ -1,7 +1,7 @@
 # Security
 
 This page is for anyone who wants to know what AgentBus protects, what it does
-not, and how to report a problem. It describes AgentBus 0.7.7.
+not, and how to report a problem. It describes AgentBus 0.8.
 
 To report a vulnerability, email **security@staysup.io**. Please do not open a
 public issue for one. [What to send](#report-a-vulnerability).
@@ -13,12 +13,8 @@ agent can make a mistake. It can also follow instructions someone planted in a
 file or a web page it reads. AgentBus protects these things from that agent,
 from other users of the machine, and from callers with no key:
 
-- **Your files, from an agent in the box.** The wall refuses every write outside
-  the place the agent works in, its own temp and cache folders, and the state
-  files of the agent tools. An agent that works with no folder writes in a
-  scratch, and not in any folder of yours.
 - **Control of AgentBus.** Nobody can read your work or act through the API
-  without a key, a turn's own token or the token of a machine you approved. What
+  without a key, a turn's own token or the token of a machine you let in. What
   a turn may do is what the lines on its agent's key allow.
 - **The keys and tokens you store.** AgentBus adds them to a call itself. The
   agent gets a stand-in for a model key, and nothing for an integration's token.
@@ -27,52 +23,44 @@ from other users of the machine, and from callers with no key:
   it. So it is not the agent's own account of what it did. The logins and keys
   AgentBus handles are hidden in it.
 
-**The box goes in 0.7.9.** New agents have none since 0.7.8. An agent saved
-before keeps it until then. What limits an agent is the machine it runs on, and
-what its key may do on control. Work you do not trust belongs on a machine that
-holds none of your keys. Control belongs on a machine of its own.
-
-Until 0.7.9, an agent that still has the box runs inside a wall. The wall's
-exceptions are under [Known limits](#known-limits).
+**AgentBus puts no wall round an agent.** An agent runs as your user on its
+machine, and is trusted as you are there. What limits it is the machine it runs
+on, and what its key may do on control. Work you do not trust belongs on a
+machine that holds none of your keys. Control belongs on a machine of its own.
+Before 0.8 an agent could run in a box, a wall that limited what it wrote. It
+is not used any more: [Agents that had the box](#agents-that-had-the-box).
 
 ## What AgentBus does not protect
 
-- **Anything on its machine, from an agent with no box** (`box: none`), as new
-  agents are unless they [still get it](#what-the-wall-holds). It has no wall. It
-  acts as you there. A new agent can edit any file your user account can: its
-  tool's own sandbox and permission checks are off too.
+- **Anything on its machine, from an agent.** It acts as you there. It can read
+  and change any file your user account can: its tool's own sandbox and
+  permission checks are off too.
 - **Control, from an agent on control's own machine.** AgentBus is designed for
   control on a machine where no agent runs. `agentbus up` puts both on one
-  machine, and that is your responsibility. The wall hides control's data folder
-  from an agent in the box. An agent with `box: none` can read the keys there,
-  act as you, and get past every key's lines. A new one can change them too.
-- **The folder you start an agent on.** In the box it still writes that folder
-  at once.
+  machine, and that is your responsibility. An agent there can read and change
+  control's keys and record, act as you, and get past every key's lines.
+- **One agent from another on the same machine.** Each can read and change the
+  other's home, scratch and logins. Use separate machines, or separate user
+  accounts, for work you want kept apart.
 - **AgentBus, from an agent whose key is wide.** It may do in AgentBus what its
-  key may do. That is all you can do, unless you narrow the key. So an agent in
-  the box can get out of it: it saves an agent with `box: none` and asks it, or
-  asks one that has no box already. Forbid `permissions` and `startTurn` to stop
-  that.
+  key may do. That is all you can do, unless you narrow the key.
 - **Your secrets, from an agent that can read your disk.** Every agent can read
   what your terminal reads, such as `~/.ssh`, `~/.aws` and a `.env`, and the
-  network is open. The wall limits writes. It does not stop an agent from
-  sending out what it read. With no box, an agent on a key can also read the
-  logins your tools keep on that machine, which the wall hides from it.
+  network is open. Nothing stops an agent from sending out what it read. An
+  agent on a key can also read the logins your tools keep on that machine.
 - **What a command does elsewhere.** A push, a post or a deploy made with your
-  credentials is real, in the box or not. Nothing undoes it.
+  credentials is real. Nothing undoes it.
 - **You, from code an agent wrote.** Read a change before you merge or run it.
 - **Your data, from your own OS user.** The record and your stored keys are
   plain files that only your OS user can read. They are not encrypted.
 
 **AgentBus reads no command to allow or refuse it, and no call waits for you.** A
-`git push` or an `rm` runs when your own credentials let it, and the box, for an
-agent that still has it. A key's lines limit what a turn does through AgentBus.
+`git push` or an `rm` runs when your own credentials let it. A key's lines limit what a turn does through AgentBus.
 
 ## What a key can do
 
 **Your first key is the root key, and it holds your full authority.** Anyone
-with it controls your agents, and an agent with `box: none` can do on your
-machine what you can. Any other key may do what the key it was made from may do, less what its
+with it controls your agents, and an agent can do on its machine what you can. Any other key may do what the key it was made from may do, less what its
 own policy takes away. Made with no policy, it may do all of it.
 
 **One check decides.** Every request passes only if every key up the chain, from
@@ -83,6 +71,120 @@ never widen itself. A key above it may give back what it took away. A key ends
 itself and those below it, never one above or beside it. The same holds for what
 belongs to a key: an agent, an automation or an on is changed or removed with a
 key it belongs to, or one above it.
+
+**A key sees what it and the keys below it made, and nothing else.** Another
+key, and its agents, sessions and automations, are not listed. By their id they
+are answered as ones that are not there (404), so an answer does not tell that
+one exists, nor what it is called: no refusal, warning or dry run names it. This
+holds for reading, sending, stopping, searching and the event stream alike,
+through the API and through an agent's tools. The root key sees everything.
+
+**An agent also sees what the key that made it made itself:** that key's agents,
+sessions, automations and other keys. So the agents of one key read, ask, review
+and stop each other, as far as their own lines let them. This is for an agent's
+key alone, and it reaches one step:
+
+- It does not see what another agent of that key made: a session that agent
+  opened, or an agent it made.
+- It does not see its maker's own key, nor what a key above its maker made. A
+  person's or a team's key sees nothing of the key above it either.
+- So your agents and another person's never see each other.
+- It reads, and does not send, to a session of that key: a turn sends only into
+  its own session and those of its agent's key. It asks the agent instead. A
+  timer and a delivery that a turn makes are held to the same, each time they
+  start a turn.
+- It holds for every agent, one made before 0.8.0 too. Who made it is kept with
+  its key.
+- When the maker's key is revoked, its agents' keys end with it and they take no
+  new turn. One that still finishes sees what it saw.
+
+**A line on a tree lets a key see more.** `allow read on Tree::<key id>`, on the key
+that should see, shows it the whole tree of that key: what it and every key
+below it made, and will make. Without such a line no agent sees the whole
+organisation, or its whole team.
+
+- The line gives what its action names and nothing else. With `read` a key reads
+  all of it and can send, stop or change nothing there.
+- Nobody gives more than they see. The line counts only while the key directly
+  above sees that whole tree, by its place or by such a line of its own, and so
+  on up to the root key. It is asked at each request. When the sight above ends,
+  or the named key is revoked, this one's ends too.
+- It holds for that one key. The keys below it do not get it, and an agent's key
+  does not get it from its maker.
+- It takes a key's id and nothing else, in `on` and in `except`, of an `allow` and a
+  `forbid` alike. Two keys may have one name; an id is one key's. An id of no live
+  key gives nothing, and the save says so.
+- It gives nobody another's keys, agents, automations or timers to change. Those
+  are changed with a key they belong to, or one above it. Machines are the
+  exception: see below.
+- A key's own row lists who was given sight over it (`seen_by`), by their ids: each
+  key that holds an allow line on a tree this key is in, when that line gives it
+  the tree for at least one action it names. Forbid lines and things named in
+  `except` are not looked at. So the list may hold a key whose other lines narrow
+  or stop what it reads. It goes by the lines as they are now.
+- A turn that runs keeps the lines it started with, these too, until it ends. So
+  a turn of a key that was just taken off that list may still read. To end its
+  sight at once, stop the turn or revoke its key.
+- Machines follow it. One that a key's own list leaves out is, for that key, not
+  there: no answer names it, counts it, or finds it by its name, its id or a
+  folder. A turn, a session, a workspace or an event the key does read is told
+  without the machine, and so is the refusal for a machine that was removed. Why a
+  turn failed for another reason, such as a tool that is not logged in there, is
+  read with the turn as it was written, and can name the machine.
+- A turn may be told the id and the name of the machine it runs on, though its key
+  may not list that machine. This is on purpose: the agent runs there and can read
+  both for itself.
+- A key that may change a machine is answered with that machine's row, its name
+  too, though it may not list it.
+- But for these two, a key that may list no machine at all is told the name of
+  none, and may still use one it can name. If it has a line on a tree, it is
+  told the id of none either. With no such line it is told the ids on what it
+  reads, as before.
+
+**Whoever may ask an agent reads through it.** An agent with such a line answers
+with what it can see, whoever asks. So do not share it with keys that see less.
+
+An automation acts with the key that added it, so one added with the root key or
+a team's key lists all below that key. The agents its steps ask still read with
+their own keys.
+
+**Of a key it does not see, a key is told the id at most.** Its own row lists the
+ids of the keys above it, and a refusal by one of their lines names that key by
+its id. Neither gives its name, and the refusal does not quote the line. A turn
+or a message by a key you do not see is told without that key. The record keeps
+all of it, for who may read the key.
+
+Two answers do say that something is there. An agent's or an automation's name
+is its own on the whole control, so making one with a name that is taken is
+refused. So is an idempotency key that is used. A key's name is not its own: two
+keys may have one, and nothing says so.
+
+**A session you read may hold work you do not see.** The result of an agent's own
+work is delivered into it, or such work asks for a turn there. The row and the
+events say that it was asked for, or is a result. They do not name the session,
+the turn, the agent or the run it came from. What the turn was told in its prompt
+is the session's own content, and you read it with the session.
+
+**A key shares by a line.** An allow line with an `on` that is no tree, on the key that made the
+thing, shows it to every key below that one, for the action it names. A line
+with no `on` shares nothing. It never gives a right that another line refuses.
+
+**A machine belongs to the key it joined with,** and to every key above that
+one. Only those, and a key with a line on a tree the machine is in, may remove
+it, set its labels or its turns at once, or make a join code for it. Their lines
+must allow that too. Another key is refused, an agent of the same key too. So
+`permissions on Tree::<key>` hands over the care of that key's machines, and
+`read` changes none. To take a machine over by a join code, a key also needs
+`approveMachine` with no `on`. The machine is then that key's. Every key whose
+lines let it read with no `on` still reads the list of machines and runs work on
+each of them. No line names one machine yet. A machine with no key recorded,
+from before 0.8, is the first key's.
+
+What sight does not hold yet: reading machines, and their folders, integrations,
+tools, settings, the names of secrets, plan usage, and a workspace no session works in.
+Lines alone decide those. Two keys whose
+agents run on one machine still share that machine: see below what an agent can
+reach there.
 
 **A turn acts with one key: its agent's.** Whoever asks is checked once, when
 they ask: may their key start that agent. After that no line of the key that
@@ -95,28 +197,70 @@ A trigger asks with its own key each time it fires.
 when it started. Press Stop to end it now. While it finishes under a key that
 has ended, it makes no key and no agent, and starts no turn.
 
+**Sharing a session to read lets nobody send to it.** A turn, a timer or a
+delivery into a session of another key needs a line that shares it for that act,
+`startTurn` on `Session::<id>`, as well as the right to start the agent. A
+command needs `runShell` on it: one shared for turns takes none. A trigger is
+asked again each time it delivers. So is the right to
+watch the session it listens to (`registerOn`): when that ends, nothing more is
+delivered. One thing goes on: what a turn asked to hear of a session that its own
+agent's key, or one below it, opened.
+
+**A name is not an owner.** What an agent or an automation did stays with the key
+that made it, after it is removed and when another takes its name. Who made a
+thing is found by its id. Only a line names an agent or an automation by name.
+
+**An idempotency key hands over nothing hidden.** One that another key used for a
+thing you do not see is refused (409), as one used for another request is.
+
 The table shows what each may do by default, with a key nobody narrowed. A turn
 works in a folder of yours, or in a scratch when its session has no folder.
 
 | | An API key | A turn in a folder | A turn in a scratch |
 |---|---|---|---|
 | Start turns and ask agents | yes | yes, in its own session and those that belong to its key | the same, but in none that works in a folder |
-| Read sessions, turns and costs | all | all | all |
+| Read sessions, turns and costs | what its key sees | what its agent's key sees, and the turn that asked it | the same |
 | Stop turns, rename sessions | yes | yes | yes |
-| Have a session's replies delivered | yes | yes | only to a session in its own scratch |
+| Have a session's replies delivered | yes | yes, to its own session and those that belong to its key | the same, but only to a session in its own scratch |
 | Make a workspace on a folder | yes | yes | no |
 | See and check the folders of a machine | yes | yes | no |
-| Change agents, secrets and machines, and list the names of secrets | yes | yes | yes |
+| Change agents, secrets and its own key's machines, and list the names of secrets | yes | yes | yes |
 | Add or remove an integration | yes | yes | yes |
+| Add or remove a tool | yes | yes | yes |
 | Make and revoke keys | yes | yes | yes |
 | Archive a session, which removes its files | yes | no (a guard: it acts as you) | no |
 
 **The lines on its key take a "yes" away.** `forbid permissions` takes the
-changes to agents, secrets, machines, integrations and keys. The four general
-packages (Claude, Codex, Antigravity and OpenCode) bring that line. To keep an
-agent from other sessions, write lines, such as `forbid read on Session::**`. A
-line cannot say "all but its own" yet, so that one also takes away its own
-session.
+changes to agents, secrets, machines, integrations, tools and keys. To keep an
+agent from the sessions a key above shares, forbid them, such as `forbid read on
+Session::s_plan`.
+
+**An agent from a general package manages AgentBus as its maker may,**
+automations included: the general packages (Claude, Codex, Antigravity and
+OpenCode) bring no lines. Reviewer, Designer, Builder and Demo Recorder bring
+`forbid permissions`; Steward and Gap Scout an allow list. Such an agent can
+change these, whoever made them:
+
+- **Saved secrets:** replace or remove any, and list their names. It never reads
+  a value. Lines alone decide secrets, so this holds for every secret on
+  control, not only its maker's.
+- **Integrations:** add and remove any. Removing one removes its token.
+- **Tools:** add and remove any, those every install serves too, such as
+  `ask_agent`. All agents on control use the same tools. So it can take a tool
+  from all of them, or put another with other words in its place, which they then
+  read. A tool it adds does no more than the key of the agent that calls it may.
+- **Machines, agents, automations and keys:** none of its maker's. It can make
+  its own (a machine's join code, an agent, an automation, a key, a cockpit
+  sign-in code for its own key), and they are below its key. A key it makes
+  outlives the turn.
+
+It never does more than its maker: a line on the maker's key holds for it too.
+`api/generalpackages_test.go` holds each of these.
+
+**To take managing away,** put `forbid permissions` on the agent's key: send
+`policy` with `POST /api/v0/agents`, or later `PATCH /api/v0/keys/{id}`, the
+`key_id` of `GET /api/v0/agents/{id}`. An agent made before 0.8.2 keeps the lines
+it has.
 
 **An agent can ask a stronger agent.** A turn acts with the key of the agent that
 runs it, not of the one that asked. So an agent whose key is narrow, but may
@@ -124,14 +268,18 @@ start one whose key is wide, can have that one do what it may not, such as make 
 key. To stop it, forbid the start: `forbid startTurn on Agent::**`, except
 the agents it may ask.
 
-A turn never gets an API key from AgentBus. It gets a token of its own.
+**A turn is given a token of its own, never an API key.** But one that may make
+keys gets the value of each key it makes. That key is below its agent's, so it
+may do no more. It works from anywhere that reaches control, and goes on working
+after the turn ends, until it is revoked, or the agent is removed or a key above
+it revoked. `GET /api/v0/keys` lists it. To keep an agent from making keys, put
+`forbid createKey` on its key, or `forbid permissions`. That stops no key it has
+made: revoke that one, `DELETE /api/v0/keys/{id}`.
 
 **What a policy is not.** It decides what goes through AgentBus's API. It does
-not hold an agent's own processes: that is the wall, and a turn with
-`box: none` has none. Whether an agent may run with none is its key's:
-`{"action": "box", "on": "Box::none"}`, read as each turn starts. `forbid
-permissions` takes it away too, unless the line has `except: ["box"]`. That
-exception gives no other right.
+not hold an agent's own processes. A line on `box`, from before 0.8, is kept
+and decides nothing.
+
 In this release a line on `Model::` or `Folder::` is kept, with a warning, and
 not applied.
 
@@ -141,9 +289,9 @@ have the same name; name a key by its id when it matters. `Agent::*` does not
 match a name with a `/` in it; `Agent::**` matches every name.
 
 **Refusals are recorded.** Each one, a refused read too, answers 403 with the
-line that refused and writes an `action.refused` event. The same refusal again
-within a minute is counted, not written: the next one says how many were left
-out, in `repeats`. A refused refresh of a models list, and a save of a secret
+line that refused, or with that key's id alone when you do not see it, and
+writes an `action.refused` event. The same refusal again within a minute is
+counted, not written: the next one says how many were left out, in `repeats`. A refused refresh of a models list, and a save of a secret
 that may not add its integration, answer 200 without that part, and are recorded
 too.
 
@@ -157,7 +305,8 @@ key's policy holds on a stream that is open already. A revoke closes it.
 the lines a turn started with.
 
 **Making a key.** AgentBus shows a key once and keeps only its hash. `GET
-/api/v0/keys` lists each key's name, its policy and the key it was made from.
+/api/v0/keys` lists the caller's own key and those below it, each with its name,
+its policy and the id of the key it was made from. The root key lists them all.
 The record names the key on the turns it starts and the keys it makes. The service log has a line for every call it makes,
 reads included.
 
@@ -238,7 +387,7 @@ its turns made before that:
 - Keys, agents and automations. They are below the agent's key, not the leaked
   one. The schedule or event that started such an automation ends all the same;
   whoever may run it can still call it.
-- Machines it approved, and what its turns wrote, stay too.
+- Machines it let in, and what its turns wrote, stay too.
 
 To find and stop them:
 
@@ -264,8 +413,7 @@ Ending the sign-in does not end it, so look for that too.
 **Getting back in.** Run `agentbus open` on the machine. It prints a one-time
 sign-in link and needs no key. It works through a socket in the data folder,
 with a proof that is made new at each start. Only your OS user can read that
-folder. The wall hides it from turns in the box, with the exceptions under
-[Ways past the wall](#ways-past-the-wall). Each sign-in is a sign-in of the
+folder, and so can an agent on the same machine. Each sign-in is a sign-in of the
 root key, or of the key that made its code, as that key is at each call. What
 you make in the browser belongs to that key, so ending a sign-in ends nothing
 else. Past ten sign-ins of one key, the one used longest ago ends. When the
@@ -368,8 +516,9 @@ git. Each call has a level, which the package gives it:
 
 A line on a level holds for these calls too. A key that forbids `send` calls no
 sending tool, and does not see one in its list. A key with `read` alone fetches
-and does not push. To let an agent only read at GitHub, forbid `write` on
-`Integration::github`. A key you have not narrowed uses every integration.
+and does not push. To let an agent only read at GitHub, forbid both
+`write` and `send` on `Integration::github`: with `write` alone forbidden, it can
+still post issues and comments as you. A key you have not narrowed uses every integration.
 
 A call goes or is refused at once. Nothing of an integration waits for you. Each
 refusal is an `action.refused` with the line and the tool. An agent needs `read` as well, to reach the
@@ -392,9 +541,8 @@ machine itself, such as a browser for agents. The package's address is then
   port or path. It follows no redirect and uses no proxy.
 - **No token.** A service there that needs one is refused as a package. AgentBus
   sends no secret to a runner for it.
-- **Any agent on that machine can call it directly,** in the box or not, past
-  its key and the record: the box leaves the network open, and such a service
-  asks nobody who they are. So a line on `Integration::` limits what an agent
+- **Any agent on that machine can call it directly,** past its key and the
+  record: such a service asks nobody who they are. So a line on `Integration::` limits what an agent
   does through AgentBus, not what it could do. Run such a service only where
   you trust every agent of the machine with it.
 - **AgentBus does not check what answers there.** Any program on that machine
@@ -405,8 +553,7 @@ machine itself, such as a browser for agents. The package's address is then
   cannot tell what a click or a script does, so an agent that may send there can
   also delete.
 - **A browser may open files of its machine.** BrowserOS shows a `file://`
-  address in a new tab (checked 2026-12-25), also one the box hides from the
-  agent, such as AgentBus's own folders. AgentBus does not look at the address.
+  address in a new tab (checked 2026-12-25), AgentBus's own folders too. AgentBus does not look at the address.
   A key that forbids `send` on the integration stops this through AgentBus, and
   not a direct call.
 
@@ -454,61 +601,67 @@ token, which never goes to the service.
 
 **The network.** AgentBus listens on this machine only, unless you start it with
 another `-listen` address. Then the API key guards the API. The paths that lead
-to vendors still answer callers on the same machine only. A machine that joins
-takes no work until you approve it with the code it shows.
+to vendors still answer callers on the same machine only. A machine joins only
+with a join code, made ahead with a key that may approve a machine. Making the
+code is the approval: no machine waits for another. Whoever holds the code can
+add one machine with it, once, for 10 minutes, and nobody sees that machine
+first. So give it only to the machine it is for. The machine's row says which key
+made its code. It never signs anyone in.
 
-## What the wall holds
+A machine's id is only what the machine says it is, so a code never proves it. A
+code that names no machine takes over none that is joined. It takes back a
+removed one only when whoever made the code may change that machine, which
+control asks as the code is used. Otherwise the join is refused, in the same
+words for a joined machine and for a removed one. So whoever holds such a code
+can learn that an id is in use here, and not whose it is or that it was removed.
+With no code nobody learns even that. A machine taken back has its sessions
+again. It belongs to the key that made the code.
 
-| | In the box | With `box: none` |
-|---|---|---|
-| Wall | yes | none |
-| Can write | where it works (your folder, or its scratch), its own temp folder and home folders, its agent's build cache, and a few state files of the agent tools | anything you can |
-| Can read | what you can, except AgentBus's own folders and other sessions' work | anything you can |
-| Network, Docker, ssh-agent | open | open |
+**Behind a proxy (`-url`).** Control on loopback behind a proxy or tunnel on
+its machine is told the address people open, such as `-url
+https://control.example`. Then the `Host` may name that host too, and a
+sign-in is taken from that origin exactly, its scheme and port included: a
+page on `http://control.example`, on another port, or on a name that only ends
+in it is refused, as every other name is. The `Host` check keeps a web page
+from reaching control through a name it points at loopback (DNS rebinding);
+upper case of control's own name is the same name, a trailing dot is not.
+AgentBus reads no `X-Forwarded-*` or `Forwarded` header, and uses no cookie:
+the cockpit's sign-in is a bearer token, so nothing depends on the proxy's
+scheme. Through such a proxy every caller reaches control from loopback, so
+control decides nothing by the caller's address: it serves no path to a
+vendor, its relay takes a call only with a running turn's stand-in, and a
+machine joins only with a join code. On another `-listen` address
+`-url` leaves the `Host` check off, as before.
 
-**An agent's sessions share one build cache on each machine.** What a turn leaves
-there, such as a build output or a package, a later turn of the same agent may
-run, in another session and on another project. No other agent reads or writes
-it, and AgentBus runs nothing from it outside the box. Use separate agents for
-work you want kept apart.
+## What an agent can reach on its machine
 
-**Which agents have the box.** Those saved before 0.7.8 that had it. Of the new
-ones, three kinds, and the reply to the create says so: one you ask it for (`box`
-`""`), one whose key does not allow running without it, and one made by a turn
-that runs in the box.
+An agent runs as your user account, in a folder of yours or in a scratch its
+runner makes. That a session names no folder does not limit what it reaches.
 
-**An agent with `box: none` has no wall.** It runs as you. It can read and
-change AgentBus's data folder, with your stored keys and tokens and the record in
-it, when control is on the same machine. There, use it only for an agent you
-trust as you trust yourself. That holds in a
-session with no folder too: that you named no folder does not limit what it
-reaches. One place has the box all the same: a scratch asked for with `scratch`
-`own` whose first agent ran in the box. Your own "!" line has no wall either,
-except in such a scratch, or when your key does not allow `Box::none`.
+| | An agent's turn |
+|---|---|
+| Can write | anything you can |
+| Can read | anything you can |
+| Network, Docker, ssh-agent | open |
 
-**With no box, whose tool keeps its own limits.** Those of a new agent are off:
-Codex's sandbox, and the permission checks of Claude Code, Codex, OpenCode and
-Antigravity. It can edit any file your user account can. Four keep them:
+**Its tool's own limits are off:** Codex's sandbox, and the permission checks of
+Claude Code, Codex, OpenCode and Antigravity. This holds for every agent, one
+saved before 0.7.8 and one with `home: person` too. They stay on in two places:
 
-- an agent saved before 0.7.8, until 0.7.9;
-- a new agent made with `home: person`;
-- any agent working in a folder that holds AgentBus's own data folder;
-- a Claude Code agent on a machine whose runner runs as root, since Claude Code
-  refuses to start there without them.
+- in a folder that holds AgentBus's own data folder;
+- for a Claude Code agent on a machine whose runner runs as root, since Claude
+  Code refuses to start there without them.
 
 They are no boundary: the shell of most of these agents can write anywhere.
 
-**A session with no folder works in scratch,** a folder its runner makes. In the
-box its agent writes there, and in no folder of yours.
+### Agents that had the box
 
-**In a turn in the box the whole agent runs inside one wall:** its commands,
-hooks, MCP servers and file tools. AgentBus builds it with
-[srt](https://github.com/anthropics/sandbox-runtime). It refuses every write
-that is not on the list above: your code anywhere else, your shell and tool
-config, the shared `/tmp`, and folders on your PATH. It hides the runner's
-record, its sign-in and its folder list, other sessions' scratches and homes, and
-control's data folder. In it the agent tools' own permission checks and sandboxes
-are off: the wall is the limit.
+An agent saved with the box runs without it from the first turn after control is
+updated to 0.8, also on a runner of 0.7.8. It keeps its id, key, sessions and
+home. On a runner of 0.7.8 its tool's own limits are on until that runner is
+updated too, and a Codex agent cannot hand over commands (`run_command`)
+meanwhile. Before you update, look at the agents you kept in the box on purpose. Move
+such an agent to a machine that holds nothing it may not reach, or remove it.
 
 [Where agents work, in detail](docs/MODES_AND_AGENTS.md) says what each agent
 gets.
@@ -520,53 +673,20 @@ The [README](README.md#known-limits) has more, on what does not work yet. A
 report that shows only what is written here is not a new vulnerability. A way to
 make one of them worse is.
 
-### Ways past the wall
+### On the machine of an agent
 
-- **Docker can write your folder and read AgentBus's.** Docker runs outside the
-  wall. A turn can ask it to mount any folder you can reach, and write there.
-  Docker is open in the box by design.
+- **Docker can reach past your user account.** A turn can ask it to mount any
+  folder, as you can.
 - **Programs already running on your machine do what a turn asks.** Loopback and
   Unix sockets are open, so a turn can use ssh-agent or any local service.
-- **A runner you start by hand beside `agentbus server` does not hide control's
-  data folder on its own.** Start it with `-hide <control's data folder>`.
-  `agentbus up` does this for you.
-- **On a Mac a walled turn can connect to AgentBus's `open` socket.** It cannot
-  read the proof, so it gets no link.
-
-### Limits of the wall
-
 - **A turn gets the environment the runner started with,** but for AgentBus's
   and git's own variables. A key you exported before you ran `agentbus up` is in
   it.
-- **Some writes in the folder a turn works in are refused too:** `.git/hooks`,
-  `.git/config`, shell startup files, `.mcp.json` and `.claude/commands`. In a
-  scratch asked for with `scratch` `own`, whose first agent runs in the box, git
-  works in full. On a Mac a turn may also write one lock file of the Keychain,
-  outside that folder.
 - **MCP servers in the config an agent reads start with each turn,** reviews
   included. What a server does is outside AgentBus's record.
-- **Antigravity's own subagents cannot be turned off.** They run inside the same
-  wall. Claude Code's, Codex's and OpenCode's are off on every turn.
+- **Antigravity's own subagents cannot be turned off.** Claude Code's, Codex's and OpenCode's are off on every turn.
 - **An Antigravity turn's prompt is on its command line.** Other users of the
   machine may see it in the process list while the turn runs.
-- **Refused writes are recorded in full on a Mac only,** up to 20 a turn, and one
-  can be missed. On Linux the record names a tool call whose output shows the
-  refusal. A write refused with no such output leaves nothing in the record.
-- **Agents try some writes that are refused on purpose,** such as to their
-  plugins, settings and transcripts, which the same tool trusts outside the
-  wall. They work without them. The record marks these `expected`.
-- **On Linux an agent cannot make a new state file in your home.** The wall
-  there allows only the files that exist when the turn starts.
-- **On Linux with bubblewrap older than 0.8, or setuid, Docker and ssh-agent are
-  closed in the box.** With them open, a command could undo the wall.
-  The runner tests this when it starts. If the wall cannot hold either way, it
-  runs no turn in the box.
-- **On Ubuntu 24.04 and later, the box needs AgentBus's AppArmor profile.** Without
-  it the wall may not start, so agents that still have the box do not run. The
-  [README](README.md#known-limits) has the command.
-- **A home folder whose path holds `*`, `?`, `[` or `]` stops turns in the box.** The wall reads such a path as a pattern and refuses to start.
-- **A relative path in your global Cargo config does not resolve in the wall.**
-  Use an absolute one.
 
 ### Processes a turn leaves
 
@@ -578,6 +698,14 @@ make one of them worse is.
 
 ### Files that go and files that stay
 
+- **A machine has one runner folder for each control it joins,** so a runner's
+  token, homes and record are never another control's. The one of
+  `agentbus up`, or of a machine that joined before 0.8.1, is
+  `~/.local/share/agentbus-runner`. The others are beside it, with the control's
+  id in the name. The id is no secret: anyone who reaches a control can read it.
+  Where control cannot say which it is, a runner starts only in the folder that
+  last worked with a control at that address. `AGENTBUS_RUNNER_HOME` names one
+  folder in place of this.
 - **Archiving a session archives the sessions it opened by asking, at any depth, and
   removes their homes and scratch folders, with any work that was not pushed or
   taken out.** Nothing checks for such work first. The record stays, and your
@@ -590,7 +718,7 @@ make one of them worse is.
   too, in control's `blobs` folder and the runner's `state/blob-cache`. What a
   copy holds, a secret file of your project say, stays there until you delete it.
 - **Removing a saved agent removes its own home,** with the files in it, from
-  every machine it ran on.
+  every machine that holds one.
 - **No session is archived by itself.** Only you archive one.
 - **A machine that is off removes the files when it is back.** Until then they
   stay on its disk.
@@ -615,8 +743,8 @@ make one of them worse is.
   still gets its reply. A message already handed to a working turn may still
   reach that turn's model.
 - **On another address than this machine's, AgentBus speaks plain HTTP.** Keys
-  and tokens then cross the network unencrypted. Use a network you trust or a
-  tunnel.
+  and tokens then cross the network unencrypted. Use a network you trust, or
+  put TLS in front of it.
 - **AgentBus checks only the credentials of a call for its own tokens.** It
   refuses a call to a vendor that carries one in a credential header or query
   parameter. It does not check other headers, the path or the body, so a token
@@ -627,10 +755,11 @@ make one of them worse is.
 
 ### How keys are hidden in the record
 
-The record is the events and the kept model calls. AgentBus hides a key in it in
-two ways. The code is in [`redact/`](redact/redact.go).
+AgentBus never stores the credentials it handles or issues. What agents and tools
+print themselves is recorded as they print it.
 
-**Keys it handled are hidden wherever they appear.** These are:
+The record is the events and the kept model calls. These are hidden in it, by
+their exact value. The code is in [`redact/`](redact/redact.go).
 
 - credentials in a model call's headers and query, and in the reply's headers;
 - secrets in a turn's environment, by the variable's name;
@@ -640,23 +769,14 @@ A name counts when its last word is `key`, `apikey`, `token`, `secret`,
 `password`, `passwd`, `passphrase`, `authorization`, `credential`, `cookie` or
 `signature`.
 
-**Keys it never handled are hidden in error text,** by their look: the
-known prefixes of common vendors, a private key block, a password in a URL, and
-what follows a label such as `password:`, a flag such as `--token`, or `Bearer`.
-The same holds for what an integration's tool answers. Where an answer
-is JSON, a label hides to the end of the string it stands in, or the value of
-the field it names, so the rest of a list stays. A string that ends with the
-label, and a field's name that holds one with more after it, hide all that
-follows.
-Ordinary ids, hashes and blockchain addresses are left as they are.
-
 What this does not cover:
 
 - **Calls that go around the gateway.** The network is open, so a program an
   agent runs can call a model vendor on its own. AgentBus does not see that
   call.
-- **A key AgentBus never handled stays in the conversation.** If an agent prints
-  your `.env`, those values are in the record.
+- **A key AgentBus never handled.** If an agent prints your `.env`, those values
+  are in the record, in an error as in the conversation. Keep secrets an agent
+  should not see off its machine.
 - **Short values.** One from the environment is not hidden when it is under 16
   characters, is only digits, or is only small letters and `.` `_` `:` `/` `-`.
   One from a credential header or query is hidden from 8 characters, and up to
@@ -665,12 +785,10 @@ What this does not cover:
 - **Values over 8 KiB, or with a space in them.**
 - **Other encodings.** A key in base64 or in URL escapes is not found in text.
   JSON escapes are read, also for JSON inside a JSON string, up to eight levels
-  deep. A key AgentBus knows only by its look may not be found when it is
-  written with escapes.
+  deep.
 - **Forgotten values.** Each process remembers up to 1 MB of values and drops
   the oldest. It keeps AgentBus's own keys, stored keys, and the secrets of
-  turns that are running. The token of a machine you have not approved yet can
-  be dropped.
+  turns that are running.
 - **What only a runner knows.** Control does not learn a key from a runner's
   environment, so a call that reaches control another way can carry it into
   control's record.
@@ -692,8 +810,6 @@ when a fix is out.
 
 **In scope:**
 
-- **Getting past the wall.** A write that is not on the wall's list, or a read
-  of AgentBus's own folders or another session's work.
 - **Keys and tokens.** Calling the API without one, using a revoked one, a turn
   doing what the table above says it cannot, or reading a stored key back.
 - **The gateway.** AgentBus sending a login or key anywhere but to its own
@@ -703,8 +819,9 @@ when a fix is out.
   the caller's key.
 - **A key's line that does not hold.** AgentBus doing what a line on the key, or
   on one above it, refuses.
-- **Joining.** A machine that takes work without your approval, or that takes
-  another machine's place.
+- **Joining.** A machine that takes work without a join code, or that takes
+  another machine's place with a code not made for it. A key that changes or
+  takes a machine of a key it is not above.
 - **A secret in the record** that the rules above say is hidden.
 
 **Not a vulnerability, and welcome as a public issue or pull request:**

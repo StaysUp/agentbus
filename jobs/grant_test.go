@@ -16,21 +16,16 @@ func TestTurnGrantIsTheJobs(t *testing.T) {
 		name string
 		spec queue.Spec
 		mode string
-		wall string
 	}{
-		{"direct", queue.Spec{Folder: "/x"}, settings.ModeDirect, queue.WallCopy},
-		{"direct, no box", queue.Spec{Folder: "/x", AgentBox: policy.BoxNone}, settings.ModeDirect, ""},
-		{"one this version does not run", queue.Spec{Folder: "/x", NotUsable: queue.JobNotKnown, AgentBox: policy.BoxNone}, "", queue.WallCopy},
-		{"scratch", queue.Spec{Scratch: "s1", Workspace: "s1"}, "", queue.WallCopy},
+		{"direct", queue.Spec{Folder: "/x"}, settings.ModeDirect},
+		{"one this version does not run", queue.Spec{Folder: "/x", NotUsable: queue.JobNotKnown}, ""},
+		{"scratch", queue.Spec{Scratch: "s1", Workspace: "s1"}, ""},
 	} {
 		j := queue.Job{Kind: queue.KindTurn, Session: "s1", Turn: "t_1", Tree: "s0", Owner: "own_0123456789abcdef", Spec: c.spec,
 			Links: queue.Links{Chain: &queue.Chain{Depth: 2}}}
 		g := TurnGrant(j)
 		if g.InFolder != (c.mode == settings.ModeDirect) || modeOf(j) != c.mode {
 			t.Errorf("%s: in a folder %v, mode %q, want %q", c.name, g.InFolder, modeOf(j), c.mode)
-		}
-		if w := queue.WallOf(j.Kind, j.Spec); w != c.wall {
-			t.Errorf("%s: wall %q, want %q", c.name, w, c.wall)
 		}
 		if g.Owner != ids.OwnerID("own_0123456789abcdef") || g.Session != "s1" || g.Turn != "t_1" || g.Root != "s0" || g.Depth != 2 ||
 			g.Chain != nil {

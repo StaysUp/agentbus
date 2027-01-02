@@ -1,7 +1,6 @@
 package store
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"github.com/staysup/agentbus/event"
@@ -26,13 +25,13 @@ func (s *Store) PlanUsage() ([]event.Event, error) {
 	defer rows.Close()
 	var out []event.Event
 	for rows.Next() {
-		var data string
+		var form eventForm
 		var seq int64
-		if err := rows.Scan(&data, &seq); err != nil {
+		if err := rows.Scan(&form.data, &form.beside, &seq); err != nil {
 			return nil, fmt.Errorf("store: read plan usage: %w", err)
 		}
 		var e event.Event
-		if json.Unmarshal([]byte(data), &e) != nil || e.Plan == nil {
+		if form.decode(&e) != nil || e.Plan == nil {
 			continue
 		}
 		e.Seq = seq
@@ -46,7 +45,7 @@ func (s *Store) PlanUsage() ([]event.Event, error) {
 
 // planUsageSQL lists the latest reading of each group, in the record's order
 // (TestPlanUsageReadsOnlyTheLatest).
-const planUsageSQL = `SELECT e.data, e.seq FROM plan_latest p JOIN events e ON e.seq = p.seq ORDER BY p.seq`
+const planUsageSQL = `SELECT e.data, e.beside, e.seq FROM plan_latest p JOIN events e ON e.seq = p.seq ORDER BY p.seq`
 
 // planGroup is the group a plan.usage event's data falls in, as one value:
 // its vendor, subscription, connect, whose plan it is (the account key, else
