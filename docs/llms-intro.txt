@@ -86,6 +86,10 @@ could not be reached, AgentBus goes on with the turn itself: do not send it agai
 
 Inside a turn: never wait for a turn you asked for. Its result comes to you.
 
+A turn slow to start: `read_api /api/v0/turns/T`. From `asked` to `taken` it waited for a runner; from
+`taken` to `started` its runner set it up, step by step in `start_steps`. `call_steps` is what the runner
+did with its first model call before sending it. Tell the person which step took the time.
+
 ## Ask another agent
 
 Inside a turn: you have more tools for this; each describes itself. `ask_agent` asks one. With no

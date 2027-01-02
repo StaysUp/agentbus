@@ -717,6 +717,9 @@ type Event struct {
 	ToolsHidden []HiddenTool `json:"tools_hidden,omitempty" doc:"On tools.listed: the harness's own tools the turn does not get, each with why. Absent when none are hidden."`
 	// History, only on history.shortened: the step own replay took.
 	History *HistoryStep `json:"history,omitempty" doc:"On history.shortened: how own replay shortened the history it put in front of the turn."`
+	// Steps, on run.started, model.requested and turn.ended: each wait
+	// AgentBus added before the agent's work went on (step.go).
+	Steps []TurnStep `json:"steps,omitempty" doc:"On run.started: what the runner did between taking the turn and starting its agent, step by step. On the model.requested of a turn's first call on its own line: what the runner's gateway did between the call's arrival and sending it on. On turn.ended of a turn that did not start: the steps its runner went through before it stopped, as it reported them. The time between the last step and the turn's first call is the agent's own start. A step that took under a millisecond and read nothing of control's record is left out. Absent means not measured: an event recorded before 0.8.3 or by an older runner, a call after the turn's first, or a start with nothing that took time."`
 	// Added, only on context.added: each piece AgentBus gave the turn.
 	Added []Added `json:"added,omitempty" doc:"On context.added: each piece AgentBus gave the turn besides the person's words, in the order the agent got them."`
 	// Call, only on call.refused and vendor.called: method and vendor path.

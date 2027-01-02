@@ -93,6 +93,9 @@ type continued struct {
 	plan         replay.Plan
 	body         []byte
 	reads, bytes int
+	// counted and countedBytes are what the runner counted of them, for the
+	// steps of the turn's start (attempt.reads).
+	counted, countedBytes int64
 }
 
 // continueSession starts turn "t_next" of session s1 on a runner whose
@@ -141,6 +144,7 @@ func continueSession(t *testing.T, budget float64, seed func(st *store.Store) (f
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := continued{plan: plan, body: rw.Body, reads: c.reads, bytes: c.bytes}
+	out.counted, out.countedBytes = at.reads.Reads()
 
 	// The same turn, its history built from control's own store: the body
 	// the model gets is the same, byte for byte.

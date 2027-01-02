@@ -36,7 +36,13 @@ type Turn struct {
 	FailedCalls []store.FailedCalls `json:"failed_calls,omitempty" doc:"Only on GET /api/v0/turns/{id}: why the turn's model calls failed, one entry for each error and status, with how many calls and the first and last. Side calls count too; a call the agent closed itself, as when its turn is stopped, does not. A turn that completed can have them: its agent tried again. GET /api/v0/turns/{id}/calls has each call. Absent on the turn list, and when no call failed."`
 	Kind        string              `json:"kind" doc:"turn. (B15: review is a normal turn, asked with ask_agent, not a kind of its own.)"`
 	Asked       *time.Time          `json:"asked,omitempty" doc:"When the turn was asked for. Absent for a turn this service did not run."`
-	Ahead       int                 `json:"ahead,omitempty" doc:"For a queued turn: how many jobs are ahead of it in its workspace's lane, as POST /api/v0/turns describes. Absent when nothing in the lane is ahead."`
+	// Taken is filled by withMachines alone, for the list and the single turn.
+	Taken *time.Time `json:"taken,omitempty" doc:"When a runner took the turn: the time of its latest turn.taken, control's own record, the latest when it was taken more than once. From asked to taken the turn waited in control's queue; from taken to started its runner set it up (start_steps says how). Absent until a runner takes it, and for a turn from before 0.7.2, the first to record turn.taken."`
+	// StartSteps and CallSteps are read for the single turn alone
+	// (store.TurnSteps).
+	StartSteps []event.TurnStep `json:"start_steps,omitempty" doc:"Only on GET /api/v0/turns/{id}: what its runner did between taking the turn and starting its agent, as the steps of its run.started (event steps), the latest start's. For a turn that did not start, the steps its turn.ended carries: what the runner went through before it stopped. Absent on the turn list, and when the record holds none: an older runner, a turn not taken yet, or a start with nothing that took a millisecond."`
+	CallSteps  []event.TurnStep `json:"call_steps,omitempty" doc:"Only on GET /api/v0/turns/{id}: what its runner's gateway did with the turn's first call on its own line before sending it on, as the steps of that call's model.requested. The time from the end of start_steps to that call, less these, is the agent's own start. Absent on the turn list, and when the record holds none: an older runner, no call yet, or a call prepared in under a millisecond with nothing read."`
+	Ahead      int              `json:"ahead,omitempty" doc:"For a queued turn: how many jobs are ahead of it in its workspace's lane, as POST /api/v0/turns describes. Absent when nothing in the lane is ahead."`
 	// NotBefore is the job's, while it is queued and no runner has taken it.
 	NotBefore *time.Time `json:"not_before,omitempty" doc:"For a queued turn with a start time, such as one that continues a turn whose vendor could not be reached: the turn starts no earlier than this. Past it and still queued, it waits as any turn does. Absent when it has no start time, and once a runner took it or it ended."`
 	// Machine is filled by withMachines alone, for the list and the single turn.
@@ -306,7 +312,7 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 	for i, t := range turns {
 		refs[i] = store.TurnRef{Session: t.Session, Turn: t.ID}
 	}
-	taken, err := a.cfg.Store.TurnMachines(refs)
+	taken, err := a.cfg.Store.TurnsTaken(refs)
 	if err != nil {
 		return err
 	}
@@ -315,9 +321,13 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 	for i := range turns {
 		t := &turns[i]
 		t.Error = see.removedTold(t.Error, t.ErrorOf, t.ID)
+		if !taken[i].Time.IsZero() {
+			at := taken[i].Time
+			t.Taken = &at
+		}
 		// Only a machine's id is answered, never a sign-in's (run_...).
-		if queue.ConnectorShape.MatchString(taken[i]) {
-			t.Machine = taken[i]
+		if queue.ConnectorShape.MatchString(taken[i].Machine) {
+			t.Machine = taken[i].Machine
 		} else if t.StartedSeq == 0 && t.Ended == nil {
 			waits = append(waits, t.ID)
 		}
@@ -477,6 +487,13 @@ func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, 
 		// A queued turn has no record yet: its whole prompt is the one it was
 		// asked with, from the job's spec.
 		v.Prompt = j.Spec.Prompt
+		// One that ended before it started may say what its runner went
+		// through (its turn.ended).
+		var err error
+		if v.StartSteps, v.CallSteps, err = a.cfg.Store.TurnSteps(v.Session, v.ID); err != nil {
+			a.internal(w)
+			return Turn{}, false, err
+		}
 		return v, true, nil
 	}
 	v := a.view(*rec, j)
@@ -499,6 +516,10 @@ func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, 
 		return Turn{}, false, err
 	}
 	if v.FailedCalls, err = a.cfg.Store.FailedCalls(v.Session, v.ID); err != nil {
+		a.internal(w)
+		return Turn{}, false, err
+	}
+	if v.StartSteps, v.CallSteps, err = a.cfg.Store.TurnSteps(v.Session, v.ID); err != nil {
 		a.internal(w)
 		return Turn{}, false, err
 	}

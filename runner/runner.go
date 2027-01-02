@@ -28,6 +28,7 @@ import (
 	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
@@ -865,6 +866,12 @@ type attempt struct {
 	// finishing: the attempt's finish has begun, so it reads no more of its
 	// session's history for any turn (attemptOf).
 	finishing atomic.Bool
+	// reads counts every read of control's record the attempt made
+	// (History.readIn): until its agent starts, all are its start's.
+	reads gateway.Meter
+	// steps are the waits of the turn's start, timed as it sets up
+	// (run.Steps): on its run.started, or on its finish if it never starts.
+	steps *run.Steps
 
 	mu      sync.Mutex
 	next    int64 // the next event's sequence number
@@ -1213,6 +1220,7 @@ func (at *attempt) finish(ctx context.Context, f queue.Finish) {
 	at.agentEnded()
 	if at.job.Kind == queue.KindTurn && f.Reason == queue.ReasonSetup {
 		at.r.dropEmptyScratch(at)
+		at.setupSteps(&f)
 	}
 	// The notes the turn was given go with its end, so control ends their
 	// messages' queued jobs before the lane frees (queue/notes.go). Its
@@ -1455,6 +1463,9 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	}
 	at.mu.Unlock()
 	at.heardNotes(st.Notes)
+	// The turn is the runner's from here: each wait until its agent starts
+	// is timed as a step of its start (run.Steps), by the engine's clock.
+	at.steps = run.NewSteps(r.now, at.reads.Reads)
 	// What the job may change in the runner's folder is measured on every
 	// walk while it runs, and once more after (storage.go).
 	touched := touchOf(job)
@@ -1487,7 +1498,9 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// Its place in its copy's line (holdCopy): an attempt control decided
 	// lost may still run here until this runner hears of it (lease.go), and
 	// what must not overlap it waits.
+	endWait := at.steps.Begin(event.StepWait)
 	release, ok := r.holdCopy(ctx, at)
+	endWait()
 	if !ok {
 		return // control ended it while it waited, or the runner stops
 	}
@@ -1533,7 +1546,10 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		return
 	}
 	if ag := job.Spec.AgentID; ag != "" && job.Spec.AgentHome == queue.HomeAgent {
-		if !r.agentUse.use(ctx, at.stale, ag) {
+		endWait := at.steps.Begin(event.StepWait)
+		used := r.agentUse.use(ctx, at.stale, ag)
+		endWait()
+		if !used {
 			return // control ended it while it waited, or the runner stops
 		}
 		defer r.agentUse.leave(ag)
@@ -1541,7 +1557,10 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// A cancel, a stale attempt or the runner stopping ends the setup, as it
 	// ends a running turn in follow (#95).
 	var refused *queue.Result
-	if r.sweepBefore(ctx, at) {
+	endWait = at.steps.Begin(event.StepWait)
+	swept := r.sweepBefore(ctx, at)
+	endWait()
+	if swept {
 		if r.cfg.SetupHold != "" {
 			// Test only (AGENTBUS_TEST_SETUP_HOLD): the moment between a turn's
 			// start on control and its setup, held open until the test lets it
@@ -1550,7 +1569,9 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 			r.cfg.Logf("test.setup_hold job=%s", job.ID)
 			HoldUntil(ctx, r.cfg.SetupHold)
 		}
+		endFolder := at.steps.Begin(event.StepFolder)
 		refused = r.prepare(at)
+		endFolder()
 	} else {
 		refused = &queue.Result{Refused: ErrControlRead.Error(), Status: http.StatusServiceUnavailable}
 	}
@@ -1566,8 +1587,10 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// The session's earlier turns are read from control's record
 	// (history.go): what this runner still holds of them goes there first,
 	// and a turn whose history cannot be read there does not start.
+	endHistory := at.steps.Begin(event.StepHistory)
 	if sp := at.job.Spec; sp.Session != "" {
 		if r.controlServesHistory() && !r.flushSession(ctx, string(sp.Session), at) {
+			endHistory()
 			// A stop that ended the flush's wait for control ends the
 			// turn as the stop asks (setupStopped).
 			if r.setupStopped(ctx, at) {
@@ -1587,6 +1610,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 			return
 		}
 		c, err := r.continuation(string(sp.Session))
+		endHistory()
 		if err != nil {
 			if r.setupStopped(ctx, at) {
 				return
@@ -1597,7 +1621,9 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		}
 		at.ran = c.Ran
 	}
+	endHistory()
 	req := r.request(ctx, at)
+	req.Steps = at.steps
 	turn, err := r.cfg.Engine.Start(req)
 	if err != nil {
 		// What the engine recorded of the refused start (its run.ended and
@@ -1630,6 +1656,32 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// B15: no review teardown here. A review is a normal turn; its session and
 	// copy follow the same lifecycle as any asked turn's (the ask app closes an
 	// asked session when it is safe, later in milestone C).
+}
+
+// now is the clock a turn's start is timed by: its engine's (run.Engine.Now),
+// which a test sets, or the machine's where no engine is.
+func (r *Runner) now() time.Time {
+	if r.cfg.Engine == nil {
+		return clock.Now()
+	}
+	return r.cfg.Engine.Now()
+}
+
+// setupSteps puts on f, the finish of a turn whose setup failed, the steps
+// of its start so far (run.Steps), for its turn.ended: the record says what
+// it went through before it stopped. Each also goes to the service log.
+func (at *attempt) setupSteps(f *queue.Finish) {
+	steps := at.steps.List()
+	if len(steps) == 0 {
+		return
+	}
+	run.LogSteps(at.r.cfg.Logf, at.job.Turn, steps)
+	res, err := queue.ReadResult(f.Result)
+	if err != nil {
+		return
+	}
+	res.Steps = steps
+	f.Result = mustJSON(res)
 }
 
 // setupStopped ends an attempt whose setup a stop ended, as the stop asks
@@ -2064,12 +2116,21 @@ const bodyRate = jobs.BodyRate
 // the time it needs at bodyRate to c's limit: cut at a small call's, a large
 // one would be sent again from its start, and cut again, for good.
 func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, errOut any, limit int64) (int, error) {
+	return callCounted(ctx, c, u, token, body, out, errOut, limit, nil)
+}
+
+// callCounted is callLimit that sets *got, when got is set, to the bytes of
+// the reply that arrived, read whole or not.
+func callCounted(ctx context.Context, c *http.Client, u, token string, body, out, errOut any, limit int64, got *int64) (int, error) {
 	resp, status, err := send(ctx, c, u, token, body, out == nil, errOut)
 	if resp == nil {
 		return status, err
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if got != nil {
+		*got = int64(len(b))
+	}
 	if err != nil {
 		if timedOut(err) {
 			return resp.StatusCode, errReplyTimedOut
@@ -2267,7 +2328,10 @@ func askFailed(err error) string {
 // after that c's limit bounds each wait for more of it, on the clock after
 // (watchStill). A stream that goes on is not ended by it; one that stands
 // still for c's limit is (errReplyTimedOut).
-func callStream(ctx context.Context, c *http.Client, after func(time.Duration) <-chan time.Time, u, token string, body any, limit int64, add func(jobs.HistoryEntry) error) (int, error) {
+//
+// *got, when got is set, is the bytes of the reply that arrived, whole or
+// cut.
+func callStream(ctx context.Context, c *http.Client, after func(time.Duration) <-chan time.Time, u, token string, body any, limit int64, add func(jobs.HistoryEntry) error, got *int64) (int, error) {
 	method, rd, err := requestBody(body, false)
 	if err != nil {
 		return 0, err
@@ -2305,7 +2369,11 @@ func callStream(ctx context.Context, c *http.Client, after func(time.Duration) <
 		}
 		return status, nil
 	}
-	lines := bufio.NewReaderSize(&movedReader{r: resp.Body, moved: &moved}, 64<<10)
+	got_ := &movedReader{r: resp.Body, moved: &moved}
+	if got != nil {
+		defer func() { *got = got_.bytes }()
+	}
+	lines := bufio.NewReaderSize(got_, 64<<10)
 	var buf []byte // a line's bytes, used again for the next: decoding copies them
 	for {
 		line, err := readLine(lines, limit, buf[:0])
@@ -2347,16 +2415,19 @@ func watchStill(after func(time.Duration) <-chan time.Time, first, idle time.Dur
 	}
 }
 
-// movedReader is a stream's body that counts the reads that got bytes.
+// movedReader is a stream's body that counts the reads that got bytes, and
+// the bytes (read by its own reader only).
 type movedReader struct {
 	r     io.Reader
 	moved *atomic.Int64
+	bytes int64
 }
 
 func (m *movedReader) Read(p []byte) (int, error) {
 	n, err := m.r.Read(p)
 	if n > 0 {
 		m.moved.Add(1)
+		m.bytes += int64(n)
 	}
 	return n, err
 }

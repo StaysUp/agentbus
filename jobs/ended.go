@@ -74,7 +74,14 @@ func recordTurnEnded(rec appender, j queue.Job, result []byte, state, reason str
 			}
 		}
 		ws, mode := placeOf(j)
-		return rec.AppendOnce(event.Event{ID: endedID(j.ID), Kind: event.TurnEnded, Time: now,
+		// A turn that did not start carries the steps its runner went
+		// through, as the runner reported them: copied, never computed.
+		var steps []event.TurnStep
+		if reason == queue.ReasonSetup {
+			r, _ := queue.ReadResult(result)
+			steps = r.Steps
+		}
+		return rec.AppendOnce(event.Event{ID: endedID(j.ID), Kind: event.TurnEnded, Time: now, Steps: steps,
 			Turn: j.Turn, JobSession: j.Session, JobWorkspace: ws, State: state, Error: reason, AgentID: j.Spec.AgentID, Origin: jobOrigin(j),
 			Message: j.Links.Message, EndSeq: j.EndSeq, KeyID: j.Links.KeyID, KeyName: j.Links.KeyName, SignIn: signInOf(j), AgentKeyID: j.Spec.AgentKey, Policy: mode})
 	case queue.KindExec:

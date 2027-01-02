@@ -333,6 +333,9 @@ func New(cfg Config) (*Engine, error) {
 // the engine's TurnSink). Call it before the first turn.
 func (e *Engine) SetSettle(f func(session, turn string) bool) { e.cfg.Settle = f }
 
+// Now is the engine's clock (Config.Now), which a turn's steps are timed by.
+func (e *Engine) Now() time.Time { return e.cfg.Now() }
+
 // Refusal is why a turn did not start. Status says what kind, in HTTP's
 // words: 400 for the request or the service's own setup, 404 for a session no
 // event names, 409 for a session that cannot take this turn now, 500 for a store that cannot be written, 503 while stopping.
@@ -385,6 +388,10 @@ type History interface {
 
 // Request is one turn to start.
 type Request struct {
+	// Steps times the waits of the turn's start (steps.go): the runner's,
+	// and the engine adds its own. run.started records them. Nil times
+	// nothing.
+	Steps *Steps
 	// Session continues that session. Empty starts a new one, which needs
 	// Harness and Folder.
 	Session string
@@ -602,6 +609,10 @@ func PromptOK(prompt string) bool {
 // returns once the turn's run.started and turn.started are stored and its
 // child has started, or a *Refusal saying why nothing ran.
 func (e *Engine) Start(req Request) (*Turn, error) {
+	// Reading the session's earlier turns, up to the turn's setup (start),
+	// is its history step; the checks between take no time worth a step.
+	endHistory := req.Steps.Begin(event.StepHistory)
+	defer endHistory()
 	if msg := CheckPrompt(req.Prompt, req.Model); msg != "" {
 		return nil, refuse(http.StatusBadRequest, msg)
 	}
@@ -611,7 +622,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 		return nil, refuse(http.StatusBadRequest, "turn must match "+SessionShape.String())
 	}
 	if req.Session != "" {
-		return e.next(req)
+		return e.next(req, endHistory)
 	}
 	if !KnownHarness(req.Harness) {
 		return nil, refuse(http.StatusBadRequest, unknownHarness())
@@ -650,7 +661,8 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 			return nil, readFailed(err)
 		}
 	}
-	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, scratch: req.Scratch, session: id, id: req.Turn,
+	endHistory()
+	return e.start(turn{steps: req.Steps, harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, scratch: req.Scratch, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
 		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, rules: req.Rules, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, files: req.Files, file: req.File, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, recorded: req.Recorded, toolNames: req.ToolNames,
@@ -658,7 +670,8 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 }
 
 // next starts the next turn of req.Session, in its own agent and folder.
-func (e *Engine) next(req Request) (*Turn, error) {
+// endHistory ends the start's history step (Start), once the session is read.
+func (e *Engine) next(req Request, endHistory func()) (*Turn, error) {
 	session := req.Session
 	if !SessionShape.MatchString(session) {
 		return nil, refuse(http.StatusBadRequest, "session must match "+SessionShape.String())
@@ -902,6 +915,8 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		t.toldAtStart = c.ResumeTold
 		t.outside = !req.Made && !c.ResumeFresh && len(c.ResumeTold) == 0
 		t.startOver = func(t *turn) error {
+			// The session read again, as text: a history read of the start.
+			defer t.steps.Begin(event.StepHistory)()
 			continuity, context, err := e.asText(session, len(req.Prompt), ranHead(), lost)
 			if err != nil {
 				return readFailed(err)
@@ -913,6 +928,8 @@ func (e *Engine) next(req Request) (*Turn, error) {
 			return nil
 		}
 	}
+	t.steps = req.Steps
+	endHistory()
 	return e.start(t)
 }
 
@@ -1048,6 +1065,7 @@ type turn struct {
 	signin                   string                     // why control has no credential for the agent now
 	recorded                 func(session string) error // Request.Recorded
 	toolNames                func() ([]string, error)   // Request.ToolNames
+	steps                    *Steps                     // Request.Steps
 
 	// next: the turn continues a session that has run (Engine.next), as
 	// against a session's first turn. Its continuity does not say which: a
@@ -1182,6 +1200,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	if noModel || t.ownLogin {
 		needsCleanHome = false
 	}
+	// The home step: the session's own home, the turn's temp folder, the
+	// agent's own home and the home files, up to the folder's own files.
+	endHome := t.steps.Begin(event.StepHome)
+	defer endHome()
 	if e.cfg.Homes != "" && needsCleanHome {
 		var made bool
 		cmd.Env, made, err = e.home(t.session, makeClean, h, cmd.Env)
@@ -1278,6 +1300,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.refused agent=%s reason=home_files", t.harness)
 		return nil, refuse(http.StatusBadRequest, homeFilesWhy(why))
 	}
+	endHome()
 	// The tool server, for a harness that takes it, named harness.ToolServer.
 	// Control decides each call by the key the turn acts with. A turn control
 	// handed no token cannot call it, so it gets no tools.
@@ -1310,7 +1333,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	}
 	// The folder's AGENTS.md, then the instructions, then who asked: the same for
 	// every harness, each once, and each a notice of its own.
+	endFolder := t.steps.Begin(event.StepFolder)
 	doc, why := folderDoc(h, t.folder)
+	endFolder()
 	if why != "" {
 		e.cfg.Logf("run.doc session=%s turn=%s left_out=%s", t.session, t.id, why)
 	}
@@ -1388,7 +1413,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.replaced.set(t.session, t.id, h.Info().Replacements)
 	}
 	e.replaced.setFiles(t.session, t.id, newTurnFiles(h.Info().FileTools, t.folder, turnTemp.pathOf(), envValue(cmd.Env, "HOME")))
+	endFolder = t.steps.Begin(event.StepFolder)
 	w, noLimits, why := limitsFor(h, t.folder, e.cfg.Protect, os.Geteuid() == 0)
+	endFolder()
 	if why != "" {
 		e.cfg.Logf("run.edit session=%s turn=%s left_out=%s", t.session, t.id, why)
 	}
@@ -1543,13 +1570,17 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
 	holdID := "hold_" + randomHex(8)
+	// The waits of the start so far, the runner's and the engine's.
+	steps := t.steps.List()
 	// Before the child starts, so its first model call finds the agent and
 	// folder, and a store that cannot write starts nothing.
-	if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunStarted,
+	if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunStarted, Steps: steps,
 		Time: e.cfg.Now().UTC(), Session: t.session, Turn: t.id, Hold: holdID, Harness: t.harness, Folder: t.folder, FolderRef: t.folderRef,
 		AgentID: t.agentID, Access: t.access, KeyEnv: t.keyEnv, Model: t.model, Continuity: runContinuity, OwnLogin: t.ownLogin, AgentHome: agentHomeID(agentHome, t.agentID), Login: builtLogin(builtHome, t.agentLogin, t.ownLogin), HomeWritten: placed.Written, HomeKept: placed.Kept, Origin: t.origin}); err != nil {
 		return nil, storeFailed
 	}
+	// Each step of the start in the service log too: times only.
+	LogSteps(e.cfg.Logf, t.id, steps)
 	// run.started is stored, so on any failure below the hold must close,
 	// or the session would read open until the next restart.
 	closeHoldWhy := func(why string) {
