@@ -149,7 +149,8 @@ func (e *Engine) LoginEnded(info harness.Info, agent ids.AgentID, env []string) 
 	e.loginWords.mu.Lock()
 	defer e.loginWords.mu.Unlock()
 	is, _ := l.ended()
-	return is && !e.tryTaken(l)
+	_, works := e.tryTaken(l)
+	return is && !works
 }
 
 // loginTry is a turn that was let through on a login marked ended.
@@ -168,7 +169,11 @@ func (e *Engine) letOn(l heldLogin, session, turn string) (ok, try bool) {
 		return true, false
 	}
 	if _, on := e.loginWords.tries[l.mark]; on {
-		return e.tryTaken(l), false
+		if taken, works := e.tryTaken(l); works || !taken {
+			return works, false
+		}
+		// The vendor took it, and then refused another turn. It has shown what it
+		// could and may run for hours, so the next try does not wait for its end.
 	}
 	// A time still to come is of a clock that was set back since: waiting for it
 	// could take any time.
@@ -182,25 +187,28 @@ func (e *Engine) letOn(l heldLogin, session, turn string) (ok, try bool) {
 	return true, true
 }
 
-// tryTaken says the vendor took a call of the turn that was let through on l, after
-// it last refused one. That turn may run for hours, and its end alone takes the mark
-// away (noteLogin), so until then this is what says that the login works. Called with
-// loginWords.mu held.
-func (e *Engine) tryTaken(l heldLogin) bool {
+// tryTaken says whether the vendor took a call of the turn that was let through on l,
+// and whether it did so after it last refused one, so that the login works. That turn
+// may run for hours, and its end alone takes the mark away (noteLogin), so until then
+// this is what says it. Called with loginWords.mu held.
+func (e *Engine) tryTaken(l heldLogin) (taken, works bool) {
 	try, on := e.loginWords.tries[l.mark]
 	if !on {
-		return false
+		return false, false
 	}
 	took, err := e.cfg.Store.LastTaken(try.session, try.turn)
 	word := e.loginWords.of[l.mark]
-	return err == nil && took > 0 && (word.stamp != l.stamp || took >= word.refused)
+	taken = err == nil && took > 0
+	return taken, taken && (word.stamp != l.stamp || took >= word.refused)
 }
 
-// endTry ends the try letOn let through on l.
-func (e *Engine) endTry(l heldLogin) {
+// endTry ends turn's try on l, and not that of a turn let through after it.
+func (e *Engine) endTry(l heldLogin, turn string) {
 	e.loginWords.mu.Lock()
 	defer e.loginWords.mu.Unlock()
-	delete(e.loginWords.tries, l.mark)
+	if e.loginWords.tries[l.mark].turn == turn {
+		delete(e.loginWords.tries, l.mark)
+	}
 }
 
 // spotter notes where the record ended (end) as one of texts first went by in what

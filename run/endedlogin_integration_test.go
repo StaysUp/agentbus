@@ -545,6 +545,38 @@ func TestALoginThatEndedIsTriedAgainByOneTurnAtATime(t *testing.T) {
 	g.ends(req)
 }
 
+// The vendor took the turn that was let through, and then refused another one. The
+// first may run for hours with no call, and does not hold up the next try. Its own
+// end then leaves that one its place.
+func TestATryTakenBeforeANewerRefusalHoldsNoPlace(t *testing.T) {
+	g := newLoginRig(t)
+	req := Request{OwnLogin: true}
+	logIn(t, g.codex, endedLoginValue)
+	g.ends(req)
+	g.later(LoginTryEvery)
+	first, endFirst := g.waiting(freshLoginValue)
+	g.answered(first, http.StatusOK)
+	beside, endBeside := g.waiting("")
+	g.answered(beside, http.StatusUnauthorized)
+	if got := endBeside(); got.State != store.RunFailed {
+		t.Fatalf("the turn beside it ended %s", got.State)
+	}
+	g.later(LoginTryEvery - time.Minute)
+	g.refused("before the time after the newer refusal", req)
+	g.later(time.Minute)
+	second, endSecond := g.waiting(freshLoginValue)
+	g.refused("beside the second one let through", req)
+	if got := endFirst(); got.State != "completed" {
+		t.Fatalf("the first one let through ended %s, %q", got.State, got.Error)
+	}
+	g.refused("once the first one ended", req)
+	g.answered(second, http.StatusOK)
+	if got := endSecond(); got.State != "completed" {
+		t.Fatalf("the second one let through ended %s, %q", got.State, got.Error)
+	}
+	g.ends(req)
+}
+
 // A turn let through that says nothing of the login leaves its place to the next one,
 // at once: it ended by something else, or never started.
 func TestATryThatSaysNothingLeavesItsPlace(t *testing.T) {

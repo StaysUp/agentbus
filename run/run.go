@@ -1304,7 +1304,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.login_try session=%s turn=%s harness=%s", t.session, t.id, t.harness)
 		defer func() {
 			if !started {
-				e.endTry(held)
+				e.endTry(held, t.id)
 			}
 		}()
 	}
@@ -1897,7 +1897,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 		e.noteLogin(held, holds, t.session, t.id, t.harness, whose != nil && whose.Kind == event.WhyLogin, saidAt)
 		if try {
-			e.endTry(held)
+			e.endTry(held, t.id)
 		}
 		// A harness with no model: its result is the end of its output, kept
 		// on its run.ended so the record holds what it printed (a person's
