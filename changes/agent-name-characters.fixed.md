@@ -1,0 +1,1 @@
+- An agent name with a control or text direction character is refused.

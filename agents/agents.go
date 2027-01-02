@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/agentrow"
@@ -284,10 +285,15 @@ func checkNeeds(f *Fields) *needs.Refusal {
 // to 100 bytes of text on one line. CheckField trims it first; a policy's
 // resource Agent::<name> is held to it too (package policy).
 func NameWhy(name string) string {
-	if name == "" || len(name) > MaxName || !utf8.ValidString(name) || strings.ContainsAny(name, "\x00\r\n") {
+	if name == "" || len(name) > MaxName || !utf8.ValidString(name) || strings.ContainsFunc(name, hidden) {
 		return "name must be 1 to 100 bytes of text on one line"
 	}
 	return ""
+}
+
+// hidden is a control, line separator or text direction character.
+func hidden(r rune) bool {
+	return unicode.IsControl(r) || r >= 0x2028 && r <= 0x202E || r >= 0x2066 && r <= 0x2069
 }
 
 // Backend keeps the agents and their keys: control's queue (queue/agents.go).
