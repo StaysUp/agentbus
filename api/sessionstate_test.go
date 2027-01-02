@@ -5,7 +5,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 )
 
@@ -90,5 +93,143 @@ func TestSessionAfterFirstTurnFailsToStart(t *testing.T) {
 	events := getAs(t, e, token, "/api/v0/sessions/"+id+"/events")
 	if !strings.Contains(events, `"session.renamed"`) || strings.Contains(events, `"old_title"`) {
 		t.Errorf("rename event: %s", events)
+	}
+}
+
+func sessionViews(t *testing.T, e *env, id string) (Session, Session) {
+	t.Helper()
+	var list Snapshot
+	var one OneSession
+	if getJSON(t, e, "/api/v0/sessions", &list) != 200 || getJSON(t, e, "/api/v0/sessions/"+id, &one) != 200 {
+		t.Fatal("could not read the session")
+	}
+	for _, s := range list.Sessions {
+		if s.ID == id {
+			return s, one.Session
+		}
+	}
+	t.Fatalf("session %s missing from the list", id)
+	return Session{}, Session{}
+}
+
+func wantSession(t *testing.T, e *env, id, title, folderRef, state string) {
+	t.Helper()
+	list, one := sessionViews(t, e, id)
+	for _, s := range []Session{list, one} {
+		if s.Title != title || s.FolderRef != folderRef || s.State != state {
+			t.Errorf("title %q, folder_ref %q, state %q; want %q, %q, %q", s.Title, s.FolderRef, s.State, title, folderRef, state)
+		}
+	}
+}
+
+// A retry keeps the first message and folder: while it waits, after it fails,
+// and after a later turn starts.
+func TestSessionRetryKeepsTheFirstMessageAndFolder(t *testing.T) {
+	t.Parallel()
+	e := turnsEnv(t, func(string, string, run.Access) (run.Launch, error) { return run.Launch{}, run.ErrNotFound })
+	ref, machine := e.folderRef(t, t.TempDir())
+	id := e.makeSession(t, e.makeWorkspace(t, ref, machine, false))
+	code, first, raw := postTurnBody(t, e, `{"session":"`+id+`","agent":"claude","prompt":"Fix the cart bug"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("first turn: %d %s", code, raw)
+	}
+	if got := endedTurn(t, e, first.Turn); got.State != "failed" || !got.Started.IsZero() {
+		t.Fatalf("want a failure before start, got %+v", got)
+	}
+	wantSession(t, e, id, "Fix the cart bug", ref, "failed")
+
+	code, retry, raw := postTurnBody(t, e, `{"session":"`+id+`","agent":"claude","prompt":"Please try again"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("retry: %d %s", code, raw)
+	}
+	if got := endedTurn(t, e, retry.Turn); got.State != "failed" || !got.Started.IsZero() {
+		t.Fatalf("want the retry to fail before start, got %+v", got)
+	}
+	wantSession(t, e, id, "Fix the cart bug", ref, "failed")
+
+	now := time.Now().UTC()
+	if _, _, err := e.store.Append(event.Event{ID: "ts_retry", Kind: event.TurnStarted, Time: now, Session: id, Turn: "t_retry", Text: "Please try again", Harness: "claude", Folder: t.TempDir(), FolderRef: ref, Machine: machine}); err != nil {
+		t.Fatal(err)
+	}
+	list, one := sessionViews(t, e, id)
+	for _, s := range []Session{list, one} {
+		if s.Title != "Fix the cart bug" || s.Turns == 0 {
+			t.Errorf("after a later start: title %q, turns %d", s.Title, s.Turns)
+		}
+	}
+	code, raw = renameReq(t, e, id, `{"title":"My cart"}`)
+	list, one = sessionViews(t, e, id)
+	if code != 200 || list.Title != "My cart" || one.Title != "My cart" {
+		t.Fatalf("rename after retry: %d %s", code, raw)
+	}
+}
+
+// A first turn that is waiting, then stopped before it starts, still shows
+// the message and folder. A retry keeps the first message.
+func TestSessionStoppedBeforeStartKeepsItsMessageAndFolder(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	ref, machine := e.folderRef(t, t.TempDir())
+	id := e.makeSession(t, e.makeWorkspace(t, ref, machine, false))
+	code, first, raw := postTurnBody(t, e, `{"session":"`+id+`","agent":"claude","prompt":"Fix the cart bug"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("first turn: %d %s", code, raw)
+	}
+	wantSession(t, e, id, "Fix the cart bug", ref, "submitted")
+	if resp, raw := do(t, e.req(t, "POST", "/api/v0/turns/"+first.Turn+"/stop", nil)); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("stop: %d %s", resp.StatusCode, raw)
+	}
+	wantSession(t, e, id, "Fix the cart bug", ref, "canceled")
+
+	code, _, raw = postTurnBody(t, e, `{"session":"`+id+`","agent":"claude","prompt":"Please try again"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("retry: %d %s", code, raw)
+	}
+	wantSession(t, e, id, "Fix the cart bug", ref, "submitted")
+}
+
+// A stale folder report still names the folder. The machine last said it
+// was there; a missed probe does not hide the reference.
+func TestSessionKeepsFolderWhenReportIsStale(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	ref, machine := e.folderRef(t, t.TempDir())
+	id := e.makeSession(t, e.makeWorkspace(t, ref, machine, false))
+	code, _, raw := postTurnBody(t, e, `{"session":"`+id+`","agent":"claude","prompt":"Fix the cart bug"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("post turn: %d %s", code, raw)
+	}
+	wantSession(t, e, id, "Fix the cart bug", ref, "submitted")
+	onJobs(t, e, `UPDATE runners SET reported = ? WHERE id = ?`, time.Now().Add(-time.Hour).UnixNano(), e.reporter)
+	wantSession(t, e, id, "Fix the cart bug", ref, "submitted")
+}
+
+// A folder its machine reports missing is left out. The title stays.
+func TestSessionHidesAMissingFolder(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	ref, machine := e.folderRef(t, t.TempDir())
+	id := e.makeSession(t, e.makeWorkspace(t, ref, machine, false))
+	code, _, raw := postTurnBody(t, e, `{"session":"`+id+`","agent":"claude","prompt":"Fix the cart bug"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("post turn: %d %s", code, raw)
+	}
+	wantSession(t, e, id, "Fix the cart bug", ref, "submitted")
+	reportMissing(t, e)
+	wantSession(t, e, id, "Fix the cart bug", "", "submitted")
+}
+
+func reportMissing(t *testing.T, e *env) {
+	t.Helper()
+	c := &queue.Capabilities{Machine: e.fr.Machine()}
+	for _, f := range e.fr.List(queue.MaxFolders) {
+		c.Folders = append(c.Folders, queue.FolderInfo{Ref: f.Ref, Name: f.Name, Missing: true})
+	}
+	if r, err := e.q.GetRunner(queue.DefaultTeam, e.reporter); err == nil {
+		e.gen = max(e.gen, r.Generation)
+	}
+	e.gen++
+	if _, err := e.q.RunnerBeat(e.reporter, queue.Beat{Generation: e.gen, Report: c, Probed: true}); err != nil {
+		t.Fatal(err)
 	}
 }

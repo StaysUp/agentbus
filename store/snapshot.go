@@ -76,7 +76,11 @@ type Session struct {
 	// Title is the title of the session's latest session.renamed, else the
 	// text of its first turn.started that has text, the person's own words,
 	// cut to TitleRunes. Absent with neither.
-	Title string `json:"title,omitempty" doc:"The latest rename, then the name given at creation, then the first message with text, cut to 120 characters. If no turn has started and the latest turn failed before starting, the API shows its prompt as the default title when you can read that turn."`
+	Title string `json:"title,omitempty" doc:"The latest rename, then the name given at creation, then the first message with text, cut to 120 characters. If no turn has started, the API shows the first turn's prompt instead, when you can read that turn. A retry keeps that first prompt."`
+	// TitleFromTurn is true when Title came from a turn.started, not a rename
+	// or a title given at creation. The API uses it to keep the first prompt
+	// after a later turn starts. Never sent.
+	TitleFromTurn bool `json:"-"`
 	// Archived is when the session's latest session.archived set it archived,
 	// nil when it is not archived (never archived, or the latest un-archived
 	// it). An archive hides the session from the default list, and each

@@ -800,7 +800,7 @@ type Event struct {
 	// Title and OldTitle, only on session.renamed: the new name and the one
 	// it replaced.
 	Title    string `json:"title,omitempty" doc:"On session.renamed: the session's new name."`
-	OldTitle string `json:"old_title,omitempty" doc:"On session.renamed: the previous recorded title, if any. Excludes a prompt shown only because a turn failed before it started."`
+	OldTitle string `json:"old_title,omitempty" doc:"On session.renamed: the previous recorded title, if any. Excludes a prompt shown only as the default title from a first turn that has not started (waiting, stopped or failed before starting)."`
 	// Archived, only on session.archived: true archived the session, false
 	// un-archived it. The latest session.archived decides. Absent (false) is
 	// an un-archive.

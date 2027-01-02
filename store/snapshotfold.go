@@ -378,6 +378,7 @@ func (f *fold) snapshot(store string) Snapshot {
 			x.Title = titleOf(false, y.createdTitle.v)
 		case y.firstText.seq != 0:
 			x.Title = titleOf(true, y.firstText.v)
+			x.TitleFromTurn = true
 		}
 		if y.archived.seq != 0 && y.archived.v[0] != 0 {
 			t := time.Unix(0, y.archived.v[1]).UTC()
