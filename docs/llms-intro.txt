@@ -71,15 +71,16 @@ A turn's `state` is `submitted`, `working`, `completed`, `failed` or `canceled`.
 agent does. A session shows its latest turn's.
 
 ```
-read_api /api/v0/turns/T?wait=25          # answers when the turn ends, or after 25 seconds
-read_api /api/v0/turns/T/tools            # its edits and commands, with what they answered
+read_api /api/v0/turns/T?wait=25          # wait up to 25s for the turn to end
+read_api /api/v0/turns/T/reply            # last reply only
+read_api /api/v0/turns/T/tools            # edits, commands and results
 read_api /api/v0/turns?session=S          # a session's turns, newest first
 read_api /api/v0/sessions/S/search?q=cache
 read_api /api/v0/costs?by=agent           # also by acting_key, starting_key, session, turn
 call_api POST /api/v0/turns/T/stop        # stops that turn only, not what it asked for
 ```
 
-From outside, call the first again while the turn is `submitted` or `working`, with no sleep between.
+From outside, repeat the first call without delay while `submitted` or `working`.
 After about five minutes stop, tell the person it still runs, and give them the session's id: work often
 takes 10 to 60 minutes. `reply` is the answer; `error` says why a turn failed. When the model's vendor
 could not be reached, AgentBus goes on with the turn itself: do not send it again.
