@@ -575,11 +575,22 @@ func TestFilesSetStoppedKeepsTheOld(t *testing.T) {
 	}
 }
 
+// skipAsRoot skips a test that makes the store's folder read-only with its
+// mode (0o500) so that a step fails. Root writes to such a folder anyway, so
+// the step never fails, and the test fails where the code is right.
+func skipAsRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a read-only folder, so the failed write this test needs cannot be made")
+	}
+}
+
 // A remove whose record is stored but whose old file cannot be deleted says
 // so, and the next change, or the next start, deletes it (review
 // t_a1346695b5aa7f98: it answered success and left the value in a hidden
 // file for good).
 func TestFilesRemoveSaysWhenItCannotClean(t *testing.T) {
+	skipAsRoot(t)
 	f, _ := files(t)
 	// The folder can no longer be written once the remove is recorded and
 	// its old file marked so.
@@ -670,6 +681,7 @@ func TestFilesRemoveStoppedKeepsTheCopy(t *testing.T) {
 // A remove recorded whose old file cannot even be marked as recorded says
 // so, and the copy is kept, never deleted at a start.
 func TestFilesRemoveUnmarkedIsKept(t *testing.T) {
+	skipAsRoot(t)
 	f, _ := files(t)
 	record := f.Record
 	f.Record = func(c Change) error {
