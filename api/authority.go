@@ -677,15 +677,7 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 	case rt.res == policy.Machine:
 		ask.of = c.machine(ids.MachineID(id))
 	case rt.res == policy.KeyType:
-		name := ""
-		if !policy.Everything(c.Chain) {
-			var err error
-			if name, err = a.keyName(id); err != nil {
-				a.internal(w)
-				return ask, false
-			}
-		}
-		ask.of = c.key(id, name)
+		ask.of = c.key(id)
 	default:
 		ask.of = open(rt.res, id, "")
 	}

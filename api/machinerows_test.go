@@ -250,7 +250,7 @@ func TestOnlyAgentBusOwnReasonLosesTheMachine(t *testing.T) {
 		var list struct{ Events []event.Event }
 		_, raw = with(t, x.env, reader, "GET", "/api/v0/sessions/"+x.alice.session+"/events?limit=500", "")
 		_ = json.Unmarshal([]byte(raw), &list)
-		i := slices.IndexFunc(list.Events, func(e event.Event) bool { return e.ID == turn+"e" })
+		i := slices.IndexFunc(list.Events, func(e event.Event) bool { return e.ID == toldID(turn+"e") })
 		if i < 0 || list.Events[i].Error != c.want {
 			t.Errorf("%s: its event is at %d, want the error %q: %s", turn, i, c.want, raw)
 		}

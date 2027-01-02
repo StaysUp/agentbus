@@ -141,7 +141,7 @@ func TestEndingASignInClosesItsStream(t *testing.T) {
 	if _, _, err := e.store.Append(event.Event{ID: "evt_before", Kind: event.RunnerGone, Time: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	for !strings.Contains(sc.Text(), "evt_before") {
+	for !strings.Contains(sc.Text(), toldID("evt_before")) {
 		if !sc.Scan() {
 			t.Fatalf("the stream closed before the sign-in ended: %v", sc.Err())
 		}
@@ -153,7 +153,7 @@ func TestEndingASignInClosesItsStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	for sc.Scan() {
-		if strings.Contains(sc.Text(), "evt_after") {
+		if strings.Contains(sc.Text(), toldID("evt_after")) {
 			t.Fatalf("the ended sign-in's open stream went on: %s", sc.Text())
 		}
 	}

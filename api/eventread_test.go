@@ -279,7 +279,7 @@ func TestASessionsPageAsksOfEachEvent(t *testing.T) {
 	page := keyWith(t, x.env, token, "one page", `"policy":{"allow":[{"action":"sessionEvents","on":"Session::`+x.s1+`"}]}`)
 	for who, all := range map[string]bool{token: true, page.Key: false} {
 		code, raw := with(t, x.env, who, "GET", "/api/v0/sessions/"+x.s1+"/events", "")
-		if code != http.StatusOK || !strings.Contains(raw, `"d1"`) || !strings.Contains(raw, `"session.created"`) || strings.Contains(raw, `"dall"`) != all {
+		if code != http.StatusOK || !strings.Contains(raw, toldID("d1")) || !strings.Contains(raw, `"session.created"`) || strings.Contains(raw, toldID("dall")) != all {
 			t.Errorf("the page (all %v): %d %s", all, code, raw)
 		}
 	}

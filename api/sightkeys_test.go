@@ -64,7 +64,7 @@ func TestAKeySeesItselfAndTheKeysBelowIt(t *testing.T) {
 				t.Errorf("%s lists %s: %v", a.who, name, listed[id])
 			}
 			// The root's own is made before there is a record here.
-			if made := strings.Contains(stream, `"id":"evt_kc_`+id+`"`); a.session != "" && made != sees && name != "root" {
+			if made := strings.Contains(stream, `"id":"`+toldID("evt_kc_"+id)+`"`); a.session != "" && made != sees && name != "root" {
 				t.Errorf("%s's stream tells of the making of %s: %v", a.who, name, made)
 			}
 			if code, raw := with(t, x.env, a.bearer, "GET", "/api/v0/keys/"+id, ""); sees && (code != http.StatusOK || !strings.Contains(raw, `"id":"`+id+`"`)) {

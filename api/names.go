@@ -230,7 +230,7 @@ func (r *eventReader) walk(v reflect.Value, action, at string) bool {
 			continue
 		}
 		kind, by, leave := named(f)
-		if kind == "machine" { // left out as the answer is written (tell), or the event (hideBy)
+		if kind == "machine" || kind == "event" { // told as the answer is written (tell), or the event (hideBy, tellIDs)
 			continue
 		}
 		reads := func(x reflect.Value) bool { return r.all || r.reads(f, x, action) }
@@ -373,7 +373,7 @@ func (r *eventReader) hideBy(v reflect.Value, at string) {
 // by the run. automation and agent are of a name alone, which may be used again: what
 // goes with the name is never tagged so (TestEveryNameSaysWhatItNames). An agent told by
 // its id is of a field typed ids.AgentID, and is asked by that.
-var nameKinds = []string{"session", "turn", "run", "ran", "automation", "agent", "key", "folder", "workspace", "machine"}
+var nameKinds = []string{"session", "turn", "run", "ran", "automation", "agent", "key", "folder", "workspace", "machine", "event"}
 
 // kept is what decides who is told a reason that was kept: who wrote it (nil: before
 // 0.7.6, AgentBus), and the key the run or the start acted with and its automation,
@@ -408,7 +408,7 @@ func (r *eventReader) reason(text string, k kept) string {
 	if r.c.namesTree() && !r.all && queue.NamesRemoved(text) {
 		text = queue.UnnamedRemoved(text) // which machine it was is not kept with a reason
 	}
-	if text == "" || r.all || k.key != "" && (k.key == ownKey(r.c) || (k.automation == "" || r.c.readsAdded(k.automation)) && r.key(k.key, "")) {
+	if text == "" || r.all || k.key != "" && (k.key == ownKey(r.c) || (k.automation == "" || r.c.readsAdded(k.automation)) && r.key(k.key)) {
 		return text
 	}
 	return told[why] + "; your key may not read the details"
@@ -432,7 +432,7 @@ func (r *eventReader) names(kind, value, action string) bool {
 	case "machine":
 		return r.machine(value)
 	case "key": // the caller's own it knows
-		return value == ownKey(r.c) || r.key(value, "")
+		return value == ownKey(r.c) || r.key(value)
 	}
 	return false
 }

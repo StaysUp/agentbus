@@ -17,6 +17,10 @@ package api
 // (caller.told): whatever is then decided, answered or recorded of it is as of a thing
 // that is not there.
 //
+// A thing is asked about once, in every form a line may name it by, and its constructor
+// finds them all: a caller gives an id and no name. So what a line skips or forbids in one
+// form is skipped and forbidden however it was asked for.
+//
 // Who made a thing is read from the record and the keys once per request, and in one
 // read for a list (sight.know), never once per row. A root is asked nothing and reads
 // nothing.
@@ -148,13 +152,14 @@ func open(typ, name, also string) object {
 	return o
 }
 
-// told is o, or, when c does not see it, the same thing by its id alone: its name is not
-// one c sent, and c's own lines, asked about it, would tell it.
+// told is o, or, when c does not see it, what it is to c: its id alone, and nobody's. Its
+// name is not one c sent, and c's own lines, asked about it, would tell it. That it is
+// hidden was decided by all its forms, so no line is asked of the id alone to show it.
 func (c *caller) told(o object, typ, id string) object {
 	if c.sees(o) {
 		return o
 	}
-	return object{words: policy.Named(typ, id), made: o.made}
+	return object{words: policy.Named(typ, id), made: &policy.Made{}}
 }
 
 // session is session id, or no typed object for "": a thing of a session is asked as it.
@@ -231,11 +236,11 @@ func (c *caller) agent(id ids.AgentID) object {
 	return c.told(o, policy.Agent, string(id))
 }
 
-// key is key id, one that has ended too: by its id to a line, and by name, which is its
-// own. A key belongs to itself and to every key above it.
-func (c *caller) key(id, name string) object {
+// key is key id, one that has ended too: by its id to a line, and by its name. A key
+// belongs to itself and to every key above it.
+func (c *caller) key(id string) object {
 	o := object{words: policy.Named(policy.KeyType, id)}
-	if name != "" {
+	if name := c.keyName(id); name != "" {
 		o.also = policy.Named(policy.KeyType, name)
 	}
 	switch {
@@ -248,6 +253,26 @@ func (c *caller) key(id, name string) object {
 		o.made = c.rootMade()
 	}
 	return c.told(o, policy.KeyType, id)
+}
+
+// keyName is the name of key id, for lines: a caller none of whose lines could name a key
+// has none read.
+func (c *caller) keyName(id string) string {
+	if c.sight == nil || id == "" || policy.SeesAll(c.Chain) && policy.Everything(c.Chain) {
+		return ""
+	}
+	if !c.kept() {
+		name, err := c.sight.a.keyName(id)
+		if err != nil {
+			c.sight.fail(err)
+		}
+		return name
+	}
+	t, err := c.sight.keysWith(id)
+	if err != nil {
+		c.sight.fail(err)
+	}
+	return t.Name(id)
 }
 
 // machine is machine id, a removed one too: whose it is, queue says (MachineMade). It is
@@ -329,6 +354,7 @@ func (c *caller) rootMade() *policy.Made {
 type sight struct {
 	a        *API
 	tree     *queue.KeyTree
+	noKey    map[string]bool // the keys asked for that are not there
 	agents   map[ids.AgentID]*policy.Made
 	sessions map[string]*policy.Made
 	runs     map[string]*policy.Made
@@ -342,7 +368,7 @@ type sight struct {
 }
 
 func (a *API) newSight() *sight {
-	return &sight{a: a, sessions: map[string]*policy.Made{}, runs: map[string]*policy.Made{}}
+	return &sight{a: a, noKey: map[string]bool{}, sessions: map[string]*policy.Made{}, runs: map[string]*policy.Made{}}
 }
 
 // addedAutomation is an automation as its add recorded it: its name, and who added it.
@@ -525,9 +551,27 @@ func (s *sight) keys() (queue.KeyTree, error) {
 	return *s.tree, nil
 }
 
-// of is a thing by made, and seen by each of owners too. An owner made since the tree
-// was read, on a stream, has it read again. The agents that by made see it too: an agent
-// sees what the key that made it made itself. queue.agentMade says the same of an agent.
+// keysWith is keys, read again when key id was made since, on a stream. One that is not
+// there is asked for once, by itself, and never has the tree read again.
+func (s *sight) keysWith(id string) (queue.KeyTree, error) {
+	t, err := s.keys()
+	if err != nil || id == "" || s.noKey[id] || len(t.Up(id)) > 0 {
+		return t, err
+	}
+	switch _, err := s.a.cfg.Queue.KeyName(queue.DefaultTeam, id); {
+	case errors.Is(err, queue.ErrNotFound):
+		s.noKey[id] = true
+		return t, nil
+	case err != nil:
+		return t, err
+	}
+	s.tree = nil
+	return s.keys()
+}
+
+// of is a thing by made, and seen by each of owners too (keysWith). The agents that by made
+// see it too: an agent sees what the key that made it made itself. queue.agentMade says the
+// same of an agent.
 func (s *sight) of(by string, owners ...string) (*policy.Made, error) {
 	t, err := s.keys()
 	if err != nil {
@@ -535,15 +579,10 @@ func (s *sight) of(by string, owners ...string) (*policy.Made, error) {
 	}
 	m := &policy.Made{By: by}
 	for _, k := range owners {
-		up := t.Up(k)
-		if len(up) == 0 && k != "" {
-			s.tree = nil
-			if t, err = s.keys(); err != nil {
-				return nil, err
-			}
-			up = t.Up(k)
+		if t, err = s.keysWith(k); err != nil {
+			return nil, err
 		}
-		for _, id := range up {
+		for _, id := range t.Up(k) {
 			if !slices.Contains(m.Of, id) {
 				m.Of = append(m.Of, id)
 			}

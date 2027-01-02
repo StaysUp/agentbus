@@ -14,6 +14,8 @@ import (
 // revoked still made what it made, and the keys above it still see that.
 type KeyTree struct {
 	made map[string]string
+	// names are the keys' names: a line names a key by its id or its name.
+	names map[string]string
 	// agents are the keys of the agents each key made itself.
 	agents map[string][]string
 	// ended are the keys revoked themselves.
@@ -27,19 +29,19 @@ type KeyTree struct {
 func (q *Queue) KeyTree(team string) (KeyTree, error) { return keyTree(q.rd, team) }
 
 func keyTree(db reader, team string) (KeyTree, error) {
-	t := KeyTree{made: map[string]string{}, agents: map[string][]string{}, ended: map[string]bool{}}
-	rows, err := db.Query(`SELECT id, COALESCE(made_by, ''), `+isKeyRow+`, agent IS NOT NULL, revoked IS NOT NULL FROM api_keys WHERE team = ? ORDER BY created, id`, team)
+	t := KeyTree{made: map[string]string{}, names: map[string]string{}, agents: map[string][]string{}, ended: map[string]bool{}}
+	rows, err := db.Query(`SELECT id, name, COALESCE(made_by, ''), `+isKeyRow+`, agent IS NOT NULL, revoked IS NOT NULL FROM api_keys WHERE team = ? ORDER BY created, id`, team)
 	if err != nil {
 		return KeyTree{}, fmt.Errorf("queue: read keys: %w", err)
 	}
 	for rows.Next() {
-		var id, by string
+		var id, name, by string
 		var key, agent, ended bool
-		if err := rows.Scan(&id, &by, &key, &agent, &ended); err != nil {
+		if err := rows.Scan(&id, &name, &by, &key, &agent, &ended); err != nil {
 			rows.Close()
 			return KeyTree{}, fmt.Errorf("queue: read keys: %w", err)
 		}
-		t.made[id] = by
+		t.made[id], t.names[id] = by, name
 		if ended {
 			t.ended[id] = true
 		}
@@ -58,6 +60,9 @@ func keyTree(db reader, team string) (KeyTree, error) {
 
 // By is the key that made key id, "" for a root and for one that is not there.
 func (t KeyTree) By(id string) string { return t.made[id] }
+
+// Name is the name of key id, "" for one that is not there.
+func (t KeyTree) Name(id string) string { return t.names[id] }
 
 // Agents are the keys of the agents key id made itself, the ended ones too: each sees what
 // id made (policy.Made). None for "", which made nothing. It is not to be changed.

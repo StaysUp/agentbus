@@ -6,7 +6,9 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -240,39 +242,103 @@ func (a *API) whyRefused(c *caller, err error) (why string, status int) {
 	return why, status
 }
 
-// telling is the writer of an answer to a caller whose lines name a tree: writeJSON leaves
-// each machine that is not there for it out of what it sends (tell), whichever route it is
-// of. So no route asks for itself, and none can forget.
+// telling is the writer of each answer to a caller, whichever route it is of and however it
+// writes: so no route asks for itself, and none can forget. writeJSON leaves each machine
+// that is not there for the caller out of what it sends (tell). And once a read of who made
+// something has failed (caller.failed), whatever was decided by it is not sent: the answer
+// is 500, or the server error the route gave itself.
+//
+// A route writes its headers to own, which starts as what stood before it ran. They reach the
+// connection's header only as an answer that is sent begins. As its route ends, what trailers
+// are read from is the route's once more, or nothing when sight failed by then. So nothing
+// follows a read that failed, whenever it is set and however it is held.
 type telling struct {
 	http.ResponseWriter
-	r *eventReader
+	r         *eventReader
+	own       http.Header
+	sent, cut bool
+}
+
+func (t *telling) Header() http.Header { return t.own }
+
+// giveHeaders makes the connection's header h.
+func (t *telling) giveHeaders(h http.Header) {
+	clear(t.ResponseWriter.Header())
+	maps.Copy(t.ResponseWriter.Header(), h)
+}
+
+func (t *telling) WriteHeader(status int) {
+	if t.sent {
+		return
+	}
+	if status < http.StatusOK && status != http.StatusSwitchingProtocols { // ahead of the answer
+		if t.r.c.failed() == nil {
+			before := t.ResponseWriter.Header().Clone()
+			t.giveHeaders(t.own)
+			t.ResponseWriter.WriteHeader(status)
+			t.giveHeaders(before)
+		}
+		return
+	}
+	t.sent = true
+	if t.cut = status < http.StatusInternalServerError && t.r.c.failed() != nil; !t.cut {
+		t.giveHeaders(t.own)
+		t.ResponseWriter.WriteHeader(status)
+		return
+	}
+	t.ResponseWriter.Header().Set("Content-Type", "application/json")
+	t.ResponseWriter.WriteHeader(http.StatusInternalServerError)
+	_ = json.NewEncoder(t.ResponseWriter).Encode(Error{Error: "internal"})
+}
+
+func (t *telling) Write(b []byte) (int, error) {
+	t.WriteHeader(http.StatusOK)
+	if t.cut {
+		return len(b), nil
+	}
+	return t.ResponseWriter.Write(b)
+}
+
+// FlushError begins the answer as Write does, so none is sent by a flush alone.
+func (t *telling) FlushError() error {
+	t.WriteHeader(http.StatusOK)
+	return http.NewResponseController(t.ResponseWriter).Flush()
+}
+
+// end is called as the route ends. An answer it wrote nothing of is sent as 200. Its trailers
+// go with it, unless sight failed.
+func (t *telling) end() {
+	t.WriteHeader(http.StatusOK)
+	if t.r.c.failed() != nil {
+		t.own = nil
+	}
+	t.giveHeaders(t.own)
 }
 
 // Unwrap lets http.NewResponseController reach the connection.
-func (t telling) Unwrap() http.ResponseWriter { return t.ResponseWriter }
+func (t *telling) Unwrap() http.ResponseWriter { return t.ResponseWriter }
 
 // beneath is the writer a request came with.
 func beneath(w http.ResponseWriter) http.ResponseWriter {
-	if t, ok := w.(telling); ok {
+	if t, ok := w.(*telling); ok {
 		return t.ResponseWriter
 	}
 	return w
 }
 
-// tellingTo is w for an answer to r's caller, w itself when none of its lines could leave a
-// machine out.
-func (a *API) tellingTo(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
-	c := callerOf(r)
-	if !c.namesTree() {
-		return w
-	}
-	return telling{w, a.seenBy(c)}
+// tellingTo is w for an answer to r's caller.
+func (a *API) tellingTo(w http.ResponseWriter, r *http.Request) *telling {
+	return a.tellingFor(w, callerOf(r))
 }
 
-// tell is v, an answer, less each machine it names that is not there for the caller. v
-// itself is left as it is: what was read may be kept.
+func (a *API) tellingFor(w http.ResponseWriter, c *caller) *telling {
+	return &telling{ResponseWriter: w, r: a.seenBy(c), own: w.Header().Clone()}
+}
+
+// tell is v, an answer, less each machine it names that is not there for the caller, which
+// only a line on a tree can leave out. v itself is left as it is: what was read may be kept.
 func (r *eventReader) tell(v any) any {
-	if v == nil || r.all || !holdsMachine(reflect.TypeOf(v)) {
+	if v == nil || !r.c.namesTree() || r.all || !holdsMachine(reflect.TypeOf(v)) {
 		return v
 	}
 	out := reflect.New(reflect.TypeOf(v)).Elem()
