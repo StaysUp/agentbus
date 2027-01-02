@@ -10,9 +10,11 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -229,6 +231,7 @@ func TestXProcAnUpgradedRecordAnswersAsBefore(t *testing.T) {
 	taken := regexp.MustCompile(`,"taken":"[0-9T:.Z-]+"(,"machine":)`)
 	for k, w := range want.Answers {
 		g := taken.ReplaceAllString(got[k], "$1")
+		w = withToldIDs(t, k, w)
 		if !strings.HasPrefix(k, "the stream") {
 			g, w = last.ReplaceAllString(g, "$1"), last.ReplaceAllString(w, "$1")
 		}
@@ -240,6 +243,66 @@ func TestXProcAnUpgradedRecordAnswersAsBefore(t *testing.T) {
 			t.Errorf("%s: from byte %d reads\n%.200s\nwant\n%.200s", k, i, g[max(0, i-60):], w[max(0, i-60):])
 		}
 	}
+}
+
+// withToldIDs is answer, of the read named what, with its events as 0.8.3 sends them: an
+// event's id made of another thing's id is its hash (api's toldID), and an event so
+// changed has its fields in the order of their names. Every other byte stays.
+func withToldIDs(t *testing.T, what, answer string) string {
+	t.Helper()
+	random := regexp.MustCompile(`^(evt_[0-9a-f]{16}|e-[0-9a-f]{8}-[0-9]+)$`)
+	told := func(raw string) string {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+			t.Fatalf("%s: %v in %.200s", what, err, raw)
+		}
+		changed := false
+		tell := func(of map[string]json.RawMessage, name string) {
+			var id string
+			if of[name] == nil || json.Unmarshal(of[name], &id) != nil || id == "" || random.MatchString(id) {
+				return
+			}
+			sum := sha256.Sum256([]byte(id))
+			of[name], changed = json.RawMessage(fmt.Sprintf(`"evt_%x"`, sum[:8])), true
+		}
+		tell(fields, "id")
+		for _, name := range []string{"removed", "put_away", "left_out"} {
+			var of map[string]json.RawMessage
+			if json.Unmarshal(fields[name], &of) != nil || of["event"] == nil {
+				continue
+			}
+			tell(of, "event")
+			fields[name], _ = json.Marshal(of)
+		}
+		if !changed {
+			return raw
+		}
+		out, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	if strings.HasPrefix(what, "the stream") {
+		lines := strings.Split(answer, "\n")
+		for i, l := range lines {
+			if raw, ok := strings.CutPrefix(l, "data: {"); ok {
+				lines[i] = "data: " + told("{"+raw)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	if path, _, _ := strings.Cut(what, "?"); !strings.HasSuffix(path, "/events") {
+		return answer
+	}
+	var page struct{ Events []json.RawMessage }
+	if _, body, _ := strings.Cut(answer, " "); json.Unmarshal([]byte(body), &page) != nil {
+		return answer
+	}
+	for _, e := range page.Events {
+		answer = strings.Replace(answer, string(e), told(string(e)), 1)
+	}
+	return answer
 }
 
 // asV078Wrote writes the record at path, which no process holds, again in the

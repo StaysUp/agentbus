@@ -585,7 +585,7 @@ func (a *API) linesNaming(c *caller, name string) []string {
 	}
 	var out []string
 	for _, k := range keys {
-		if k.Policy == nil || !c.readsKey(k) {
+		if k.Policy == nil || !c.readsKey(k.ID) {
 			continue
 		}
 		for _, line := range k.Policy.Naming(policy.Agent, name) {

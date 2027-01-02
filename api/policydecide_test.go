@@ -5,9 +5,9 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -871,16 +871,9 @@ func TestWhatAKeyMadeInTwoGroups(t *testing.T) {
 	}
 }
 
-type failingKeyName struct {
-	KeyStore
-	err error
-}
-
-func (f *failingKeyName) KeyName(string, string) (string, error) { return "", f.err }
-
 // A policy line that names a key by its name still decides GET /keys/{id}/made
-// once that key, or a key above it, is revoked, and a store error looking up
-// the name returns 500 instead of dropping it.
+// once that key, or a key above it, is revoked, and a store error reading the keys and
+// their names returns 500 instead of dropping the line.
 func TestKeyPolicyByNameHoldsAfterRevoke(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
@@ -951,11 +944,18 @@ func TestKeyPolicyByNameHoldsAfterRevoke(t *testing.T) {
 		}
 	}
 
-	// A store error reading the key's name must fail closed (500) for a
+	// A store error reading the keys and their names must fail closed (500) for a
 	// constrained caller across GET, PATCH, DELETE and /made, while a root key
 	// holding policy.Everything can still revoke a live leaked key (204).
 	liveLeaked := keyWith(t, e, token, "live leaked", "")
-	e.api.cfg.Keys = &failingKeyName{KeyStore: e.api.cfg.Keys, err: errors.New("queue unavailable")}
+	unread, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unread.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.Queue = unread
 	check("store error forbid leaked", forbidLeaked.Key, leaked.ID, http.StatusInternalServerError)
 	for _, tc := range []struct {
 		name, method, body string

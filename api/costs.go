@@ -289,7 +289,7 @@ func (a *API) costRows(c *caller, by string) (func(id string) (CostRow, bool), e
 				return plain(id)
 			}
 			k := names[id]
-			return CostRow{ID: id, Name: k.Name, Removed: k.Ended}, id == own || c.readsKey(queue.Key{ID: id, Name: k.Name})
+			return CostRow{ID: id, Name: k.Name, Removed: k.Ended}, id == own || c.readsKey(id)
 		}, nil
 	case costsByAgent:
 		of, err := a.namedAgents(c)

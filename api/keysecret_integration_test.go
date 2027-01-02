@@ -40,7 +40,7 @@ func TestReplaceKeySecretClosesItsStream(t *testing.T) {
 	}
 	reads := func(sc *bufio.Scanner, kind string) bool {
 		for sc.Scan() {
-			if strings.Contains(sc.Text(), kind) {
+			if strings.Contains(sc.Text(), toldID("evt_"+kind)) {
 				return true
 			}
 		}

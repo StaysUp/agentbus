@@ -545,15 +545,15 @@ func (a *API) existsFor(c *caller) policy.Exists {
 			}
 			ks, err := a.cfg.Keys.Keys(queue.DefaultTeam)
 			return slices.ContainsFunc(ks, func(k queue.Key) bool {
-				return (k.ID == name || typ == policy.KeyType && k.Name == name) && c.readsKey(k)
+				return (k.ID == name || typ == policy.KeyType && k.Name == name) && c.readsKey(k.ID)
 			}), err == nil
 		}
 		return false, false
 	}
 }
 
-// readsKey says c sees key k and its policy lets it read it.
-func (c *caller) readsKey(k queue.Key) bool { return c.keeps("getKey", c.key(k.ID, k.Name)) }
+// readsKey says c sees key id and its policy lets it read it.
+func (c *caller) readsKey(id string) bool { return c.keeps("getKey", c.key(id)) }
 
 // keyViews are ks as the API answers them, each with the keys above it.
 func (a *API) keyViews(ks []queue.Key) ([]KeyView, error) {
@@ -663,7 +663,7 @@ func (a *API) keyViewFor(c *caller, k queue.Key) (KeyView, error) {
 		if err != nil {
 			return v, err
 		}
-		if c.readsKey(up) {
+		if c.readsKey(up.ID) {
 			v.RulesAbove = append(v.RulesAbove, r)
 		}
 	}
@@ -682,7 +682,7 @@ func (a *API) listKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	// One the caller's policy may not read is left out.
 	c := callerOf(r)
-	out, err := a.keyViews(slices.DeleteFunc(ks, func(k queue.Key) bool { return !c.readsKey(k) }))
+	out, err := a.keyViews(slices.DeleteFunc(ks, func(k queue.Key) bool { return !c.readsKey(k.ID) }))
 	if err != nil {
 		a.internal(w)
 		return
@@ -758,7 +758,7 @@ func (a *API) listSignIns(w http.ResponseWriter, r *http.Request, id string) {
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noKey)
 		return
-	case a.notAbove(w, r, question{do: "getKey", of: callerOf(r).key(id, "")}, err):
+	case a.notAbove(w, r, question{do: "getKey", of: callerOf(r).key(id)}, err):
 		return
 	case err != nil:
 		a.internal(w)
@@ -776,12 +776,7 @@ func (a *API) endSignIn(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	c, signIn := callerOf(r), r.PathValue("signin")
-	name, err := a.keyName(id) // a line may name the key by its name
-	if err != nil {
-		a.internal(w)
-		return
-	}
-	ask := question{do: "revokeKey", of: c.key(id, name)}
+	ask := question{do: "revokeKey", of: c.key(id)}
 	if c.SignIn != signIn && !c.decideOr(a, w, ask, noSignIn) {
 		return
 	}
@@ -854,7 +849,7 @@ func (a *API) getKeyMade(w http.ResponseWriter, r *http.Request, id string) {
 	for _, k := range ks {
 		switch name := named[k.Agent]; {
 		case k.Agent == "":
-			if k.ID != id && c.readsKey(k) {
+			if k.ID != id && c.readsKey(k.ID) {
 				below, ending = append(below, k), append(ending, k.ID)
 			}
 		default:
@@ -941,7 +936,7 @@ func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {
 	was, wasErr := a.cfg.Keys.Key(queue.DefaultTeam, id) // the change is of this one: its version is checked
 	k, err := a.cfg.Keys.UpdateKey(queue.DefaultTeam, id, c.actor(), *body.Version, change, actor, a.cfg.Now())
 	refused := func(why string) {
-		a.refuse(w, c, question{do: "updateKey", of: c.key(id, "")}, policy.Decision{Rule: why})
+		a.refuse(w, c, question{do: "updateKey", of: c.key(id)}, policy.Decision{Rule: why})
 	}
 	var stale *queue.KeyVersionError
 	var widens *queue.KeyWidens
@@ -1028,7 +1023,7 @@ func (a *API) replaceKeySecret(w http.ResponseWriter, r *http.Request, id string
 	case errors.Is(err, queue.ErrNoSecret):
 		writeError(w, http.StatusBadRequest, noSecret)
 		return
-	case a.notAbove(w, r, question{do: "updateKey", of: c.key(id, "")}, err):
+	case a.notAbove(w, r, question{do: "updateKey", of: c.key(id)}, err):
 		return
 	case err != nil:
 		a.internal(w)
@@ -1058,7 +1053,7 @@ func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, id string) {
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, "no such key, or it is already revoked")
 		return
-	case a.notAbove(w, r, question{do: "revokeKey", of: callerOf(r).key(id, "")}, err):
+	case a.notAbove(w, r, question{do: "revokeKey", of: callerOf(r).key(id)}, err):
 		return
 	case err != nil:
 		a.internal(w)

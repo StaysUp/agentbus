@@ -9,6 +9,158 @@ Versions 0.2.0, 0.5.3, 0.6.8, 0.6.9 and 0.6.13 were never released. 0.2.0 was
 tagged but shipped as 0.3.0. 0.7.2 was tagged but never published: its work
 ships in 0.7.3.
 
+## 0.8.3 (2027-01-02)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.8.3)
+
+### Security
+
+- **An event gives no id of a thing its reader does not see.** An
+  `action.refused` about a machine goes only to a key that may be told of that
+  machine. An event's `id` that is made of another thing's id, such as a turn, a
+  machine or a key, is sent as its hash, and so is each field that names such an
+  event. It is the same for every reader, the root key too, and at each read.
+  Events stored before are sent so as well, so their `id` is another than 0.8.2
+  sent. Cursors (`after`) do not change.
+- **An answer that could not be checked is not sent.** When control cannot read
+  whose a thing is, or its name, every route answers with a server error (500 or
+  above), and an event stream ends. Before, some lists answered without the
+  things it could not check.
+- **What a policy line leaves out by name stays left out.** An agent, an
+  automation or a key named in `except` is not there for what the line gives: by
+  its id, in a list, in the event stream, and for a turn or a run.
+- **A line names an agent by its name alone, as the docs say.** A share on
+  `Agent::<id>`, or on a pattern that fits an id, such as `Agent::a_*`, shows no
+  agent by its id any more. Put the agent's name in it.
+
+### Breaking
+
+- **An agent's `memory` is now `files`.** A read of an agent lists each file's
+  path, size and hash, and no text. No body of `/api/v0/agents` takes `memory`
+  or `files`: write each file by itself. In a package, `memory` is now `files`.
+- **A runner of 0.8.2 or older runs no turn of an agent that has files.** The
+  turn ends failed and says to update AgentBus there. Update control first, then
+  every runner.
+- **If an agent of yours has texts in `memory`, run `upgrade083` once.** Stop
+  AgentBus, install, run `upgrade083 ~/.local/share/agentbus` (or your
+  `AGENTBUS_HOME`), and start again. It makes a file of each text and copies
+  `jobs.db` first. Only the machine with the data folder needs it. With no such
+  text there is nothing to do: `agentbus up` and `agentbus server` say so at
+  start when a folder needs it, and change nothing in it.
+- **A file's path may not go through a file the tool keeps,** such as
+  `auth.json/notes.md`. Outside a skill, no folder in it may have a dot in its
+  name, unless it ends in `.md`. `upgrade083` names each path that must change
+  first, and then changes nothing.
+- **An agent's files are now the same on every machine.** AgentBus holds
+  them, and each turn starts with a read-only copy of them as they are then.
+  Before, each home was given a file once, and an edit of the agent never
+  reached it. Update every runner to get this. A session that is already open
+  may keep to the old text: start a new one.
+- **A file of its own an agent changed in its home no longer stays in place.** Its
+  next turn there moves the file to `memory-kept` in the home and writes yours.
+  The turn's `run.started` names it in `home_kept`. This holds for files changed
+  before the update too: look there for notes you want, and add them to the
+  agent's files. A home keeps the newest 100 such files.
+- **A file you remove from an agent leaves each home** at the agent's next turn
+  there. Files given before the update and already taken out stay.
+- **Two of an agent's files may no longer have paths that differ only in the case of
+  their letters,** nor one path that is another's folder. Such an agent's turns
+  end failed, saying so, until you edit it.
+
+### Added
+
+- **An agent can have skills, and any file in them.** Write each file with
+  `PUT /api/v0/agents/{id}/files/{path}`, its bytes as the body. It is on every
+  machine at the agent's next turn there. `GET` reads one and `DELETE` removes
+  it. This holds for all four tools.
+- **A package can carry an agent's skills too,** under `files`.
+- **An agent's files have limits:** 1 MiB a file, and 2,000 files and 16 MiB an
+  agent. A write over one is refused and says which.
+- **The bytes of a file you replace or remove stay on control** in this release,
+  in `files` in its data folder.
+- **An edit can move an agent's home**, to `person` or back to `agent`: its id,
+  key and sessions stay, its next turns run in the new home with their
+  conversation from the record, and its own home on each machine waits, as it
+  was, for the way back. The reply's warnings name each machine where a turn
+  would lack a login. A key that may not make an agent may not move one to
+  `person`.
+- **A key can hold rules for every agent below it.** Send `rules` with
+  `PATCH /api/v0/keys/{id}`. Each turn is told the rules of every key above its
+  agent's, from the top down, then the agent's role. Rules on your root key
+  reach every key, one you gave to another person too. No agent can change the
+  rules it is under. The turn's `context.added` shows what it was told, to all
+  who may read the session: put nothing secret in rules.
+- **OpenCode and Antigravity agents are now told their role,** and their rules,
+  at the head of the message. So is a Codex agent whose `config.toml` sets
+  `developer_instructions`. Your prompt in the record stays as you wrote it.
+  With no rules, an Antigravity turn goes without its role when your message
+  starts with `/`, which Antigravity runs as a command, or leaves no room for
+  it. The turn's `turn.started` then says so in `unkept`.
+- **Known limit: a session that is already open may keep to old instructions.** A
+  Codex session can go on following a rule, a role or an `AGENTS.md` you changed
+  or removed. An open Claude Code session is not given a changed `CLAUDE.md` or
+  memory index, nor an open OpenCode session a changed `AGENTS.md` or skill. Start
+  a new session after a change that matters.
+- **Each machine reports its memory and CPU**: how much memory it has left, how
+  busy its CPUs are, and on Linux how often work waited for either. Read `load`
+  on `GET /api/v0/runners/{id}`. macOS does not measure the waiting, so it is
+  left out there. Upgrade control first, as always.
+- **A turn says where its start went**: `GET /api/v0/turns/{id}` shows
+  `taken` beside `asked` and `started`, and `start_steps` and `call_steps`:
+  how long the runner took to tell control, read the history, set up the
+  homes and the folder, and prepare the first model call. `run.started` and
+  that call's `model.requested` carry the same `steps`. The runner's service
+  log has a `turn.step` line for each, and `prepare_ms` on each model call's
+  line. Update control first, as always. An older runner's turns show no
+  steps.
+
+### Changed
+
+- **Update control first, then every runner.** An older runner cannot tell a turn
+  its rules, so such a turn ends failed there and says to update it.
+- **A key's `version` now counts changes of its rules too,** and `policy` may be
+  left out of `PATCH /api/v0/keys/{id}` when you send `rules`.
+- **Two of an agent's files may not have names that one disk takes for one,** such as
+  `S.md` and `ſ.md`, or an accent stored in two ways. An agent that has such a
+  pair ends its turns failed, saying so, until you edit it.
+
+### Fixed
+
+- **An agent's edit from an old read no longer undoes a newer one.**
+  `GET /api/v0/agents/{id}` sends the agent's version as `ETag`, as do the
+  replies of `POST` and `PUT`, and the list carries it as `version`. A `PUT`
+  or `DELETE` that sends an older version in `If-Match` gets 412 and changes
+  nothing; `*` replaces whatever is there, and an `If-Match` that is not one
+  quoted version gets 428. A write without `If-Match` still works in this
+  release and will be refused with 428 in a later one (#609). The version
+  counts that agent's own changes, and is 0 for an agent saved before this
+  release until its next one. Running an older release on the same data folder
+  is not supported: its edits leave an agent's version as it was, so an edit
+  from a read made before them can pass.
+- **A call the agent leaves while it is prepared goes to no vendor** (#1036).
+  Its history's build, and its reads of control, stop once no call of the
+  turn waits for it, and keep nothing. A turn whose only open calls were never
+  sent ends settled. A read of the history that fails refuses the call with a
+  503, which Claude Code, Codex and OpenCode retry, where it could send the
+  history over its budget. The service log says the agent
+  left (`gateway.agent_left`, and status 499 on the request line), where it
+  said 502.
+- **Continuing a session reads control a few times**, where a runner read it
+  once per call of the last turn and twice per turn of the session (#1035):
+  the same few for 4,000 turns as for 10, however large the turns: each read
+  is one stream from one walk of control's record.
+  The history is built once before the turn starts, and its first model call
+  uses it. The runner protocol is 29: update control first.
+- **A session that its tool resumes is told its rules and role on every turn.**
+  Claude Code and Codex keep the instructions a conversation began with, so with
+  `-replay=false` a changed role did not reach the next turn, and the record said
+  it did. And when the tool compacted the conversation, or after Claude Code's
+  `/clear`, the rules and the role could be gone. Now each turn is told them
+  again. After a change in them, in the names of the agent's files or in an
+  `AGENTS.md` that AgentBus gives, the turn starts a new conversation, with the
+  earlier turns as text. A session from 0.8.2 or before does so once, at its next
+  turn.
+
 ## 0.8.2 (2027-01-01)
 
 [Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.8.2)

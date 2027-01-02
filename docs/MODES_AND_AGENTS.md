@@ -352,7 +352,8 @@ runs in your real home: `CLAUDE.md`, hooks, plugins, skills, and logins such as 
 From 0.7.8 a new agent gets a home of its own unless it is made with `home: person`. Its
 home holds nothing of yours: only what the agent writes there and the agent's files. AgentBus holds
 those files, and the home on each machine has a read-only copy. Each turn starts with the files as
-AgentBus has them then, so the agent is told the same on every machine.
+AgentBus has them then, the same on every machine. A session that is already open may not be told of a
+change: see the known limit under the rules for the keys below.
 
 An agent's files are its tool's instruction file (`CLAUDE.md` for Claude Code, `AGENTS.md` for Codex
 and OpenCode, `GEMINI.md` for Antigravity), other `.md` files, and its skills: any file in
@@ -555,7 +556,8 @@ curl -X PATCH -H "Authorization: Bearer $KEY" "$AGENTBUS/api/v0/keys/{id}" \
   each turn. In a Codex session they still hold a rule, a role or an `AGENTS.md` as it was told before, so
   the agent may go on following one you changed or removed. Likewise, an open Claude Code session is not
   given a changed `CLAUDE.md` or memory index, nor an open OpenCode session a changed `AGENTS.md` or
-  skill. A new session gets everything as it is now. After a change that matters, start a new one.
+  skill. An open Claude Code session does follow a changed or removed rule or role from its next turn.
+  A new session gets everything as it is now. After a change that matters, start a new one.
 - A key holds at most 16 KiB. One turn is told at most 64 KiB, its role included. Over that the turn
   ends failed and says so. Nothing is cut.
 - OpenCode and Antigravity turns hold the rules in each message, so a long session with long rules

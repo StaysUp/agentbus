@@ -421,6 +421,55 @@ func TestAKeySharesByALine(t *testing.T) {
 	}
 }
 
+// What a line skips by name is not there for who the line shows the rest to: it is asked by
+// its name, and never again by its id.
+func TestAThingALineSkipsIsNotThere(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	team := keyWith(t, x.env, token, "team a", "")
+	ann := keyWith(t, x.env, team.Key, "ann", "")
+	but := keyWith(t, x.env, token, "but one", `"policy":{"allow":[{"action":"read"},{"action":"write"},{"action":"read","on":"Tree::`+team.ID+`","except":["Agent::Kept"]},{"action":"startTurn","on":"Tree::`+team.ID+`","except":["Agent::Kept"]}]}`)
+	kept, open := string(x.agentBy(t, team.Key, "Kept")), string(x.agentBy(t, team.Key, "Public"))
+	lines := policy.Root()
+	lines.Allow = append(lines.Allow, policy.Rule{Action: "read", On: "Agent::*", Except: []string{"Agent::Kept"}}, policy.Rule{Action: "startTurn", On: "Agent::*", Except: []string{"Agent::Kept"}})
+	x.lines(t, team.ID, lines)
+	for _, who := range []MadeKey{ann, but} {
+		for id, want := range map[string]int{kept: http.StatusNotFound, open: http.StatusOK} {
+			if code, raw := with(t, x.env, who.Key, "GET", "/api/v0/agents/"+id, ""); code != want {
+				t.Errorf("%s reads %s: %d %s, want %d", who.Name, id, code, raw, want)
+			}
+		}
+		if _, raw := with(t, x.env, who.Key, "GET", "/api/v0/agents", ""); strings.Contains(raw, "Kept") || !strings.Contains(raw, "Public") {
+			t.Errorf("%s lists %s", who.Name, raw)
+		}
+		for _, agent := range []string{"Kept", kept} {
+			if code, raw := with(t, x.env, who.Key, "POST", "/api/v0/turns", `{"agent":"`+agent+`","prompt":"hi"}`); code != http.StatusBadRequest {
+				t.Errorf("%s asks %s: %d %s", who.Name, agent, code, raw)
+			}
+		}
+		x.turnBy(t, who.Key, `{"agent":"Public","prompt":"hi"}`)
+	}
+}
+
+// A key a share skips by its name is not there either, for one that may do everything else.
+func TestAKeyALineSkipsIsNotThere(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	team := keyWith(t, x.env, token, "team a", "")
+	ann := keyWith(t, x.env, team.Key, "ann", "")
+	lines := policy.Root()
+	lines.Allow = append(lines.Allow, policy.Rule{Action: "getKey", On: "Key::*", Except: []string{"Key::kept"}})
+	x.lines(t, team.ID, lines)
+	for name, want := range map[string]int{"kept": http.StatusNotFound, "open": http.StatusOK} {
+		id := keyWith(t, x.env, team.Key, name, "").ID
+		for _, path := range []string{"", "/made"} {
+			if code, raw := with(t, x.env, ann.Key, "GET", "/api/v0/keys/"+id+path, ""); code != want {
+				t.Errorf("%s%s: %d %s, want %d", name, path, code, raw, want)
+			}
+		}
+	}
+}
+
 // Whose a thing is when its key is in the middle, has ended, or was never recorded.
 func TestWhoseAThingIs(t *testing.T) {
 	t.Parallel()

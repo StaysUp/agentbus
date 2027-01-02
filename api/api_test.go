@@ -736,7 +736,7 @@ func (s *sse) idsBefore(t *testing.T, last string) []string {
 
 func emit(t *testing.T, st *store.Store, kind event.Kind, session string) int64 {
 	t.Helper()
-	out, ok, err := st.Append(event.Event{ID: fmt.Sprint(time.Now().UnixNano()), Kind: kind, Session: session, Time: time.Now()})
+	out, ok, err := st.Append(event.Event{ID: newEventID(), Kind: kind, Session: session, Time: time.Now()})
 	if err != nil || !ok {
 		t.Fatal(err)
 	}

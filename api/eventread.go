@@ -16,8 +16,11 @@ package api
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"github.com/staysup/agentbus/event"
@@ -36,11 +39,9 @@ type eventReader struct {
 	// all: the caller is the root and holds everything, on every machine, so nothing is asked
 	// per event.
 	all bool
-	// sessions are the answers for each session, and keys the names of keys
-	// that lines may name: both are asked once per request. A change of the
-	// caller's policy applies to its next request.
+	// sessions are the answers for each session, asked once per request. A change of
+	// the caller's policy applies to its next request.
 	sessions map[string]bool
-	keys     map[string]string
 	// turns are the sessions of turns, and runs the automations of runs, found once
 	// and never changed.
 	turns map[string]string
@@ -63,27 +64,33 @@ type eventReader struct {
 
 // eventsFor is c's reads of the events a route serves; action is the route's.
 func (a *API) eventsFor(c *caller, action string) *eventReader {
-	return &eventReader{a: a, c: c, action: action, all: policy.SeesAll(c.Chain) && policy.Everything(c.Chain) && c.InFolder, sessions: map[string]bool{}, keys: map[string]string{}, turns: map[string]string{}, runs: map[string]*event.Automation{}, ranOf: map[string]ids.AutomationID{}, ons: map[string]onOwner{}, sent: map[string]any{}}
+	return &eventReader{a: a, c: c, action: action, all: policy.SeesAll(c.Chain) && policy.Everything(c.Chain) && c.InFolder, sessions: map[string]bool{}, turns: map[string]string{}, runs: map[string]*event.Automation{}, ranOf: map[string]ids.AutomationID{}, ons: map[string]onOwner{}, sent: map[string]any{}}
 }
 
 // serves is the event data holds as the caller is sent it, ok false when it may
-// not read it: as the record holds it, less a field its guard left out, less
-// each by, who did it, that it may not read (hideBy), and its error as they may
-// read it (reason). One that cannot be read is served to a caller that holds
-// everything alone.
+// not read it: as the record holds it, but for the ids of events (toldID), less a
+// field its guard left out, less each by, who did it, that it may not read (hideBy),
+// and its error as they may read it (reason). One that cannot be read is served to a
+// caller that holds everything alone.
 func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
+	clear(r.sent)
 	if r.all {
-		return data, true
+		var of idsTold
+		_ = json.Unmarshal(data, &of) // what it has of them, however little of it can be read
+		r.tellIDs(of)
+		return r.resend(data)
 	}
 	var of struct {
 		Session    string     `json:"session"`
 		JobSession string     `json:"job_session"`
 		Kind       event.Kind `json:"kind"`
+		idsTold
 		keysTold
 	}
 	if json.Unmarshal(data, &of) != nil {
 		return nil, false
 	}
+	r.tellIDs(of.idsTold)
 	var e event.Event
 	r.in = cmp.Or(of.Session, of.JobSession)
 	if of.Session != "" && of.Kind != event.SessionCreated {
@@ -93,12 +100,11 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 			return nil, false
 		}
 		if !bytes.Contains(data, []byte(`"by":`)) && !r.mayNameMachine(data) && r.readsAll(of.keysTold) {
-			return data, true
+			return r.resend(data)
 		}
 		if json.Unmarshal(data, &e) != nil {
 			return nil, false
 		}
-		clear(r.sent)
 		r.hideBy(reflect.ValueOf(&e), "")
 		r.hideKeys(&e)
 		r.hideRemoved(&e)
@@ -107,7 +113,6 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 	if json.Unmarshal(data, &e) != nil {
 		return nil, false
 	}
-	clear(r.sent)
 	if e.Session != "" { // one that names the keys it belongs to
 		if !r.session(e.Session) || !r.shows(&e, r.action) {
 			return nil, false
@@ -251,7 +256,7 @@ var eventGuards = map[event.Kind]eventGuard{
 	// one's own read is asked too. No route lists refusals: GET /keys/{id} is
 	// where the line it quotes is read.
 	event.ActionRefused: func(r *eventReader, e *event.Event) bool {
-		if e.By != nil && e.By.KeyID != "" && !r.key(e.By.KeyID, e.By.KeyName) {
+		if e.By != nil && e.By.KeyID != "" && !r.key(e.By.KeyID) {
 			return false
 		}
 		return r.chain(e) && r.object(e.Resource)
@@ -421,7 +426,7 @@ func byMachine(r *eventReader, e *event.Event) bool {
 	return r.may("listRunners", r.c.readMachine(ids.MachineID(e.Runner)))
 }
 
-func byKey(r *eventReader, e *event.Event) bool { return r.key(e.KeyID, e.KeyName) }
+func byKey(r *eventReader, e *event.Event) bool { return r.key(e.KeyID) }
 
 // byIntegration asks for the version of a secret too, which the integration
 // itself shows only to a caller that may list secrets (viewOf).
@@ -621,30 +626,8 @@ func (r *eventReader) session(session string) bool {
 	return keep
 }
 
-// key says the caller reads key id. A line may name a key by its name, so one
-// whose name is not known is not read.
-func (r *eventReader) key(id, name string) bool {
-	if name == "" {
-		var ok bool
-		if name, ok = r.keyName(id); !ok {
-			return false
-		}
-	}
-	return r.c.readsKey(queue.Key{ID: id, Name: name})
-}
-
-// keyName is the name of key id, ok false when it is not known.
-func (r *eventReader) keyName(id string) (name string, ok bool) {
-	if name, ok = r.keys[id]; ok || r.a.cfg.Keys == nil {
-		return name, ok
-	}
-	name, err := r.a.cfg.Keys.KeyName(queue.DefaultTeam, id)
-	if err != nil {
-		return "", false
-	}
-	r.keys[id] = name
-	return name, true
-}
+// key says the caller reads key id.
+func (r *eventReader) key(id string) bool { return r.c.readsKey(id) }
 
 // chain says the caller reads the refusal e: the key that was refused, the first of its
 // chain, and each key above that, but for those it does not see. Of these it is told the
@@ -654,10 +637,10 @@ func (r *eventReader) chain(e *event.Event) bool {
 		return r.may("listKeys", every(policy.KeyType))
 	}
 	for i, id := range e.PolicyChain {
-		if !strings.HasPrefix(id, "key_") || r.key(id, "") {
+		if !strings.HasPrefix(id, "key_") || r.key(id) {
 			continue // any other link is no key: a mode's, in a record from 0.7.3
 		}
-		if name, ok := r.keyName(id); !ok || i == 0 || r.c.sees(r.c.key(id, name)) {
+		if i == 0 || r.c.sees(r.c.key(id)) {
 			return false
 		}
 		if rule := policy.Unquoted(e.Rule, id); rule != e.Rule {
@@ -684,7 +667,8 @@ func (r *eventReader) workspace(action, ws string) bool {
 }
 
 // object says the caller reads the object a refusal names, by its type; one that
-// stands for a whole type, or is of none, names nothing.
+// stands for a whole type, or is of none, names nothing. One of a type a key makes that
+// is not asked about here is told to nobody.
 func (r *eventReader) object(on string) bool {
 	typ, name, _ := strings.Cut(on, "::")
 	if name == "" || name == "*" {
@@ -699,13 +683,52 @@ func (r *eventReader) object(on string) bool {
 		return r.c.readsAutomationName(name, true)
 	case policy.Integration:
 		return r.may("getIntegration", object{}) // as its route asks
+	case policy.Machine:
+		return r.machine(name)
 	case policy.KeyType:
 		if strings.HasPrefix(name, "key_") {
-			return r.key(name, "")
+			return r.key(name)
 		}
 		// A name is of a key that was refused to be made: whoever reads who asked is told
 		// it, but for a line of their own on that name.
 		return r.c.decideNamed(question{do: "getKey", of: absent(typ, name)}).Allow
 	}
-	return true
+	return !policy.Held(on)
+}
+
+// opaque are the shapes of an event's id that is made of no other thing's: a random one,
+// and the gateway's, its own run and a number.
+var opaque = regexp.MustCompile(`^(evt_[0-9a-f]{16}|e-[0-9a-f]{8}-[0-9]+)$`)
+
+// toldID is id, an event's, as every reader is told it, the root too: its hash, unless it is
+// of a shape made of no other thing (opaque). So it gives away no id, asks nothing of the
+// reader, and is the same for all of them, at all times and wherever an event names
+// another. The record keeps the id as it was made: what writes an event once finds it by that.
+func toldID(id string) string {
+	if id == "" || opaque.MatchString(id) {
+		return id
+	}
+	sum := sha256.Sum256([]byte(id))
+	return "evt_" + hex.EncodeToString(sum[:8])
+}
+
+// idsTold is every field of an event that holds an event's id (names:"event").
+type idsTold struct {
+	ID      string  `json:"id"`
+	Removed eventOf `json:"removed"`
+	PutAway eventOf `json:"put_away"`
+	LeftOut eventOf `json:"left_out"`
+}
+
+type eventOf struct {
+	Event string `json:"event"`
+}
+
+// tellIDs has each event's id of an event told as toldID says.
+func (r *eventReader) tellIDs(of idsTold) {
+	for at, id := range map[string]string{"id": of.ID, "removed.event": of.Removed.Event, "put_away.event": of.PutAway.Event, "left_out.event": of.LeftOut.Event} {
+		if told := toldID(id); told != id {
+			r.sent[at] = told
+		}
+	}
 }

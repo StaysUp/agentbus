@@ -223,7 +223,7 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 	}
 	// Of an event itself, and of a turn's origin, the walker reads these alone. A
 	// by has its one rule, by its type (isBy, TestWhoDidItIsToldAsTheyAreRead).
-	for ty, want := range map[reflect.Type]string{reflect.TypeFor[event.Event](): "Runner KeyID Owners JobSession Machine", reflect.TypeFor[event.Origin](): "Title"} {
+	for ty, want := range map[reflect.Type]string{reflect.TypeFor[event.Event](): "ID Runner KeyID Owners JobSession Machine", reflect.TypeFor[event.Origin](): "Title"} {
 		var got []string
 		for i := range ty.NumField() {
 			if f := ty.Field(i); f.Tag.Get("names") != "" {
@@ -926,7 +926,7 @@ func TestAReasonIsForItsStarterAndTheKeysReaders(t *testing.T) {
 		if j < 0 || k < 0 || same[k].Error != e.Error || told[j].Error == e.Error || toldSeqs[j] != seqs[i] {
 			t.Fatalf("%s %q is sent at %d and %d", e.Kind, e.Error, j, k)
 		}
-		if e.ID == old.ID && told[j].Error != "it could not go on; your key may not read the details" {
+		if e.ID == toldID(old.ID) && told[j].Error != "it could not go on; your key may not read the details" {
 			t.Errorf("of before: %q", told[j].Error)
 		}
 		want := e

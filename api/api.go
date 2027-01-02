@@ -629,11 +629,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 		unaskedView(name)
 		status, v = http.StatusInternalServerError, Error{Error: "this answer was not checked for who reads it, so it is not sent"}
 	}
-	if t, ok := w.(telling); ok {
+	if t, ok := w.(*telling); ok {
 		v = t.r.tell(v)
-		if t.r.c.failed() != nil {
-			status, v = http.StatusInternalServerError, Error{Error: "internal"}
-		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -996,6 +993,9 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 				}
 				after = rec.Seq
 				data, ok := events.serves(rec.Data)
+				if c.failed() != nil {
+					return // as for a page that could not be read
+				}
 				if !ok {
 					continue
 				}

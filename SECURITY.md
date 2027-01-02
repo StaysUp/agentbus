@@ -42,6 +42,8 @@ is not used any more: [Agents that had the box](#agents-that-had-the-box).
 - **One agent from another on the same machine.** Each can read and change the
   other's home, scratch and logins. Use separate machines, or separate user
   accounts, for work you want kept apart.
+  An agent can read its machine's runner key; to revoke it, remove the machine
+  or join it again.
 - **AgentBus, from an agent whose key is wide.** It may do in AgentBus what its
   key may do. That is all you can do, unless you narrow the key.
 - **Your secrets, from an agent that can read your disk.** Every agent can read
@@ -168,6 +170,12 @@ is the session's own content, and you read it with the session.
 **A key shares by a line.** An allow line with an `on` that is no tree, on the key that made the
 thing, shows it to every key below that one, for the action it names. A line
 with no `on` shares nothing. It never gives a right that another line refuses.
+
+**What a line leaves out is out however it is asked for.** An agent, an
+automation or a key that `except` names is, for what the line gives, not there:
+by its name, by its id, in a list and in the event stream. The line leaves out
+that thing alone. An agent's sessions and its key are things of their own: the
+sessions still show, with the agent's id and without its name.
 
 **A machine belongs to the key it joined with,** and to every key above that
 one. Only those, and a key with a line on a tree the machine is in, may remove
@@ -298,8 +306,15 @@ too.
 **The event stream shows a key what it may read.** An event of a session goes to
 a key that may read the session. Any other event goes to a key that may read
 what it holds: a key's policy to one that may read that key, a stored key's name
-to one that may list them. The rest is left out, with no notice. A change of the
-key's policy holds on a stream that is open already. A revoke closes it.
+to one that may list them. The rest is left out, with no notice. An event's own
+id gives away no other id: one that control made of the id of a key, a turn or
+any other thing is sent as its hash, the same to every key and at each read. A
+change of the key's policy holds on a stream that is open already. A revoke
+closes it.
+
+**What could not be checked is not sent.** When control cannot read whose a thing
+is, or a key's name, the answer is a server error (500 or above), on every route,
+and an event stream ends.
 
 **A policy that cannot be read allows nothing.** That holds for a key, and for
 the lines a turn started with.
