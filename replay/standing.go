@@ -57,26 +57,31 @@ func (h *history) sources() []source {
 // turn the tool resumed itself.
 var claudeFacts = []string{envHeader, "Called the ", "Result of calling the "}
 
-// claudeInstructs is how many leading blocks of m, a person's message, are
-// Claude Code's reminders, and which of them instruct; nil when none does.
+// claudeInstructs is m's blocks, m a person's message, and which of them
+// instruct; nil when none does. They are among the reminders in front of the
+// person's words. The image or document of an "@path" stands between those
+// (2.1.358, 2027-01-02: [Called the Read tool] [image] [CLAUDE.md] [the
+// prompt]), so context, which ends at it, does not find them all.
 func claudeInstructs(m json.RawMessage) (blocks []json.RawMessage, instructs []bool) {
 	if role(m) != "user" || !bytes.Contains(m, []byte("system-reminder")) {
 		return nil, nil
 	}
-	ctx, rest := claude{}.context(m)
 	blocks, _ = body.Elements(field(m, "content"))
-	// Reminders with no words after them are no person's message.
-	if left, _ := body.Elements(field(rest, "content")); len(ctx) == 0 || len(left) == 0 || isReminder(left[0]) {
-		return nil, nil
-	}
-	found := false
+	found, n := false, 0
 	instructs = make([]bool, len(blocks))
-	for i, b := range ctx {
+	for ; n < len(blocks); n++ {
+		b := blocks[n]
+		if t := body.Label(b, "type"); t == "image" || t == "document" {
+			continue
+		} else if !isReminder(b) {
+			break
+		}
 		t := strings.TrimLeft(strings.TrimPrefix(textOf(field(b, "text")), reminderMark), "\n")
-		instructs[i] = !slices.ContainsFunc(claudeFacts, func(f string) bool { return strings.HasPrefix(t, f) })
-		found = found || instructs[i]
+		instructs[n] = !slices.ContainsFunc(claudeFacts, func(f string) bool { return strings.HasPrefix(t, f) })
+		found = found || instructs[n]
 	}
-	if !found {
+	// Reminders with no words after them are no person's message.
+	if !found || n == len(blocks) {
 		return nil, nil
 	}
 	return blocks, instructs
@@ -133,6 +138,8 @@ func (claude) standing(h *history, req request, front bool) *history {
 			continue
 		}
 		var have, rest []json.RawMessage
+		ctx, _ := claude{}.context(m)
+		led := !slices.Contains(is[len(ctx):], true) // none behind an image, where the budget's step would not keep it
 		for k, b := range blocks {
 			if is[k] {
 				have = append(have, b)
@@ -140,7 +147,7 @@ func (claude) standing(h *history, req request, front bool) *history {
 				rest = append(rest, b)
 			}
 		}
-		if !kept && sameTexts(have, want) && (!front || i < lead) {
+		if !kept && sameTexts(have, want) && (!front || i < lead && led) {
 			kept = true
 			continue
 		}

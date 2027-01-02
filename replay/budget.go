@@ -314,7 +314,7 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 	}
 	out := *h
 	out.messages = msgs
-	out.src = nil
+	out.src, out.cut = nil, 0
 	return &out, step, nil
 }
 

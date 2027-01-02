@@ -23,8 +23,12 @@ import (
 // skill, and the date and the sandbox, which are facts.
 type says struct {
 	rule, role, file, memory, skill, date, perm string
+	// image says the prompt names one ("@pic.png"): Claude Code puts its read,
+	// the image itself, in front of what instructs (2.1.358, 2027-01-02).
+	image bool
 	// how says the turn made no model call: "stopped" before its first, or
-	// "ran" a command such as /cost, which needs no model.
+	// "ran" a command such as /cost or /clear, which needs no model; or that
+	// the tool "compacted" its conversation after them.
 	how string
 }
 
@@ -47,6 +51,10 @@ func textPart(kind, text string) string {
 var instructedLayouts = []instructedLayout{
 	{session: claudeSession, req: func(n int, p string, s says, loop bool) string {
 		var blocks []string
+		if s.image {
+			blocks = append(blocks, `{"type":"text","text":`+jsonQuote("<system-reminder>\nCalled the Read tool with the following input: {\"file_path\":\"/w/pic.png\"}\n</system-reminder>")+`,"cache_control":`+bp1h+`}`,
+				`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}`)
+		}
 		if s.file+s.memory != "" {
 			t := "<system-reminder>\nCodebase and user instructions are shown below.\n"
 			for _, f := range []string{s.file, s.memory} {
@@ -134,6 +142,9 @@ func (l instructedLayout) play(t *testing.T, steps []says) [][2]string {
 		if s.how == "ran" {
 			src.order = src.order[1:]
 			src.addRan(id, "/cost", "nothing yet")
+			ran := src.turns[id]
+			ran.from = from
+			src.turns[id] = ran
 			out = append(out, [2]string{})
 			continue
 		} else if s.how == "stopped" {
@@ -153,6 +164,28 @@ func (l instructedLayout) play(t *testing.T, steps []says) [][2]string {
 			}
 		}
 		l.add(t, src, id, "x-"+id, sent[1], n)
+		if s.how == "compacted" {
+			fresh := mustElements(t, field(json.RawMessage(l.req(n, p, s, false)), l.key))
+			conv := []string{`{"role":"user","content":"Summary"}`, string(fresh[1])}
+			switch l.name {
+			case "codex":
+				conv = nil
+				for _, it := range fresh {
+					conv = append(conv, string(it))
+				}
+				conv = append(conv, `{"type":"compaction","encrypted_content":"QQ=="}`)
+			case "opencode":
+				conv = []string{string(fresh[0]), chatUser("Summary")}
+			}
+			req, ok := setField(json.RawMessage(l.req(n, p, s, false)), l.key, joinArray(mustRaw(conv)))
+			if !ok {
+				t.Fatal("the compacted request")
+			}
+			rw := src.through(t, r, id, "y-"+id, string(req), func(sent string) { l.add(t, src, id, "y-"+id, sent, n) })
+			if !judgedCompacted(rw) {
+				t.Fatalf("%s t%d: not judged compacted, so this is not the case under test: %+v", l.name, n, rw.Events)
+			}
+		}
 		src.setEnd(id, store.TurnEnd{Closed: true, ExitCode: intp(0)})
 		out = append(out, sent)
 	}
@@ -178,7 +211,7 @@ func (l instructedLayout) alone(t *testing.T, name string, steps []says) [][2]st
 		want := strings.Join([]string{now.rule, now.role, now.file, now.memory, now.skill}, "\n")
 		for k, b := range sent[i] {
 			for _, text := range all {
-				if now.how != "" || !strings.Contains(l.holds, strings.Fields(text)[0]) {
+				if b == "" || !strings.Contains(l.holds, strings.Fields(text)[0]) {
 					continue
 				}
 				n := 0
@@ -353,5 +386,22 @@ func TestEachTurnsInstructionsAloneInAChangedHistory(t *testing.T) {
 		}
 		l.alone(t, "stopped", []says{given, how(two, "stopped"), none, how(given, "stopped"), two, two})
 		l.alone(t, "no model first", []says{how(given, "ran"), two, two, given, none})
+		l.alone(t, "no model between", []says{given, how(two, "ran"), two, how(none, "ran"), none, given})
+		l.alone(t, "compacted", []says{given, how(given, "compacted"), two, how(two, "compacted"), none, given})
 	}
+}
+
+// A prompt that names an image: Claude Code puts the image in front of what
+// instructs, so a look at the leading reminders alone finds no CLAUDE.md there.
+// The turn would lose it, and the next would hold it twice.
+func TestInstructionsBehindAnImage(t *testing.T) {
+	l := instructedLayouts[0]
+	two := with(func(s *says) { s.file, s.memory = "File two.", "Memo two." })
+	image := func(s says) says { s.image = true; return s }
+	sent := l.alone(t, "image", []says{given, image(given), given, image(two), two, image(given), given})
+	first := mustElements(t, field(json.RawMessage(sent[0][1]), l.key))
+	l.prefix(t, "an image changes no history", first, mustElements(t, field(json.RawMessage(sent[1][0]), l.key)), len(first))
+	l.alone(t, "image first", []says{image(given), given, two, two})
+	l.share = 0.0035
+	l.alone(t, "image first, over the budget", []says{image(given), given, given, given, image(given), given, two, image(two), two})
 }
