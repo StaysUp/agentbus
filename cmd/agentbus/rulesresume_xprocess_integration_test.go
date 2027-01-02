@@ -17,7 +17,7 @@ import (
 
 // With control and a runner two processes and own replay off, a session's tool resumes
 // its conversation while the rules above its agent stay as they were when it began, and
-// a changed rule starts a new one, told by the flag. What it began with is read from
+// a changed rule starts a new one. Either way the flag tells each turn. What it began with is read from
 // control's record, so a runner that restarted in between knows it too.
 func TestXProcRulesDecideWhetherAConversationIsResumed(t *testing.T) {
 	t.Parallel()
@@ -96,10 +96,10 @@ func TestXProcRulesDecideWhetherAConversationIsResumed(t *testing.T) {
 		}
 		for where, text := range map[string]string{"what the tool was given": given, "the record": told} {
 			want := 0
-			if s.rule != "" && !s.resumes {
+			if s.rule != "" {
 				want = 1
 			}
-			if strings.Count(text, "Rule ") != want || want == 1 && !strings.Contains(text, s.rule) || strings.Contains(text, "Builds what is asked.") == s.resumes {
+			if strings.Count(text, "Rule ") != want || want == 1 && !strings.Contains(text, s.rule) || strings.Count(text, "Builds what is asked.") != 1 {
 				t.Errorf("turn %d, %s: %q", i+1, where, text)
 			}
 		}

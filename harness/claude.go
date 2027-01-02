@@ -46,12 +46,15 @@ func (claude) Info() Info {
 		// Claude Code keeps its settings, memory, plugins, transcripts and
 		// .claude.json under CLAUDE_CONFIG_DIR when it is set.
 		ConfigEnv: "CLAUDE_CONFIG_DIR", ConfigDir: ".claude",
-		// A resumed conversation keeps the appended system prompt it began with: with
-		// another file in --append-system-prompt-file, or none, the model still got
-		// the first, or none when it began with none. It is given the tool server's
-		// instructions once, where it first meets the server. --resume with -p, a
-		// local stand-in model, Claude Code 2.1.330 to 2.1.358, 2027-01-01.
-		ResumeKeepsHint: true, ResumeKeepsToolServer: true,
+		// A resumed conversation keeps the appended system prompt of its first model
+		// call: with another file in --append-system-prompt-file, or none, the model
+		// still got the first, or none when that call had none (2.1.330 to 2.1.358,
+		// 2027-01-01). It is lost when Claude Code compacts the conversation, by itself
+		// or on /compact; /clear begins another under a new id; and a first turn that is
+		// a local command, such as /cost, makes no model call. The next call then takes
+		// the flag it is given, and holds it once. --resume with -p, a local stand-in
+		// model, 2.1.358, 2027-01-02.
+		ResumeKeepsHint: true,
 		// "/name" runs a command or a skill, also with -p; with text before it the
 		// same words reached the model as they are (2.1.358, 2027-01-01).
 		SlashCommands: true,

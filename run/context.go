@@ -82,8 +82,8 @@ func contextText(s string) string { return notice.Of(notice.Context, s) }
 
 // addedContext is the context.added pieces of a turn's hint: the folder's
 // AGENTS.md, the instructions, and who asked, in the order joinText joins them.
-// A later turn compares the instructions pieces with its own (start). A part that is empty is not given, so
-// it is not listed.
+// A later turn compares them with its own, but for who asked (start). A part that is
+// empty is not given, so it is not listed.
 func addedContext(doc, asked string, instructions ...string) []event.Added {
 	parts := []event.Added{{Kind: event.AddedAgentsMD, Text: doc}}
 	for _, text := range instructions {

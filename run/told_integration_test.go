@@ -141,9 +141,6 @@ func TestEveryTurnIsToldItsRules(t *testing.T) {
 				return
 			}
 			first := notice.Told(toldNow + "\n\n" + told)
-			if c.turn.harness == "codex" {
-				first = notice.Told(told) // a change starts a fresh child: nothing told earlier stands beside it
-			}
 			if began.Context != first || !strings.Contains(given, first+"do the work") {
 				t.Errorf("the message is not what it is told, then the prompt: context %.200q, given %.400q", began.Context, given)
 			}
@@ -195,46 +192,54 @@ func TestTwoSessionsAtOnceAreToldTheirOwn(t *testing.T) {
 	}
 }
 
-// resumeScript is a tool that resumes its conversations as the real ones do: each keeps
-// the instructions it began with, and a resume drops the flag's (Claude Code 2.1.330 to
-// 2.1.358, codex-cli 0.164.0, 2027-01-01). call is what the turn's model call holds, and
-// resumed the conversation it went on with. /clear calls no model and begins a
-// conversation with no instructions under a new id, as Claude Code's does on a resume
-// (2.1.358, 2027-01-02); "/go to <id>" ends the turn on a conversation of before.
+// resumeScript is a tool that resumes its conversations as the real ones do (Claude Code
+// 2.1.358, codex-cli 0.164.0, 2027-01-02). A conversation keeps the instructions of its
+// first model call and ignores the flag's of each later one, until it loses them: the
+// next call then takes the flag's. It loses them on /compact, and when the tool compacts
+// it itself, here at the end of a turn with a file compacts in the folder, which drops
+// its messages too. /clear begins another conversation under a new id. /clear, /compact
+// and /cost make no model call. call is what the turn's call holds, and resumed the
+// conversation it went on with; "/go to <id>" ends the turn on a conversation of before.
 const resumeScript = `#!/bin/sh
-id=; last=; : > flag; : > resumed
+id=; last=; : > flag; : > resumed; : > call
 for a in "$@"; do
   if [ "$last" = --append-system-prompt-file ]; then cat "$a" > flag; fi
   case "$a" in developer_instructions=*) printf %s "$a" > flag;; conv-*) id=$a; printf %s "$a" > resumed;; esac
   last=$a
 done
-fresh() { n=$(ls | grep -c '^kept-'); id=conv-$((n+1)); : > "said-$id"; }
-if [ -z "$id" ]; then fresh; cat flag > "kept-$id"; fi
+fresh() { n=$(ls | grep -c '^said-'); id=conv-$((n+1)); : > "said-$id"; }
+compact() { rm -f "kept-$id"; echo "a summary" > "said-$id"; }
+if [ -z "$id" ]; then fresh; fi
 cat > message; l=$(tail -n 1 message)
-case "$(cat message)" in /clear) fresh; : > "kept-$id"; l=cleared;; esac
+case "$(cat message)" in /clear|/compact|/cost) l=$(cat message)-alone;; esac
 case "$l" in
-  cleared) : > call;;
-  "/go to "*) id=${l#"/go to "}; : > call;;
-  *) cat message >> "said-$id"; cat "kept-$id" "said-$id" > call;;
+  /clear-alone) fresh;;
+  /compact-alone) compact;;
+  /cost-alone) ;;
+  "/go to "*) id=${l#"/go to "};;
+  *) [ -e "kept-$id" ] || cat flag > "kept-$id"
+    cat message >> "said-$id"; cat "kept-$id" "said-$id" > call;;
 esac
+if [ -e compacts ]; then rm compacts; compact; fi
 echo '{"type":"thread.started","thread_id":"'$id'"}'
 echo '{"type":"result","session_id":"'$id'"}'`
 
 // A tool that keeps the instructions its conversation began with resumes it only while
-// those are what a turn is given now: the rules, the role and the turn's own facts. It is
-// then told nothing twice. Else the turn starts a fresh child, told as a first turn is, with the earlier
-// turns as text. Either way the model call holds what holds now, once, and no rule or
-// role of before, at any level, and context.added names what the call holds.
-// A conversation that began with nothing of AgentBus's, as in a terminal or after
-// /clear, goes on and is told it all in each message.
+// what it was given as it began is what a turn is given now: the rules, the role, the
+// turn's own facts and the folder's AGENTS.md. Else the turn starts a fresh child, with
+// the earlier turns as text. Either way the turn is given it all in the same way, so its
+// model call holds what holds now, once, whether or not the tool had kept it, and no
+// rule or role of before, at any level. context.added lists what the turn was given.
+// What is told in the message is there on every turn, as in a session begun in a terminal.
 func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 	type step struct {
 		rule, role, prompt string
 		asked, restarted   bool
 		resumes            string // the conversation the turn goes on with, "" for a fresh one
-		inMessage          bool   // it is told in its message, since its conversation began with nothing
+		compacts           bool   // the tool compacts the conversation itself as the turn ends
 		turn               string // the turn's id, when two runs have one
 		memory             string // the name of the agent's one memory file, or ""
+		doc                string // the folder's AGENTS.md, which AgentBus gives Claude Code beside a CLAUDE.md
 	}
 	wide := strings.Repeat("<", 24000) // each "<" is six bytes in codex's argument
 	for name, c := range map[string]struct {
@@ -253,15 +258,24 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 		"a restart":                     {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", restarted: true, resumes: "conv-1"}, {rule: "Rule two.", restarted: true}, {rule: "Rule two.", restarted: true, resumes: "conv-2"}}},
 		"a command, the last rule gone": {steps: []step{{rule: "Rule one."}, {prompt: "/review it"}}},
 		"a command, nothing changed":    {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", prompt: "/review it", resumes: "conv-1"}}},
-		"cleared": {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", prompt: "/clear", resumes: "conv-1"}, {rule: "Rule one.", resumes: "conv-2", inMessage: true},
-			{rule: "Rule one.", resumes: "conv-2", asked: true, inMessage: true}, {rule: "Rule two.", resumes: "conv-2", inMessage: true}, {resumes: "conv-2", inMessage: true}}},
-		"two ids, back and forth": {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", prompt: "/clear", resumes: "conv-1"}, {rule: "Rule one.", prompt: "/go to conv-1", resumes: "conv-2", inMessage: true},
-			{rule: "Rule one.", resumes: "conv-1"}, {rule: "Rule one.", prompt: "/go to conv-2", resumes: "conv-1"}, {rule: "Rule one.", resumes: "conv-2", inMessage: true},
-			{rule: "Rule one.", prompt: "/go to conv-1", resumes: "conv-2", inMessage: true}, {rule: "Rule two."}}},
-		"one turn id, two runs": {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", turn: "t_twice", resumes: "conv-1"}, {rule: "Rule two.", turn: "t_twice"}, {rule: "Rule one."}, {rule: "Rule one.", resumes: "conv-3"}}},
-		"begun in a terminal":   {begun: "terminal", steps: []step{{rule: "Rule one.", resumes: "conv-1", inMessage: true}, {rule: "Rule two.", resumes: "conv-1", inMessage: true}, {resumes: "conv-1", inMessage: true}}},
-		"begun in a terminal, then cleared": {begun: "terminal", only: "claude", steps: []step{{rule: "Rule one.", resumes: "conv-1", inMessage: true},
-			{prompt: "/clear", resumes: "conv-1"}, {resumes: "conv-2", inMessage: true}, {rule: "Rule one.", resumes: "conv-2", inMessage: true}}},
+		"it compacts itself": {steps: []step{{rule: "Rule one.", memory: "a.md"}, {rule: "Rule one.", memory: "a.md", compacts: true, resumes: "conv-1"}, {rule: "Rule one.", memory: "a.md", resumes: "conv-1"},
+			{rule: "Rule one.", memory: "a.md", asked: true, resumes: "conv-1"}, {rule: "Rule one.", memory: "a.md", compacts: true, resumes: "conv-1"}, {rule: "Rule two.", memory: "a.md"}}},
+		"/compact": {steps: []step{{rule: "Rule one.", memory: "a.md"}, {rule: "Rule one.", memory: "a.md", prompt: "/compact", resumes: "conv-1"}, {rule: "Rule one.", memory: "a.md", resumes: "conv-1"},
+			{rule: "Rule one.", memory: "a.md", resumes: "conv-1"}, {memory: "a.md"}}},
+		"a local command first": {steps: []step{{rule: "Rule one.", memory: "a.md", prompt: "/cost"}, {rule: "Rule one.", memory: "a.md", resumes: "conv-1"}, {rule: "Rule one.", memory: "a.md", resumes: "conv-1"}, {rule: "Rule two.", memory: "a.md"}}},
+		"cleared": {steps: []step{{rule: "Rule one.", memory: "a.md"}, {rule: "Rule one.", memory: "a.md", prompt: "/clear", resumes: "conv-1"}, {rule: "Rule one.", memory: "a.md", resumes: "conv-2"},
+			{rule: "Rule one.", memory: "a.md", resumes: "conv-2", asked: true}, {rule: "Rule two.", memory: "a.md"}, {rule: "Rule two.", memory: "a.md", resumes: "conv-3"}}},
+		"cleared, then changed": {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", prompt: "/clear", resumes: "conv-1"}, {rule: "Rule two."}}},
+		"its AGENTS.md": {only: "claude", steps: []step{{rule: "Rule one.", doc: "Doc one."}, {rule: "Rule one.", doc: "Doc one.", compacts: true, resumes: "conv-1"}, {rule: "Rule one.", doc: "Doc one.", resumes: "conv-1"},
+			{rule: "Rule one.", doc: "Doc two."}, {rule: "Rule one.", doc: "Doc two.", resumes: "conv-2"}}},
+		"two ids, back and forth": {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", prompt: "/clear", resumes: "conv-1"}, {rule: "Rule one.", prompt: "/go to conv-1", resumes: "conv-2"},
+			{rule: "Rule one.", resumes: "conv-1"}, {rule: "Rule one.", prompt: "/go to conv-2", resumes: "conv-1"}, {rule: "Rule one.", resumes: "conv-2"},
+			{rule: "Rule one.", prompt: "/go to conv-1", resumes: "conv-2"}, {rule: "Rule two."}}},
+		"one turn id, two runs":               {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", turn: "t_twice", resumes: "conv-1"}, {rule: "Rule two.", turn: "t_twice"}, {rule: "Rule one."}, {rule: "Rule one.", resumes: "conv-3"}}},
+		"begun in a terminal":                 {begun: "terminal", steps: []step{{rule: "Rule one.", resumes: "conv-1"}, {rule: "Rule two.", resumes: "conv-1"}, {resumes: "conv-1"}}},
+		"begun in a terminal, then compacted": {begun: "terminal", steps: []step{{rule: "Rule one.", compacts: true, resumes: "conv-1"}, {rule: "Rule one.", resumes: "conv-1"}, {rule: "Rule two.", resumes: "conv-1"}}},
+		"begun in a terminal, then cleared": {begun: "terminal", only: "claude", steps: []step{{rule: "Rule one.", resumes: "conv-1"},
+			{prompt: "/clear", resumes: "conv-1"}, {resumes: "conv-2"}, {rule: "Rule one.", resumes: "conv-2"}}},
 		"an incomplete record":           {begun: "unrecorded", steps: []step{{rule: "Rule two."}, {rule: "Rule two.", resumes: "conv-2"}}},
 		"a memory file renamed":          {steps: []step{{rule: "Rule one.", memory: "old.md"}, {rule: "Rule one.", memory: "new.md"}, {rule: "Rule one.", memory: "new.md", resumes: "conv-2"}}},
 		"a memory file added":            {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", memory: "new.md"}}},
@@ -269,8 +283,10 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 		"the same facts after a restart": {steps: []step{{rule: "Rule one.", memory: "old.md"}, {rule: "Rule one.", memory: "old.md", restarted: true, resumes: "conv-1"}}},
 		"its config has its own": {config: "developer_instructions = \"mine\"\n", only: "codex", steps: []step{
 			{rule: "Rule one."}, {rule: "Rule one.", asked: true, resumes: "conv-1"}, {rule: "Rule two."}, {rule: "Rule two.", resumes: "conv-2"}, {}, {resumes: "conv-3"}}},
+		"its config has its own, compacted": {config: "developer_instructions = \"mine\"\n", only: "codex", steps: []step{
+			{rule: "Rule one."}, {rule: "Rule one.", compacts: true, resumes: "conv-1"}, {rule: "Rule one.", resumes: "conv-1"}, {rule: "Rule one.", asked: true, resumes: "conv-1"}}},
 		"too wide for an argument": {only: "codex", steps: []step{
-			{rule: "Rule one." + wide}, {rule: "Rule one." + wide, resumes: "conv-1"}, {rule: "Rule two." + wide}, {rule: "Rule three."}}},
+			{rule: "Rule one." + wide}, {rule: "Rule one." + wide, resumes: "conv-1"}, {rule: "Rule one." + wide, compacts: true, resumes: "conv-1"}, {rule: "Rule one." + wide, resumes: "conv-1"}, {rule: "Rule two." + wide}, {rule: "Rule three."}}},
 	} {
 		for _, h := range []string{"claude", "codex"} {
 			if c.only != "" && c.only != h {
@@ -348,6 +364,18 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 					if s.memory != "" {
 						r.Memory = map[string]string{s.memory: "x"}
 					}
+					files := map[string]string{}
+					if s.compacts {
+						files["compacts"] = ""
+					}
+					if s.doc != "" {
+						files[FolderDoc], files["CLAUDE.md"] = s.doc, "The person's."
+					}
+					for f, text := range files {
+						if err := os.WriteFile(filepath.Join(folder, f), []byte(text), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
 					if s.role != "" {
 						r.AgentDescription = s.role
 					}
@@ -388,55 +416,57 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 					if began.Text != r.Prompt || message != began.Context+r.Prompt {
 						t.Errorf("%s: text %q, message %.300q", at, began.Text, message)
 					}
-					told := toldText(r.Rules, "B", r.AgentDescription)
-					if s.inMessage {
-						held := rulesText(r.Rules)
-						if held == "" {
-							held = noRulesNow
-						}
-						opens := contextText(joinText(toldNow, held, agentText("B", r.AgentDescription)) + "\n\nYou run in AgentBus")
-						if !strings.HasPrefix(message, opens) || strings.Contains(message, "session s0") != s.asked || len(added) == 0 || added[0].Text != began.Context ||
-							!strings.Contains(began.Context, "session s0") && s.asked || read("kept-"+s.resumes) != "" {
-							t.Errorf("%s: its message does not tell what holds now: %q, added %+v", at, message, added)
-						}
-						continue
-					}
-					if call == "" {
-						if len(began.Context) != 0 || (len(slices.DeleteFunc(slices.Clone(added), func(p event.Added) bool { return p.Kind == event.AddedMCPInstructions })) != 0) {
-							t.Errorf("%s: a command of the tool's own, told %q, %+v", at, began.Context, added)
-						}
-						continue
-					}
-					if strings.Count(call, "Your memory files") != len(r.Memory) || !strings.Contains(call, s.memory) {
-						t.Errorf("%s: its call does not name the memory file it has: %.2000q", at, call)
-					}
-					if strings.Count(call, told) != 1 || strings.Count(call, "You are the AgentBus agent") != 1 || strings.Count(call, "Rule ") != len(r.Rules) ||
-						strings.Contains(call, "Old.") != strings.Contains(s.role, "Old.") {
-						t.Errorf("%s: its call does not hold what holds now, once and alone: %.2000q", at, call)
-					}
 					kinds := map[string]int{}
 					for _, p := range added {
 						kinds[p.Kind]++
-						if p.Kind != event.AddedMCPInstructions && !strings.Contains(call, p.Text) {
+						// The tool server's own are not the fake's to give.
+						if p.Kind != event.AddedMCPInstructions && call != "" && !strings.Contains(call, p.Text) {
 							t.Errorf("%s: context.added names what its call does not hold: %q", at, p.Text)
 						}
 					}
-					if s.resumes == "" {
-						if kinds[event.AddedInstructions] == 0 {
-							t.Errorf("%s: a fresh child, told nothing: %+v", at, added)
+					terminal := c.begun == "terminal"
+					// A turn is given the same as it was at the conversation's start. Only a
+					// bare command in a terminal's session, under no rules, goes without.
+					if untold := terminal && call == ""; (kinds[event.AddedInstructions] == 0) != untold || (kinds[event.AddedAgentsMD] == 1) != (s.doc != "") || kinds[event.AddedMCPInstructions] != 1 ||
+						!terminal && (kinds[event.AddedAskedBy] == 1) != s.asked {
+						t.Errorf("%s: added %+v", at, added)
+					}
+					if call == "" {
+						if began.Context != "" {
+							t.Errorf("%s: a command of the tool's own, told %q", at, began.Context)
 						}
-						if i > 0 && (began.Continuity != ByTranscript || !strings.Contains(message, "work 0")) {
+						continue
+					}
+					told := toldText(r.Rules, "B", r.AgentDescription)
+					byMessage := terminal || c.config != "" || strings.Contains(s.rule, wide)
+					where, text := "its call", call
+					if byMessage { // earlier messages stay in the call, so each tells it once
+						where, text = "its message", message
+						if len(r.Rules) == 0 {
+							told = noRulesNow + "\n\n" + told
+						}
+						if !strings.HasPrefix(message, contextText(toldNow+"\n\n"+told)) {
+							t.Errorf("%s: its message does not open with what holds now: %.300q", at, message)
+						}
+					}
+					if strings.Count(text, told) != 1 || strings.Count(text, "You are the AgentBus agent") != 1 || strings.Count(text, "Rule ") != len(r.Rules) ||
+						strings.Contains(text, "Old.") != strings.Contains(s.role, "Old.") {
+						t.Errorf("%s: %s does not hold what holds now, once and alone: %.2000q", at, where, text)
+					}
+					if strings.Count(call, "Your memory files") != len(r.Memory) || !strings.Contains(call, s.memory) || strings.Count(call, "Doc ") != kinds[event.AddedAgentsMD] || !strings.Contains(call, s.doc) {
+						t.Errorf("%s: its call does not name the files it has: %.2000q", at, call)
+					}
+					if !byMessage && strings.Count(call, "You run in AgentBus, in session s1. Your") != 1 || terminal && read("flag") != "" {
+						t.Errorf("%s: its call does not hold its own facts once, or a terminal's got the flag: %.2000q", at, call)
+					}
+					if s.resumes == "" {
+						if i > 0 && (began.Continuity != ByTranscript || !strings.Contains(message, "Turn 1, the person to")) {
 							t.Errorf("%s: the earlier turns are not in its message, by %q: %.300q", at, began.Continuity, message)
 						}
 						continue
 					}
-					if kinds[event.AddedInstructions] != 0 || (kinds[event.AddedAskedBy] == 1) != s.asked || (began.Context == "") == s.asked ||
-						s.asked && (!strings.Contains(began.Context, "session s0") || !strings.HasSuffix(began.Context, notice.Told(""))) {
-						t.Errorf("%s: resumed, its message tells %q, added %+v", at, began.Context, added)
-					}
-					// codex reads the tool server's instructions anew; Claude Code keeps them.
-					if (kinds[event.AddedMCPInstructions] == 1) != (h == "codex") {
-						t.Errorf("%s: resumed, added %+v", at, added)
+					if strings.Contains(message, "session s0") != s.asked || !byMessage && (began.Context == "") == s.asked {
+						t.Errorf("%s: resumed, its message tells %q", at, began.Context)
 					}
 				}
 			})

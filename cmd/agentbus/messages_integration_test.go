@@ -354,19 +354,19 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 	}{
 		// Each harness's own limits are off, claude's rules and codex's sandbox.
 		{"claude", claudeResultA, idA, nil, "haiku",
-			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --resume ID --allowedTools Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop --model haiku -- --next"},
 		// Read-only turns retired (B12): read_only is accepted and ignored, so
 		// true gets the same normal args as the default.
 		{"claude", claudeResultA, idA, true, "haiku",
-			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --resume ID --allowedTools Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop --model haiku -- --next"},
 		{"claude", claudeResultA, idA, false, "",
-			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --resume ID --allowedTools Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- --next"},
 		{"codex", codexEventsA, codexIDA, nil, "",
-			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" -c mcp_servers.agentbus.enabled=true --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" -c mcp_servers.agentbus.enabled=true --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
 		{"codex", codexEventsA, codexIDA, true, "",
-			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" -c mcp_servers.agentbus.enabled=true --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" -c mcp_servers.agentbus.enabled=true --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
 		{"codex", codexEventsA, codexIDA, false, "gpt-5.5",
-			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" -c mcp_servers.agentbus.enabled=true --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json --model gpt-5.5 -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" -c mcp_servers.agentbus.enabled=true --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json --model gpt-5.5 -- ID --next`},
 	} {
 		name := tc.agent + " read_only " + strings.TrimSpace(strings.ReplaceAll(jsonOf(tc.readOnly), "null", "default"))
 		id, base := startRun(t, svc, tok, saved[tc.agent], tc.first)
@@ -436,14 +436,8 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		for _, e := range runEvents(t, svc.store, id) {
 			kinds = append(kinds, e.Kind)
 		}
-		// A resumed turn of Claude Code is given nothing but its prompt; codex reads the
-		// tool server's instructions anew.
-		added := ""
-		if tc.agent == "codex" {
-			added = "context.added "
-		}
 		if got := strings.Join(kinds, " "); got != "session.created session.agent run.started turn.started context.added run.ended "+
-			"run.started turn.started "+added+"run.ended" {
+			"run.started turn.started context.added run.ended" {
 			t.Fatalf("%s: events %s", name, got)
 		}
 		ownEnv(t).Setenv("ABTEST_FAKE_OUT", "")

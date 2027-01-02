@@ -215,23 +215,27 @@ the head of the message, before your words. So does a Codex turn when your `conf
 `developer_instructions`, or when the text is too long for the flag. In the record your prompt stays as
 you wrote it.
 
-What an OpenCode or Antigravity turn is told opens by saying that only these rules and this role hold
-now, in place of any told earlier. It says so too when the last rule was taken away.
+What a turn is told in its message opens by saying that only these rules and this role hold now, in place
+of any told earlier. It says so too when the last rule was taken away.
 
-With `-replay=false` Claude Code and Codex resume a conversation themselves, and keep the instructions it
-began with. So they resume it only while those are what a turn is told now: the rules, the role, the names
-of the agent's memory files, and where it works. After a change, the next turn starts a new conversation
-with the earlier turns as text: your messages and the final replies, without the tool calls.
+With `-replay=false` Claude Code and Codex resume a conversation themselves. Each turn is then told
+everything again in the same way, because the tool can lose it, for example when it compacts the
+conversation. While the tool still holds what the conversation began with, it ignores the flag. So it
+resumes only while nothing of that changed: the rules, the role, the names of the agent's memory files,
+where it works, and the folder's `AGENTS.md` where AgentBus gives it (Claude Code, in a folder that has a
+`CLAUDE.md` too). After a change, the next turn starts a new conversation with the earlier turns as text:
+your messages and the final replies, without the tool calls. That text also holds what came before a
+`/clear`.
 
-A conversation that began with no instructions of AgentBus's always goes on by the tool's resume, and is
-told them in each message. That is one begun in a terminal, and one Claude Code begins on `/clear`.
+A conversation begun in a terminal always goes on by the tool's resume, and is told its rules and role in
+each message.
 
 Antigravity runs a message that starts with `/` as its own command, and text before it would stop that.
 So with no rules, such a turn goes without its role. So does one whose prompt leaves no room for the
 role. The turn's `turn.started` says so in `unkept`, and that the model was not told that earlier rules
 have ended. Under rules the turn is always told them, and the line is then plain text to the tool. When
 Claude Code resumes a conversation for such a line, it is not told who asked, and `unkept` says so. Where
-it is told in its messages, the rule for Antigravity holds for it too.
+it is told in its messages, as in a session begun in a terminal, the rule for Antigravity holds for it too.
 
 ## What limits an agent
 

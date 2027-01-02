@@ -15,9 +15,10 @@ package run
 // go at the head of the turn's own message (toldFirst), and the rest is left out.
 //
 // A tool whose own resume keeps the instructions a conversation began with
-// (harness.Info.ResumeKeepsHint) resumes it only while the instructions it
-// began with are what a turn is given now, piece by piece (start). Else the turn starts a fresh child, told
-// as any first turn is, with the earlier turns as text.
+// (harness.Info.ResumeKeepsHint) resumes it only while what it was given as it began
+// is what a turn is given now, piece by piece (start). Such a turn is given it all
+// again, as a first turn is: the tool may have lost it since. Else the turn starts a
+// fresh child, told as any first turn is, with the earlier turns as text.
 //
 // Keep the text the same across a session's turns: own replay and the
 // vendor's prompt cache rely on it. A session's working folder and runner never
@@ -84,10 +85,8 @@ func argsFit(h harness.Harness, t harness.Turn) bool {
 	return !slices.ContainsFunc(h.Args(t), func(a string) bool { return len(a) >= maxArg })
 }
 
-// toldNow opens each message that tells the rules and the role where earlier ones may
-// have: for a tool with no instruction flag, and in a conversation that
-// began with nothing of AgentBus's. noRulesNow stands for the rules when there are none. What an earlier message
-// told stays in the conversation, so each says that only its own text holds.
+// toldNow opens each message that tells the rules and the role, since the conversation
+// may hold earlier ones. noRulesNow stands for the rules when there are none.
 const (
 	toldNow    = "Only these rules and this role hold for you now, in place of any you were told earlier in this conversation."
 	noRulesNow = "No key above yours has rules now."
@@ -102,15 +101,11 @@ const (
 // its conversation may hold rules of an earlier turn.
 func toldFirst(h harness.Harness, rules []Rules, name, description, more, message string, resumed bool) (first, leftOut string) {
 	i, held := h.Info(), rulesText(rules)
-	if i.ResumeKeepsHint && !resumed {
-		first = notice.Told(toldText(rules, name, description)) // a change starts a fresh child
-	} else {
-		now := held
-		if now == "" {
-			now = noRulesNow
-		}
-		first = notice.Told(joinText(toldNow, now, agentText(name, description), more))
+	now := held
+	if now == "" {
+		now = noRulesNow
 	}
+	first = notice.Told(joinText(toldNow, now, agentText(name, description), more))
 	if held != "" {
 		return first, ""
 	}
@@ -128,8 +123,7 @@ func toldFirst(h harness.Harness, rules []Rules, name, description, more, messag
 }
 
 // askedFirst is asks, who asked for the turn, as it goes before the message of a turn
-// its tool resumes, whose instructions are those of its conversation's start. leftOut
-// is as toldFirst's.
+// its tool resumes, where the tool may ignore the flag. leftOut is as toldFirst's.
 func askedFirst(h harness.Harness, asks, message string) (first, leftOut string) {
 	if i := h.Info(); asks != "" && i.SlashCommands && strings.HasPrefix(message, "/") {
 		return "", ownCommand(i) + "this turn was not told who asked for it."

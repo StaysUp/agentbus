@@ -135,10 +135,10 @@ type Info struct {
 	// command of its own, so what is put before such a prompt makes it plain text.
 	SlashCommands bool
 	// ResumeKeepsHint says a conversation the harness resumes (Turn.ResumeID) keeps
-	// the instructions it began with and drops Turn.Hint, so a turn resumes it only
-	// while those are what it would be given (run's start). ResumeKeepsToolServer says the same of the tool
-	// server's own instructions.
-	ResumeKeepsHint, ResumeKeepsToolServer bool
+	// the instructions it began with and ignores Turn.Hint while it holds them, so a
+	// turn resumes it only while they are what it would be given, and is given them
+	// again for when the harness has lost them (run's start).
+	ResumeKeepsHint bool
 	// HomeLinks are files of the person's home, relative to it, that a
 	// session's own home linked to on a turn on the tool's own login, up to
 	// 0.7.8. No turn links them now; an agent's home that still holds such

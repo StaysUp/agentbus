@@ -43,7 +43,6 @@ import (
 	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/logfile"
-	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/settings"
@@ -890,14 +889,13 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		t.resumeID = ""
 	}
 	if h, ok := harness.Get(agent); ok && h.Info().ResumeKeepsHint && t.resumeID != "" {
-		// Such a conversation goes on only while the instructions it began with are
-		// what a turn is given now: old ones would stand above any the turn is told.
-		// start knows what those are, and begins a fresh child when they differ or the
-		// record tells of none. A conversation that began with nothing of AgentBus's
-		// has none to differ: one begun in a terminal, whose history is in the vendor's
-		// resume alone, and one its tool began itself on a resume, as on /clear.
+		// Such a conversation goes on only while what it was given as it began is what a
+		// turn is given now: old instructions would stand above any the turn is told.
+		// start knows what that is, and begins a fresh child when it differs or the
+		// record tells of none. One begun outside AgentBus was given none to differ,
+		// and its history is in the vendor's resume alone.
 		t.toldAtStart = c.ResumeTold
-		t.untold = len(c.ResumeTold) == 0 && (c.ResumeBegan == store.BeganResumed || c.ResumeBegan == "" && !req.Made)
+		t.outside = !req.Made && !c.ResumeFresh && len(c.ResumeTold) == 0
 		t.startOver = func(t *turn) error {
 			continuity, context, err := e.asText(session, len(req.Prompt), ranHead(), lost)
 			if err != nil {
@@ -954,7 +952,7 @@ const (
 	// latest turn, that turn's history can never be rebuilt for replay, the
 	// vendor's resume would miss a turn that ran no model (RanSinceResume)
 	// or cannot carry on at all (no resume_id, the session used own
-	// replay, or what it is told as instructions changed, startOver), or it is an agent's
+	// replay, or what it is given at its start changed, startOver), or it is an agent's
 	// first turn after turns that ran no model.
 	// The child starts fresh, and its prompt is the earlier turns as plain
 	// text (transcript.go), then the person's words. The turn's turn.started
@@ -1051,10 +1049,10 @@ type turn struct {
 	// first turn has.
 	next bool
 	// Of a turn whose tool resumes a conversation that keeps the instructions it began
-	// with (next): those instructions, whether it began with none of AgentBus's, and
+	// with (next): what it was given then, whether it began outside AgentBus, and
 	// what makes the turn a fresh child with the earlier turns as text instead.
 	toldAtStart []string
-	untold      bool
+	outside     bool
 	startOver   func(*turn) error
 }
 
@@ -1327,59 +1325,58 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		notes, asks, askText = append(notes, askText), "", ""
 	}
 	// Where the instruction flag cannot carry the rules and the role, the turn's own
-	// message does (toldFirst).
-	noFlag, byMessage, more := "", false, ""
-	given := instructions // what a fresh child is given, as its record lists it
-	if text := joinText(append([]string{doc}, append(instructions, askText)...)...); text != "" {
-		noFlag = h.OwnInstructions(cmd.Env, t.folder)
-		switch {
-		case noModel:
-		case noFlag != "":
-			byMessage, given = told != "", nil
-		case told != "" && !argsFit(h, harness.Turn{Hint: text}):
-			byMessage, instructions = true, []string{contextText(facts)}
-			given = instructions
-		}
-		if byMessage {
-			given = append(slices.Clone(given), notice.Told(told))
-		}
-	}
-	// A conversation its tool resumes holds what it was told at its start, and its
-	// message says who asked. One that began with nothing of AgentBus's is told it all
-	// in each message: its start never holds it.
-	resumes := t.startOver != nil
-	if resumes && !t.untold && (len(given) == 0 || !slices.Equal(t.toldAtStart, given)) {
-		if err := t.startOver(&t); err != nil {
-			return nil, err
-		}
-		resumes = false
-	}
-	if resumes {
-		doc, instructions, askText, noFlag, byMessage = "", nil, "", "", t.untold
-		if t.untold {
-			more = joinText(facts, asks)
-		}
-	}
-	// A note is recorded where a call carries it (context.added, kind note),
-	// so the turn's start records it only when its instructions hold it.
-	added := addedContext(doc, askText, instructions...)
-	hint := joinText(append([]string{doc}, append(instructions, askText)...)...)
-	if noFlag != "" {
-		hint, added = "", nil
-		e.cfg.Logf("run.hint session=%s turn=%s left_out=%s", t.session, t.id, noFlag)
-	}
-	// It goes before the prompt with the earlier turns' text, in turn.started's
-	// context, so own replay knows the message by the two together.
+	// message does (toldFirst), ahead of the earlier turns' text. turn.started's context
+	// holds both, so own replay knows the message by the two together.
 	first, notTold := "", "" // notTold: why it was told nothing there, for turn.started's unkept
-	switch {
-	case byMessage:
-		first, notTold = toldFirst(h, t.rules, t.agentName, t.agentDescription, more, t.context+t.prompt, t.resumeID != "")
-		added = append(added, addedContext("", "", first)...)
-	case resumes:
-		first, notTold = askedFirst(h, asks, t.context+t.prompt)
-		added = append(added, addedContext("", first)...)
+	if text := joinText(append([]string{doc}, append(instructions, askText)...)...); text != "" {
+		noFlag := h.OwnInstructions(cmd.Env, t.folder)
+		byMessage := noFlag != ""
+		if byMessage {
+			doc, instructions, askText = "", nil, ""
+			e.cfg.Logf("run.hint session=%s turn=%s left_out=%s", t.session, t.id, noFlag)
+		} else if !noModel && told != "" && !argsFit(h, harness.Turn{Hint: text}) {
+			byMessage, instructions = true, []string{contextText(facts)}
+		}
+		if byMessage && !noModel && told != "" {
+			first, notTold = toldFirst(h, t.rules, t.agentName, t.agentDescription, "", t.context+t.prompt, t.resumeID != "")
+		}
 	}
-	t.context = first + t.context
+	// The tool server gives its own instructions when the agent connects.
+	server := ""
+	if tools {
+		server = ToolServerInstructions
+	}
+	// A conversation its tool resumes goes on only while it began with what this turn is
+	// given. The turn is then given it all again, in the same way: a tool that kept it
+	// ignores the flag, and one that lost it, as when it compacted the conversation,
+	// takes it. Who asked is the turn's own, so a flag that is ignored cannot tell it.
+	resumes, askFirst := t.startOver != nil, ""
+	if resumes && !t.outside {
+		given := slices.DeleteFunc(append(append([]string{doc}, instructions...), first), func(s string) bool { return s == "" })
+		if len(given) == 0 || !slices.Equal(t.toldAtStart, given) {
+			if err := t.startOver(&t); err != nil {
+				return nil, err
+			}
+			resumes = false
+		}
+	}
+	switch {
+	case resumes && t.outside:
+		// It never held any of it: each message tells it all.
+		doc, instructions, askText = "", nil, ""
+		first, notTold = toldFirst(h, t.rules, t.agentName, t.agentDescription, joinText(facts, asks), t.context+t.prompt, true)
+	case resumes:
+		askText = ""
+		askFirst, notTold = askedFirst(h, asks, t.context+t.prompt)
+	}
+	hint := joinText(append([]string{doc}, append(instructions, askText)...)...)
+	// A note is recorded where a call carries it (context.added, kind note),
+	// so the turn's start records who asked only when it is told here.
+	added := addedContext(doc, askText+askFirst, append(instructions, first)...)
+	if server != "" {
+		added = append(added, event.Added{Kind: event.AddedMCPInstructions, Bytes: len(server), Text: server})
+	}
+	t.context = first + askFirst + t.context
 	// With the tool server, on every turn, the gateway refuses a call of a
 	// tool, or a mode of one, an AgentBus tool replaces, and names the
 	// replacement (Info.Replacements; Args hides the whole tools).
@@ -1387,12 +1384,6 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.replaced.set(t.session, t.id, h.Info().Replacements)
 	}
 	e.replaced.setFiles(t.session, t.id, newTurnFiles(h.Info().FileTools, t.folder, turnTemp.pathOf(), envValue(cmd.Env, "HOME")))
-	// The tool server gives its own instructions when the agent connects. A
-	// conversation that keeps those it began with is not given them again.
-	if tools && (t.resumeID == "" || !h.Info().ResumeKeepsToolServer) {
-		text := ToolServerInstructions
-		added = append(added, event.Added{Kind: event.AddedMCPInstructions, Bytes: len(text), Text: text})
-	}
 	w, noLimits, why := limitsFor(h, t.folder, e.cfg.Protect, os.Geteuid() == 0)
 	if why != "" {
 		e.cfg.Logf("run.edit session=%s turn=%s left_out=%s", t.session, t.id, why)

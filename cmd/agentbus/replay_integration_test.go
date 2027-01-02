@@ -264,8 +264,8 @@ func TestReplayFallsBackToResumeForOldSessions(t *testing.T) {
 		t.Fatalf("%d %s, want 202 by resume", code, raw)
 	}
 	waitClosedN(t, svc, id, 2)
-	// Claude Code keeps the instructions its conversation began with, so it is given none.
-	if got := argsOf(t, readReport(t, report).Args, id); got != "--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --resume "+idA+" --allowedTools Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- next" {
+	// It is given its instructions again, for when Claude Code has lost them.
+	if got := argsOf(t, readReport(t, report).Args, id); got != "--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume "+idA+" --allowedTools Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- next" {
 		t.Errorf("args %q, want --resume", got)
 	}
 	if c, from := continuityOf(t, svc, id, out["turn"].(string)); c != "resume" || from != "" {
