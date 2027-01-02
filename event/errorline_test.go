@@ -20,6 +20,8 @@ func TestErrorLine(t *testing.T) {
 		{"\nsomething went wrong\n  - detail\n", "something went wrong"},
 		{"Available models:\n  Gemini 3.1 Pro (Low)\n", "Available models:"},
 		{"  Gemini 3.1 Pro (High)\n  Gemini 3.1 Pro (Low)\n", ""},
+		{"•\u00a0Gemini Pro\nRequest failed\n", "Request failed"},
+		{"\u3000Gemini Pro\n1.\u202fGemini Flash\n", ""},
 		{"- one\n* two\n3. three\n", ""},
 		{"errored once, retrying\n", "errored once, retrying"},
 		{"", ""},

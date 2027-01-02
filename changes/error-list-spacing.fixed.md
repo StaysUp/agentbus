@@ -1,0 +1,1 @@
+- Failed turns skip list items with Unicode spaces when showing the error.

@@ -18,7 +18,7 @@ var errorLead = regexp.MustCompile(`(?i)^(error|fatal)\b`)
 
 // listItem is a line of a list: indented, or a bullet or a number first,
 // such as agy's "  Gemini 3.1 Pro (Low)" under "Available models:".
-var listItem = regexp.MustCompile(`^(\s|[-*•]\s|\d+[.)]\s)`)
+var listItem = regexp.MustCompile(`^([-*•]|\d+[.)])?[\s\p{Zs}]`)
 
 // ErrorLine is the line of an agent's error output (its stderr, already
 // cleaned of secrets) that says why it failed, the same way for every
