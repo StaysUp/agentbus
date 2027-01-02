@@ -50,6 +50,9 @@ func modeOf(t *testing.T, p string) os.FileMode {
 // Removing a folder a turn may still write opens up what it holds: never a
 // folder outside it that a swapped folder leads to.
 func TestRemoveNeverOpensUpThroughASwappedFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores a folder's mode, so the step that takes the right away does not fail")
+	}
 	p := filepath.Join(t.TempDir(), "cache")
 	fixture(t, p, map[string]string{"d/sub/x": "x"})
 	// A read-only folder makes the first os.RemoveAll fail.

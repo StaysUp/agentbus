@@ -32,6 +32,9 @@ func ownTestFolder(t *testing.T, parent, name string) string {
 // its mode (review P1, 2026-12-21: os.Chmod by path after a walk followed
 // the link, and made the outside folder writable).
 func TestRemoveInNeverLeavesTheRoot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores a folder's mode, so the step that takes the right away does not fail")
+	}
 	base := t.TempDir()
 	runner := ownTestFolder(t, base, "runner")
 	outside := ownTestFolder(t, base, "outside")
@@ -566,6 +569,9 @@ func TestClearSkippedWhenTheProcessTableFails(t *testing.T) {
 // A folder a clear could not remove counts no bytes freed (review P3,
 // 2026-12-21): only what went is counted.
 func TestClearCountsOnlyWhatWent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores a folder's mode, so the step that takes the right away does not fail")
+	}
 	root := testTurnTempRoot(t)
 	e := pinnedEngine(t, root, t.TempDir())
 	left := filepath.Join(e.TurnTemps(), "0badc0de")
