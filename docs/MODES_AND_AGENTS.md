@@ -224,8 +224,8 @@ conversation. While the tool still holds what the conversation began with, it ig
 resumes only while nothing of that changed: the rules, the role, the names of the agent's files,
 where it works, and the folder's `AGENTS.md` where AgentBus gives it (Claude Code, in a folder that has a
 `CLAUDE.md` too). After a change, the next turn starts a new conversation with the earlier turns as text:
-your messages and the final replies, without the tool calls. That text also holds what came before a
-`/clear`.
+your messages and the final replies, without the tool calls. That text starts after the last
+`/clear`, which begins another conversation.
 
 A conversation begun in a terminal always goes on by the tool's resume, and is told its rules and role in
 each message.

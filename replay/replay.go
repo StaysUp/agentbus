@@ -489,10 +489,25 @@ func (r *Replayer) build(session, turn string, keep bool) (*history, error) {
 		return nil, &missing{why: "turn " + turn + " has no turn.started"}
 	}
 	// A turn that ran no model has no call of its own: its history is the
-	// turn before it and what it ran.
+	// turn before it and what it ran. A /clear command that ran no model
+	// began another conversation: its history is empty, and the turns
+	// before it are gone (store.Transcript leaves them out too).
 	ran, err := r.src.TurnRan(session, turn)
 	if err != nil {
 		return nil, err
+	}
+	if !ran.NoModel && store.ClearCommand(ti.words) {
+		end, err := r.src.TurnEnd(session, turn)
+		if err != nil {
+			return nil, err
+		}
+		answered, err := r.src.TurnCalls(session, turn)
+		if err != nil {
+			return nil, err
+		}
+		if len(answered) == 0 && end.Error == "" && !end.Stopped && (end.ExitCode == nil || *end.ExitCode == 0) {
+			return r.keep(k, &history{}, keep)
+		}
 	}
 	if ran.NoModel {
 		h, err = r.ranHistory(session, turn, ran, keep)

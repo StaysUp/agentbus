@@ -354,6 +354,7 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 				// (ending.finish), so no other test's child may have this one: not the
 				// other harness's beside it, nor one of another run of the tests.
 				twice := "t_" + randomHex(8)
+				clearAt := -1 // the last step that sent /clear
 				for i, s := range c.steps {
 					if i > 0 || c.begun != "" {
 						r.NewSession, r.Session, r.Folder = "", "s1", ""
@@ -367,6 +368,10 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 						t.Cleanup(e.StopAll)
 					}
 					r.AgentDescription, r.Prompt, r.Rules, r.Origin, r.Turn, r.Files = "Builds.", "work "+strconv.Itoa(i), nil, nil, "", nil
+					clearedAt := clearAt
+					if s.prompt == "/clear" {
+						clearAt = i
+					}
 					if s.twice {
 						r.Turn = twice
 					}
@@ -472,8 +477,16 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 						t.Errorf("%s: its call does not hold its own facts once, or a terminal's got the flag: %.2000q", at, call)
 					}
 					if s.resumes == "" {
-						if i > 0 && (began.Continuity != ByTranscript || !strings.Contains(message, "Turn 1, the person to")) {
+						switch {
+						case clearedAt >= 0 && i-clearedAt == 1:
+							// The first turn after /clear has no earlier turn to show.
+							if began.Continuity != "" || strings.Contains(message, "the person to") {
+								t.Errorf("%s: after /clear with no turn since, it starts with %q: %.300q", at, began.Continuity, message)
+							}
+						case i > 0 && (began.Continuity != ByTranscript || !strings.Contains(message, "Turn 1, the person to")):
 							t.Errorf("%s: the earlier turns are not in its message, by %q: %.300q", at, began.Continuity, message)
+						case clearedAt >= 0 && (strings.Contains(message, "work 0") || strings.Contains(message, "/clear")):
+							t.Errorf("%s: the turns from before /clear are in its message: %.300q", at, message)
 						}
 						continue
 					}

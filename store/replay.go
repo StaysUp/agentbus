@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/event"
@@ -358,20 +359,42 @@ const TranscriptTextMax = 16 << 10
 // lines never push the conversation out.
 const TranscriptTurns = 50
 
+// ClearCommand says prompt runs the /clear command: a slash at the start,
+// then the name clear, which Claude Code and Codex run as their own command
+// to begin another conversation with no model call. An argument after the
+// name leaves it the command; text before the slash makes it the person's
+// words (as replay's commandBlock reads them).
+func ClearCommand(prompt string) bool {
+	name, ok := strings.CutPrefix(prompt, "/")
+	if !ok {
+		return false
+	}
+	if i := strings.IndexFunc(name, unicode.IsSpace); i >= 0 {
+		name = name[:i]
+	}
+	return name == "clear"
+}
+
 // Transcript reads the session's newest turns, oldest first, as plain text.
 // A turn's reply pairs with its last model call as in Turns. The prompt is
 // the person's own words, never an earlier turn's transcript (context). A
-// turn that ran no model has Ran, and its prompt is the line it ran.
+// turn that ran no model has Ran, and its prompt is the line it ran. Turns
+// up to and including the last /clear are left out: it began another
+// conversation, and the turns before it are gone.
 func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
+	clear, err := s.lastClear(session)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.r.Query(`WITH t AS (
 			SELECT e.seq, e.session, e.turn,
 				`+lastCall("")+` AS last_call
 			FROM events e WHERE e.seq IN (
 				SELECT seq FROM (SELECT seq FROM events WHERE session = ?1 AND kind = 'turn.started' AND turn <> ''
-					AND `+withModel+` ORDER BY seq DESC LIMIT ?2)
+					AND `+withModel+` AND seq > ?4 ORDER BY seq DESC LIMIT ?2)
 				UNION ALL
 				SELECT seq FROM (SELECT seq FROM events WHERE session = ?1 AND kind = 'turn.started' AND turn <> ''
-					AND NOT (`+withModel+`) ORDER BY seq DESC LIMIT ?2))
+					AND NOT (`+withModel+`) AND seq > ?4 ORDER BY seq DESC LIMIT ?2))
 		), u AS (
 			SELECT t.seq, t.last_call,
 				(SELECT p.seq FROM events p
@@ -391,7 +414,7 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 		FROM u JOIN events s ON s.seq = u.seq
 			LEFT JOIN events q ON q.seq = u.last_call
 			LEFT JOIN events r ON r.seq = u.reply
-		ORDER BY s.seq`, session, TranscriptTurns, TranscriptTextMax)
+		ORDER BY s.seq`, session, TranscriptTurns, TranscriptTextMax, clear)
 	if err != nil {
 		return nil, fmt.Errorf("store: read a transcript: %w", err)
 	}
@@ -417,6 +440,58 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 		}
 	}
 	return out, nil
+}
+
+// lastClear is the seq of the session's last turn that cleared the
+// conversation: a /clear command that ran no model, so turns after it are a
+// new conversation. 0 when none did.
+func (s *Store) lastClear(session string) (int64, error) {
+	rows, err := s.r.Query(`SELECT e.seq, e.turn, COALESCE(json_extract(e.data, '$.continuity'), ''),
+			COALESCE(json_extract(e.data, '$.text'), '')
+		FROM events e WHERE e.session = ? AND e.kind = 'turn.started' AND e.turn <> ''
+			AND substr(CAST(COALESCE(json_extract(e.data, '$.text'), '') AS TEXT), 1, 6) = '/clear'
+		ORDER BY e.seq DESC`, session)
+	if err != nil {
+		return 0, fmt.Errorf("store: read a clear: %w", err)
+	}
+	type candidate struct {
+		seq  int64
+		turn string
+	}
+	var cands []candidate
+	for rows.Next() {
+		var c candidate
+		var continuity, text string
+		if err := rows.Scan(&c.seq, &c.turn, &continuity, &text); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("store: read a clear: %w", err)
+		}
+		if continuity != "none" && ClearCommand(text) {
+			cands = append(cands, c)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return 0, fmt.Errorf("store: read a clear: %w", err)
+	}
+	for _, c := range cands {
+		end, err := s.TurnEnd(session, c.turn)
+		if err != nil {
+			return 0, err
+		}
+		if end.Error != "" || end.Stopped || end.ExitCode != nil && *end.ExitCode != 0 {
+			continue
+		}
+		calls, err := s.TurnCalls(session, c.turn)
+		if err != nil {
+			return 0, err
+		}
+		if len(calls) == 0 {
+			return c.seq, nil
+		}
+	}
+	return 0, nil
 }
 
 // cutText is head as text, without a rune the byte cap cut in two, and
