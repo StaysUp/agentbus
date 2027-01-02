@@ -438,6 +438,8 @@ func TestLoggedPath(t *testing.T) {
 		"/api/v0/agents/a%0a1/files/MARK.md":           "/api/v0/agents/a%0A1/files/...",
 		"/api/v0/agents/a_1":                           "/api/v0/agents/a_1",
 		"/api/v0/sessions/s/files/x":                   "/api/v0/sessions/s/files/x",
+		"/api/v0/integrations/c/http/agents/a/files/r": "/api/v0/integrations/c/http/agents/a/files/r",
+		"/api/v0/integrations/../agents/a_1/files/r":   other,
 		"/api/v0/integrations/x%20y/http/files/%66oo/": "/api/v0/integrations/x%20y/http/files/%66oo/",
 	} {
 		if got := LoggedPath(httptest.NewRequest("GET", in, nil)); got != want {
