@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -252,55 +253,95 @@ func TestPromptsOfAHundredThousandTurns(t *testing.T) {
 	if longest >= jobs.MaxBody || parts != (n+jobs.MaxPromptTurns-1)/jobs.MaxPromptTurns {
 		t.Fatalf("%d parts, the longest %d bytes, want %d parts under %d", parts, longest, n/jobs.MaxPromptTurns, jobs.MaxBody)
 	}
-	// A line a turn, of its id and the turn whose text it has: the text goes
-	// once a part.
+	// A line a turn, of its id and the turn whose text it has, and one line
+	// with the text: the text goes once a part.
+	like := len(`{"turn":"","like":""}`+"\n") + 2*len(ids[0])
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if per := c.bytes / parts; per > jobs.MaxPromptTurns*48+2*len(prompt) {
-		t.Fatalf("%d bytes a part: the same text went more than once", per)
+	if per := c.bytes / parts; per > jobs.MaxPromptTurns*like+len(prompt)+64 {
+		t.Fatalf("%d bytes a part, want at most %d: the same text went more than once", per, jobs.MaxPromptTurns*like+len(prompt)+64)
 	}
 }
 
 // A turn larger than a read's 128 MiB limit in all, each of its calls
 // within it: the runner reads it through control in one stream, with its
 // limit as it is, and control writes it a line at a time, never holding
-// more than one (ServeStream): the largest write is one call's piece.
+// more than one (ServeStream): the largest write is one call's piece. Each
+// call the runner read is control's, byte for byte, compared one call at a
+// time, so the test holds the turn once (under -race, twice the turn ran
+// this VM's 3 GiB out).
 func TestATurnLargerThanTheReadLimit(t *testing.T) {
 	const calls, size = 5, 28 << 20
-	var largest atomic.Int64
-	var total atomic.Int64
-	seed := func(st *store.Store) string {
-		from := seedMany(st, 3)
-		var cs []storedCall
-		for i := range calls {
-			res := fmt.Sprintf(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_%d","content":"%s"}]}`, i, strings.Repeat(string(rune('a'+i)), size))
-			use := fmt.Sprintf(`{"role":"assistant","content":[{"type":"tool_use","id":"tu_%d","name":"Bash","input":{}}]}`, i)
-			stop, reply := "tool_use", fmt.Sprintf(`{"role":"assistant","content":[{"type":"text","text":"call %d"}]}`, i)
-			if i == calls-1 {
-				stop = "end_turn"
-			}
-			cs = append(cs, storedCall{msgs: []string{userText("the last turn"), historyEnv, use, res}, reply: reply, stop: stop})
+	var largest, total atomic.Int64
+	c := newStoreControl(t)
+	from := seedMany(c.st, 3)
+	var cs []storedCall
+	for i := range calls {
+		res := fmt.Sprintf(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_%d","content":"%s"}]}`, i, strings.Repeat(string(rune('a'+i)), size))
+		use := fmt.Sprintf(`{"role":"assistant","content":[{"type":"tool_use","id":"tu_%d","name":"Bash","input":{}}]}`, i)
+		stop, reply := "tool_use", fmt.Sprintf(`{"role":"assistant","content":[{"type":"text","text":"call %d"}]}`, i)
+		if i == calls-1 {
+			stop = "end_turn"
 		}
-		seedTurn(t, st, "s1", "t_last", from, "the last turn", cs)
-		return "t_last"
+		cs = append(cs, storedCall{msgs: []string{userText("the last turn"), historyEnv, use, res}, reply: reply, stop: stop})
 	}
-	got := continueSession(t, 0.01, seed, func(c *storeControl, r *Runner, at *attempt) {
-		c.onWrite = func(n int) {
-			total.Add(int64(n))
-			if int64(n) > largest.Load() {
-				largest.Store(int64(n))
+	seedTurn(t, c.st, "s1", "t_last", from, "the last turn", cs)
+	cs = nil
+	c.onWrite = func(n int) {
+		total.Add(int64(n))
+		if int64(n) > largest.Load() {
+			largest.Store(int64(n))
+		}
+	}
+	w := newOutboxWorld(t)
+	r := w.historyRunner(t, c)
+	at := relayedAttempt(r)
+	at.job.Turn = "t_next"
+	r.registerAttempt(at)
+	h := NewHistory(w.st)
+	h.Use(r)
+	got, err := h.TurnCalls("s1", "t_last")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != calls {
+		t.Fatalf("%d calls, want %d", len(got), calls)
+	}
+	for _, call := range got {
+		mine, ok, err := h.CallContext(call.Exchange, true)
+		if err != nil || !ok {
+			t.Fatalf("call %s: %v %v", call.Exchange, ok, err)
+		}
+		theirs, _, err := c.st.CallContext(call.Exchange, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(mine.Request, theirs.Request) || len(mine.Pieces) != len(theirs.Pieces) {
+			t.Fatalf("call %s differs from control's", call.Exchange)
+		}
+		for i := range mine.Pieces {
+			if mine.Pieces[i].Hash != theirs.Pieces[i].Hash || !bytes.Equal(mine.Pieces[i].JSON, theirs.Pieces[i].JSON) {
+				t.Fatalf("call %s, piece %d differs from control's", call.Exchange, i)
 			}
 		}
-	})
-	t.Logf("%d reads, %d bytes, the largest write %d", got.reads, got.bytes, largest.Load())
+		rep, _, _ := h.Reply(call.Exchange)
+		want, _, _ := c.st.Reply(call.Exchange)
+		if !bytes.Equal(rep.Message, want.Message) {
+			t.Fatalf("call %s's reply differs from control's", call.Exchange)
+		}
+	}
+	c.mu.Lock()
+	reads := c.reads
+	c.mu.Unlock()
+	t.Logf("%d reads, %d bytes, the largest write %d", reads, total.Load(), largest.Load())
 	if total.Load() <= readLimit {
 		t.Fatalf("%d bytes were read, within the limit: the test proves nothing", total.Load())
 	}
 	if largest.Load() > 2*size {
 		t.Fatalf("control wrote %d bytes at once: more than one call's piece", largest.Load())
 	}
-	if got.reads > 3 {
-		t.Fatalf("%d reads, want 3: session_turns, then the turn in one stream, and its starts", got.reads)
+	if reads != 1 {
+		t.Fatalf("%d reads, want 1: the turn in one stream", reads)
 	}
 }
 
