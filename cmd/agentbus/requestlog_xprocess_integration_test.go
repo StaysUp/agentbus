@@ -62,7 +62,9 @@ func TestXProcRequestLogHidesAFilesPath(t *testing.T) {
 			t.Errorf("the log holds the file's path: %s", line)
 		}
 	}
-	if got := strings.Count(log, " path="+at+"/files/... "); got != n {
-		t.Errorf("%d lines name the agent and hide the file, want %d", got, n)
+	// Two are of no route, with doubled slashes and a dot part: their lines name no agent.
+	named, other := strings.Count(log, " path="+at+"/files/... "), strings.Count(log, " path=/api/v0/agents/.../files/... ")
+	if named != n-2 || other != 2 {
+		t.Errorf("%d lines name the agent and hide the file, and %d hide both, want %d and 2", named, other, n-2)
 	}
 }

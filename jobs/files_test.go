@@ -210,6 +210,27 @@ func TestAStartSentAgainHasTheSameFiles(t *testing.T) {
 	}
 }
 
+// A turn whose agent was removed does not start, also when its start is sent again: the
+// answer says why, and names no file.
+func TestATurnOfARemovedAgentDoesNotStart(t *testing.T) {
+	e := newFilesEnv(t)
+	e.give("CLAUDE.md", "v1")
+	started, taken := e.take(), e.take()
+	if st := e.start(started, ProtocolVersion); st.Signin != "" || len(st.Agent.Files) != 1 {
+		t.Fatalf("before the removal: %q, %+v", st.Signin, st.Agent)
+	}
+	if err := e.saved.As(nil, nil).Remove(e.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	for what, at := range map[string]string{"a start sent again": started, "a first start": taken} {
+		var st AttemptStarted
+		code := send(t, e.srv, e.token, "POST", "/api/v0/runner/attempts/"+at+"/start", AttemptCall{Number: 1, Protocol: ProtocolVersion}, &st)
+		if code != 200 || !strings.Contains(st.Signin, "agent was removed") || st.Agent != nil {
+			t.Errorf("%s: %d %q, %+v", what, code, st.Signin, st.Agent)
+		}
+	}
+}
+
 // A file the store holds damaged, or holds no more, is 410, in words that name
 // neither its hash nor its path, and never its bytes.
 func TestADamagedFileIsNotGiven(t *testing.T) {

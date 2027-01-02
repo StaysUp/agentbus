@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,18 +57,22 @@ func isAgentFile(p string) bool {
 	return ok && in && strings.HasPrefix(after, "files/")
 }
 
-// LoggedPath is the path of r as a log may have it: as it came, but for an agent's
-// file, whose own path is left out. Which it is, is read from the parsed path, as the
-// router reads it, so no spelling of the address hides one. Doubled slashes and dot
-// parts, which no route takes, are read as the address they stand for: what the
-// person wrote is in such a request too.
+// LoggedPath is the path of r as a log may have it: as it came, but for one that may
+// name an agent's file, whose own path is left out. It is read from the parsed path,
+// as the router reads it, so no spelling of the address hides one. The rule is wider
+// than the route: a part agents with a part files anywhere after it. An address no
+// route takes, as with doubled slashes or dot parts, holds what the person wrote too.
 func LoggedPath(r *http.Request) string {
-	p := path.Clean(r.URL.Path)
-	if !isAgentFile(p) {
+	parts := strings.Split(r.URL.Path, "/")
+	at := slices.Index(parts, "agents")
+	if at < 0 || !slices.Contains(parts[at+1:], "files") {
 		return r.URL.EscapedPath()
 	}
-	id, _, _ := strings.Cut(p[len(agentsPath)+1:], "/")
-	return agentsPath + "/" + url.PathEscape(id) + "/files/..."
+	id := "..."
+	if isAgentFile(r.URL.Path) {
+		id = url.PathEscape(parts[at+1])
+	}
+	return agentsPath + "/" + id + "/files/..."
 }
 
 // agentFileRoutes are the routes of one file. The actions are the agent's own.

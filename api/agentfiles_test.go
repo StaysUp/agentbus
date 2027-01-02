@@ -421,7 +421,7 @@ func TestAnAgentsFileThroughAToolCall(t *testing.T) {
 // and no other path.
 func TestLoggedPath(t *testing.T) {
 	t.Parallel()
-	const hidden = "/api/v0/agents/a_1/files/..."
+	const hidden, other = "/api/v0/agents/a_1/files/...", "/api/v0/agents/.../files/..."
 	for in, want := range map[string]string{
 		"/api/v0/agents/a_1/files/skills/a/b%20c.md":   hidden,
 		"/api/v0/agents/a_1/%66iles/MARK.md":           hidden,
@@ -429,8 +429,12 @@ func TestLoggedPath(t *testing.T) {
 		"/%61pi/v0/agents/%61_1/files/%4dARK.md":       hidden,
 		"/api/v0/agents/a_1/files%2fMARK.md":           hidden,
 		"/api/v0/agents/a_1%2Ffiles/MARK.md":           hidden,
-		"/api//v0/agents///a_1//files//MARK.md":        hidden,
-		"/api/v0/agents/a_1/./files/x/../MARK.md":      hidden,
+		"/api//v0/agents///a_1//files//MARK.md":        other,
+		"/api/v0/agents/a_1/./files/x/../MARK.md":      other,
+		"/api/v0/agents/a_1/files/../../MARK.md":       hidden,
+		"/api/v0/agents/a_1/files/%2e%2e/%2e%2e/MARK":  hidden,
+		"/api/v0/./agents/a_1/files/../../../MARK.md":  other,
+		"//api/v0/agents/a_1/x/files/MARK.md":          other,
 		"/api/v0/agents/a%0a1/files/MARK.md":           "/api/v0/agents/a%0A1/files/...",
 		"/api/v0/agents/a_1":                           "/api/v0/agents/a_1",
 		"/api/v0/sessions/s/files/x":                   "/api/v0/sessions/s/files/x",

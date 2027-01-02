@@ -1494,7 +1494,11 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 					st.AgentNames[string(ag.ID)] = ag.Name
 				}
 				if j.Spec.AgentID != "" {
-					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err == nil {
+					// An agent removed since gets no turn: one told nothing of it would
+					// run without its rules, its role and its files.
+					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err != nil {
+						st.Signin = cmp.Or(st.Signin, queue.AgentRemovedWhy(ids.SessionID(j.Session)))
+					} else {
 						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Rules: above}
 						if st.Agent.Files, err = s.cfg.Queue.PinFiles(rn.ID, a.ID, a.Number, ag.Files); err != nil {
 							s.queueError(w, err)
