@@ -236,6 +236,46 @@ func TestLoadInACgroupOnAShortMachine(t *testing.T) {
 	}
 }
 
+// A cgroup with room under its own limit, in one that has less left under a
+// larger limit: the kernel holds the runner to both, so what is available is
+// the smaller. The limit and the stalls stay those of the smallest limit.
+func TestLoadInACgroupUnderAFullerOne(t *testing.T) {
+	const unit, slice = "/sys/fs/cgroup/system.slice/agentbus.service", "/sys/fs/cgroup/system.slice"
+	const mb = int64(1 << 20)
+	// The unit uses 100 MiB of its 1 GiB. The slice has 1.9 GiB in use of its
+	// 2 GiB, 50 MiB of it file cache the kernel gives back first.
+	files := with(linuxHost, map[string]string{
+		unit + "/memory.max":       "1073741824\n",
+		unit + "/memory.current":   "104857600\n",
+		unit + "/memory.stat":      "inactive_file 0\n",
+		unit + "/memory.pressure":  "some avg10=0.00 avg60=0.00 avg300=0.00 total=11\n",
+		slice + "/memory.max":      "2147483648\n",
+		slice + "/memory.current":  "2042626048\n",
+		slice + "/memory.stat":     "inactive_file 52428800\n",
+		slice + "/memory.pressure": "some avg10=0.00 avg60=0.00 avg300=0.00 total=21\n",
+	})
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		want  int64
+	}{
+		{"100 MiB and its cache left in the slice", files, 150 * mb},
+		{"the slice over its limit", with(files, map[string]string{slice + "/memory.current": "3221225472\n"}), 0},
+		{"two limits of one size", with(files, map[string]string{unit + "/memory.max": "2147483648\n"}), 150 * mb},
+		{"a slice that does not say", with(files, map[string]string{slice + "/memory.stat": ""}), 924 * mb},
+		{"a machine with less left than both", with(files, map[string]string{"/proc/meminfo": "MemTotal: 4013220 kB\nMemAvailable: 51200 kB\n"}), 50 * mb},
+	} {
+		m := linuxAt(loadStart, c.files)
+		if m.scope != "cgroup" || m.group != unit || m.memStalled == nil || *m.memStalled != 11 {
+			t.Errorf("%s: %+v, want the unit's own limit and stalls", c.name, m)
+		}
+		if m.available == nil || *m.available != c.want {
+			g, _ := json.Marshal(loadBetween(m, m))
+			t.Errorf("%s: %s, want %d available", c.name, g, c.want)
+		}
+	}
+}
+
 // Two readings with no time between them, or a clock that went back, say
 // nothing of stalls, and no CPU ticks between them nothing of the CPU. What
 // does not rest on them stays.
