@@ -66,8 +66,8 @@ func NewHistory(local *store.Store) *History {
 // (session_turns), the turn continued with the turns its history is built
 // on (turn_record), and for the history budget every turn's start and the
 // few prompts a message carries (turn_starts, turn_prompts). Each of the last
-// three comes in pages (jobs.HistoryPageBytes), so a read larger than one
-// page takes one more round trip for each page of bytes.
+// three is one stream from one walk of control's record (jobs.Stream), so a
+// read takes one round trip however many bytes it holds.
 //
 // Only what control's record holds of earlier turns is kept, and it does
 // not change: a next turn reads its session once the one before ended
@@ -136,8 +136,8 @@ var ErrControlRead error = &run.Refusal{Status: http.StatusServiceUnavailable,
 
 // readLimit bounds a read's reply: a call's whole request, as large as a
 // model's window, base64 (gateway/bodies.go keeps at most 64 MiB at once).
-// Control fills a page of the reads of protocol 29 well below it
-// (jobs.HistoryPageBytes). A variable for tests only.
+// A stream's line has the same bound, and its whole none (History.stream).
+// A variable for tests only.
 var readLimit int64 = 128 << 20
 
 // at is the attempt a read of (session, turn) goes to control through, or nil
@@ -170,15 +170,34 @@ func (h *History) read(at *attempt, q jobs.HistoryRead) (jobs.HistoryAnswer, err
 
 // readIn is read, stopped once ctx ends.
 func (h *History) readIn(ctx context.Context, at *attempt, q jobs.HistoryRead) (jobs.HistoryAnswer, error) {
-	q.Number, q.Protocol = at.a.Number, jobs.ProtocolVersion
 	var a jobs.HistoryAnswer
+	err := h.ask(ctx, at, q, func(ctx context.Context, c *http.Client, u, token string, q jobs.HistoryRead) (int, error) {
+		a = jobs.HistoryAnswer{}
+		return callLimit(ctx, c, u, token, q, &a, nil, readLimit)
+	})
+	return a, err
+}
+
+// stream asks control the stream read q through at (jobs.Stream): each try
+// hands its lines to the adder start makes for it, and a try that fails, cut
+// before its last line or standing still (callStream), is thrown away and
+// made again by the rule of any read (ask). Each line is at most readLimit;
+// the whole has no bound.
+func (h *History) stream(ctx context.Context, at *attempt, q jobs.HistoryRead, start func() func(jobs.HistoryEntry) error) error {
+	return h.ask(ctx, at, q, func(ctx context.Context, c *http.Client, u, token string, q jobs.HistoryRead) (int, error) {
+		return callStream(ctx, c, at.r.stillClock(), u, token, q, readLimit, start())
+	})
+}
+
+// ask makes the read q through at with do, waiting for control as read says.
+func (h *History) ask(ctx context.Context, at *attempt, q jobs.HistoryRead, do func(ctx context.Context, c *http.Client, u, token string, q jobs.HistoryRead) (int, error)) error {
+	q.Number, q.Protocol = at.a.Number, jobs.ProtocolVersion
 	r := at.r
 	var status int
 	var err error
 	said := false
 	try := func(ctx context.Context) verdict {
-		a = jobs.HistoryAnswer{}
-		status, err = callLimit(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/attempts/"+at.a.ID+"/read", r.token, q, &a, nil, readLimit)
+		status, err = do(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/attempts/"+at.a.ID+"/read", r.token, q)
 		v := verdictOf(status, err)
 		if v == noAnswer && !said {
 			said = true
@@ -202,13 +221,13 @@ func (h *History) readIn(ctx context.Context, at *attempt, q jobs.HistoryRead) (
 	}
 	if ctx.Err() != nil {
 		r.cfg.Logf("history.read_stopped op=%s session=%s", q.Op, q.Session)
-		return a, ErrControlRead
+		return ErrControlRead
 	}
 	if err != nil || status != http.StatusOK {
 		r.cfg.Logf("history.read_failed op=%s session=%s status=%d", q.Op, q.Session, status)
-		return a, ErrControlRead
+		return ErrControlRead
 	}
-	return a, nil
+	return nil
 }
 
 // readInto asks control one read through at and decodes its value into v:
@@ -238,8 +257,8 @@ func (h *History) readOf(at *attempt) *readFor {
 }
 
 // record is turn of session as control's record holds it, read through at
-// once for the attempt, with the turns its history is built on: the pages
-// of turn_record, one after another (jobs.HistoryPage).
+// once for the attempt, with the turns its history is built on: one stream
+// of turn_record (jobs.HistoryEntry).
 func (h *History) record(ctx context.Context, at *attempt, session, turn string) (*turnRecord, error) {
 	rf := h.readOf(at)
 	rf.mu.Lock()
@@ -248,83 +267,19 @@ func (h *History) record(ctx context.Context, at *attempt, session, turn string)
 	if rec != nil {
 		return rec, nil
 	}
-	recs := map[string]*turnRecord{}
-	var order []string
-	var pieces []jobs.HistoryBytes // each piece read, in order: HistoryRef.N
-	of := func(t string) *turnRecord {
-		r := recs[t]
-		if r == nil {
-			r = &turnRecord{requests: map[string]store.CallContext{}, replies: map[string]body.Reply{}}
-			recs[t] = r
-			order = append(order, t)
-		}
-		return r
-	}
-	piece := func(ref jobs.HistoryRef) (store.Piece, bool) {
-		if ref.N < 0 || ref.N >= len(pieces) {
-			return store.Piece{}, false
-		}
-		p := pieces[ref.N]
-		return store.Piece{Kind: ref.Kind, Label: ref.Label, Hash: p.Hash, Size: len(p.JSON), ApproxTokens: body.ApproxTokens(len(p.JSON)), JSON: json.RawMessage(p.JSON)}, true
-	}
-	after := 0
-	for {
-		var v jobs.HistoryPage
-		if _, err := h.readInto(ctx, at, jobs.HistoryRead{Op: jobs.ReadTurnRecord, Session: session, Turn: turn, After: after}, &v); err != nil {
-			return nil, err
-		}
-		for _, e := range v.Entries {
-			switch {
-			case e.Piece != nil:
-				pieces = append(pieces, *e.Piece)
-			case e.Call != nil:
-				r := of(e.Turn)
-				q := e.Call
-				if q.Found {
-					c := store.CallContext{Exchange: q.Exchange, Session: q.Session, Vendor: q.Vendor, Time: q.Time, Size: q.Size,
-						StopReason: q.StopReason, Request: json.RawMessage(q.Request), Pieces: make([]store.Piece, len(q.Pieces))}
-					for i, ref := range q.Pieces {
-						p, ok := piece(ref)
-						if !ok {
-							return nil, ErrControlRead
-						}
-						c.Pieces[i] = p
-					}
-					if q.Reply != nil {
-						p, ok := piece(*q.Reply)
-						if !ok {
-							return nil, ErrControlRead
-						}
-						c.Reply = &p
-					}
-					r.requests[q.Exchange] = c
-				}
-				if e.Reply != nil {
-					p, ok := piece(jobs.HistoryRef{N: e.Reply.N})
-					if !ok {
-						return nil, ErrControlRead
-					}
-					r.replies[q.Exchange] = body.Reply{Exchange: q.Exchange, Status: e.Reply.Status, Stop: e.Reply.Stop, Time: e.Reply.Time, Message: p.JSON}
-				}
-			case e.Op != "":
-				if err := of(e.Turn).set(e); err != nil {
-					return nil, err
-				}
-			}
-		}
-		if !v.More {
-			break
-		}
-		if v.Next <= after {
-			return nil, ErrControlRead // an answer that does not go on
-		}
-		after = v.Next
+	var got *recordRead
+	err := h.stream(ctx, at, jobs.HistoryRead{Op: jobs.ReadTurnRecord, Session: session, Turn: turn}, func() func(jobs.HistoryEntry) error {
+		got = &recordRead{recs: map[string]*turnRecord{}}
+		return got.add
+	})
+	if err != nil {
+		return nil, err
 	}
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
-	for _, t := range order {
+	for _, t := range got.order {
 		if rf.records[t] == nil {
-			r := recs[t]
+			r := got.recs[t]
 			rf.records[t] = r
 			for _, c := range r.Calls {
 				rf.calls[c.Exchange] = r
@@ -336,6 +291,75 @@ func (h *History) record(ctx context.Context, at *attempt, session, turn string)
 		return nil, ErrControlRead // control answered another turn than asked
 	}
 	return rec, nil
+}
+
+// recordRead is one try of a turn_record stream, line by line.
+type recordRead struct {
+	recs   map[string]*turnRecord
+	order  []string
+	pieces []jobs.HistoryBytes // each piece sent, in order: HistoryRef.N
+}
+
+// of is the record of turn t, made at its first line.
+func (g *recordRead) of(t string) *turnRecord {
+	r := g.recs[t]
+	if r == nil {
+		r = &turnRecord{requests: map[string]store.CallContext{}, replies: map[string]body.Reply{}}
+		g.recs[t] = r
+		g.order = append(g.order, t)
+	}
+	return r
+}
+
+// piece is the piece ref names: one sent before it in the same stream.
+func (g *recordRead) piece(ref jobs.HistoryRef) (store.Piece, error) {
+	if ref.N < 0 || ref.N >= len(g.pieces) {
+		return store.Piece{}, ErrControlRead
+	}
+	p := g.pieces[ref.N]
+	return store.Piece{Kind: ref.Kind, Label: ref.Label, Hash: p.Hash, Size: len(p.JSON), ApproxTokens: body.ApproxTokens(len(p.JSON)), JSON: json.RawMessage(p.JSON)}, nil
+}
+
+// add takes one line.
+func (g *recordRead) add(e jobs.HistoryEntry) error {
+	switch {
+	case e.Piece != nil:
+		g.pieces = append(g.pieces, *e.Piece)
+	case e.Call != nil:
+		r := g.of(e.Turn)
+		q := e.Call
+		if q.Found {
+			c := store.CallContext{Exchange: q.Exchange, Session: q.Session, Vendor: q.Vendor, Time: q.Time, Size: q.Size,
+				StopReason: q.StopReason, Request: json.RawMessage(q.Request), Pieces: make([]store.Piece, len(q.Pieces))}
+			for i, ref := range q.Pieces {
+				p, err := g.piece(ref)
+				if err != nil {
+					return err
+				}
+				c.Pieces[i] = p
+			}
+			if q.Reply != nil {
+				p, err := g.piece(*q.Reply)
+				if err != nil {
+					return err
+				}
+				c.Reply = &p
+			}
+			r.requests[q.Exchange] = c
+		}
+		if e.Reply != nil {
+			p, err := g.piece(jobs.HistoryRef{N: e.Reply.N})
+			if err != nil {
+				return err
+			}
+			r.replies[q.Exchange] = body.Reply{Exchange: q.Exchange, Status: e.Reply.Status, Stop: e.Reply.Stop, Time: e.Reply.Time, Message: p.JSON}
+		}
+	case e.Op != "":
+		return g.of(e.Turn).set(e)
+	default:
+		return ErrControlRead
+	}
+	return nil
 }
 
 // set takes the answer of one read of the turn, an entry of turn_record.
@@ -447,19 +471,16 @@ func (v historyIn) SessionTurns(session string) ([]string, error) {
 }
 
 // TurnStarts implements replay.Starts. Read from control once for the
-// attempt (readFor), in pages.
+// attempt (readFor), as one stream.
 func (v historyIn) TurnStarts(session string) ([]replay.Start, error) {
 	at := v.h.at(session, "")
 	if at == nil {
-		rows, err := v.h.local.TurnStarts(session, replay.PromptKeys)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]replay.Start, len(rows))
-		for i, r := range rows {
-			out[i] = replay.Start{Turn: r.Turn, Transcript: r.Transcript, Keys: r.Keys}
-		}
-		return out, nil
+		var out []replay.Start
+		err := v.h.local.TurnStarts(session, replay.PromptKeys, func(r store.TurnStartRow) error {
+			out = append(out, replay.Start{Turn: r.Turn, Transcript: r.Transcript, Keys: r.Keys})
+			return nil
+		})
+		return out, err
 	}
 	rf := v.h.readOf(at)
 	rf.mu.Lock()
@@ -468,20 +489,18 @@ func (v historyIn) TurnStarts(session string) ([]replay.Start, error) {
 	if starts != nil {
 		return starts, nil
 	}
-	starts = []replay.Start{}
-	for after := 0; ; {
-		var page jobs.HistoryStarts
-		if _, err := v.h.readInto(v.ctx, at, jobs.HistoryRead{Op: jobs.ReadTurnStarts, Session: session, After: after}, &page); err != nil {
-			return nil, err
+	err := v.h.stream(v.ctx, at, jobs.HistoryRead{Op: jobs.ReadTurnStarts, Session: session}, func() func(jobs.HistoryEntry) error {
+		starts = []replay.Start{}
+		return func(e jobs.HistoryEntry) error {
+			if e.Start == nil {
+				return ErrControlRead
+			}
+			starts = append(starts, *e.Start)
+			return nil
 		}
-		starts = append(starts, page.Starts...)
-		if !page.More {
-			break
-		}
-		if page.Next <= after {
-			return nil, ErrControlRead
-		}
-		after = page.Next
+	})
+	if err != nil {
+		return nil, err
 	}
 	rf.mu.Lock()
 	rf.starts = starts
@@ -490,7 +509,7 @@ func (v historyIn) TurnStarts(session string) ([]replay.Start, error) {
 }
 
 // TurnPrompts implements replay.Starts: the prompts not read yet for the
-// attempt, in the pages of one read of control.
+// attempt, in streams of control's of at most jobs.MaxPromptTurns turns each.
 func (v historyIn) TurnPrompts(session string, turns []string) (map[string]string, error) {
 	out := map[string]string{}
 	at := v.h.at(session, "")
@@ -521,37 +540,36 @@ func (v historyIn) TurnPrompts(session string, turns []string) (map[string]strin
 		}
 	}
 	rf.mu.Unlock()
-	if len(ask) == 0 {
-		return out, nil
-	}
-	got := map[string]string{}
-	for after := 0; ; {
-		var page jobs.HistoryPrompts
-		if _, err := v.h.readInto(v.ctx, at, jobs.HistoryRead{Op: jobs.ReadTurnPrompts, Session: session, Turns: ask, After: after}, &page); err != nil {
+	for len(ask) > 0 {
+		part := ask[:min(len(ask), jobs.MaxPromptTurns)]
+		ask = ask[len(part):]
+		var got map[string]string
+		err := v.h.stream(v.ctx, at, jobs.HistoryRead{Op: jobs.ReadTurnPrompts, Session: session, Turns: part}, func() func(jobs.HistoryEntry) error {
+			got = map[string]string{}
+			return func(e jobs.HistoryEntry) error {
+				switch p, ok := got[e.Like]; {
+				case e.Prompt != nil:
+					got[e.Turn] = *e.Prompt
+				case e.Like != "" && ok:
+					got[e.Turn] = p
+				default:
+					return ErrControlRead
+				}
+				return nil
+			}
+		})
+		if err != nil {
 			return nil, err
 		}
-		for t, i := range page.Of {
-			if i < 0 || i >= len(page.Texts) {
-				return nil, ErrControlRead
+		rf.mu.Lock()
+		for _, t := range part {
+			if p, ok := got[t]; ok {
+				rf.prompts[t] = p
+				out[t] = p
 			}
-			got[t] = page.Texts[i]
 		}
-		if !page.More {
-			break
-		}
-		if page.Next <= after {
-			return nil, ErrControlRead
-		}
-		after = page.Next
+		rf.mu.Unlock()
 	}
-	rf.mu.Lock()
-	for _, t := range ask {
-		if p, ok := got[t]; ok {
-			rf.prompts[t] = p
-			out[t] = p
-		}
-	}
-	rf.mu.Unlock()
 	return out, nil
 }
 

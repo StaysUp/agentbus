@@ -1,9 +1,11 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -25,9 +27,74 @@ type storeControl struct {
 	st  *store.Store
 	off bool // answers nothing it is sent
 	// reads and bytes count the history reads control answered
-	// (jobs.Answer), and the bytes of their answers.
+	// (jobs.Answer, jobs.ServeStream), and the bytes of their answers.
 	reads, bytes int
+	// reader, when set, is what the streams are read from in place of st
+	// (a store with a hook in the middle of a walk).
+	reader jobs.HistoryReader
+	// onWrite, when set, hears the size of each write of a stream.
+	onWrite func(n int)
 }
+
+// serveStream answers a stream read (jobs.IsStream) as control does
+// (jobs.Server.stream), holding no lock while it streams: a runner that reads
+// slowly, or a hook in the middle of the walk, holds nothing of the
+// control's. It reports false for any other call, whose body is left to read.
+func (c *storeControl) serveStream(w http.ResponseWriter, r *http.Request) bool {
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	var q jobs.HistoryRead
+	if json.Unmarshal(b, &q) != nil || !jobs.IsStream(q.Op) {
+		return false
+	}
+	c.mu.Lock()
+	off, rd := c.off, c.reader
+	if rd == nil {
+		rd = c.st
+	}
+	if !off {
+		c.reads++
+	}
+	c.mu.Unlock()
+	if off {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return true
+	}
+	markControl(w)
+	cw := &countWriter{ResponseWriter: w, on: c.onWrite}
+	started, err := jobs.ServeStream(cw, rd, q)
+	c.mu.Lock()
+	c.bytes += cw.n
+	c.mu.Unlock()
+	switch {
+	case err != nil && started:
+		panic(http.ErrAbortHandler)
+	case err != nil:
+		controlFails(w, http.StatusInternalServerError)
+	}
+	return true
+}
+
+// countWriter counts the bytes of a reply.
+type countWriter struct {
+	http.ResponseWriter
+	n  int
+	on func(n int)
+}
+
+func (w *countWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.n += n
+	if w.on != nil {
+		w.on(n)
+	}
+	return n, err
+}
+
+func (w *countWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func newStoreControl(t *testing.T) *storeControl {
 	t.Helper()
@@ -40,6 +107,9 @@ func newStoreControl(t *testing.T) *storeControl {
 }
 
 func (c *storeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/read") && c.serveStream(w, r) {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.off {

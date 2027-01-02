@@ -306,13 +306,19 @@ const (
 // (ReadTurnRecord: every value and call of the turn, and of the turns its
 // history is built on, each piece once), and the session's turns for the
 // history budget in two (ReadTurnStarts, each turn's prompt keys in place of
-// its prompt; ReadTurnPrompts, the few it needs), where it made one read for
-// each call and two for each turn of the session (#1035). Each of the three
-// answers in pages of at most HistoryPageBytes, beyond its last entry, so its
-// round trips grow with the bytes read only. It reads them only in a turn it
-// took, and a control of 28 gives a runner of 29 no turn (speaks), so it
-// reads them with no check of control's protocol. Control still answers
-// every earlier read for runners of 26 to 28.
+// its prompt; ReadTurnPrompts, the few it needs, at most MaxPromptTurns a
+// read), where it made one read for each call and two for each turn of the
+// session (#1035). Each of the three answers with one stream (StreamType),
+// one HistoryEntry a line, written as control walks its record once: no
+// page, no cursor, no second walk, and no lock or transaction of control's
+// store held while a line is written. A piece reference names a piece sent
+// earlier in the same stream. The last line is End; a stream without it (cut,
+// control stopped, an error after the first line) is thrown away and read
+// again by the await rule. One line keeps a single read's size limit; the
+// stream has none, and the runner cuts one that stands still, not one that
+// goes on. It reads them only in a turn it took, and a control of 28 gives a
+// runner of 29 no turn (speaks), so it reads them with no check of control's
+// protocol. Control still answers every earlier read for runners of 26 to 28.
 const ProtocolVersion = 29
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is

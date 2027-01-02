@@ -134,6 +134,7 @@ type reply struct {
 	raw     bool   // application/json of any shape, sent as stored
 	empty   bool   // no body, such as a 204
 	example string // for a stream: what it sends, so the docs show a sample
+	lines   any    // with body: a zero value of the JSON type of each line of the application/x-ndjson answer the same status may be
 }
 
 func ok(status int, body any, doc string) reply { return reply{status: status, doc: doc, body: body} }
