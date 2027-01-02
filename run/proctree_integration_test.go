@@ -39,7 +39,7 @@ func TestStopWithoutProcTableReachesTheChild(t *testing.T) {
 			cmd := exec.Command("sleep", "30")
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			var rs runs
-			code, msg, lt := rs.start(cmd, cmd.Start, "s", "t_1", nil, nil)
+			code, msg, lt := rs.start(cmd, cmd.Start, "s", "t_"+randomHex(8), nil, nil)
 			if code != 0 {
 				t.Fatalf("start: %d %s", code, msg)
 			}

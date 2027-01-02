@@ -356,15 +356,19 @@ AgentBus has them then, so the agent is told the same on every machine.
 
 An agent's files are its tool's instruction file (`CLAUDE.md` for Claude Code, `AGENTS.md` for Codex
 and OpenCode, `GEMINI.md` for Antigravity), other `.md` files, and its skills: any file in
-`skills/<name>/`, or `config/skills/<name>/` for Antigravity. A skill's file need not be text. It is
+`skills/<name>/`, or `config/skills/<name>/` for Antigravity. A path has at most 200 bytes, and no
+file or folder in it may start with a dot, in a skill too. Outside a skill, no folder may have a dot
+in its name, unless it ends in `.md`. A skill's file need not be text. It is
 not marked as a program, so a skill runs a script as `sh script.sh`. No other file can be given, so a
 login or a setting there is never touched. A package gives an agent its first files. Write one with
 `PUT /api/v0/agents/{id}/files/{path}`, with the file's bytes as the body, and remove one with
-`DELETE`:
+`DELETE`. Read the agent first and send its version, its `ETag`, in `If-Match`: if the agent has
+changed since, the write gets 412 and changes nothing.
 
 ```sh
-curl -X PUT -H "Authorization: Bearer $KEY" --data-binary @SKILL.md \
-  "$AGENTBUS/api/v0/agents/{id}/files/skills/review/SKILL.md"
+curl -fsS -H "Authorization: Bearer $KEY" --etag-save agent.etag "$AGENTBUS/api/v0/agents/{id}"
+curl -X PUT -H "Authorization: Bearer $KEY" -H "If-Match: $(cat agent.etag)" \
+  --data-binary @SKILL.md "$AGENTBUS/api/v0/agents/{id}/files/skills/review/SKILL.md"
 ```
 
 A file has at most 1 MiB, and an agent at most 2,000 files and 16 MiB. A write over a limit is refused.

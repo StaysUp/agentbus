@@ -224,18 +224,22 @@ type writer struct {
 	ours map[string]string // each file the runner wrote, to its hash
 	want map[string]string // each file control has now, to its hash
 	get  func(hash string) ([]byte, error)
-	got  map[string][]byte // what get gave, by hash
+	got  map[string][]byte // the bytes of every file in want once fetch is done, by hash
 	did  Placed
 	gone []string // the files taken out of the config folder, control having none there now
 }
 
-// fetch gets every file the home does not hold as control has it, and answers
-// why it could not, or "".
+// fetch has the bytes of every file before the home changes, and answers why it
+// could not, or "". Those of a file the home holds as control has it are read there:
+// a turn that runs may change it before put comes to it.
 func (w *writer) fetch() string {
 	for _, name := range slices.Sorted(maps.Keys(w.want)) {
 		at, err := w.blocked(name)
-		if err == nil && at == "" && w.holds(name) {
-			continue
+		if err == nil && at == "" && w.ours[name] == w.want[name] {
+			if b, h := w.read(name); h == w.want[name] {
+				w.got[h] = b
+				continue
+			}
 		}
 		if _, err := w.bytes(w.want[name]); err != nil {
 			return err.Error()
@@ -523,23 +527,29 @@ func (w *writer) openUp(name string) {
 	}
 }
 
-// hash is the hash of the file at name, or "" for anything that is no
-// file the runner could have written: a link, a folder, one too big or one it
-// cannot read.
+// hash is the hash of the file at name, as read has it.
 func (w *writer) hash(name string) string {
+	_, h := w.read(name)
+	return h
+}
+
+// read is the bytes of the file at name and their hash, which is "" for anything
+// that is no file the runner could have written: a link, a folder, one too big or
+// one it cannot read.
+func (w *writer) read(name string) ([]byte, string) {
 	if fi, err := w.root.Lstat(name); err != nil || !fi.Mode().IsRegular() || fi.Size() > MaxFileBytes {
-		return ""
+		return nil, ""
 	}
 	f, err := w.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return ""
+		return nil, ""
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
 	if err != nil || len(b) > MaxFileBytes {
-		return ""
+		return nil, ""
 	}
-	return hashOf(b)
+	return b, hashOf(b)
 }
 
 func hashOf(b []byte) string {

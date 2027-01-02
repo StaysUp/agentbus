@@ -10,3 +10,7 @@
   `jobs.db` first. Only the machine with the data folder needs it. With no such
   text there is nothing to do: `agentbus up` and `agentbus server` say so at
   start when a folder needs it, and change nothing in it.
+- **A file's path may not go through a file the tool keeps,** such as
+  `auth.json/notes.md`. Outside a skill, no folder in it may have a dot in its
+  name, unless it ends in `.md`. `upgrade083` names each path that must change
+  first, and then changes nothing.

@@ -283,7 +283,7 @@ func TestXProcProcessSweep(t *testing.T) {
 	// ran is left.
 	rn.stop()
 	left := tagged(t, proctag.Env(turn, "")...)
-	stranger := tagged(t, proctag.Env("t_0000000000000000", "")...)
+	stranger := tagged(t, proctag.Env("t_00000000"+strings.TrimPrefix(turnSuffix(t), "-u"), "")...)
 	inNamespace, swept := leftInNamespace(t, proctag.Env(turn, "")), 1
 	if inNamespace != 0 {
 		swept = 2

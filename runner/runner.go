@@ -2056,6 +2056,16 @@ func callErr(ctx context.Context, c *http.Client, u, token string, body, out, er
 // control gives it.
 const bodyRate = jobs.BodyRate
 
+// longer is c with the time n bytes need at bodyRate added to its limit, if it has one.
+func longer(c *http.Client, n int64) *http.Client {
+	if c.Timeout <= 0 {
+		return c
+	}
+	l := *c
+	l.Timeout += time.Duration(n) * time.Second / bodyRate
+	return &l
+}
+
 // callLimit is callErr reading at most limit bytes of the reply. A body adds
 // the time it needs at bodyRate to c's limit: cut at a small call's, a large
 // one would be sent again from its start, and cut again, for good.
@@ -2074,11 +2084,7 @@ func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, 
 		// nothing in it (a finish's result holds a command's output).
 		b, _ = redact.Known.HideJSON(b, wireJSON)
 		method, rd = http.MethodPost, bytes.NewReader(b)
-		if c.Timeout > 0 {
-			longer := *c
-			longer.Timeout += time.Duration(len(b)) * time.Second / bodyRate
-			c = &longer
-		}
+		c = longer(c, int64(len(b)))
 	} else if out == nil {
 		method = http.MethodPost // a POST with no body, such as a stop
 	}

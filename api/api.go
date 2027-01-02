@@ -459,8 +459,12 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if isAgentFile(r.URL.Path) {
 			// The time a file of its size needs on a slow line, as a runner's
-			// call is given.
-			wait += time.Duration(min(max(r.ContentLength, 0), homefiles.MaxFileBytes)) * time.Second / jobs.BodyRate
+			// call is given: the largest's for a body that does not say its size.
+			size := r.ContentLength
+			if size < 0 || size > homefiles.MaxFileBytes {
+				size = homefiles.MaxFileBytes
+			}
+			wait += time.Duration(size) * time.Second / jobs.BodyRate
 		}
 		setReadDeadline(w, wait)
 	}
