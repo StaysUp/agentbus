@@ -1698,6 +1698,17 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		return
 	}
 	f := b.finish()
+	// A turn whose setup failed carries its steps in its result, for its
+	// turn.ended (ended.go), which leaves out steps that fail the check
+	// the record's events have (event.CheckSteps). The log says so here,
+	// where the finish comes in.
+	if f.Reason == queue.ReasonSetup {
+		if res, err := queue.ReadResult(f.Result); err == nil {
+			if why := event.CheckSteps(event.TurnEnded, res.Steps); why != "" {
+				s.stepsLeftOut("attempt", r.PathValue("id"), why)
+			}
+		}
+	}
 	if s.fin == nil {
 		// No record: nothing to write first, so the finish ends the job.
 		j, err := s.cfg.Queue.End(rn.ID, r.PathValue("id"), b.Number, f)

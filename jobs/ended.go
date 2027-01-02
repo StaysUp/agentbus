@@ -75,11 +75,15 @@ func recordTurnEnded(rec appender, j queue.Job, result []byte, state, reason str
 		}
 		ws, mode := placeOf(j)
 		// A turn that did not start carries the steps its runner went
-		// through, as the runner reported them: copied, never computed.
+		// through, as the runner reported them: copied, never computed,
+		// and left out whole when they fail the check every runner's
+		// steps pass (event.CheckSteps), as on a record batch.
 		var steps []event.TurnStep
 		if reason == queue.ReasonSetup {
 			r, _ := queue.ReadResult(result)
-			steps = r.Steps
+			if event.CheckSteps(event.TurnEnded, r.Steps) == "" {
+				steps = r.Steps
+			}
 		}
 		return rec.AppendOnce(event.Event{ID: endedID(j.ID), Kind: event.TurnEnded, Time: now, Steps: steps,
 			Turn: j.Turn, JobSession: j.Session, JobWorkspace: ws, State: state, Error: reason, AgentID: j.Spec.AgentID, Origin: jobOrigin(j),
