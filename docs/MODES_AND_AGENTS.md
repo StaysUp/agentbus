@@ -218,6 +218,18 @@ you wrote it.
 What a turn is told in its message opens by saying that only these rules and this role hold now, in place
 of any told earlier. It says so too when the last rule was taken away.
 
+What instructs an agent belongs to its turn: the rules, its role, its `CLAUDE.md` or `AGENTS.md`, its
+memory index and its skills. Each turn starts a new process, which reads them as they are then, and
+AgentBus puts the earlier turns in front of its requests. When one of them changed, the older copy is
+taken out of those turns, so the model is told only what holds now. When none changed, the requests stay
+as they were and the vendor's prompt cache holds. A change costs the cache once: the first one what
+follows the old copy, mostly the whole conversation, a later one what follows the last change. In Claude
+Code a changed rule or role, and in OpenCode any change, costs the whole each time, since they stand at
+the head of the request. After a change Claude's earlier thinking that follows it is left out too. What a
+turn told of the moment stays as it was said: where it ran, what it was allowed and the date. So does a
+file read for an `@path` in a prompt. Claude Code's list of skills only grows: a new or changed skill is
+told, and a removed one is not taken back, as in the tool itself.
+
 With `-replay=false` Claude Code and Codex resume a conversation themselves. Each turn is then told
 everything again in the same way, because the tool can lose it, for example when it compacts the
 conversation. While the tool still holds what the conversation began with, it ignores the flag. So it
@@ -548,7 +560,7 @@ curl -X PATCH -H "Authorization: Bearer $KEY" "$AGENTBUS/api/v0/keys/{id}" \
   changes the rules it is under. It can read them: `rules_above` in `GET /api/v0/keys/me`.
 - A change names the `version` it read. If the key changed since, it is refused with 409.
 - A change reaches each agent at its next turn. A Claude Code or Codex turn of an open session then
-  reads the whole conversation once without the vendor's prompt cache, since its start has changed.
+  reads the conversation once without the vendor's prompt cache, from the changed text on.
   Where the tool itself would resume the conversation (`-replay=false`), that turn gets the earlier turns
   as text instead, once.
 - A key holds at most 16 KiB. One turn is told at most 64 KiB, its role included. Over that the turn

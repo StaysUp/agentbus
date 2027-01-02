@@ -21,7 +21,12 @@ import (
 // says is what one turn's process is given, each "" for none: the rules and the
 // role by the flag, the tool's own instruction file, its memory index, a
 // skill, and the date and the sandbox, which are facts.
-type says struct{ rule, role, file, memory, skill, date, perm string }
+type says struct {
+	rule, role, file, memory, skill, date, perm string
+	// how says the turn made no model call: "stopped" before its first, or
+	// "ran" a command such as /cost, which needs no model.
+	how string
+}
 
 // instructedLayout is a harness's requests with what it is given.
 type instructedLayout struct {
@@ -31,6 +36,8 @@ type instructedLayout struct {
 	// Code's rules and role are in its system prompt, each request's own, and
 	// the skills it lists there are only ever added to.
 	holds string
+	// share is the history budget each turn records, 0 for the default.
+	share float64
 }
 
 func textPart(kind, text string) string {
@@ -121,6 +128,19 @@ func (l instructedLayout) play(t *testing.T, steps []says) [][2]string {
 			from = fmt.Sprintf("t%d", i)
 		}
 		src.addTurn(id, p, from)
+		ft := src.turns[id]
+		ft.budget = l.share
+		src.turns[id] = ft
+		if s.how == "ran" {
+			src.order = src.order[1:]
+			src.addRan(id, "/cost", "nothing yet")
+			out = append(out, [2]string{})
+			continue
+		} else if s.how == "stopped" {
+			src.setEnd(id, store.TurnEnd{Closed: true, ExitCode: intp(143), Stopped: true})
+			out = append(out, [2]string{})
+			continue
+		}
 		r := l.newR(src) // no memory of the turns before it, as a runner that restarted
 		sent := [2]string{l.req(n, p, s, false), l.req(n, p, s, true)}
 		if i > 0 {
@@ -148,11 +168,36 @@ func with(f func(s *says)) says {
 	return s
 }
 
+// alone plays steps and looks through each whole request: what its turn was
+// given is there once, and nothing else any turn was. It answers the requests.
+func (l instructedLayout) alone(t *testing.T, name string, steps []says) [][2]string {
+	t.Helper()
+	all := []string{"Rule one.", "Rule two.", "Role one.", "Role two.", "File one.", "File two.", "Memo one.", "Memo two.", "Skill one.", "Skill two."}
+	sent := l.play(t, steps)
+	for i, now := range steps {
+		want := strings.Join([]string{now.rule, now.role, now.file, now.memory, now.skill}, "\n")
+		for k, b := range sent[i] {
+			for _, text := range all {
+				if now.how != "" || !strings.Contains(l.holds, strings.Fields(text)[0]) {
+					continue
+				}
+				n := 0
+				if strings.Contains(want, text) {
+					n = 1
+				}
+				if got := strings.Count(b, text); got != n {
+					t.Errorf("%s, %s, turn %d, request %d: %q is there %d times, want %d", name, l.name, i+1, k+1, text, got, n)
+				}
+			}
+		}
+	}
+	return sent
+}
+
 // Every request of every turn holds what this turn was given, once, and
 // nothing any other turn was: for each kind of instruction, changed, removed,
 // put back, or there for the first time.
 func TestEachTurnsInstructionsAlone(t *testing.T) {
-	all := []string{"Rule one.", "Rule two.", "Role one.", "Role two.", "File one.", "File two.", "Memo one.", "Memo two.", "Skill one.", "Skill two."}
 	kinds := map[string]func(s *says) *string{
 		"rule": func(s *says) *string { return &s.rule }, "role": func(s *says) *string { return &s.role },
 		"file": func(s *says) *string { return &s.file }, "memory": func(s *says) *string { return &s.memory },
@@ -175,24 +220,7 @@ func TestEachTurnsInstructionsAlone(t *testing.T) {
 				for _, v := range values {
 					steps = append(steps, with(func(s *says) { *of(s) = v }))
 				}
-				for i, sent := range l.play(t, steps) {
-					now := steps[i]
-					want := strings.Join([]string{now.rule, now.role, now.file, now.memory, now.skill}, "\n")
-					for k, b := range sent {
-						for _, text := range all {
-							if !strings.Contains(l.holds, strings.Fields(text)[0]) {
-								continue
-							}
-							n := 0
-							if strings.Contains(want, text) {
-								n = 1
-							}
-							if got := strings.Count(b, text); got != n {
-								t.Errorf("%s %s, %s, turn %d, request %d: %q is there %d times, want %d", kind, name, l.name, i+1, k+1, text, got, n)
-							}
-						}
-					}
-				}
+				l.alone(t, kind+" "+name, steps)
 			}
 		}
 	}
@@ -301,5 +329,29 @@ func TestAnOldSessionFollowsTheRule(t *testing.T) {
 		if strings.Count(got, "File three.") != 1 || strings.Contains(got, "File one.") || strings.Contains(got, "File two.") || strings.Contains(got, "Rule ") {
 			t.Errorf("%s: %s", l.name, got)
 		}
+	}
+}
+
+// The same where the history is not the last turn's request as it was: over the
+// budget, where its oldest turns go into AgentBus's summary, and all but the
+// newest do; after a turn that was stopped before its first model call; and
+// after a first turn that needed no model, such as /cost.
+func TestEachTurnsInstructionsAloneInAChangedHistory(t *testing.T) {
+	two := with(func(s *says) {
+		s.rule, s.role, s.file, s.memory, s.skill = "Rule two.", "Role two.", "File two.", "Memo two.", "Skill two."
+	})
+	none := says{date: given.date, perm: given.perm}
+	how := func(s says, how string) says { s.how = how; return s }
+	for _, l := range instructedLayouts {
+		for _, share := range []float64{0.01, 0.0035, 0.0001} {
+			l := l
+			l.share = share
+			sent := l.alone(t, fmt.Sprintf("budget %v", share), []says{given, given, given, given, given, two, two, none, none, given, two, two})
+			if last := sent[len(sent)-1][0]; share < 0.001 && strings.Contains(last, turnPrompt(1)+`"`) {
+				t.Errorf("%s: a budget of %v shortened nothing: the test proves nothing", l.name, share)
+			}
+		}
+		l.alone(t, "stopped", []says{given, how(two, "stopped"), none, how(given, "stopped"), two, two})
+		l.alone(t, "no model first", []says{how(given, "ran"), two, two, given, none})
 	}
 }
