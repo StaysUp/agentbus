@@ -11,6 +11,8 @@ import "github.com/staysup/agentbus/event"
 // one. Its fields are read and written under state.mu.
 type held struct {
 	ended bool
+	// readers counts initial reads while this value is only in starting.
+	readers int
 	// base is the history BaseFor built for the turn: the one of baseFrom,
 	// the turn it goes on from. fit1 builds on it, and reads nothing again.
 	base     *history
@@ -33,6 +35,39 @@ type held struct {
 	placed []event.Added
 }
 
+func (r *Replayer) callTurn(session, turn string) (turnInfo, *held, error) {
+	key := [2]string{session, turn}
+	r.mu.Lock()
+	if hd := r.held[key]; hd != nil {
+		r.mu.Unlock()
+		ti, err := r.turnFor(session, turn, hd)
+		return ti, hd, err
+	}
+	hd := r.starting[key]
+	if hd == nil {
+		hd = &held{}
+		r.starting[key] = hd
+	}
+	hd.readers++
+	r.mu.Unlock()
+
+	ti, err := r.turnFor(session, turn, hd)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err == nil && ti.found {
+		if hd.ended {
+			return turnInfo{}, nil, errUnread
+		}
+		r.hold(session, turn)
+	} else if r.starting[key] == hd {
+		hd.readers--
+		if hd.readers == 0 {
+			delete(r.starting, key)
+		}
+	}
+	return ti, hd, err
+}
+
 // hold is (session, turn)'s held value, made if the turn has none. Called
 // with r.mu held. Past memoMax, those of closed turns go first: a running
 // turn's requests must keep the bytes its first one carried.
@@ -48,7 +83,12 @@ func (r *Replayer) hold(session, turn string) *held {
 			}
 		}
 	}
-	h := &held{}
+	h := r.starting[k]
+	if h == nil {
+		h = &held{}
+	} else {
+		delete(r.starting, k)
+	}
 	r.held[k] = h
 	return h
 }
@@ -76,6 +116,10 @@ func (r *Replayer) Forget(session, turn string) {
 	defer r.mu.Unlock()
 	if h := r.held[k]; h != nil {
 		r.end(k, h)
+	}
+	if hd := r.starting[k]; hd != nil {
+		hd.ended = true
+		delete(r.starting, k)
 	}
 	delete(r.turns, k)
 }

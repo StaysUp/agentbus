@@ -88,6 +88,9 @@ type state struct {
 	// held: what is kept for each turn's attempt (held.go), made when the
 	// attempt first needs it, ended by Forget.
 	held map[[2]string]*held
+	// starting gives first reads an identity Forget can end before there is
+	// a turn to keep in held.
+	starting map[[2]string]*held
 	// budget gives the history budget, a share of the model's window.
 	budget func() float64
 	// notes gives a running turn its waiting notes (notes.go); nil gives none.
@@ -105,7 +108,11 @@ func NewCodex(src Source) *Replayer { return newReplayer(src, codex{}) }
 func NewChatCompletions(src Source) *Replayer { return newReplayer(src, chatCompletions{}) }
 
 func newReplayer(src Source, f format) *Replayer {
-	return &Replayer{src: src, f: f, state: &state{turns: map[[2]string]turnInfo{}, held: map[[2]string]*held{}}}
+	return &Replayer{src: src, f: f, state: &state{
+		turns:    map[[2]string]turnInfo{},
+		held:     map[[2]string]*held{},
+		starting: map[[2]string]*held{},
+	}}
 }
 
 // format is what own replay knows of one vendor's request layout. Every
@@ -426,8 +433,16 @@ const (
 func (m *missing) Error() string { return m.why }
 
 func (r *Replayer) turn(session, turn string) (turnInfo, error) {
+	return r.turnFor(session, turn, nil)
+}
+
+func (r *Replayer) turnFor(session, turn string, hd *held) (turnInfo, error) {
 	k := [2]string{session, turn}
 	r.mu.Lock()
+	if hd != nil && hd.ended {
+		r.mu.Unlock()
+		return turnInfo{}, errUnread
+	}
 	ti, ok := r.turns[k]
 	r.mu.Unlock()
 	if ok {
@@ -451,6 +466,10 @@ func (r *Replayer) turn(session, turn string) (turnInfo, error) {
 	// changes, so a turn not found yet is not kept: a later read may find it.
 	if found {
 		r.mu.Lock()
+		if hd != nil && hd.ended {
+			r.mu.Unlock()
+			return turnInfo{}, errUnread
+		}
 		if len(r.turns) >= memoMax {
 			r.turns = map[[2]string]turnInfo{}
 		}
@@ -1271,19 +1290,15 @@ func quote(s string) string { b, _ := json.Marshal(s); return string(b) }
 //
 // betas says which betas the request carries (sameModel).
 func (r *Replayer) Rewrite(session, turn string, data []byte, betas gateway.Betas) gateway.Rewrite {
-	ti, err := r.turn(session, turn)
+	// The call holds its attempt's value from before its first read to its
+	// answer (replied), so a Forget during the reads ends that value.
+	ti, hd, err := r.callTurn(session, turn)
 	if err != nil {
 		return r.unread()
 	}
 	if !ti.found {
 		return gateway.Rewrite{}
 	}
-	// The call holds the turn's value from here to its answer (replied), and
-	// nothing below looks it up again: after a Forget meanwhile, whatever the
-	// call writes goes to the ended value, and is kept nowhere.
-	r.mu.Lock()
-	hd := r.hold(session, turn)
-	r.mu.Unlock()
 	nc := r.withNotes(session, ti, hd, data)
 	if nc.unread {
 		return r.unread()

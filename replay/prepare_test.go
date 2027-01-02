@@ -347,6 +347,158 @@ func TestACallThatOutlivesItsTurnKeepsNothing(t *testing.T) {
 	})
 }
 
+func TestACallForgottenDuringItsFirstReadKeepsNothing(t *testing.T) {
+	for _, nextAttempt := range []bool{false, true} {
+		name := "no next attempt"
+		if nextAttempt {
+			name = "next attempt already planned"
+		}
+		t.Run(name, func(t *testing.T) {
+			src, live := twoTurns(t)
+			gate := &turnStartGate{fakeSource: src, entered: make(chan struct{}), release: make(chan struct{})}
+			r := New(gate)
+			req := []byte(t2First("which word?"))
+			done := make(chan gateway.Rewrite, 1)
+			go func() { done <- r.Rewrite("s", "t2", req, allBetas) }()
+			testwait.Recv(t, "the call reads its turn start", gate.entered)
+			r.Forget("s", "t2")
+
+			var next *held
+			var planErr error
+			if nextAttempt {
+				started := src.order
+				src.order = started[1:]
+				_, planErr = r.BaseFor("s", "t2")
+				src.order = started
+				next = r.heldOf("s", "t2")
+			}
+			close(gate.release)
+			testwait.Recv(t, "the forgotten call", done)
+
+			if nextAttempt && (planErr != nil || next == nil || next.base == nil) {
+				t.Fatalf("the next attempt did not keep its plan: %v", planErr)
+			}
+			if got := r.heldOf("s", "t2"); got != next || r.fitOf("s", "t2") != nil {
+				t.Errorf("the forgotten call populated or replaced attempt state (%d entries)", r.heldCount())
+			}
+			if _, cached := r.turns[[2]string{"s", "t2"}]; cached {
+				t.Error("the forgotten call cached its turn start")
+			}
+			want := live.Rewrite("s", "t2", req, allBetas)
+			if got := r.Rewrite("s", "t2", req, allBetas); want.Replayed == 0 || got.Refuse != nil || !bytes.Equal(got.Body, want.Body) {
+				t.Fatal("the next attempt did not get the expected history")
+			}
+		})
+	}
+}
+
+type turnStartGate struct {
+	*fakeSource
+	entered, release chan struct{}
+	once             atomic.Bool
+	failLater        bool
+}
+
+func (g *turnStartGate) TurnStart(session, turn string) (string, int, string, bool, bool, error) {
+	if turn == "t2" {
+		if g.once.CompareAndSwap(false, true) {
+			close(g.entered)
+			<-g.release
+		} else if g.failLater {
+			return "", 0, "", false, false, errors.New("turn start unreadable")
+		}
+	}
+	return g.fakeSource.TurnStart(session, turn)
+}
+
+func TestUnresolvedCurrentTurnKeepsNoAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		missing, start, budget bool
+	}{
+		{name: "missing turn", missing: true},
+		{name: "start read failed", start: true},
+		{name: "budget read failed", budget: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, _ := twoTurns(t)
+			if tc.missing {
+				delete(src.turns, "t2")
+			}
+			fault := &turnReadFault{fakeSource: src, start: tc.start, budget: tc.budget}
+			r := New(fault)
+			r.fillHeld(src, memoMax)
+			rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas)
+			if tc.missing {
+				if rw.Body != nil || rw.Refuse != nil {
+					t.Fatal("a missing turn did not pass through unchanged")
+				}
+			} else if rw.Refuse == nil || rw.Refuse.Status != http.StatusServiceUnavailable {
+				t.Fatal("a failed read did not get a retryable refusal")
+			}
+			if got := r.heldCount(); got != memoMax || r.heldOf("s", "t2") != nil {
+				t.Errorf("the unresolved call changed the retained memo: %d entries, want %d existing entries", got, memoMax)
+			}
+			if len(r.starting) != 0 {
+				t.Error("the unresolved call left its initial read registered")
+			}
+		})
+	}
+}
+
+func TestFailedCurrentTurnReadKeepsLiveAttempt(t *testing.T) {
+	src, live := twoTurns(t)
+	gate := &turnStartGate{fakeSource: src, entered: make(chan struct{}), release: make(chan struct{}), failLater: true}
+	r := New(gate)
+	req := []byte(t2First("which word?"))
+	done := make(chan gateway.Rewrite, 1)
+	go func() { done <- r.Rewrite("s", "t2", req, allBetas) }()
+	testwait.Recv(t, "the live call reads its turn start", gate.entered)
+
+	failed := r.Rewrite("s", "t2", req, allBetas)
+	key := [2]string{"s", "t2"}
+	r.mu.Lock()
+	starting := r.starting[key]
+	r.mu.Unlock()
+	src.order = src.order[1:]
+	_, planErr := r.BaseFor("s", "t2")
+	planned := r.heldOf("s", "t2")
+	again := r.Rewrite("s", "t2", req, allBetas)
+	after := r.heldOf("s", "t2")
+	close(gate.release)
+	got := testwait.Recv(t, "the live call", done)
+
+	if failed.Refuse == nil || again.Refuse == nil {
+		t.Fatal("both failed reads should be refused")
+	}
+	if planErr != nil || starting == nil || planned != starting || after != planned || planned.base == nil {
+		t.Fatalf("a failed read lost the live attempt or its plan: %v", planErr)
+	}
+	want := live.Rewrite("s", "t2", req, allBetas)
+	if want.Replayed == 0 || got.Refuse != nil || !bytes.Equal(got.Body, want.Body) {
+		t.Fatal("the live call did not get the expected history")
+	}
+}
+
+type turnReadFault struct {
+	*fakeSource
+	start, budget bool
+}
+
+func (f *turnReadFault) TurnStart(session, turn string) (string, int, string, bool, bool, error) {
+	if turn == "t2" && f.start {
+		return "", 0, "", false, false, errors.New("turn start unreadable")
+	}
+	return f.fakeSource.TurnStart(session, turn)
+}
+
+func (f *turnReadFault) TurnBudget(session, turn string) (float64, bool, error) {
+	if turn == "t2" && f.budget {
+		return 0, false, errors.New("turn budget unreadable")
+	}
+	return f.fakeSource.TurnBudget(session, turn)
+}
+
 // notesGate is a source whose first TurnNotes waits for release.
 type notesGate struct {
 	*fakeSource
