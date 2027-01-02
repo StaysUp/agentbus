@@ -19,7 +19,7 @@ func TestNameFlag(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	long := strings.Repeat("n", jobs.MaxRunnerName)
-	const rule = "-name must be 1 to 128 bytes of UTF-8 with no ASCII control characters"
+	const rule = "-name must be 1 to 128 bytes of non-blank UTF-8 with no control or direction characters"
 	for _, c := range []struct {
 		name string
 		args []string
@@ -31,9 +31,9 @@ func TestNameFlag(t *testing.T) {
 		{"up with the longest name", []string{"up", "-name", long}, long, true},
 		{"up with no name", []string{"up"}, "", true},
 		{"up with -name empty", []string{"up", "-name", ""}, "", true},
-		// A sign-in's check refuses ASCII control characters only
-		// (checkName), and so does up.
-		{"up with a C1 control character", []string{"up", "-name", "a\u0085b"}, "a\u0085b", true},
+		{"up with a C1 control character", []string{"up", "-name", "a\u0085b"}, "", false},
+		{"up with a bidi override", []string{"up", "-name", "a\u202eb"}, "", false},
+		{"up with only spaces", []string{"up", "-name", "   "}, "", false},
 		{"up with a name one byte too long", []string{"up", "-name", long + "n"}, "", false},
 		{"up with a newline", []string{"up", "-name", "my\nmac"}, "", false},
 		{"up with a tab", []string{"up", "-name", "my\tmac"}, "", false},
@@ -93,6 +93,9 @@ func TestNameFlag(t *testing.T) {
 		{"DEL", "a\x7fb", true},
 		{"a name one byte too long", long + "n", true},
 		{"a name not in UTF-8", strings.Repeat("\xff", 43), true},
+		{"a C1 control character", "a\u0085b", true},
+		{"a bidi override", "a\u202eb", true},
+		{"only spaces", "   ", true},
 		{"a name control takes", "Lakshay's Mac ✓", false},
 	} {
 		root := t.TempDir()

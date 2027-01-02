@@ -1121,6 +1121,9 @@ func (s *Server) checkEnroll(b EnrollRequest) string {
 	if b.Name == "" || len(b.Name) > MaxRunnerName || b.Capacity < 0 || b.Capacity > MaxCapacity || len(b.Labels) > 64 {
 		return "name must be 1 to " + strconv.Itoa(MaxRunnerName) + " bytes, capacity (ignored) 0 to 64, and at most 64 labels"
 	}
+	if !RunnerNameOK(b.Name) {
+		return "name must be 1 to " + strconv.Itoa(MaxRunnerName) + " bytes of non-blank UTF-8 with no control or direction characters"
+	}
 	if msg := checkLabels(b.Labels); msg != "" {
 		return msg
 	}
