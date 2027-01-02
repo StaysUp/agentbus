@@ -1506,7 +1506,10 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 						st.Signin = cmp.Or(st.Signin, queue.AgentRemovedWhy(ids.SessionID(j.Session)))
 					} else {
 						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Rules: above}
-						if st.Agent.Files, err = s.cfg.Queue.PinFiles(rn.ID, a.ID, a.Number, ag.Files); err != nil {
+						// Only a turn asked in a home the runner builds is given the
+						// files: one asked in the person's home, before or after an edit
+						// of the agent's home, writes none there (filesOf).
+						if st.Agent.Files, err = s.cfg.Queue.PinFiles(rn.ID, a.ID, a.Number, filesOf(j.Spec, ag)); err != nil {
 							s.queueError(w, err)
 							return
 						}

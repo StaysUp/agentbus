@@ -29,7 +29,7 @@ func TestAWriteFromAnOldReadIsRefused(t *testing.T) {
 	read := a.Tag()
 	ed := s.As(nil, nil)
 
-	first, err := ed.UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "opus"}, read)
+	_, first, err := ed.UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "opus"}, read)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestAWriteFromAnOldReadIsRefused(t *testing.T) {
 		t.Fatalf("the edit's version %d, want more than %d", first.Version, a.Version)
 	}
 	rows, _ := db.Agents()
-	if _, err := ed.UpdateIf(a.ID, Fields{Name: "Reviewer two", Harness: Claude, Access: Subscription, Model: "sonnet"}, read); !errors.Is(err, agentrow.ErrChanged) {
+	if _, _, err := ed.UpdateIf(a.ID, Fields{Name: "Reviewer two", Harness: Claude, Access: Subscription, Model: "sonnet"}, read); !errors.Is(err, agentrow.ErrChanged) {
 		t.Fatalf("an edit from the old read: %v, want ErrChanged", err)
 	}
 	if err := ed.RemoveIf(a.ID, read); !errors.Is(err, agentrow.ErrChanged) {
@@ -55,11 +55,11 @@ func TestAWriteFromAnOldReadIsRefused(t *testing.T) {
 	if got, _ := s2.Get(a.ID); got.Version != first.Version {
 		t.Fatalf("after a reopen the version is %d, want %d", got.Version, first.Version)
 	}
-	if _, err := s2.As(nil, nil).UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription}, read); !errors.Is(err, agentrow.ErrChanged) {
+	if _, _, err := s2.As(nil, nil).UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription}, read); !errors.Is(err, agentrow.ErrChanged) {
 		t.Fatalf("an edit from the old read after a reopen: %v, want ErrChanged", err)
 	}
 	// agentrow.Any replaces whatever is there.
-	anyEdit, err := s2.As(nil, nil).UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "haiku"}, agentrow.Any)
+	_, anyEdit, err := s2.As(nil, nil).UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "haiku"}, agentrow.Any)
 	if err != nil || anyEdit.Version <= first.Version {
 		t.Fatalf("an edit with Any: %+v %v", anyEdit, err)
 	}
@@ -96,7 +96,7 @@ func TestAnAgentFromBeforeVersionsMovesOn(t *testing.T) {
 		t.Fatalf("an agent from before versions: %+v %v, want %+v at version 0", old, err, made)
 	}
 	ed := s.As(nil, nil)
-	e, err := ed.UpdateIf(made.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "opus"}, old.Tag())
+	_, e, err := ed.UpdateIf(made.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "opus"}, old.Tag())
 	if err != nil || e.Version <= old.Version {
 		t.Fatalf("its first edit: %+v %v, want a version past %d", e, err, old.Version)
 	}
@@ -124,7 +124,7 @@ func TestOneOfManyEditsFromOneReadSucceeds(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			made[i], errs[i] = s.As(nil, nil).UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "m-" + strconv.Itoa(i)}, a.Tag())
+			_, made[i], errs[i] = s.As(nil, nil).UpdateIf(a.ID, Fields{Name: "Reviewer", Harness: Claude, Access: Subscription, Model: "m-" + strconv.Itoa(i)}, a.Tag())
 		}()
 	}
 	close(start)

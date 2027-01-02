@@ -193,8 +193,9 @@ func givesFile(rt *route) bool {
 	return slices.ContainsFunc(rt.replies, func(r reply) bool { return r.bytes })
 }
 
-// notShown stands in a tool call's reply for bytes in a row that are not text.
-const notShown = "[bytes that are not text]"
+// notShown stands in a tool call's reply for bytes in a row that are not text. It is
+// short, since a reply of up to 64 MiB may have one beside every other byte.
+const notShown = "\uFFFD"
 
 // runCall runs one call tool's call: built from its arguments, then sent
 // through ServeHTTP with the caller's own token, where its route decides it.
