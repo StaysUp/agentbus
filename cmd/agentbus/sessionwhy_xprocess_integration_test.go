@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -122,7 +124,14 @@ func TestXProcASessionSaysWhyItTakesNoMoreTurns(t *testing.T) {
 	x.wantWhy(ofKeyed, "has ended")
 
 	// Its folder is refused by the machine's check. A turn is taken, and ends with
-	// the words.
+	// the words. The runner is held until the session is made: once the check is
+	// refused, a session there is refused too.
+	laptop := x.runnerCmds["laptop"].Process
+	if err := laptop.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	resume := sync.OnceFunc(func() { _ = laptop.Signal(syscall.SIGCONT) })
+	defer resume()
 	code, raw := x.post("/api/v0/workspaces", map[string]any{"folder": filepath.Join(t.TempDir(), "none"), "machine": f.Machine, "mode": "direct"})
 	var made struct{ Result struct{ Workspace string } }
 	if code != http.StatusAccepted || json.Unmarshal(raw, &made) != nil || made.Result.Workspace == "" {
@@ -133,6 +142,7 @@ func TestXProcASessionSaysWhyItTakesNoMoreTurns(t *testing.T) {
 	if code != http.StatusCreated || json.Unmarshal(raw, &refused) != nil {
 		t.Fatalf("a session there: %d %s", code, raw)
 	}
+	resume()
 	sent := lifeTurn(t, x, refused.Session, "claude", "hi")
 	tells("the turn's end", func(e event.Event) bool { return e.Kind == event.TurnEnded && e.Turn == sent.Turn })
 	_, ended := x.turnOf(sent.Turn)

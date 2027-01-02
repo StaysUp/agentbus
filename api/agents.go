@@ -504,16 +504,18 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 	of := callerOf(r).agent(ids.AgentID(id)) // by the name it had
-	ag, err := a.agentsAs(r).UpdateIf(ids.AgentID(id), agents.Fields(f), match)
+	was, ag, err := a.agentsAs(r).UpdateIf(ids.AgentID(id), agents.Fields(f), match)
 	if a.notAbove(w, r, question{do: "updateAgent", of: of}, err) || a.agentFailed(w, r, err) {
 		return
 	}
 	found := a.onRunners(callerOf(r))
 	out := a.saved(callerOf(r), ag, found, map[string]error{})
-	if renamed {
-		out.Warnings = a.linesNaming(callerOf(r), old.Name)
+	// What this edit changed is read from the agent it replaced, not from old:
+	// another edit may have come between.
+	if ag.Name != was.Name {
+		out.Warnings = a.linesNaming(callerOf(r), was.Name)
 	}
-	if gerr == nil && ag.Home != old.Home {
+	if ag.Home != was.Home {
 		out.Warnings = append(out.Warnings, a.loginsMissing(callerOf(r), ag, found)...)
 	}
 	setAgentVersion(w, ag)

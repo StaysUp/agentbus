@@ -64,10 +64,10 @@ func TestAnEditMovesTheHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	var bad *Invalid
-	if _, err := e.UpdateIf(a.ID, Fields{Name: "Own", Harness: Claude, Access: Subscription, Home: HomePerson}, agentrow.VersionOf(a.Version+1)); !errors.Is(err, agentrow.ErrChanged) {
+	if _, _, err := e.UpdateIf(a.ID, Fields{Name: "Own", Harness: Claude, Access: Subscription, Home: HomePerson}, agentrow.VersionOf(a.Version+1)); !errors.Is(err, agentrow.ErrChanged) {
 		t.Fatalf("a move at another version: %v", err)
 	}
-	p, err := e.UpdateIf(a.ID, Fields{Name: "Own", Harness: Claude, Access: Subscription, Home: HomePerson}, a.Tag())
+	_, p, err := e.UpdateIf(a.ID, Fields{Name: "Own", Harness: Claude, Access: Subscription, Home: HomePerson}, a.Tag())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestAnEditMovesTheHome(t *testing.T) {
 	if p, err = e.RemoveFile(a.ID, "skills/review/run.sh", agentrow.Any); err != nil || len(p.Files) != 1 {
 		t.Errorf("a file it has removed on home person: %v %v", p.Files, err)
 	}
-	back, err := e.UpdateIf(a.ID, Fields{Name: "Own", Harness: Claude, Access: Subscription, Home: HomeAgent}, p.Tag())
+	_, back, err := e.UpdateIf(a.ID, Fields{Name: "Own", Harness: Claude, Access: Subscription, Home: HomeAgent}, p.Tag())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,5 +131,27 @@ func TestAMoveNamesHomeAndLogin(t *testing.T) {
 	want := []string{string(a.ID) + ".home", string(a.ID) + ".login"}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("the move's change names %v, want %v", got, want)
+	}
+}
+
+// An edit at no version answers the agent it replaced, not the one its caller
+// read: another edit had moved the home between, so this one moves it back, and
+// the two answers say so.
+func TestAnEditAnswersTheAgentItReplaced(t *testing.T) {
+	s, _ := openAt(t, t.TempDir())
+	e := Editor{s: s}
+	read, err := s.Create(Fields{Mode: settings.ModeDirect, Name: "Two", Harness: Codex, Access: Subscription})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(read.ID, Fields{Name: "Three", Harness: Codex, Access: Subscription, Home: HomePerson}); err != nil {
+		t.Fatal(err)
+	}
+	was, now, err := e.UpdateIf(read.ID, Fields{Name: read.Name, Harness: Codex, Access: Subscription, Home: read.Home}, agentrow.Any)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if was.Home != HomePerson || was.Name != "Three" || now.Home != HomeAgent || now.Name != "Two" || now.Login != harness.AgentLoginHome {
+		t.Errorf("replaced %q in home %q with %q in home %q, login %q", was.Name, was.Home, now.Name, now.Home, now.Login)
 	}
 }

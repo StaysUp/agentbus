@@ -558,37 +558,40 @@ func (s *Store) Update(id ids.AgentID, f Fields) (Agent, error) {
 
 // Update is Store.Update, its change made by e's caller.
 func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
-	return e.UpdateIf(id, f, agentrow.Any)
+	_, a, err := e.UpdateIf(id, f, agentrow.Any)
+	return a, err
 }
 
 // UpdateIf is Update of an agent still at the version match (Agent.Tag), which
 // its database compares in the write itself. At another one nothing changes, and
-// the error is agentrow.ErrChanged.
-func (e Editor) UpdateIf(id ids.AgentID, f Fields, match agentrow.Version) (Agent, error) {
+// the error is agentrow.ErrChanged. was is the agent this write replaced, which
+// with match Any can be a later one than its caller read: what the write changed
+// is the difference of the two.
+func (e Editor) UpdateIf(id ids.AgentID, f Fields, match agentrow.Version) (was, now Agent, err error) {
 	s := e.s
 	if why := Check(&f); why != "" {
-		return Agent{}, &Invalid{why}
+		return Agent{}, Agent{}, &Invalid{why}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := s.index(id)
 	if i < 0 {
-		return Agent{}, ErrNotFound
+		return Agent{}, Agent{}, ErrNotFound
 	}
 	if why := idName(f.Name); why != "" && !strings.EqualFold(f.Name, s.list[i].Name) {
-		return Agent{}, &Invalid{why}
+		return Agent{}, Agent{}, &Invalid{why}
 	}
 	if why := s.nameTaken(f.Name, id); why != "" {
-		return Agent{}, &Invalid{why}
+		return Agent{}, Agent{}, &Invalid{why}
 	}
 	if why := commandName(f.Name); why != "" && !strings.EqualFold(f.Name, s.list[i].Name) {
-		return Agent{}, &Invalid{why}
+		return Agent{}, Agent{}, &Invalid{why}
 	}
 	if f.Mode != "" && f.Mode != s.list[i].Mode {
-		return Agent{}, &Invalid{ModeFixed}
+		return Agent{}, Agent{}, &Invalid{ModeFixed}
 	}
 	if f.Harness != s.list[i].Harness && FilesWhy(f.Harness, s.list[i].Files) != "" {
-		return Agent{}, &Invalid{FilesOfAnother}
+		return Agent{}, Agent{}, &Invalid{FilesOfAnother}
 	}
 	a := s.list[i]
 	a.set(f)
@@ -606,7 +609,9 @@ func (e Editor) UpdateIf(id ids.AgentID, f Fields, match agentrow.Version) (Agen
 		// 0.7.8 gains none by an edit of its harness or access.
 		a.Login = loginOf(a)
 	}
-	return e.put(i, a, match)
+	was = s.list[i]
+	now, err = e.put(i, a, match)
+	return was, now, err
 }
 
 // put saves a as the agent at i, still at the version match, as one change made
