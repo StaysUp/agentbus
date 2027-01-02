@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -181,24 +182,57 @@ func TestXProcATurnsStepsAreInTheRecord(t *testing.T) {
 // every first call did before 0.8.3 (AGENTBUS_TEST_UNKEPT_HISTORY): its
 // model.requested says so, as a history step with the reads it made, apart
 // from those of the start. A proxy counts every read the runner makes: the
-// two steps' reads are all of them.
+// two steps' reads are all of them. Both ways a call goes: on the tool's own
+// login the runner records it, and on a key control's relay does, once, with the steps the runner's gateway measured
+// (gateway.EditedHeader), which no vendor gets.
 func TestXProcAFirstCallsStepsAreInTheRecord(t *testing.T) {
 	t.Parallel()
-	folder := t.TempDir()
+	for _, access := range []string{"subscription", "openrouter"} {
+		t.Run(access, func(t *testing.T) {
+			t.Parallel()
+			firstCallsSteps(t, access)
+		})
+	}
+}
+
+func firstCallsSteps(t *testing.T, access string) {
 	v := newXVendor(t)
-	x := startServerUpstream(t, v.srv.URL, "claude")
-	bodies, _ := json.Marshal(map[string][]string{"*": {xFresh()}})
+	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + v.srv.URL, "AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + v.srv.URL}, "claude")
+	bodies, _ := json.Marshal(map[string][]string{"*": {xFresh(), xFresh()}})
 	x.setAgentEnv("ABTEST_FAKE_BODIES="+string(bodies), "AGENTBUS_TEST_UNKEPT_HISTORY=1")
+	agent := map[string]any{"home": "person", "mode": "direct", "name": "Caller", "harness": "claude", "access": access}
+	if access == "openrouter" {
+		agent["model"], agent["key_env"] = "claude-x", "AB_TEST_OR_KEY"
+		x.setModelKey("openrouter", "sk-or-v1-FAKE-CONTROL-KEY-0123456789")
+	}
 	c := newReadCounter(t, x.base)
-	x.addRunnerVia(c.srv.URL, "far", folder)
+	x.addRunnerVia(c.srv.URL, "far", t.TempDir())
 	fs := x.folders()
-	session := x.runTurns(fs[0].Ref, fs[0].Machine, "remember the word kiwi")
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(agent))
+	var ag struct{ ID string }
+	if code/100 != 2 || json.Unmarshal(raw, &ag) != nil {
+		t.Fatalf("the agent: %d %s", code, raw)
+	}
+	run := func(body map[string]any) (session, turn string) {
+		t.Helper()
+		body["agent"] = ag.ID
+		code, st := x.startTurnX(body)
+		if code/100 != 2 || st.Turn == "" {
+			t.Fatalf("start: %d %+v", code, st)
+		}
+		waitFor(t, "the turn ended", func() bool { s := x.turnState(st.Turn); return s == "completed" || s == "failed" })
+		if s := x.turnState(st.Turn); s != "completed" {
+			t.Fatalf("the turn %v ended %s", body["prompt"], s)
+		}
+		return st.Session, st.Turn
+	}
+	session, _ := run(map[string]any{"prompt": "remember the word kiwi", "folder_ref": fs[0].Ref, "machine": fs[0].Machine})
 
 	c.take()
-	turn := x.runTurnIn(session, "which word?")
+	_, turn := run(map[string]any{"prompt": "which word?", "session": session})
 	reads, n := c.take()
-	got, raw := x.turnSteps(turn)
-	t.Logf("turn 2: %d reads, %d bytes: %s", reads, n, raw)
+	got, rawTurn := x.turnSteps(turn)
+	t.Logf("turn 2: %d reads, %d bytes: %s", reads, n, rawTurn)
 	start, ok := stepNamed(got.StartSteps, event.StepHistory)
 	if !ok || start.Reads < 1 {
 		t.Fatalf("turn 2's start steps %+v: want a history step with its reads", got.StartSteps)
@@ -210,7 +244,28 @@ func TestXProcAFirstCallsStepsAreInTheRecord(t *testing.T) {
 	if start.Reads+call.Reads != int64(reads) || start.Bytes+call.Bytes != int64(n) {
 		t.Fatalf("the steps name %d+%d reads of %d+%d bytes, the runner made %d of %d", start.Reads, call.Reads, start.Bytes, call.Bytes, reads, n)
 	}
+	// Each of its two calls is in control's record once, and only the first
+	// carries steps.
+	_, b := x.get("/api/v0/sessions/" + session + "/events")
+	var evs struct {
+		Events []event.Event `json:"events"`
+	}
+	if json.Unmarshal(b, &evs) != nil {
+		t.Fatalf("events: %s", b)
+	}
+	var calls []event.Event
+	for _, e := range evs.Events {
+		if e.Turn == turn && e.Kind == event.ModelRequested {
+			calls = append(calls, e)
+		}
+	}
+	if len(calls) != 2 || calls[0].Exchange == calls[1].Exchange || len(calls[0].Steps) != 1 || calls[1].Steps != nil {
+		t.Fatalf("turn 2's calls in the record: %+v; want two, the first with its step", calls)
+	}
 	if got := v.with("which word?"); len(got) == 0 || !strings.Contains(got[0], "remember the word kiwi") {
 		t.Fatal("turn 2's call does not carry the first turn's history")
+	}
+	if got := v.ownHeaders(); len(got) != 0 {
+		t.Fatalf("the vendor got AgentBus's own headers: %v", got)
 	}
 }

@@ -283,7 +283,7 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			}
 			if ok && g.sendExchange && rl == nil && !own {
 				r.Out.Header.Set(ExchangeHeader, ex.id)
-				if v := editedValue(ex.edited, ex.changed); v != "" {
+				if v := editedValue(ex.edited, ex.changed, ex.steps); v != "" {
 					r.Out.Header.Set(EditedHeader, v)
 				}
 				if ex.offLine {
@@ -445,6 +445,9 @@ type exchange struct {
 	// changed: what own replay left out of it (Rewrite's Changed, or a
 	// relayed call's EditedHeader), put on model.requested.
 	changed *event.ReplayChanged
+	// steps: what the gateway did with the turn's first call before sending
+	// it on (or a relayed call's EditedHeader), put on model.requested.
+	steps []event.TurnStep
 	// relayed: control's relay took the call for a runner's turn
 	// (ServeRelayed).
 	relayed bool
@@ -839,8 +842,9 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 	}
 	if rl != nil {
 		// The runner's gateway changed the call (EditedHeader); control's
-		// record says so on its model.responded.
-		ex.edited, ex.changed = rl.Edited, rl.Changed
+		// record says so on its model.responded. What it took before it sent
+		// the call goes on control's model.requested.
+		ex.edited, ex.changed, ex.steps = rl.Edited, rl.Changed, rl.Steps
 	}
 	g.signinOf(ex, r)
 	if runTurn != "" {
@@ -881,9 +885,8 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		replaced := false
 		// firstOnLine: this call fixed its turn's line (offLine), so it is
 		// the turn's first on it, and its model.requested carries the steps
-		// of its preparing (steps).
+		// of its preparing (ex.steps).
 		firstOnLine := false
-		var steps []event.TurnStep
 		bare := false // a side call that offers no tools (sideCall)
 		for _, e := range evs {
 			bare = bare || (evErr == nil && sideCall(e))
@@ -933,7 +936,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			}
 			if reads, n := m.Reads(); firstOnLine {
 				if st, ok := event.StepOf(event.StepHistory, g.now().Sub(began), reads, n); ok {
-					steps = append(steps, st)
+					ex.steps = append(ex.steps, st)
 				}
 			}
 			if left = r.Context().Err() != nil; left {
@@ -980,13 +983,13 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			evs, evErr = g.adapter.RequestEvents(plain)
 		}
 		if evErr != nil {
-			g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: evErr.Error(), Replayed: replayed}})
+			g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: evErr.Error(), Replayed: replayed, Steps: ex.steps}})
 		} else {
 			for i, e := range evs {
 				ex.probe = ex.probe || (e.Kind == event.ModelRequested && e.Probe)
 				if e.Kind == event.ModelRequested {
 					evs[i].Replayed = replayed
-					evs[i].Steps = steps
+					evs[i].Steps = ex.steps
 				}
 			}
 			// A probe starts no turn and has no turn id, a run's included.

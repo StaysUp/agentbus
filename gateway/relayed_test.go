@@ -40,7 +40,7 @@ func relayWith(t *testing.T, a adapter.Adapter, upstream string, refuse *Refusal
 	g.SetLog(logs.printf)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rl := Relayed{Session: "s1", Turn: "t_1", Exchange: r.Header.Get(ExchangeHeader), Path: strings.TrimPrefix(r.URL.Path, "/relay/anthropic"), Refuse: refuse,
-			Edited: EditedOf(r.Header.Get(EditedHeader)), Changed: ChangedOf(r.Header.Get(EditedHeader)),
+			Edited: EditedOf(r.Header.Get(EditedHeader)), Changed: ChangedOf(r.Header.Get(EditedHeader)), Steps: StepsOf(r.Header.Get(EditedHeader)),
 			Header: func(h http.Header) {
 				h.Del("X-Api-Key")
 				h.Set("Authorization", "Bearer "+secret)
@@ -449,7 +449,7 @@ func TestEditedOf(t *testing.T) {
 // passes.
 func TestChangedOf(t *testing.T) {
 	c := &event.ReplayChanged{ReferencesDropped: 1, AnnouncementsDropped: 2, EffortsDropped: 3, ThinkingDropped: 4}
-	v := editedValue([]string{EditedNotes, EditedHistory}, c)
+	v := editedValue([]string{EditedNotes, EditedHistory}, c, nil)
 	if v != "notes,history,references_dropped=1,announcements_dropped=2,efforts_dropped=3,thinking_dropped=4" {
 		t.Errorf("header %q", v)
 	}
