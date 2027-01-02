@@ -187,6 +187,10 @@ func TestClaudeSettingsPinBypassVectors(t *testing.T) {
 	if full["apiKeyHelper"] != "" {
 		t.Errorf("--settings apiKeyHelper = %v, want \"\" (a settings.json helper would preempt the stand-in)", full["apiKeyHelper"])
 	}
+	// Claude Code prints its result in a list with the rest when verbose is on.
+	if full["verbose"] != false {
+		t.Errorf("--settings verbose = %v, want false (a settings.json that turns it on would hide how the turn ended)", full["verbose"])
+	}
 }
 
 // With its limits off Claude Code's own sandbox is off, by a --settings that

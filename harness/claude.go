@@ -644,7 +644,13 @@ func claudeSettings(env map[string]string) []string {
 	// apiKeyHelper (a top-level key) would otherwise run and send its key instead
 	// of control's stand-in, so the relay rejects the turn and the real key
 	// reaches the gateway. "" suppresses it.
-	b, _ := json.Marshal(map[string]any{"env": env, "apiKeyHelper": ""})
+	//
+	// verbose (a top-level key too) would make --output-format json print one
+	// list of every message, where ErrorEnd and DoneEnd read the result alone: a
+	// failed turn lost its reason, and one whose harness stayed up after its
+	// result was not ended. False here wins over a settings.json of the user's or
+	// the folder's and over .claude.json (live on claude 2.1.358, 2027-01-02).
+	b, _ := json.Marshal(map[string]any{"env": env, "apiKeyHelper": "", "verbose": false})
 	return []string{"--settings", string(b)}
 }
 
