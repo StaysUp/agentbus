@@ -329,7 +329,7 @@ def check(c, task, folder, tid, reply, facts):
             and files["c.txt"] is None
     elif task == 3:
         low = (reply or "").lower()
-        k["done"] = "sqlite" in low and "wal" in low and ("machine" in low or "server" in low)
+        k["done"] = "sqlite" in low and bool(re.search(r"\bwal\b", low)) and ("machine" in low or "server" in low)
     elif task == 4:
         t = c.get("turn", id=facts["long_turn"])["turn"]
         k.update(long_turn_state=t.get("state"))
