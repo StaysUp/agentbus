@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // finishTaker is a control that keeps the body of each finish it is sent,
@@ -122,5 +123,59 @@ func TestOnlyAFailedSetupSendsSteps(t *testing.T) {
 				t.Fatalf("finishes %q, want one with no steps", control.bodies)
 			}
 		})
+	}
+}
+
+// startControl answers an attempt's start after its clock moves on took, as
+// a control that takes that long to answer, and keeps each finish.
+type startControl struct {
+	*finishTaker
+	move func()
+}
+
+func (c *startControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/start") {
+		c.move()
+		markControl(w)
+		json.NewEncoder(w).Encode(jobs.AttemptStarted{Attempt: queue.Attempt{ID: "att_1", Number: 1}})
+		return
+	}
+	c.finishTaker.ServeHTTP(w, r)
+}
+
+// The start sent to control is the start's first step (#1033): a control
+// that takes 2 s to answer it shows as a start step of 2 s, on the finish of
+// a turn whose setup then fails (this runner has no scratch folder).
+func TestTheStartSentToControlIsAStep(t *testing.T) {
+	var mu sync.Mutex
+	clk := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { mu.Lock(); defer mu.Unlock(); return clk }
+	control := &startControl{finishTaker: &finishTaker{oneCallFails: newOneCallFails("/never")}, move: func() {
+		mu.Lock()
+		clk = clk.Add(2 * time.Second)
+		mu.Unlock()
+	}}
+	r, _ := endWorld(t, control)
+	eng, err := run.New(run.Config{Store: newOutboxWorld(t).st, BaseURL: testwait.NoServer, ToolsFiles: t.TempDir(), Now: now,
+		TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", RunGrace: time.Second,
+		Wire: func(string, string, run.Access) (run.Launch, error) { return run.Launch{}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cfg.Engine, r.clock = eng, noWait
+	r.work(context.Background(), queue.Job{ID: "job_2", Kind: queue.KindTurn, Turn: "t_2", Session: "s_2",
+		Spec: queue.Spec{Harness: "claude", Prompt: "hi", Scratch: "s_2", Workspace: "s_2"}}, queue.Attempt{ID: "att_1", Number: 1})
+	control.mu.Lock()
+	defer control.mu.Unlock()
+	if len(control.bodies) != 1 {
+		t.Fatalf("control got %d finishes, want 1", len(control.bodies))
+	}
+	var f jobs.FinishCall
+	if err := json.Unmarshal(control.bodies[0], &f); err != nil || f.Reason != queue.ReasonSetup {
+		t.Fatalf("the finish %s: %v, want a failed setup", control.bodies[0], err)
+	}
+	res, _ := queue.ReadResult(f.Result)
+	if len(res.Steps) == 0 || res.Steps[0] != (event.TurnStep{Step: event.StepStart, MS: 2000}) {
+		t.Fatalf("the finish's steps %+v, want a start step of 2000 ms first", res.Steps)
 	}
 }

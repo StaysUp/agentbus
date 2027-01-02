@@ -64,7 +64,7 @@ func (s *Steps) Begin(step string) (end func()) {
 
 // stepOrder is the order steps are listed in, whatever order they were
 // timed in.
-var stepOrder = []string{event.StepWait, event.StepHistory, event.StepHome, event.StepFolder}
+var stepOrder = []string{event.StepStart, event.StepWait, event.StepHistory, event.StepHome, event.StepFolder}
 
 // List is the steps as the record keeps them, in their fixed order, by
 // event.StepOf's rule: nil for a nil Steps, and when nothing took time.

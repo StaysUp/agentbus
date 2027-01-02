@@ -1438,6 +1438,11 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		stopStarting()
 	}()
 	var status int
+	// The turn is the runner's from its take: each wait until its agent
+	// starts is timed as a step of its start (run.Steps), by the engine's
+	// clock, the start sent to control first.
+	at.steps = run.NewSteps(r.now, at.reads.Reads)
+	endStart := at.steps.Begin(event.StepStart)
 	startEnd := at.await(starting, forStart, func(context.Context) verdict {
 		var err error
 		var e jobs.JobError
@@ -1445,6 +1450,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		return verdictOf(status, err)
 	})
 	stopStarting()
+	endStart()
 	if startEnd != awaitHeard || status != http.StatusOK {
 		r.cfg.Logf("job %s start failed: %d", job.ID, status)
 		return
@@ -1463,9 +1469,6 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	}
 	at.mu.Unlock()
 	at.heardNotes(st.Notes)
-	// The turn is the runner's from here: each wait until its agent starts
-	// is timed as a step of its start (run.Steps), by the engine's clock.
-	at.steps = run.NewSteps(r.now, at.reads.Reads)
 	// What the job may change in the runner's folder is measured on every
 	// walk while it runs, and once more after (storage.go).
 	touched := touchOf(job)
