@@ -552,7 +552,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		cfg.Personal, cfg.Homes = true, homes
 	}
 	if c.replay {
-		cfg.ReplayBase = func(agent, session string) (engine.ReplayPlan, error) {
+		cfg.ReplayBase = func(agent, session, _ string) (engine.ReplayPlan, error) {
 			replayAsked = append(replayAsked, agent)
 			return engine.ReplayPlan{Turn: lastTurn[session]}, nil
 		}

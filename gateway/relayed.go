@@ -37,8 +37,8 @@ const ExchangeHeader = "X-Agentbus-Exchange"
 // EditedHeader carries to control's relay what the runner's gateway changed
 // in a call's request (Rewrite's Edited), so control's record of the call
 // says it. Its value is read only as words of a fixed list (EditedOf) and as
-// counts under words of a fixed list (ChangedOf), never as text, and a vendor
-// never gets it.
+// counts under words of a fixed list (ChangedOf, StepsOf), never as text, and a
+// vendor never gets it.
 const EditedHeader = "X-Agentbus-Edited"
 
 // LineHeader carries to control's relay the runner's gateway's word that a
@@ -85,14 +85,37 @@ func EditedOf(v string) []string {
 	return out
 }
 
+// stepCount is one count of a step and its word in EditedHeader.
+type stepCount struct {
+	word string
+	n    *int64
+}
+
+// historyCounts are the counts of h, a call's history step, under their fixed
+// words: how long the runner's gateway put the history in front of the call,
+// with what reads.
+func historyCounts(h *event.TurnStep) [3]stepCount {
+	return [3]stepCount{{"history_ms", &h.MS}, {"history_reads", &h.Reads}, {"history_bytes", &h.Bytes}}
+}
+
 // editedValue is EditedHeader's value: the words of edited, then each count
-// of changed that is not zero as word=n.
-func editedValue(edited []string, changed *event.ReplayChanged) string {
+// of changed, and of the call's history step, that is not zero as word=n.
+func editedValue(edited []string, changed *event.ReplayChanged, steps []event.TurnStep) string {
 	out := slices.Clone(edited)
 	if changed != nil {
 		for _, c := range changed.Counts() {
 			if *c.N > 0 {
 				out = append(out, c.Word+"="+strconv.Itoa(*c.N))
+			}
+		}
+	}
+	for _, s := range steps {
+		if s.Step != event.StepHistory {
+			continue // the one step a gateway measures
+		}
+		for _, c := range historyCounts(&s) {
+			if *c.n > 0 {
+				out = append(out, c.word+"="+strconv.FormatInt(*c.n, 10))
 			}
 		}
 	}
@@ -125,6 +148,31 @@ func ChangedOf(v string) *event.ReplayChanged {
 	return &out
 }
 
+// StepsOf reads the call's history step in EditedHeader's value: the counts
+// under the words of historyCounts, each a number above 0. Anything else in it
+// is dropped; nil when no count is left. The caller checks the step as any a
+// runner sends (event.CheckSteps).
+func StepsOf(v string) []event.TurnStep {
+	h := event.TurnStep{Step: event.StepHistory}
+	found := false
+	for _, p := range strings.Split(v, ",") {
+		word, num, _ := strings.Cut(strings.TrimSpace(p), "=")
+		n, err := strconv.ParseInt(num, 10, 64)
+		if err != nil || n < 1 {
+			continue
+		}
+		for _, c := range historyCounts(&h) {
+			if c.word == word {
+				*c.n, found = n, true
+			}
+		}
+	}
+	if !found {
+		return nil
+	}
+	return []event.TurnStep{h}
+}
+
 // Relayed is a model call control's relay took from a runner's gateway: the
 // turn its token names, and what control adds to it.
 type Relayed struct {
@@ -140,6 +188,10 @@ type Relayed struct {
 	// Changed is what its own replay left out of the request, as counts
 	// (EditedHeader, read by ChangedOf).
 	Changed *event.ReplayChanged
+	// Steps are what the runner's gateway did with the call before it sent
+	// it on, when it is its turn's first (EditedHeader, read by StepsOf, and
+	// checked by the relay): the call's model.requested carries them.
+	Steps []event.TurnStep
 	// OffLine is the runner's gateway's word that the call offers tools off
 	// its turn's line (LineHeader, read by OffLineOf): it is a side call.
 	OffLine bool
@@ -279,7 +331,7 @@ func (g *Gateway) cutRequest(rl *relayed, r *http.Request) {
 	}
 	ex := &exchange{id: id, session: rl.Session, client: clientName(r.UserAgent()), turn: rl.Turn, start: g.now(), relayed: true}
 	g.track(ex, rl.Session, rl.Turn)
-	g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: RequestCut}, {Kind: event.ModelResponded, Error: RequestCut}})
+	g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: RequestCut, Steps: rl.Steps}, {Kind: event.ModelResponded, Error: RequestCut}})
 	g.flushed(ex.done)
 }
 

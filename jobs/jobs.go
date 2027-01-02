@@ -310,6 +310,23 @@ const (
 // its runner measured them. A runner sends it only to a control whose answers name
 // 29 or more, so a control of 28 is sent no key it would refuse. Control still takes
 // runners of 26 to 28, which send none.
+// 29 also: a runner reads an earlier turn of its session in one read
+// (ReadTurnRecord: every value and call of the turn, and of the turns its
+// history is built on, each piece once), and the session's turns for the
+// history budget in two (ReadTurnStarts, each turn's prompt keys in place of
+// its prompt; ReadTurnPrompts, the few it needs, at most MaxPromptTurns a
+// read), where it made one read for each call and two for each turn of the
+// session (#1035). Each of the three answers with one stream (StreamType),
+// one HistoryEntry a line, written as control walks its record once: no
+// page, no cursor, no second walk, and no lock or transaction of control's
+// store held while a line is written. A piece reference names a piece sent
+// earlier in the same stream. The last line is End; a stream without it (cut,
+// control stopped, an error after the first line) is thrown away and read
+// again by the await rule. One line keeps a single read's size limit; the
+// stream has none, and the runner cuts one that stands still, not one that
+// goes on. It reads them only in a turn it took, and a control of 28 gives a
+// runner of 29 no turn (speaks), so it reads them with no check of control's
+// protocol. Control still answers every earlier read for runners of 26 to 28.
 // 29 also: an attempt's agent comes with its files as path, hash and size
 // (TurnAgent.Files), where it came with the texts of its memory files. A runner
 // fetches the bytes it does not hold by their hash (FileAsk), and only those its
@@ -320,7 +337,16 @@ const (
 // queue.HomeLogin.Ended). A control of 28 knows neither field and would refuse every
 // report that has one, for its shape; it refuses the runner instead, as one of 27
 // does a runner of 28. A runner of 28 says nothing of it and is still given every job.
-// No release spoke 29 without all four.
+// 29 also: a runner reports the waits of a turn's start as steps
+// (event.TurnStep): on its run.started, on the model.requested of its first call,
+// and, for a turn whose setup failed, in its finish's result (queue.Result
+// Steps), which control copies onto turn.ended. It sends them with no check
+// of control's protocol: control reads a record's events and a finish's
+// result with no strict check of their fields, so a control of 28 would
+// drop them unread, and it gives a runner of 29 no turn anyway. A runner of
+// 26 to 28 sends none, and its turns show no steps.
+// No release spoke 29 without all six: the rules, the load, the history
+// reads, the files, the steps and the logins that ended.
 const ProtocolVersion = 29
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is
@@ -1493,7 +1519,10 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 						st.Signin = cmp.Or(st.Signin, queue.AgentRemovedWhy(ids.SessionID(j.Session)))
 					} else {
 						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Rules: above}
-						if st.Agent.Files, err = s.cfg.Queue.PinFiles(rn.ID, a.ID, a.Number, ag.Files); err != nil {
+						// Only a turn asked in a home the runner builds is given the
+						// files: one asked in the person's home, before or after an edit
+						// of the agent's home, writes none there (filesOf).
+						if st.Agent.Files, err = s.cfg.Queue.PinFiles(rn.ID, a.ID, a.Number, filesOf(j.Spec, ag)); err != nil {
 							s.queueError(w, err)
 							return
 						}
@@ -1676,6 +1705,17 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		return
 	}
 	f := b.finish()
+	// A turn whose setup failed carries its steps in its result, for its
+	// turn.ended (ended.go), which leaves out steps that fail the check
+	// the record's events have (event.CheckSteps). The log says so here,
+	// where the finish comes in.
+	if f.Reason == queue.ReasonSetup {
+		if res, err := queue.ReadResult(f.Result); err == nil {
+			if why := event.CheckSteps(event.TurnEnded, res.Steps); why != "" {
+				s.stepsLeftOut("attempt", r.PathValue("id"), why)
+			}
+		}
+	}
 	if s.fin == nil {
 		// No record: nothing to write first, so the finish ends the job.
 		j, err := s.cfg.Queue.End(rn.ID, r.PathValue("id"), b.Number, f)

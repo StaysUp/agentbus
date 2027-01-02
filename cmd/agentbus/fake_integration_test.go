@@ -374,6 +374,12 @@ func fakeAgent() {
 		} else if tok := claudeGatewayEnv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
 			req.Header.Set("anthropic-beta", "oauth-2025-04-20")
+		} else if tok := os.Getenv("ABTEST_FAKE_MACHINE_LOGIN"); tok != "" && claudeGatewayEnv("CLAUDE_SECURESTORAGE_CONFIG_DIR") == "" {
+			// With ABTEST_FAKE_MACHINE_LOGIN, the machine's own login, which
+			// Claude Code reads from the machine's store when its store variable
+			// is set and empty, as a turn on login machine runs it.
+			req.Header.Set("Authorization", "Bearer "+tok)
+			req.Header.Set("anthropic-beta", "oauth-2025-04-20")
 		}
 		// With ABTEST_FAKE_BETA, a call whose own body holds "with the beta"
 		// carries it as its anthropic-beta.

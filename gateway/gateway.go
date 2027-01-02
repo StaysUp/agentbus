@@ -283,7 +283,7 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			}
 			if ok && g.sendExchange && rl == nil && !own {
 				r.Out.Header.Set(ExchangeHeader, ex.id)
-				if v := editedValue(ex.edited, ex.changed); v != "" {
+				if v := editedValue(ex.edited, ex.changed, ex.steps); v != "" {
 					r.Out.Header.Set(EditedHeader, v)
 				}
 				if ex.offLine {
@@ -309,6 +309,14 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 // request headers to read passes both as true, which takes nothing out.
 type Rewriter interface {
 	Rewrite(session, turn string, body []byte, betas Betas) Rewrite
+}
+
+// ContextRewriter is a Rewriter whose preparing of a call stops when the
+// agent leaves it: ctx is the call's, which ends when the agent closes its
+// connection (#1036). The gateway uses it in place of Rewrite when the
+// Rewriter has it.
+type ContextRewriter interface {
+	RewriteContext(ctx context.Context, session, turn string, body []byte, betas Betas) Rewrite
 }
 
 // Betas is what a request's anthropic-beta header lines say that own replay
@@ -368,6 +376,10 @@ type Rewrite struct {
 	// could not be read). The events it returns are emitted for the
 	// exchange.
 	Replied func(status int) []event.Event
+	// Left says the agent left the call while it was prepared, and that
+	// stopped it: nothing else of the answer stands, and the gateway
+	// records the call as one the agent closed (ContextRewriter).
+	Left bool
 }
 
 // Refusal is an answer the gateway gives in the vendor's place.
@@ -433,6 +445,9 @@ type exchange struct {
 	// changed: what own replay left out of it (Rewrite's Changed, or a
 	// relayed call's EditedHeader), put on model.requested.
 	changed *event.ReplayChanged
+	// steps: what the gateway did with the turn's first call before sending
+	// it on (or a relayed call's EditedHeader), put on model.requested.
+	steps []event.TurnStep
 	// relayed: control's relay took the call for a runner's turn
 	// (ServeRelayed).
 	relayed bool
@@ -671,6 +686,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // serve records and forwards a call of session, and of the run turn runTurn
 // when it is set; r's path is the vendor's.
 func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn string) {
+	// The call's arrival: its time to be sent on is counted from here
+	// (Prepared).
+	arrived := g.now()
 	// A query escaped past what is read cannot be known to hold no token,
 	// nor be learned by redaction: refused before anything is kept (review
 	// r11). This reads only what the agent sent, never what goes on. A
@@ -824,8 +842,9 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 	}
 	if rl != nil {
 		// The runner's gateway changed the call (EditedHeader); control's
-		// record says so on its model.responded.
-		ex.edited, ex.changed = rl.Edited, rl.Changed
+		// record says so on its model.responded. What it took before it sent
+		// the call goes on control's model.requested.
+		ex.edited, ex.changed, ex.steps = rl.Edited, rl.Changed, rl.Steps
 	}
 	g.signinOf(ex, r)
 	if runTurn != "" {
@@ -864,6 +883,10 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		// place (Codex review, 2026-12-15).
 		evs, evErr := g.adapter.RequestEvents(plain)
 		replaced := false
+		// first, when set: this call is its turn's first on its line
+		// (lineOf), so its model.requested carries what it waited for, and
+		// what the calls before it that went nowhere did (ex.steps).
+		var first *waited
 		bare := false // a side call that offers no tools (sideCall)
 		for _, e := range evs {
 			bare = bare || (evErr == nil && sideCall(e))
@@ -874,7 +897,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		if rl != nil {
 			ex.offLine = rl.OffLine && !bare
 		} else {
-			ex.offLine = evErr == nil && runTurn != "" && g.offLine(session, runTurn, evs, plain)
+			ex.offLine, first = g.lineOf(session, runTurn, evs, plain, evErr == nil && runTurn != "")
 		}
 		ex.side = bare || ex.offLine
 		// A call the guard refused earlier goes back to the model under its
@@ -896,34 +919,69 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			ex.files = g.files(session, runTurn)
 		}
 		var replayed int
+		left := false
 		// A call off the turn's line still goes to the rewriter, whose own
 		// rule for the main thread passes it on unchanged (replay isMain),
 		// so a main request is never sent without its history on this
 		// gateway's word alone.
 		if g.rewrite != nil && runTurn != "" && rl == nil && !bare {
-			rw := g.rewrite.Rewrite(session, runTurn, plain, betasOf(r.Header))
-			g.emit(ex, rw.Events)
-			if rw.Refuse != nil {
-				// The agent's own request is kept: it shows the layout the
-				// rewriter could not use.
-				g.keepBody(ex, plain)
-				g.flushed(ex.done)
-				w.Header().Set("Content-Type", rw.Refuse.ContentType)
-				w.WriteHeader(rw.Refuse.Status)
-				_, _ = w.Write(rw.Refuse.Body)
-				return
+			var rw Rewrite
+			// The history step: the rewriter's time, and the reads of
+			// control's record made for this call (Meter).
+			m, began := &Meter{}, g.now()
+			if c, ok := g.rewrite.(ContextRewriter); ok {
+				rw = c.RewriteContext(WithMeter(r.Context(), m), session, runTurn, plain, betasOf(r.Header))
+			} else {
+				rw = g.rewrite.Rewrite(session, runTurn, plain, betasOf(r.Header))
 			}
-			ex.replied = rw.Replied
-			ex.edited, ex.changed = rw.Edited, rw.Changed
-			if rw.Body != nil {
-				// What the vendor gets, sent plain: a compressed request is
-				// decoded once and not compressed again.
-				plain, replayed, replaced = rw.Body, rw.Replayed, true
-				r.Body = io.NopCloser(bytes.NewReader(plain))
-				r.ContentLength = int64(len(plain))
-				r.Header.Del("Content-Encoding")
-				if rw.Header != nil {
-					rw.Header(r.Header)
+			if first != nil {
+				first.add(g.now().Sub(began), m)
+				ex.steps = first.steps()
+			}
+			if left = r.Context().Err() != nil; left {
+				// The agent left while its call was prepared: the call goes
+				// nowhere, and is recorded as the agent's own request, closed
+				// (leftUnsent). What the preparing decided before it stopped
+				// stands, and what it took goes back (Replied with 0); a
+				// refusal it stopped in does not stand.
+				if rw.Refuse == nil {
+					ex.replied = rw.Replied
+				}
+				if !rw.Left {
+					g.emit(ex, rw.Events)
+				}
+				if first != nil && g.sendExchange && !own {
+					// Control records this turn's calls as they reach its
+					// relay, and this one does not: the next says it.
+					g.owe(session, runTurn, first)
+				}
+			} else {
+				g.emit(ex, rw.Events)
+				if rw.Refuse != nil {
+					if first != nil {
+						g.owe(session, runTurn, first)
+					}
+					// The agent's own request is kept: it shows the layout the
+					// rewriter could not use.
+					g.keepBody(ex, plain)
+					g.flushed(ex.done)
+					w.Header().Set("Content-Type", rw.Refuse.ContentType)
+					w.WriteHeader(rw.Refuse.Status)
+					_, _ = w.Write(rw.Refuse.Body)
+					return
+				}
+				ex.replied = rw.Replied
+				ex.edited, ex.changed = rw.Edited, rw.Changed
+				if rw.Body != nil {
+					// What the vendor gets, sent plain: a compressed request is
+					// decoded once and not compressed again.
+					plain, replayed, replaced = rw.Body, rw.Replayed, true
+					r.Body = io.NopCloser(bytes.NewReader(plain))
+					r.ContentLength = int64(len(plain))
+					r.Header.Del("Content-Encoding")
+					if rw.Header != nil {
+						rw.Header(r.Header)
+					}
 				}
 			}
 		}
@@ -932,12 +990,13 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			evs, evErr = g.adapter.RequestEvents(plain)
 		}
 		if evErr != nil {
-			g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: evErr.Error(), Replayed: replayed}})
+			g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: evErr.Error(), Replayed: replayed, Steps: ex.steps}})
 		} else {
 			for i, e := range evs {
 				ex.probe = ex.probe || (e.Kind == event.ModelRequested && e.Probe)
 				if e.Kind == event.ModelRequested {
 					evs[i].Replayed = replayed
+					evs[i].Steps = ex.steps
 				}
 			}
 			// A probe starts no turn and has no turn id, a run's included.
@@ -946,8 +1005,40 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			}
 			g.emit(ex, evs)
 		}
+		if left {
+			g.leftUnsent(w, ex)
+			return
+		}
 	}
+	notePrepared(r, g.now().Sub(arrived).Milliseconds())
 	g.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), exchangeKey{}, ex)))
+}
+
+// StatusAgentLeft is the status a call the agent left is answered and
+// logged with: no vendor answered it, and no one reads the answer. It is the
+// number other proxies log for it (nginx's 499).
+const StatusAgentLeft = 499
+
+// leftUnsent ends a call the agent left while it was prepared, before it
+// was sent: recorded as one the agent closed, as a call it closes while the
+// vendor is answering is (errorHandler), and counted as written as soon as
+// that record is, so the turn's end waits for nothing more of it (Settle).
+func (g *Gateway) leftUnsent(w http.ResponseWriter, ex *exchange) {
+	g.answered(ex, 0)
+	latency := g.now().Sub(ex.start).Milliseconds()
+	g.logLeft(ex.session, ex.turn, ex.id, latency, false)
+	g.emit(ex, []event.Event{{Kind: event.ModelResponded, Error: AgentClosed, LatencyMS: &latency}})
+	g.flushed(ex.done)
+	w.WriteHeader(StatusAgentLeft)
+}
+
+// logLeft says in the service log that the agent closed a call, and whether
+// it had been sent to the vendor.
+func (g *Gateway) logLeft(session, turn, exchange string, after int64, sent bool) {
+	if g.logf != nil {
+		g.logf("gateway.agent_left vendor=%s prefix=%s session=%s turn=%s exchange=%s after_ms=%d sent=%t",
+			g.adapter.Vendor(), g.prefix, session, turn, exchange, after, sent)
+	}
 }
 
 // turnID names a turn: "t_" and the first 16 hex characters of the SHA-256 of
@@ -1172,7 +1263,15 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 		relayFailed(w, msg, reason)
 		return
 	}
-	// The agent that closed its connection reads no reply; any other gets 502.
+	// The agent that closed its connection reads no reply, and the log says
+	// it left (StatusAgentLeft); any other gets 502.
+	if status == 0 && errors.Is(err, context.Canceled) {
+		if ok {
+			g.logLeft(ex.session, ex.turn, ex.id, g.now().Sub(ex.start).Milliseconds(), true)
+		}
+		w.WriteHeader(StatusAgentLeft)
+		return
+	}
 	http.Error(w, "gateway: "+msg, http.StatusBadGateway)
 }
 
@@ -1461,6 +1560,44 @@ const maxLines = 4096
 type turnLine struct {
 	sum [sha256.Size]byte
 	seq uint64
+	// owed is what the calls of the line that went nowhere waited for, until
+	// a call of it takes it (lineOf): the next one, which then carries it
+	// with its own. Nil while a call has it, and once one was recorded.
+	owed *waited
+}
+
+// waited is what a turn's first call waited for before it could be sent on:
+// its own preparing, and that of each call before it that went nowhere.
+type waited struct {
+	took         time.Duration
+	reads, bytes int64
+}
+
+// add counts one call's preparing.
+func (w *waited) add(took time.Duration, m *Meter) {
+	reads, n := m.Reads()
+	w.took, w.reads, w.bytes = w.took+took, w.reads+reads, w.bytes+n
+}
+
+// steps is w as the steps of a model.requested.
+func (w *waited) steps() []event.TurnStep {
+	if st, ok := event.StepOf(event.StepHistory, w.took, w.reads, w.bytes); ok {
+		return []event.TurnStep{st}
+	}
+	return nil
+}
+
+// owe leaves w to the turn's next call on its line, as the call that had it
+// went nowhere: own replay refused it, as when a read of control failed, and
+// the agent tries again. A turn whose line went meanwhile keeps nothing.
+func (g *Gateway) owe(session, turn string, w *waited) {
+	g.openMu.Lock()
+	defer g.openMu.Unlock()
+	k := turnKey{session, turn}
+	if l, ok := g.lines[k]; ok {
+		l.owed = w
+		g.lines[k] = l
+	}
 }
 
 // EndTurn lets the run turn (session, turn)'s line go (offLine): its agent
@@ -1499,6 +1636,20 @@ func (g *Gateway) EndTurn(session, turn string) {
 // of a turn whose prompt cannot be read (no SetPrompts, no turn.started, an
 // empty prompt) are never off the line.
 func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) bool {
+	off, _ := g.lineOf(session, turn, evs, body, true)
+	return off
+}
+
+// lineOf is offLine for a call whose line is read (read). first, when set,
+// says the call is its turn's first as far as the record goes, and holds what
+// the calls before it waited for: this call fixed its turn's line, or every
+// call of the line before it went nowhere (owe). One call at a time has it,
+// so no wait is counted twice. (A line let go is fixed again by the next
+// call, which then reads as first.)
+func (g *Gateway) lineOf(session, turn string, evs []event.Event, body []byte, read bool) (off bool, first *waited) {
+	if !read {
+		return false, nil
+	}
 	tools := false
 	for _, e := range evs {
 		if e.Kind == event.ModelRequested {
@@ -1506,25 +1657,25 @@ func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) 
 		}
 	}
 	if !tools || g.prompts == nil {
-		return false
+		return false, nil
 	}
 	line := sha256.Sum256(g.adapter.Line(body))
 	k := turnKey{session, turn}
-	if off, known := g.onLine(k, line); known {
-		return off
+	if off, first, known := g.onLine(k, line); known {
+		return off, first
 	}
 	prompt, found := g.prompts(session, turn)
 	if !found || strings.TrimSpace(prompt) == "" {
-		return false
+		return false, nil
 	}
 	if !g.adapter.Prompted(body, prompt) {
-		return true
+		return true, nil
 	}
 	g.openMu.Lock()
 	defer g.openMu.Unlock()
 	if first, ok := g.lines[k]; ok {
 		// Another request fixed it meanwhile.
-		return first.sum != line
+		return first.sum != line, nil
 	}
 	if len(g.lines) >= maxLines {
 		seqs := make([]uint64, 0, len(g.lines))
@@ -1541,22 +1692,27 @@ func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) 
 	}
 	g.lineSeq++
 	g.lines[k] = turnLine{sum: line, seq: g.lineSeq}
-	return false
+	return false, &waited{}
 }
 
 // onLine compares line with turn k's line, when it is known: off says it is
-// another. Each call of the turn makes its line new again, so the bound lets
+// another. A call on the line takes what is owed on it (turnLine). Each call of
+// the turn makes its line new again, so the bound lets
 // go of the lines least recently used.
-func (g *Gateway) onLine(k turnKey, line [sha256.Size]byte) (off, known bool) {
+func (g *Gateway) onLine(k turnKey, line [sha256.Size]byte) (off bool, owed *waited, known bool) {
 	g.openMu.Lock()
 	defer g.openMu.Unlock()
-	first, ok := g.lines[k]
+	l, ok := g.lines[k]
 	if !ok {
-		return false, false
+		return false, nil, false
 	}
 	g.lineSeq++
-	g.lines[k] = turnLine{sum: first.sum, seq: g.lineSeq}
-	return first.sum != line, true
+	l.seq = g.lineSeq
+	if off = l.sum != line; !off {
+		owed, l.owed = l.owed, nil
+	}
+	g.lines[k] = l
+	return off, owed, true
 }
 
 // admit says whether a schema.unexpected shape is new to the exchange and

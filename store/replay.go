@@ -454,6 +454,78 @@ func (s *Store) SessionTurns(session string) ([]string, error) {
 	return out, nil
 }
 
+// TurnStartRow is a turn's start as TurnStarts reads it: its id, whether it
+// got the earlier turns as text, and the keys of its prompt (TurnStarts' keys).
+type TurnStartRow struct {
+	Turn       string
+	Transcript bool
+	Context    int // how many bytes of its prompt come before the person's own words
+	Keys       []string
+}
+
+// turnStartsBatch is how many turns TurnStarts reads in one statement.
+var turnStartsBatch = 512
+
+// TurnStarts walks every turn of the session once, in SessionTurns' order
+// (newest first, one for each turn.started), each with the values of its
+// turn's first turn.started: whether it got the earlier turns as text, and
+// the keys of its prompt (as TurnStart reads it: the context, then the
+// text). It holds one prompt at a time: keys is called on each as it is
+// read, and only what it returns is kept. The walk is of the record as it
+// was at its start, and in batches: each is read by a statement of its own,
+// which has ended before each is called on its rows, so a slow each holds
+// nothing of the store.
+func (s *Store) TurnStarts(session string, keys func(prompt string) []string, each func(TurnStartRow) error) error {
+	var below int64
+	if err := s.r.QueryRow(`SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session = ?`, session).Scan(&below); err != nil {
+		return fmt.Errorf("store: read turns: %w", err)
+	}
+	for {
+		batch, last, err := s.turnStarts(session, below, keys)
+		if err != nil {
+			return err
+		}
+		for _, row := range batch {
+			if err := each(row); err != nil {
+				return err
+			}
+		}
+		if len(batch) < turnStartsBatch {
+			return nil
+		}
+		below = last
+	}
+}
+
+// turnStarts is one batch of TurnStarts: the turn.started rows of session
+// below seq below, newest first, and the seq of the last.
+func (s *Store) turnStarts(session string, below int64, keys func(string) []string) ([]TurnStartRow, int64, error) {
+	rows, err := s.r.Query(`SELECT e.seq, e.turn, json_extract(f.data, '$.text'), json_extract(f.data, '$.context'),
+		json_extract(f.data, '$.continuity')
+		FROM events e JOIN events f ON f.seq = (SELECT MIN(g.seq) FROM events g INDEXED BY events_by_turn
+			WHERE g.turn = e.turn AND g.session = e.session AND g.kind = 'turn.started')
+		WHERE e.session = ? AND e.kind = 'turn.started' AND e.turn <> '' AND e.seq < ?
+		ORDER BY e.seq DESC LIMIT ?`, session, below, turnStartsBatch)
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: read turns: %w", err)
+	}
+	defer rows.Close()
+	var out []TurnStartRow
+	var last int64
+	for rows.Next() {
+		var t string
+		var p, c, k sql.NullString
+		if err := rows.Scan(&last, &t, &p, &c, &k); err != nil {
+			return nil, 0, fmt.Errorf("store: read turns: %w", err)
+		}
+		out = append(out, TurnStartRow{Turn: t, Transcript: k.String == "transcript", Context: len(c.String), Keys: keys(c.String + p.String)})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("store: read turns: %w", err)
+	}
+	return out, last, nil
+}
+
 // Call is one model call of a turn, from its model.requested, and what its
 // model.responded says, if one is stored.
 type Call struct {

@@ -192,3 +192,51 @@ func TestTurnBudget(t *testing.T) {
 		}
 	}
 }
+
+// TurnStarts walks the session's turns once, as SessionTurns lists them,
+// each with its first turn.started's values, in batches: a turn.started
+// stored in the middle of the walk is not in it, and no turn comes twice.
+func TestTurnStartsIsOneWalk(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	batch := turnStartsBatch
+	turnStartsBatch = 2
+	t.Cleanup(func() { turnStartsBatch = batch })
+	now := time.Now().UTC()
+	for i, e := range []event.Event{
+		{Turn: "t1", Text: "one"}, {Turn: "t2", Text: "two"}, {Turn: "t1", Text: "one again"},
+		{Turn: "t3", Text: "three", Continuity: "transcript"}, {Turn: "t4", Text: "four"},
+	} {
+		e.ID, e.Kind, e.Session, e.Time = "e"+string(rune('0'+i)), event.TurnStarted, "s", now
+		if _, _, err := s.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := s.SessionTurns("s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	var prompts []string
+	err = s.TurnStarts("s", func(p string) []string { return []string{p} }, func(r TurnStartRow) error {
+		if len(got) == 1 {
+			if _, _, err := s.Append(event.Event{ID: "late", Kind: event.TurnStarted, Session: "s", Turn: "t_late", Time: now}); err != nil {
+				return err
+			}
+		}
+		got = append(got, r.Turn)
+		prompts = append(prompts, r.Keys[0])
+		if r.Turn == "t3" != r.Transcript {
+			t.Errorf("turn %s: transcript %v", r.Turn, r.Transcript)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the walk read %v, want %v", got, want)
+	}
+	if !reflect.DeepEqual(prompts, []string{"four", "three", "two", "one"}) {
+		t.Fatalf("prompts %v: each must be its turn's first", prompts)
+	}
+}

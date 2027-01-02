@@ -260,6 +260,10 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// control in between.
 	c.startHold = getenv("AGENTBUS_TEST_START_HOLD")
 	c.setupHold = getenv("AGENTBUS_TEST_SETUP_HOLD")
+	// Env only, like the holds: a cross-process test has a runner drop the
+	// history it built before a turn started, so the turn's first call
+	// builds it again from control's record, as a call did before 0.8.3.
+	c.unkeptHistory = getenv("AGENTBUS_TEST_UNKEPT_HISTORY") != ""
 	// Env only, like the start hold: a cross-process test holds control's
 	// answer to a take that hands a runner a turn, so the runner can be told
 	// to stop in between.
@@ -479,6 +483,11 @@ type config struct {
 	// setupHold, test only (AGENTBUS_TEST_SETUP_HOLD): a runner holds each
 	// started turn before its setup until something is at this path.
 	setupHold string
+	// unkeptHistory, test only (AGENTBUS_TEST_UNKEPT_HISTORY): a runner
+	// drops what it read and built of a turn's history before the turn
+	// started (runner.History.Done), so its first model call reads and
+	// builds it again.
+	unkeptHistory bool
 	// takeHold, test only (AGENTBUS_TEST_TAKE_HOLD): control holds its
 	// answer to each take that hands a runner a turn until something is at
 	// this path (holdTake).
@@ -548,7 +557,8 @@ type config struct {
 	clockSkew time.Duration
 	// clockSkewFile, test only (AGENTBUS_TEST_CLOCK_SKEW_FILE): the queue's
 	// clock is moved on by the milliseconds this file holds as well, read at
-	// every reading, so a test moves it while control runs.
+	// every reading, so a test moves it while control runs; and so is a
+	// runner's engine's, which times a turn's start (engineNow).
 	clockSkewFile string
 	// diskFree, when set, is the free space the runner reports for its
 	// folder's disk (AGENTBUS_TEST_DISK_FREE), read at every reading: tests
@@ -1105,7 +1115,7 @@ func start(c config) (*service, error) {
 		replaySrc, engineHistory = hist, hist
 	}
 	var notes *lazyNotes
-	var replayBase func(string, string) (engine.ReplayPlan, error)
+	var replayBase func(string, string, string) (engine.ReplayPlan, error)
 	if !c.noReplay {
 		claudeReplay, codexReplay, chatReplay = replay.New(replaySrc), replay.NewCodex(replaySrc), replay.NewChatCompletions(replaySrc)
 		// The history budget is the person's setting on control (the policy's
@@ -1122,7 +1132,7 @@ func start(c config) (*service, error) {
 			r.SetBudget(budget)
 			r.SetNotes(notes)
 		}
-		replayBase = func(agent, session string) (engine.ReplayPlan, error) {
+		replayBase = func(agent, session, turn string) (engine.ReplayPlan, error) {
 			// Each harness names the history format own replay uses for it.
 			r := claudeReplay
 			if h, ok := harness.Get(agent); ok {
@@ -1133,7 +1143,14 @@ func start(c config) (*service, error) {
 					r = chatReplay
 				}
 			}
-			return replayPlan(r.Base(session))
+			plan, err := r.BaseFor(session, turn)
+			if c.unkeptHistory && hist != nil {
+				// What was read and built for the turn goes, as at its
+				// attempt's end (runner.History.Done, which has own replay
+				// forget it).
+				hist.Done(session, turn)
+			}
+			return replayPlan(plan, err)
 		}
 	}
 	baseURL := "http://" + agentAddr(ln.Addr())
@@ -1199,7 +1216,7 @@ func start(c config) (*service, error) {
 		// A turn's temp folder is in the machine's short root of them
 		// (engine.TurnTempRoot), in a folder of this runner's own.
 		tempRoot := engine.TurnTempRoot(c.getenvOr())
-		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, RunnerName: runnerName, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
+		eng, err = engine.New(engine.Config{Now: c.engineNow(), Store: st, History: engineHistory, RunnerName: runnerName, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), AgentHomes: agentHomesIn(c.work), Personal: c.builtin != nil,
 			TreeDir: filepath.Join(c.home, treesDir), ToolsFiles: filepath.Join(c.home, toolsFilesDir),
 			TurnTempRoot: tempRoot, TurnTempOwner: c.home, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
@@ -2612,6 +2629,18 @@ func checkOrigin(o string) error {
 		return fmt.Errorf("-origin %q is not an origin such as http://localhost:5173", o)
 	}
 	return nil
+}
+
+// engineNow is the engine's clock, which a turn's steps are timed by
+// (engine.Steps): the machine's wall clock, moved on, in a test only, by
+// the span AGENTBUS_TEST_CLOCK_SKEW_FILE holds at each reading, so a
+// cross-process test makes a step take a time it never waits.
+func (c *config) engineNow() func() time.Time {
+	file := c.clockSkewFile
+	if file == "" {
+		return clock.Now
+	}
+	return func() time.Time { return clock.Now().Add(skewFrom(file)) }
 }
 
 // skewFrom is the span the file at path holds, in milliseconds, for the queue's

@@ -340,9 +340,23 @@ func isClosed(c <-chan struct{}) bool {
 
 // after is the runner's clock for the waits between tries (await): a
 // test hands its own (Runner.clock), else the machine's.
-func (r *Runner) after(d time.Duration) <-chan time.Time {
-	if r.clock != nil {
-		return r.clock(d)
+func (r *Runner) after(d time.Duration) <-chan time.Time { return wait(r.clock, d) }
+
+// stillClock is the runner's clock for how long a try of a stream of
+// control's may stand still (callStream): a test makes one for each try
+// (Runner.still), else it is the machine's.
+func (r *Runner) stillClock() func(time.Duration) <-chan time.Time {
+	var c func(time.Duration) <-chan time.Time
+	if r.still != nil {
+		c = r.still()
+	}
+	return func(d time.Duration) <-chan time.Time { return wait(c, d) }
+}
+
+// wait is a wait of d on clock c, or on the machine's with none.
+func wait(c func(time.Duration) <-chan time.Time, d time.Duration) <-chan time.Time {
+	if c != nil {
+		return c(d)
 	}
 	return time.After(d)
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/docs"
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 )
 
@@ -391,5 +393,36 @@ func TestAPIToolsKeepAKeysLines(t *testing.T) {
 	}
 	if got := callStatus(t, callAPI(t, e, narrow.Key, "POST", "/api/v0/keys", `{"name":"more"}`)); got != http.StatusForbidden {
 		t.Errorf("call_api: %d, want 403", got)
+	}
+}
+
+// A reply that is not text is no failure of the call: an integration's write that was
+// done says so, or an agent would send it again. Its status and its readable text are
+// kept, and words stand where bytes cannot be shown.
+func TestCallAPIKeepsWhatACallDid(t *testing.T) {
+	e, _ := integrationEnv(t)
+	s := newUseService(t)
+	addUse(t, e, s)
+	for _, c := range []struct {
+		name, reply, want string
+		code              int
+	}{
+		{"text of another encoding", "caf\xe9 opened", "caf� opened", http.StatusCreated},
+		{"no text at all", "\xff\xfe\x80", "�", http.StatusOK},
+		{"text", "café opened", "café opened", http.StatusOK},
+	} {
+		form := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(c.code)
+			io.WriteString(w, c.reply)
+		})
+		s.form.Store(&form)
+		was := s.calls.Load()
+		v := callAPI(t, e, mcpWriteTok, "POST", "/api/v0/integrations/gh/http/repos/o/r/labels", "")
+		if dig(v, "result", "isError") == true || resultText(v) != c.want || s.calls.Load() != was+1 {
+			t.Errorf("%s: %v, want %q and no error", c.name, v, c.want)
+		}
+		if evs := intEvents(t, e, event.ToolServed); len(evs) == 0 || evs[len(evs)-1].Status != c.code {
+			t.Errorf("%s: the record has %+v, want status %d", c.name, evs, c.code)
+		}
 	}
 }

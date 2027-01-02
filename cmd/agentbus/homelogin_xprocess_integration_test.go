@@ -73,6 +73,13 @@ func (g *homeLoginRig) holdReports(t *testing.T) (release func()) {
 
 func newHomeLoginRig(t *testing.T, probeMS string, serverEnv ...string) *homeLoginRig {
 	t.Helper()
+	return newHomeLoginRigEnv(t, probeMS, nil, serverEnv...)
+}
+
+// newHomeLoginRigEnv is newHomeLoginRig whose runner gives its agents agentEnv too,
+// after the rig's own.
+func newHomeLoginRigEnv(t *testing.T, probeMS string, agentEnv []string, serverEnv ...string) *homeLoginRig {
+	t.Helper()
 	g := &homeLoginRig{runner: "r", person: t.TempDir(), out: filepath.Join(t.TempDir(), "report.json"), argv: filepath.Join(t.TempDir(), "argv.json")}
 	g.x = startServerEnv(t, append([]string{"AGENTBUS_TEST_PROBE_MS=" + probeMS}, serverEnv...))
 	// The person's own codex login on the runner's machine, at its default
@@ -96,6 +103,7 @@ func newHomeLoginRig(t *testing.T, probeMS string, serverEnv ...string) *homeLog
 		}
 	}
 	g.x.setAgentEnv("ANTHROPIC_CONFIG_DIR=/person/.config/anthropic")
+	g.x.setAgentEnv(agentEnv...)
 	folder := realTemp(t)
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\n"), 0o644); err != nil {
 		t.Fatal(err)

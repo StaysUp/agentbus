@@ -36,6 +36,7 @@ package replay
 import (
 	"bytes"
 	"cmp"
+	gocontext "context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,26 +71,27 @@ type Source interface {
 type Replayer struct {
 	src Source
 	f   format
+	// ctx ends the reads of one model call's preparing (RewriteContext):
+	// nil for a Replayer made by New, whose reads are not stopped.
+	ctx gocontext.Context
+	// waited, for tests: called when a call's wait for its turn's shared
+	// build has ended, before it takes what the turn keeps (fitted).
+	waited func()
+	*state
+}
 
+// state is what a Replayer keeps, shared by every model call it prepares
+// (reading).
+type state struct {
 	mu    sync.Mutex
 	turns map[[2]string]turnInfo // (session, turn): its turn.started, read once
-	hists map[[2]string]*history // (session, turn): its history, once built
-	mains map[[2]string]string   // (session, turn): its main thread's system identity
-	// fits: (session, turn) of a replayed turn: the history its requests
-	// carry, fitted to the budget once, at its first main request (fit).
-	// After that it only loses what a request's betas do not cover
-	// (sameModel), and never gets it back.
-	fits map[[2]string]*history
-	// carried: (session, turn) of a replayed turn one of whose requests
-	// went on with the history in front.
-	carried map[[2]string]bool
+	// held: what is kept for each turn's attempt (held.go), made when the
+	// attempt first needs it, ended by Forget.
+	held map[[2]string]*held
 	// budget gives the history budget, a share of the model's window.
 	budget func() float64
 	// notes gives a running turn its waiting notes (notes.go); nil gives none.
-	// placed: (session, turn): notes a 2xx gave whose context.added the
-	// store may not hold yet.
-	notes  Notes
-	placed map[[2]string][]event.Added
+	notes Notes
 }
 
 // New returns a Replayer for Claude Code's requests, reading src.
@@ -103,9 +105,7 @@ func NewCodex(src Source) *Replayer { return newReplayer(src, codex{}) }
 func NewChatCompletions(src Source) *Replayer { return newReplayer(src, chatCompletions{}) }
 
 func newReplayer(src Source, f format) *Replayer {
-	return &Replayer{src: src, f: f, turns: map[[2]string]turnInfo{}, hists: map[[2]string]*history{},
-		mains: map[[2]string]string{}, fits: map[[2]string]*history{}, carried: map[[2]string]bool{},
-		placed: map[[2]string][]event.Added{}}
+	return &Replayer{src: src, f: f, state: &state{turns: map[[2]string]turnInfo{}, held: map[[2]string]*held{}}}
 }
 
 // format is what own replay knows of one vendor's request layout. Every
@@ -160,7 +160,7 @@ type format interface {
 	// history: messages with no tool call, so no pairing rule applies.
 	ran(text string) []json.RawMessage
 	// refusal answers the agent in its vendor's error format.
-	refusal(msg string) *gateway.Refusal
+	refusal(msg string, status int) *gateway.Refusal
 	// conversation is the request's field that holds its conversation;
 	// userNote is AgentBus's note as a user message, and afterSummary the
 	// place right after a compacted conversation's summary (notes.go).
@@ -190,6 +190,10 @@ type format interface {
 	// isPrompt reports whether m is the person's message of a turn whose
 	// prompt is prompt.
 	isPrompt(m json.RawMessage, prompt string) bool
+	// promptTexts are the texts of m that isPrompt compares with a prompt:
+	// it is true only when one of them is the prompt or its command block,
+	// without their outer spaces (segments reads only such turns' prompts).
+	promptTexts(m json.RawMessage) []string
 	// shorten is m with each tool result (inputs false) or each tool call's
 	// input (inputs true) longer than over bytes made the stub stub writes,
 	// and how many it made. A message it cannot read stays as it is.
@@ -354,7 +358,25 @@ type Plan struct {
 // run.ended is stored only after the gateway has written all of the
 // turn's calls (gateway.Settle), and a next turn starts only once the session
 // is closed.
-func (r *Replayer) Base(session string) (Plan, error) {
+func (r *Replayer) Base(session string) (Plan, error) { return r.base(session, "") }
+
+// BaseFor is Base for turn, a new turn of session about to start: the
+// history it builds is kept for turn's requests (fitted), so the turn's
+// first model call uses it and reads nothing again (#1035). Forget(session,
+// turn), once the turn's attempt ended, drops it, whether or not the turn
+// ever made a call.
+func (r *Replayer) BaseFor(session, turn string) (Plan, error) { return r.base(session, turn) }
+
+// base is Base, keeping what it builds for turn when turn is set.
+func (r *Replayer) base(session, turn string) (Plan, error) {
+	// The plan holds the turn's value from before its first read, so a
+	// Forget during the reads ends the value it will write to.
+	var hd *held
+	if turn != "" {
+		r.mu.Lock()
+		hd = r.hold(session, turn)
+		r.mu.Unlock()
+	}
 	turns, err := r.src.SessionTurns(session)
 	if err != nil {
 		return Plan{}, err
@@ -362,7 +384,16 @@ func (r *Replayer) Base(session string) (Plan, error) {
 	if len(turns) == 0 {
 		return Plan{}, &NoBase{Why: "it has no turn", err: ErrNoBase}
 	}
-	h, err := r.history(session, turns[0], false)
+	h, err := r.history(session, turns[0])
+	if err == nil && hd != nil {
+		// Kept in the value the plan began with: one Forget ended meanwhile
+		// keeps nothing (held).
+		r.mu.Lock()
+		if !hd.ended {
+			hd.base, hd.baseFrom = h, turns[0]
+		}
+		r.mu.Unlock()
+	}
 	if err != nil {
 		var miss *missing
 		if !errors.As(err, &miss) {
@@ -406,7 +437,7 @@ func (r *Replayer) turn(session, turn string) (turnInfo, error) {
 	if err != nil {
 		return ti, err
 	}
-	ti = turnInfo{turn: turn, prompt: p, words: p[min(max(context, 0), len(p)):], from: from, transcript: transcript, found: found}
+	ti = turnInfo{turn: turn, prompt: p, words: wordsOf(p, context), from: from, transcript: transcript, found: found}
 	if found {
 		b, ok, err := r.src.TurnBudget(session, turn)
 		if err != nil {
@@ -464,8 +495,8 @@ func (r *Replayer) turn(session, turn string) (turnInfo, error) {
 // innermost turn whose history is missing, whichever path reached it (a
 // turn that ran no model, one never acted on). Codex reviews, 2026-12-14,
 // two rounds: the notice named a later turn than its reason did.
-func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
-	h, err := r.build(session, turn, keep)
+func (r *Replayer) history(session, turn string) (*history, error) {
+	h, err := r.build(session, turn)
 	if miss, ok := errors.AsType[*missing](err); ok && miss.turn == "" {
 		return nil, &missing{why: miss.why, kind: miss.kind, turn: turn}
 	}
@@ -473,14 +504,9 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 }
 
 // build is history without naming the turn of a missing history.
-func (r *Replayer) build(session, turn string, keep bool) (*history, error) {
+func (r *Replayer) build(session, turn string) (*history, error) {
 	k := [2]string{session, turn}
-	r.mu.Lock()
-	h, ok := r.hists[k]
-	r.mu.Unlock()
-	if ok {
-		return h, nil
-	}
+	var h *history
 	ti, err := r.turn(session, turn)
 	if err != nil {
 		return nil, err
@@ -495,11 +521,11 @@ func (r *Replayer) build(session, turn string, keep bool) (*history, error) {
 		return nil, err
 	}
 	if ran.NoModel {
-		h, err = r.ranHistory(session, turn, ran, keep)
+		h, err = r.ranHistory(session, turn, ran)
 		if err != nil {
 			return nil, err
 		}
-		return r.keep(k, h, keep)
+		return r.sound(k, h)
 	}
 	// A turn that may be missing events cannot say which call was its last.
 	incomplete, err := r.src.TurnIncomplete(session, turn)
@@ -552,11 +578,11 @@ func (r *Replayer) build(session, turn string, keep bool) (*history, error) {
 					" is in a layout the gateway does not know (no request of the turn has the main thread's layout), so its history cannot be rebuilt", kind: unusableCall}
 			}
 		}
-		h, err = r.notReached(session, turn, ti, keep)
+		h, err = r.notReached(session, turn, ti)
 		if err != nil {
 			return nil, err
 		}
-		return r.keep(k, h, keep)
+		return r.sound(k, h)
 	}
 	// The turn's main-thread calls, newest first.
 	var mains []call
@@ -574,7 +600,7 @@ func (r *Replayer) build(session, turn string, keep bool) (*history, error) {
 		if err != nil {
 			return nil, err
 		}
-		return r.keep(k, h, keep)
+		return r.sound(k, h)
 	}
 	// A call the vendor did not accept (no 2xx: refused, failed, or with no
 	// answer) is never a history base, the turn's newest included: its
@@ -590,11 +616,11 @@ func (r *Replayer) build(session, turn string, keep bool) (*history, error) {
 		skip++
 	}
 	if skip == len(mains) {
-		h, err = r.notReached(session, turn, ti, keep, failedAfter)
+		h, err = r.notReached(session, turn, ti, failedAfter)
 		if err != nil {
 			return nil, err
 		}
-		return r.keep(k, h, keep)
+		return r.sound(k, h)
 	}
 	if r.compacted(mains[skip], ti) {
 		// The newest call the vendor accepted is one its harness compacted:
@@ -607,7 +633,7 @@ func (r *Replayer) build(session, turn string, keep bool) (*history, error) {
 		if err != nil {
 			return nil, err
 		}
-		return r.keep(k, h, keep)
+		return r.sound(k, h)
 	}
 	mains = mains[skip:]
 	newest = &mains[0]
@@ -671,7 +697,7 @@ func (r *Replayer) build(session, turn string, keep bool) (*history, error) {
 			return nil, err
 		}
 	}
-	return r.keep(k, h, keep)
+	return r.sound(k, h)
 }
 
 // laterWords says a turn's newest model call got no answer the vendor
@@ -925,20 +951,12 @@ func (r *Replayer) compacted(c call, ti turnInfo) bool {
 	return c.a.Compacted || (ti.from == "" && !c.req.fresh)
 }
 
-// keep checks h against the vendor's order rules (soundHistory), then
-// stores it as turn k's history when keep is set, and returns it. A history
-// that breaks them is not used: no request could carry it.
-func (r *Replayer) keep(k [2]string, h *history, keep bool) (*history, error) {
+// sound checks h, turn k's history, against the vendor's order rules
+// (soundHistory), and returns it. A history that breaks them is not used: no
+// request could carry it.
+func (r *Replayer) sound(k [2]string, h *history) (*history, error) {
 	if err := soundHistory(r.f, h); err != nil {
 		return nil, &missing{why: "turn " + k[1] + "'s history breaks the vendor's order rules: " + err.Error(), kind: unusableCall}
-	}
-	if keep {
-		r.mu.Lock()
-		if len(r.hists) >= memoMax {
-			r.hists = map[[2]string]*history{}
-		}
-		r.hists[k] = h
-		r.mu.Unlock()
 	}
 	return h, nil
 }
@@ -951,7 +969,7 @@ func (r *Replayer) keep(k [2]string, h *history, keep bool) (*history, error) {
 // refused, when set, is the turn's newest main call: the turn's main thread
 // made calls, and the vendor accepted none of them (history), so the model
 // never read the turn either.
-func (r *Replayer) notReached(session, turn string, ti turnInfo, keep bool, refused ...store.Call) (*history, error) {
+func (r *Replayer) notReached(session, turn string, ti turnInfo, refused ...store.Call) (*history, error) {
 	end, err := r.src.TurnEnd(session, turn)
 	if err != nil {
 		return nil, err
@@ -983,7 +1001,7 @@ func (r *Replayer) notReached(session, turn string, ti turnInfo, keep bool, refu
 	}
 	h := &history{}
 	if prev != "" {
-		ph, err := r.history(session, prev, keep)
+		ph, err := r.history(session, prev)
 		if err != nil {
 			return nil, err
 		}
@@ -1020,7 +1038,7 @@ func (r *Replayer) notReached(session, turn string, ti turnInfo, keep bool, refu
 // A previous model turn that did not finish stays so (failed, failedTurn):
 // its note is in its own messages, and the next model turn is still told it
 // recovers from that turn.
-func (r *Replayer) ranHistory(session, turn string, ran store.Ran, keep bool) (*history, error) {
+func (r *Replayer) ranHistory(session, turn string, ran store.Ran) (*history, error) {
 	turns, err := r.src.SessionTurns(session)
 	if err != nil {
 		return nil, err
@@ -1030,7 +1048,7 @@ func (r *Replayer) ranHistory(session, turn string, ran store.Ran, keep bool) (*
 		if t != turn || i+1 >= len(turns) {
 			continue
 		}
-		ph, err := r.history(session, turns[i+1], keep)
+		ph, err := r.history(session, turns[i+1])
 		if err != nil {
 			return nil, err
 		}
@@ -1160,23 +1178,22 @@ func toolUseIDs(m json.RawMessage) ([]string, error) {
 // (its identity was evicted, or the service restarted) gets it back from its
 // oldest stored main-layout call, never from this request; if it cannot be
 // recovered, the request is refused.
-func (r *Replayer) mainIdentity(session string, ti turnInfo, id string, fresh bool) (string, bool, error) {
-	k := [2]string{session, ti.turn}
+func (r *Replayer) mainIdentity(session string, ti turnInfo, hd *held, id string, fresh bool) (string, bool, error) {
 	r.mu.Lock()
-	main, known := r.mains[k]
+	main, known := hd.main, hd.mainKnown
 	r.mu.Unlock()
 	if known || !fresh {
 		return main, known, nil
 	}
 	calls, err := r.src.TurnCalls(session, ti.turn)
 	if err != nil {
-		return "", false, errors.New("the store could not be read")
+		return "", false, errUnread
 	}
 	if len(calls) > 0 {
 		main, found, unread, err := r.storedIdentity(calls, ti)
 		switch {
 		case err != nil:
-			return "", false, errors.New("the store could not be read")
+			return "", false, errUnread
 		case found:
 			id = main
 		case unread:
@@ -1189,13 +1206,10 @@ func (r *Replayer) mainIdentity(session string, ti turnInfo, id string, fresh bo
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if m, ok := r.mains[k]; ok {
-		return m, true, nil
+	if hd.mainKnown {
+		return hd.main, true, nil
 	}
-	if len(r.mains) >= memoMax {
-		r.evictClosed()
-	}
-	r.mains[k] = id
+	hd.main, hd.mainKnown = id, true
 	return id, true, nil
 }
 
@@ -1224,45 +1238,6 @@ func (r *Replayer) storedIdentity(calls []store.Call, ti turnInfo) (id string, f
 		}
 	}
 	return "", false, unread, nil
-}
-
-// Forget drops what the replayer keeps of (session, turn) once its run is
-// over: the turn's own entries and the history it carried, the earlier turn
-// it replays from. A runner reads that history from control's record, and
-// keeps none of it past its turn (runner/history.go). A turn of the session
-// that runs next has entries of its own, keyed by it and its earlier turn.
-func (r *Replayer) Forget(session, turn string) {
-	k := [2]string{session, turn}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if ti, ok := r.turns[k]; ok && ti.from != "" {
-		// What was read of the earlier turn to build that history goes too.
-		from := [2]string{session, ti.from}
-		delete(r.hists, from)
-		delete(r.turns, from)
-	}
-	delete(r.turns, k)
-	delete(r.mains, k)
-	delete(r.fits, k)
-	delete(r.carried, k)
-	delete(r.placed, k)
-}
-
-// evictClosed drops the identities, and the notes placed, of turns whose
-// child has exited. An open
-// turn's identity is never dropped: the memo then grows past memoMax, bounded
-// by the turns running at once. Called with r.mu held.
-func (r *Replayer) evictClosed() {
-	for k := range r.mains {
-		if closed, err := r.src.TurnClosed(k[0], k[1]); err == nil && closed {
-			delete(r.mains, k)
-		}
-	}
-	for k := range r.placed {
-		if closed, err := r.src.TurnClosed(k[0], k[1]); err == nil && closed {
-			delete(r.placed, k)
-		}
-	}
 }
 
 // isMain is the one rule for the main thread: once its identity is known, a
@@ -1296,8 +1271,24 @@ func quote(s string) string { b, _ := json.Marshal(s); return string(b) }
 //
 // betas says which betas the request carries (sameModel).
 func (r *Replayer) Rewrite(session, turn string, data []byte, betas gateway.Betas) gateway.Rewrite {
-	nc := r.withNotes(session, turn, data)
-	rw := r.rewrite(session, turn, nc.data, betas)
+	ti, err := r.turn(session, turn)
+	if err != nil {
+		return r.unread()
+	}
+	if !ti.found {
+		return gateway.Rewrite{}
+	}
+	// The call holds the turn's value from here to its answer (replied), and
+	// nothing below looks it up again: after a Forget meanwhile, whatever the
+	// call writes goes to the ended value, and is kept nowhere.
+	r.mu.Lock()
+	hd := r.hold(session, turn)
+	r.mu.Unlock()
+	nc := r.withNotes(session, ti, hd, data)
+	if nc.unread {
+		return r.unread()
+	}
+	rw := r.rewrite(session, ti, hd, nc.data, betas)
 	if nc.held != "" && rw.Refuse == nil {
 		rw.Events = append(rw.Events, event.Event{Kind: event.NoteHeld,
 			Error: "AgentBus sent this request without the turn's notes: with them it would break the vendor's order rules (" + nc.held + "). They wait for the next call."})
@@ -1317,24 +1308,20 @@ func (r *Replayer) Rewrite(session, turn string, data []byte, betas gateway.Beta
 	if rw.Replayed > 0 {
 		rw.Edited = append(rw.Edited, gateway.EditedHistory)
 	}
-	rw.Replied = r.replied(session, turn, nc)
+	rw.Replied = r.replied(session, turn, hd, nc)
 	return rw
 }
 
-func (r *Replayer) rewrite(session, turn string, data []byte, betas gateway.Betas) gateway.Rewrite {
-	ti, err := r.turn(session, turn)
-	if err != nil {
-		return r.refuse("the store could not be read")
-	}
-	if !ti.found {
-		return gateway.Rewrite{}
-	}
+func (r *Replayer) rewrite(session string, ti turnInfo, hd *held, data []byte, betas gateway.Betas) gateway.Rewrite {
 	if ti.from == "" {
 		// A turn that carries no history goes on as sent; its main requests
 		// are still judged, so a compaction in it is in the record too.
-		return gateway.Rewrite{Events: r.judge(session, ti, data)}
+		return gateway.Rewrite{Events: r.judge(session, ti, hd, data)}
 	}
-	rw, err := r.splice(session, ti, data, betas)
+	rw, err := r.splice(session, ti, hd, data, betas)
+	if errors.Is(err, errUnread) {
+		return r.unread()
+	}
 	if err != nil {
 		return r.refuse(err.Error())
 	}
@@ -1344,22 +1331,44 @@ func (r *Replayer) rewrite(session, turn string, data []byte, betas gateway.Beta
 // judge records a compaction in a turn that carries no history: a request of
 // the turn's main thread not in the fresh layout, by the same test splice
 // forwards by. Nothing else is decided here and nothing is refused.
-func (r *Replayer) judge(session string, ti turnInfo, data []byte) []event.Event {
+func (r *Replayer) judge(session string, ti turnInfo, hd *held, data []byte) []event.Event {
 	req, ok := r.parse(data, ti.prompt)
 	if !ok || req.side() {
 		return nil
 	}
 	fresh := req.fresh
-	main, known, err := r.mainIdentity(session, ti, req.id, fresh)
+	main, known, err := r.mainIdentity(session, ti, hd, req.id, fresh)
 	if err != nil || !known || !isMain(req, main, known) || fresh || !req.summarised {
 		return nil
 	}
 	return compactedEvent()
 }
 
+// errUnread: a read of the record failed. It may not fail again, so the
+// call is answered unread, never as a request that is wrong.
+var errUnread = errors.New("the store could not be read")
+
+// unread answers a call whose history could not be read because a read of
+// the record failed: 503, which each agent's harness sends again by itself,
+// where it sends a 400 never again (Claude Code, Codex) or a few times
+// (OpenCode). Seen live against a stand-in that answers 503, 2027-01-01:
+// Claude Code 2.1.353 sends it again 10 times over 183 s (0.5 s, then about
+// twice as long each time, up to about 40 s), a 400 not at all; codex-cli
+// 0.179.0 5 times a request and 6 requests, 30 over 24 s, a 400 not at all;
+// OpenCode 1.19.6 5 times over 127 s (2 s, then about twice as long), a 400
+// 5 times too. One 503, then an answer: each went on with the answer. The
+// call is recorded as replay.failed, as any call the replay refuses.
+func (r *Replayer) unread() gateway.Rewrite {
+	const why = "the store could not be read"
+	return gateway.Rewrite{
+		Refuse: r.f.refusal("agentbus replay: "+why, http.StatusServiceUnavailable),
+		Events: []event.Event{{Kind: event.ReplayFailed, Error: why}},
+	}
+}
+
 func (r *Replayer) refuse(why string) gateway.Rewrite {
 	return gateway.Rewrite{
-		Refuse: r.f.refusal("agentbus replay: " + why),
+		Refuse: r.f.refusal("agentbus replay: "+why, http.StatusBadRequest),
 		Events: []event.Event{{Kind: event.ReplayFailed, Error: why}},
 	}
 }
@@ -1549,7 +1558,7 @@ const maxBreakpoints = 4
 // that goes with it, how many history messages went in, and what was left out.
 // No Body means the request is not the turn's main thread and goes on
 // unchanged.
-func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gateway.Betas) (rw gateway.Rewrite, err error) {
+func (r *Replayer) splice(session string, ti turnInfo, hd *held, data []byte, betas gateway.Betas) (rw gateway.Rewrite, err error) {
 	req, ok := r.parse(data, ti.prompt)
 	if !ok || req.side() {
 		// Not this format's, or a side call: it goes on as the harness sent
@@ -1560,11 +1569,11 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gatewa
 	// The one rule (isMain). The main thread's identity is fixed by the
 	// turn's first request in the fresh layout, which always comes first, and
 	// is never changed after.
-	main, known, err := r.mainIdentity(session, ti, req.id, fresh)
+	main, known, err := r.mainIdentity(session, ti, hd, req.id, fresh)
 	if err != nil {
 		return gateway.Rewrite{}, err
 	}
-	carried := r.spliced(session, ti.turn)
+	carried := r.spliced(hd)
 	switch {
 	case known && !isMain(req, main, known):
 		// Another system prompt (codex: another thread): a subagent, never
@@ -1596,13 +1605,13 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gatewa
 		// layout the gateway does not know.
 		return gateway.Rewrite{}, errors.New("a request came before the turn's main thread's first one, in a layout the gateway does not know, so the replayed history cannot be placed")
 	}
-	h, evs, err := r.fitted(session, ti, req)
+	h, evs, err := r.fitted(session, ti, hd, req)
 	if err != nil {
 		var miss *missing
 		if errors.As(err, &miss) {
 			return gateway.Rewrite{}, fmt.Errorf("the history of turn %s cannot be read: %s", ti.from, miss.why)
 		}
-		return gateway.Rewrite{}, errors.New("the store could not be read")
+		return gateway.Rewrite{}, errUnread
 	}
 	// A request to another model than the history's, as after a switch of
 	// agent on the same harness: the history is laid out for it.
@@ -1614,7 +1623,7 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gatewa
 		other := *h
 		other.messages = msgs
 		h = &other
-	} else if h, err = r.sameModel(session, ti.turn, h, betas); err != nil {
+	} else if h, err = r.sameModel(hd, h, betas); err != nil {
 		return gateway.Rewrite{}, errors.New("the history of turn " + ti.from + " cannot be laid out without its earlier tools: " + err.Error())
 	}
 	out, hdr, err := r.f.build(req, h, ti.prompt)
@@ -1630,7 +1639,9 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gatewa
 	} else if err := changedSound(r.f, req.msgs, built.msgs); err != nil {
 		return gateway.Rewrite{}, errors.New("the request with the history of turn " + ti.from + " in front breaks the vendor's order rules: " + err.Error())
 	}
-	r.mark(r.carried, session, ti.turn)
+	r.mu.Lock()
+	hd.carried = !hd.ended
+	r.mu.Unlock()
 	return gateway.Rewrite{Body: out, Replayed: len(h.messages), Header: hdr, Events: evs,
 		Changed: missingFrom(tally(built.msgs), h.held, tally(req.msgs))}, nil
 }
@@ -1639,22 +1650,81 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gatewa
 // within the budget (fit). It is fitted once, at the turn's first main
 // request, for model, and every later request of the turn carries the same
 // bytes, so the cache holds inside the turn, but for what sameModel takes
-// out; the memo drops only closed turns. evs, on that first request only,
-// record the step it took, if any.
+// out; the memo drops only closed turns. evs, on the first request that
+// carries it only, record the step it took, if any.
 // The harness's standing context the history lacks is put in before the fit
 // (withStanding), so the budget counts it.
-func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, []event.Event, error) {
-	model := requestModel(req.fields)
-	k := [2]string{session, ti.turn}
+//
+// Two calls of the turn that need it before it is fitted make one build:
+// the second waits for the first's (fly), and gets it even when the first
+// call's agent left meanwhile. The build stops once every call waiting for
+// it has left (#1036).
+func (r *Replayer) fitted(session string, ti turnInfo, hd *held, req request) (*history, []event.Event, error) {
 	r.mu.Lock()
-	h, ok := r.fits[k]
-	r.mu.Unlock()
-	if ok {
-		return h, nil, nil
+	if hd.ended {
+		r.mu.Unlock()
+		return nil, nil, errTurnOver
 	}
-	full, err := r.history(session, ti.from, true)
-	if err != nil {
+	if hd.fit != nil {
+		// Read under the lock: another call may take something out (sameModel).
+		h, evs := hd.fit, hd.steps
+		hd.steps = nil
+		r.mu.Unlock()
+		return h, evs, nil
+	}
+	f := hd.flight
+	if f == nil {
+		f = r.fly(hd, func(rr *Replayer) (*fitting, error) { return rr.fit1(session, ti, req, hd) })
+	}
+	f.waiters++
+	r.mu.Unlock()
+	if err := f.wait(r, hd); err != nil {
 		return nil, nil, err
+	}
+	if r.waited != nil {
+		r.waited()
+	}
+	// What the turn keeps now, not what the build returned: another call
+	// may have taken something out since (sameModel). An ended value is
+	// the turn's end, never another attempt's build.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if hd.ended || hd.fit == nil {
+		return nil, nil, errTurnOver
+	}
+	evs := hd.steps
+	hd.steps = nil
+	return hd.fit, evs, nil
+}
+
+// errTurnOver: the turn's attempt ended (Forget) while its history was
+// built, so nothing was kept for its calls.
+var errTurnOver = errors.New("the turn ended while its history was built")
+
+// fitting is what fit1 built: the turn's history and the step the budget
+// took, if any. It is kept only by keptWhole.
+type fitting struct {
+	h    *history
+	step *event.HistoryStep
+}
+
+// fit1 fits the turn's history (fitted): the earlier turn's, within the
+// budget. It keeps nothing itself: every read's error comes out as its
+// error, and what it built is kept only by keptWhole.
+func (r *Replayer) fit1(session string, ti turnInfo, req request, hd *held) (*fitting, error) {
+	model := requestModel(req.fields)
+	// The history the turn's plan built (BaseFor), else read now.
+	r.mu.Lock()
+	full := hd.base
+	if hd.baseFrom != ti.from {
+		full = nil
+	}
+	r.mu.Unlock()
+	if full == nil {
+		var err error
+		if full, err = r.history(session, ti.from); err != nil {
+			return nil, err
+		}
 	}
 	bare := full
 	full = r.f.withStanding(bare, req)
@@ -1665,7 +1735,10 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 	if share <= 0 {
 		share = r.budgetShare()
 	}
-	h, step := r.fit(session, ti.from, full, model, share)
+	h, step, err := r.fit(session, ti.from, full, model, share)
+	if err != nil {
+		return nil, err
+	}
 	own := *h
 	own.sent = new(sentHistory)
 	own.held = tally(own.messages)
@@ -1677,7 +1750,11 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 		kept := 0
 		if step != nil && step.TurnsSummarised > 0 {
 			kept = len(bare.messages)
-			if segs := r.segments(session, ti.from, full.messages); step.TurnsSummarised < len(segs) {
+			segs, err := r.segments(session, ti.from, full.messages)
+			if err != nil {
+				return nil, err
+			}
+			if step.TurnsSummarised < len(segs) {
 				kept = segs[step.TurnsSummarised].start
 			}
 		}
@@ -1685,27 +1762,21 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 			own.held = plus(own.held, *lost)
 		}
 	}
-	h = &own
-	r.mu.Lock()
-	if len(r.fits) >= memoMax {
-		// Only closed turns go: a running turn's requests must keep the
-		// bytes its first one carried.
-		for c := range r.fits {
-			if closed, err := r.src.TurnClosed(c[0], c[1]); err == nil && closed {
-				delete(r.fits, c)
-			}
-		}
+	return &fitting{h: &own, step: step}, nil
+}
+
+// keptWhole keeps what the build f made as hd's fitted history: only when it
+// ended whole, with no error and not stopped, and hd is not ended and still
+// holds that build. The one rule by which a build keeps anything (#1036).
+// Called with r.mu held.
+func keptWhole(hd *held, f *flight, got *fitting, err error) {
+	if err != nil || hd.ended || hd.flight != f || hd.fit != nil {
+		return
 	}
-	if got, ok := r.fits[k]; ok {
-		h, step = got, nil // another request of the turn fitted it first
-	} else {
-		r.fits[k] = h
+	hd.fit = got.h
+	if got.step != nil {
+		hd.steps = []event.Event{{Kind: event.HistoryShortened, History: got.step}}
 	}
-	r.mu.Unlock()
-	if step == nil {
-		return h, nil, nil
-	}
-	return h, []event.Event{{Kind: event.HistoryShortened, History: step}}, nil
 }
 
 // sameModel is h, the turn's fitted history, as a main request to the model
@@ -1731,11 +1802,10 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 // starts again from that one, so what either took out stays out, whatever the
 // order. Every store takes something out, so this ends. fitted stores only
 // where the turn has no history yet.
-func (r *Replayer) sameModel(session, turn string, h *history, betas gateway.Betas) (*history, error) {
+func (r *Replayer) sameModel(hd *held, h *history, betas gateway.Betas) (*history, error) {
 	if betas.InlineTools && betas.TurnControl {
 		return h, nil
 	}
-	k := [2]string{session, turn}
 	for {
 		msgs, err := r.f.withoutRefused(h.messages, betas)
 		if err != nil {
@@ -1749,12 +1819,12 @@ func (r *Replayer) sameModel(session, turn string, h *history, betas gateway.Bet
 		out := *h
 		out.messages = staleThinking(r.f, h.messages, msgs)
 		r.mu.Lock()
-		now := r.fits[k]
-		if now == h {
-			r.fits[k] = &out
+		now, ended := hd.fit, hd.ended
+		if now == h && !ended {
+			hd.fit = &out
 		}
 		r.mu.Unlock()
-		if now == h || now == nil { // nil: the turn is over (Forget)
+		if now == h || ended { // ended: the turn is over (Forget)
 			return &out, nil
 		}
 		h = now
@@ -1763,34 +1833,13 @@ func (r *Replayer) sameModel(session, turn string, h *history, betas gateway.Bet
 
 // spliced is the history a request of the turn already went on with, in
 // this process, or nil when none has.
-func (r *Replayer) spliced(session, turn string) *history {
-	k := [2]string{session, turn}
+func (r *Replayer) spliced(hd *held) *history {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.carried[k] {
+	if !hd.carried {
 		return nil
 	}
-	return r.fits[k]
-}
-
-// mark sets (session, turn) in memo m, and reports whether it was new.
-func (r *Replayer) mark(m map[[2]string]bool, session, turn string) bool {
-	k := [2]string{session, turn}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if m[k] {
-		return false
-	}
-	if len(m) >= memoMax {
-		// Only closed turns go, as evictClosed does for identities.
-		for c := range m {
-			if closed, err := r.src.TurnClosed(c[0], c[1]); err == nil && closed {
-				delete(m, c)
-			}
-		}
-	}
-	m[k] = true
-	return true
+	return hd.fit
 }
 
 // compactedEvent is the gateway's verdict on one request, recorded on its
@@ -1930,10 +1979,14 @@ func (claude) ran(text string) []json.RawMessage {
 // format needs an assistant message after it.
 const ranSeen = "The command line above ran in this session's folder, and its output is shown above."
 
-func (claude) refusal(msg string) *gateway.Refusal {
+func (claude) refusal(msg string, status int) *gateway.Refusal {
+	kind := "invalid_request_error"
+	if status >= 500 {
+		kind = "api_error"
+	}
 	b, _ := json.Marshal(map[string]any{"type": "error",
-		"error": map[string]string{"type": "invalid_request_error", "message": msg}})
-	return &gateway.Refusal{Status: 400, ContentType: "application/json", Body: b}
+		"error": map[string]string{"type": kind, "message": msg}})
+	return &gateway.Refusal{Status: status, ContentType: "application/json", Body: b}
 }
 
 func (claude) freshRule() string {
@@ -2492,25 +2545,36 @@ func hasPromptBy(msgs []json.RawMessage, prompt string, is func(text, prompt str
 		return false
 	}
 	for _, m := range msgs {
-		if role(m) != "user" {
-			continue
-		}
-		c := field(m, "content")
-		var s string
-		if json.Unmarshal(c, &s) == nil {
+		for _, s := range userTexts(m) {
 			if is(s, prompt) {
-				return true
-			}
-			continue
-		}
-		blocks, _ := body.Elements(c)
-		for _, b := range blocks {
-			if body.Label(b, "type") == "text" && json.Unmarshal(field(b, "text"), &s) == nil && is(s, prompt) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// userTexts are the texts of m that hasPrompt compares with a prompt: the
+// content of a user message when it is a string, or else each of its text
+// blocks.
+func userTexts(m json.RawMessage) []string {
+	if role(m) != "user" {
+		return nil
+	}
+	c := field(m, "content")
+	var s string
+	if json.Unmarshal(c, &s) == nil {
+		return []string{s}
+	}
+	var out []string
+	blocks, _ := body.Elements(c)
+	for _, b := range blocks {
+		var s string
+		if body.Label(b, "type") == "text" && json.Unmarshal(field(b, "text"), &s) == nil {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // cutMessage cuts a fresh first system message to its hook texts and what its

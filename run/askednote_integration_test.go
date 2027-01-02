@@ -21,7 +21,7 @@ func TestAskedLineGoesAsANote(t *testing.T) {
 	for _, h := range []string{"claude", "codex", "opencode"} {
 		d := t.TempDir()
 		e, _ := toolsEngine(t, d)
-		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
+		e.cfg.ReplayBase = func(string, string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 		var notes []string
 		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames,
 			Origin: &event.Origin{Kind: event.OriginAsked, Session: "s0000001", Turn: "t_asker"},
@@ -46,7 +46,7 @@ func TestAskedLineInScratch(t *testing.T) {
 	const own, asker = "s0000002", "s0000001"
 	for scratch, want := range map[string]string{asker: "You work in the same scratch folder as that agent", own: "You work in a scratch folder of your own, which started empty."} {
 		e, _ := toolsEngine(t, t.TempDir())
-		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
+		e.cfg.ReplayBase = func(string, string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 		var notes []string
 		turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Scratch: scratch, NewSession: own, Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL,
 			Origin: &event.Origin{Kind: event.OriginAsked, Session: asker, Turn: "t_asker"},

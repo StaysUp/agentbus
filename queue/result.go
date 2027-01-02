@@ -3,6 +3,7 @@ package queue
 import (
 	"encoding/json"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -37,6 +38,11 @@ type Result struct {
 	// kind (run.Refusal).
 	Refused string `json:"refused,omitempty"`
 	Status  int    `json:"status,omitempty"`
+	// Steps, for a turn that did not start: the waits its runner went
+	// through before it stopped, as the runner measured them (event.TurnStep).
+	// Control copies them onto the turn's turn.ended as they are, and
+	// computes nothing from them. Absent from an older runner.
+	Steps []event.TurnStep `json:"steps,omitempty"`
 	// The turn's reply is not copied here: it lives once in the record (the
 	// model.responded event). A review's verdict and an asked result's reply
 	// are read from there by its turn (store.TurnText), and the single turn

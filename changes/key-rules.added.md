@@ -10,3 +10,8 @@
   With no rules, an Antigravity turn goes without its role when your message
   starts with `/`, which Antigravity runs as a command, or leaves no room for
   it. The turn's `turn.started` then says so in `unkept`.
+- **Known limit: a session that is already open may keep to old instructions.** A
+  Codex session can go on following a rule, a role or an `AGENTS.md` you changed
+  or removed. An open Claude Code session is not given a changed `CLAUDE.md` or
+  memory index, nor an open OpenCode session a changed `AGENTS.md` or skill. Start
+  a new session after a change that matters.

@@ -188,6 +188,15 @@ func streams(rt *route) bool {
 	return slices.ContainsFunc(rt.replies, func(r reply) bool { return r.stream })
 }
 
+// givesFile says a route answers with a file's own bytes, text or not.
+func givesFile(rt *route) bool {
+	return slices.ContainsFunc(rt.replies, func(r reply) bool { return r.bytes })
+}
+
+// notShown stands in a tool call's reply for bytes in a row that are not text. It is
+// short, since a reply of up to 64 MiB may have one beside every other byte.
+const notShown = "\uFFFD"
+
 // runCall runs one call tool's call: built from its arguments, then sent
 // through ServeHTTP with the caller's own token, where its route decides it.
 // only is the method the tool's run fixes (callRequest).
@@ -234,10 +243,13 @@ func (a *API) runCall(r *http.Request, only string, args map[string]any) toolRes
 	}
 	rec := &toolRecorder{header: http.Header{}}
 	http.Handler(a).ServeHTTP(rec, inner)
-	if !utf8.Valid(rec.body.Bytes()) {
+	if rt != nil && givesFile(rt) && !utf8.Valid(rec.body.Bytes()) {
 		return toolFail("the file is not text, so a tool call cannot show it")
 	}
-	text := callReplyCut(strings.TrimSpace(rec.body.String()), from, method == http.MethodGet)
+	// Any other call did what its status says, whatever its reply holds: told as
+	// failed, a write would be sent again.
+	text := strings.ToValidUTF8(rec.body.String(), notShown)
+	text = callReplyCut(strings.TrimSpace(text), from, method == http.MethodGet)
 	if rec.code >= 400 {
 		res := toolFail(toolStatus(rec.code) + ": " + text)
 		res.status = rec.code

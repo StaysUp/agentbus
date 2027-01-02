@@ -11,8 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/filestore"
 	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/packages/packagestest"
@@ -563,5 +565,35 @@ func TestAnAgentRefusedKeepsNoFiles(t *testing.T) {
 	}
 	if code, raw := with(t, x.env, narrow, "POST", "/api/v0/agents", body("")); code != 201 || !x.held(kept) {
 		t.Errorf("one that is taken: %d %s, its file held %v", code, raw, x.held(kept))
+	}
+}
+
+// readUntil notes the read deadlines a request is given.
+type readUntil struct {
+	*httptest.ResponseRecorder
+	at []time.Time
+}
+
+func (d *readUntil) SetReadDeadline(t time.Time) error {
+	d.at = append(d.at, t)
+	return nil
+}
+
+// A file's body has the time its size needs on a slow line. One sent in chunks does
+// not say its size, and has the largest file's: it was given none, and was cut.
+func TestAnAgentsFileHasTheTimeItNeedsToArrive(t *testing.T) {
+	t.Parallel()
+	x := newAgentFilesEnv(t)
+	for size, more := range map[int64]time.Duration{-1: 128 * time.Second, 8 << 10: time.Second, 1 << 20: 128 * time.Second, 1 << 40: 128 * time.Second} {
+		r := httptest.NewRequest("PUT", x.srv.URL+"/api/v0/agents/"+x.id+"/files/CLAUDE.md", strings.NewReader("x"))
+		r.ContentLength = size
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := &readUntil{ResponseRecorder: httptest.NewRecorder()}
+		from := clock.Now()
+		x.api.ServeHTTP(w, r)
+		to, want := clock.Now(), x.api.cfg.BodyTimeout+more
+		if len(w.at) != 1 || w.at[0].Before(from.Add(want)) || w.at[0].After(to.Add(want)) {
+			t.Errorf("a body of %d bytes may arrive until %v, want %v after %v", size, w.at, want, from)
+		}
 	}
 }

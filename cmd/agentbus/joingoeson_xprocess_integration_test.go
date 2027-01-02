@@ -30,7 +30,7 @@ func TestXProcOneCommandAddsAMachine(t *testing.T) {
 	}
 	env := append(ownEnv(t).Environ(), "HOME="+home, "XDG_DATA_HOME=", runnerHomeEnv+"=",
 		"PATH="+tools+string(os.PathListSeparator)+fakeAgentDir(t)+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
-		"ABTEST_FAKE_AGENT=1", `ABTEST_FAKE_STDOUT={"type":"result","session_id":"s1","result":"done"}`, "ABTEST_FAKE_OUT="+report)
+		"ABTEST_FAKE_AGENT=1", `ABTEST_FAKE_STDOUT={"type":"result","session_id":"s1","result":"done"}`, "ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_AUTH_EXIT=0")
 	code := joinCodeOf(t, x, "")
 
 	// Joined and not run yet (-add-only, on a machine of its own): control says so,

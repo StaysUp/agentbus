@@ -364,15 +364,19 @@ AgentBus has them then, so the agent is told the same on every machine.
 
 An agent's files are its tool's instruction file (`CLAUDE.md` for Claude Code, `AGENTS.md` for Codex
 and OpenCode, `GEMINI.md` for Antigravity), other `.md` files, and its skills: any file in
-`skills/<name>/`, or `config/skills/<name>/` for Antigravity. A skill's file need not be text. It is
+`skills/<name>/`, or `config/skills/<name>/` for Antigravity. A path has at most 200 bytes, and no
+file or folder in it may start with a dot, in a skill too. Outside a skill, no folder may have a dot
+in its name, unless it ends in `.md`. A skill's file need not be text. It is
 not marked as a program, so a skill runs a script as `sh script.sh`. No other file can be given, so a
 login or a setting there is never touched. A package gives an agent its first files. Write one with
 `PUT /api/v0/agents/{id}/files/{path}`, with the file's bytes as the body, and remove one with
-`DELETE`:
+`DELETE`. Read the agent first and send its version, its `ETag`, in `If-Match`: if the agent has
+changed since, the write gets 412 and changes nothing.
 
 ```sh
-curl -X PUT -H "Authorization: Bearer $KEY" --data-binary @SKILL.md \
-  "$AGENTBUS/api/v0/agents/{id}/files/skills/review/SKILL.md"
+curl -fsS -H "Authorization: Bearer $KEY" --etag-save agent.etag "$AGENTBUS/api/v0/agents/{id}"
+curl -X PUT -H "Authorization: Bearer $KEY" -H "If-Match: $(cat agent.etag)" \
+  --data-binary @SKILL.md "$AGENTBUS/api/v0/agents/{id}/files/skills/review/SKILL.md"
 ```
 
 A file has at most 1 MiB, and an agent at most 2,000 files and 16 MiB. A write over a limit is refused.
@@ -420,8 +424,18 @@ so signing it in never touches yours. A link to a login in its home is removed.
 If the tool later reads that login signed out, or it stops working while a turn runs, the turn
 ends and says where to copy the login line, then what the tool said. A login stays on the machine where it was signed in. A turn that names no machine can go
 to a machine where the home is not signed in, and then ends naming that machine: sign the home
-in there too, or name the machine. `home` cannot be changed later: to use your own login, create
-another agent with `home: person` and start a new session with it.
+in there too, or name the machine.
+
+An edit changes `home` either way (`PUT /api/v0/agents/{id}` with `home`). The agent keeps its
+id, key, sessions and record, and `login` is set as a create sets it. Its next turns run in the
+new home, their conversation taken from the record; a turn already asked, or running, ends in the
+home it was asked in. The agent's own home stays on each machine as it was, with its login and
+what it wrote there, and is used again when it goes back: to undo, make the same edit back.
+Nothing is deleted or converted. An agent moved to `home: person` keeps its files on AgentBus,
+unused: no turn writes them in your home. The reply's `warnings` name each machine where a turn
+would now lack a login, in the words that turn would end with. A move to `home: person` gives the
+agent your own setup of its tool there, so it is decided as a create of such an agent is: a key
+that may not make an agent may not move one there.
 
 An agent can use an API key instead. Set it once as a secret: an OpenRouter key
 (`model/openrouter`) for any OpenRouter model, or the vendor's own key (`model/anthropic` for Claude
@@ -545,6 +559,11 @@ curl -X PATCH -H "Authorization: Bearer $KEY" "$AGENTBUS/api/v0/keys/{id}" \
   reads the whole conversation once without the vendor's prompt cache, since its start has changed.
   Where the tool itself would resume the conversation (`-replay=false`), that turn gets the earlier turns
   as text instead, once.
+- **Known limit: the old text can stay in an open session.** AgentBus puts the earlier turns in front of
+  each turn. In a Codex session they still hold a rule, a role or an `AGENTS.md` as it was told before, so
+  the agent may go on following one you changed or removed. Likewise, an open Claude Code session is not
+  given a changed `CLAUDE.md` or memory index, nor an open OpenCode session a changed `AGENTS.md` or
+  skill. A new session gets everything as it is now. After a change that matters, start a new one.
 - A key holds at most 16 KiB. One turn is told at most 64 KiB, its role included. Over that the turn
   ends failed and says so. Nothing is cut.
 - OpenCode and Antigravity turns hold the rules in each message, so a long session with long rules

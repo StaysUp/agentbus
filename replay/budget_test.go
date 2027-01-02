@@ -104,11 +104,9 @@ func (s session) runSrc(t *testing.T, n, budget int) ([]played, *fakeSource) {
 			}
 			out[i].first = mustElements(t, field(rw.Body, s.key))
 			out[i].events, out[i].changed = rw.Events, rw.Changed
-			r.mu.Lock()
-			for _, m := range r.fits[[2]string{"s", id}].messages {
+			for _, m := range r.fitOf("s", id).messages {
 				out[i].fitted += approxTokens(m)
 			}
-			r.mu.Unlock()
 			rw2 := r.Rewrite("s", id, []byte(loop), allBetas)
 			if rw2.Body == nil || rw2.Refuse != nil || len(rw2.Events) != 0 {
 				t.Fatalf("%s %s: loop request: %+v", s.name, id, rw2.Events)

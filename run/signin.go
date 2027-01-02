@@ -12,8 +12,9 @@ import (
 // SignedOutHome is the sentence a plan turn ends with when its agent's home
 // holds a login of its own and its machine's probe reads it logged out. One
 // whose login stops working while it runs says so by loginEnded. The turn
-// never moves to the person's login; an agent with home person uses it. An
-// agent's home never changes (agents.HomeFixed), and a session keeps its agent.
+// never moves to the person's login; an agent with home person uses it. A
+// turn's home is its spec's, fixed when it was asked (queue.Spec.AgentHome),
+// so an edit of the agent's home reaches only the turns asked after it.
 func SignedOutHome(info harness.Info, machine string) string {
 	return event.Named(machine, UnnamedMachine, func(machine string) string {
 		return info.Label + " is logged out for this agent on " + machine + ". " + signInHow

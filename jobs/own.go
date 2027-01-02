@@ -27,8 +27,12 @@ package jobs
 // start check slice 5 needs; the runner does not yet check its own probe.
 
 import (
+	"time"
+
+	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 )
@@ -89,25 +93,41 @@ func (s *Server) loginOf(rn queue.Runner, j queue.Job) (home bool, why string) {
 	if bad != "" {
 		return false, ""
 	}
+	now := s.cfg.Queue.Now()
+	home, why = LoginOn(rn, sp, now)
+	ended := rn.ReadCLI(sp.Harness, now).Ended
+	if home {
+		row, _ := rn.HomeLogin(sp.AgentID, sp.Harness, now)
+		ended = row.Ended
+	}
+	if ended {
+		why = ""
+	}
+	return home, why
+}
+
+// LoginOn is loginOf's rule for a turn of sp on its tool's own login on rn, read
+// at now: the one rule a turn's start and the answer to an edit of its agent's
+// home (api's loginsMissing) both ask. A login a turn found ended is a no here.
+func LoginOn(rn queue.Runner, sp queue.Spec, now time.Time) (home bool, why string) {
 	h, ok := harness.Get(sp.Harness)
 	if !ok {
 		return false, ""
 	}
-	now := s.cfg.Queue.Now()
 	// An agent made from 0.7.8 on with login machine runs on the machine's
 	// login, its config in its own home: as for the person's config, the
 	// machine's row says whether the tool is logged in there.
 	if sp.AgentHome == queue.HomeAgent && sp.AgentLogin != harness.AgentLoginMachine {
 		row, _ := rn.HomeLogin(sp.AgentID, sp.Harness, now)
-		if row.Login == harness.LoginNo && row.Own && !row.Ended {
+		if row.Login == harness.LoginNo && row.Own {
 			return true, run.SignedOutHome(h.Info(), rn.Name)
 		}
 		return true, ""
 	}
-	switch rd := rn.ReadCLI(sp.Harness, now); {
-	case rd.Login == harness.LoginNo && !rd.Ended:
+	switch rn.ReadCLI(sp.Harness, now).Login {
+	case harness.LoginNo:
 		return false, NotLoggedIn(h.Info(), rn.Name)
-	case rd.Login == harness.LoginIneligible:
+	case harness.LoginIneligible:
 		return false, NotEligible(h.Info(), rn.Name)
 	}
 	return false, ""
@@ -217,4 +237,17 @@ func OlderLends(machine string) string {
 // subscription, or marks it not usable (harness.Offers).
 func NotOwnLogin(info harness.Info) string {
 	return info.Label + " can't use its own login through AgentBus yet. Give this agent a key."
+}
+
+// filesOf are the files a turn of sp on ag is given: ag's, when sp runs in a home
+// of the agent's own that the runner builds from its fields (queue.Spec.AgentLogin),
+// else none. The home is sp's, as the turn was asked; the files are ag's as it is
+// now. An agent moved to home person keeps its files, and a turn asked before the
+// move still runs in its own home with them; one asked in the person's home gets
+// none whatever the agent holds, since that home is never written.
+func filesOf(sp queue.Spec, ag agents.Agent) map[string]homefiles.File {
+	if sp.AgentHome != queue.HomeAgent || sp.AgentLogin == "" {
+		return nil
+	}
+	return ag.Files
 }

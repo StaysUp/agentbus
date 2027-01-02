@@ -7,6 +7,7 @@
 package runner
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -27,6 +28,7 @@ import (
 	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
@@ -229,6 +231,9 @@ type Runner struct {
 	// clock, for tests only: the waits between tries of a wait for control
 	// (await). Nil is the machine's.
 	clock func(time.Duration) <-chan time.Time
+	// still, when set, makes a test's clock for how long each try of a
+	// stream may stand still (stillClock).
+	still func() func(time.Duration) <-chan time.Time
 	// probed is the last probe's harnesses, under probeMu: every report
 	// sends it (caps.go). probes counts the probes that set it, so a beat
 	// knows whether control has had the latest (sentProbe).
@@ -861,6 +866,12 @@ type attempt struct {
 	// finishing: the attempt's finish has begun, so it reads no more of its
 	// session's history for any turn (attemptOf).
 	finishing atomic.Bool
+	// reads counts every read of control's record the attempt made
+	// (History.readIn): until its agent starts, all are its start's.
+	reads gateway.Meter
+	// steps are the waits of the turn's start, timed as it sets up
+	// (run.Steps): on its run.started, or on its finish if it never starts.
+	steps *run.Steps
 
 	mu      sync.Mutex
 	next    int64 // the next event's sequence number
@@ -1209,6 +1220,7 @@ func (at *attempt) finish(ctx context.Context, f queue.Finish) {
 	at.agentEnded()
 	if at.job.Kind == queue.KindTurn && f.Reason == queue.ReasonSetup {
 		at.r.dropEmptyScratch(at)
+		at.setupSteps(&f)
 	}
 	// The notes the turn was given go with its end, so control ends their
 	// messages' queued jobs before the lane frees (queue/notes.go). Its
@@ -1426,6 +1438,11 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		stopStarting()
 	}()
 	var status int
+	// The turn is the runner's from its take: each wait until its agent
+	// starts is timed as a step of its start (run.Steps), by the engine's
+	// clock, the start sent to control first.
+	at.steps = run.NewSteps(r.now, at.reads.Reads)
+	endStart := at.steps.Begin(event.StepStart)
 	startEnd := at.await(starting, forStart, func(context.Context) verdict {
 		var err error
 		var e jobs.JobError
@@ -1433,6 +1450,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		return verdictOf(status, err)
 	})
 	stopStarting()
+	endStart()
 	if startEnd != awaitHeard || status != http.StatusOK {
 		r.cfg.Logf("job %s start failed: %d", job.ID, status)
 		return
@@ -1483,7 +1501,9 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// Its place in its copy's line (holdCopy): an attempt control decided
 	// lost may still run here until this runner hears of it (lease.go), and
 	// what must not overlap it waits.
+	endWait := at.steps.Begin(event.StepWait)
 	release, ok := r.holdCopy(ctx, at)
+	endWait()
 	if !ok {
 		return // control ended it while it waited, or the runner stops
 	}
@@ -1529,7 +1549,10 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		return
 	}
 	if ag := job.Spec.AgentID; ag != "" && job.Spec.AgentHome == queue.HomeAgent {
-		if !r.agentUse.use(ctx, at.stale, ag) {
+		endWait := at.steps.Begin(event.StepWait)
+		used := r.agentUse.use(ctx, at.stale, ag)
+		endWait()
+		if !used {
 			return // control ended it while it waited, or the runner stops
 		}
 		defer r.agentUse.leave(ag)
@@ -1537,7 +1560,10 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// A cancel, a stale attempt or the runner stopping ends the setup, as it
 	// ends a running turn in follow (#95).
 	var refused *queue.Result
-	if r.sweepBefore(ctx, at) {
+	endWait = at.steps.Begin(event.StepWait)
+	swept := r.sweepBefore(ctx, at)
+	endWait()
+	if swept {
 		if r.cfg.SetupHold != "" {
 			// Test only (AGENTBUS_TEST_SETUP_HOLD): the moment between a turn's
 			// start on control and its setup, held open until the test lets it
@@ -1546,7 +1572,9 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 			r.cfg.Logf("test.setup_hold job=%s", job.ID)
 			HoldUntil(ctx, r.cfg.SetupHold)
 		}
+		endFolder := at.steps.Begin(event.StepFolder)
 		refused = r.prepare(at)
+		endFolder()
 	} else {
 		refused = &queue.Result{Refused: ErrControlRead.Error(), Status: http.StatusServiceUnavailable}
 	}
@@ -1562,8 +1590,10 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// The session's earlier turns are read from control's record
 	// (history.go): what this runner still holds of them goes there first,
 	// and a turn whose history cannot be read there does not start.
+	endHistory := at.steps.Begin(event.StepHistory)
 	if sp := at.job.Spec; sp.Session != "" {
 		if r.controlServesHistory() && !r.flushSession(ctx, string(sp.Session), at) {
+			endHistory()
 			// A stop that ended the flush's wait for control ends the
 			// turn as the stop asks (setupStopped).
 			if r.setupStopped(ctx, at) {
@@ -1583,6 +1613,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 			return
 		}
 		c, err := r.continuation(string(sp.Session))
+		endHistory()
 		if err != nil {
 			if r.setupStopped(ctx, at) {
 				return
@@ -1593,7 +1624,9 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		}
 		at.ran = c.Ran
 	}
+	endHistory()
 	req := r.request(ctx, at)
+	req.Steps = at.steps
 	turn, err := r.cfg.Engine.Start(req)
 	if err != nil {
 		// What the engine recorded of the refused start (its run.ended and
@@ -1626,6 +1659,32 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// B15: no review teardown here. A review is a normal turn; its session and
 	// copy follow the same lifecycle as any asked turn's (the ask app closes an
 	// asked session when it is safe, later in milestone C).
+}
+
+// now is the clock a turn's start is timed by: its engine's (run.Engine.Now),
+// which a test sets, or the machine's where no engine is.
+func (r *Runner) now() time.Time {
+	if r.cfg.Engine == nil {
+		return clock.Now()
+	}
+	return r.cfg.Engine.Now()
+}
+
+// setupSteps puts on f, the finish of a turn whose setup failed, the steps
+// of its start so far (run.Steps), for its turn.ended: the record says what
+// it went through before it stopped. Each also goes to the service log.
+func (at *attempt) setupSteps(f *queue.Finish) {
+	steps := at.steps.List()
+	if len(steps) == 0 {
+		return
+	}
+	run.LogSteps(at.r.cfg.Logf, at.job.Turn, steps)
+	res, err := queue.ReadResult(f.Result)
+	if err != nil {
+		return
+	}
+	res.Steps = steps
+	f.Result = mustJSON(res)
 }
 
 // setupStopped ends an attempt whose setup a stop ended, as the stop asks
@@ -2056,81 +2115,35 @@ func callErr(ctx context.Context, c *http.Client, u, token string, body, out, er
 // control gives it.
 const bodyRate = jobs.BodyRate
 
+// longer is c with the time n bytes need at bodyRate added to its limit, if it has one.
+func longer(c *http.Client, n int64) *http.Client {
+	if c.Timeout <= 0 {
+		return c
+	}
+	l := *c
+	l.Timeout += bodyTime(int(n))
+	return &l
+}
+
 // callLimit is callErr reading at most limit bytes of the reply. A body adds
 // the time it needs at bodyRate to c's limit: cut at a small call's, a large
 // one would be sent again from its start, and cut again, for good.
 func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, errOut any, limit int64) (int, error) {
-	method, rd := http.MethodGet, io.Reader(nil)
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return 0, err
-		}
-		// Everything a runner sends control leaves this process here: every
-		// credential this runner handled is hidden in it (redact.Known), as in
-		// its own record. Control never learns the value; only its place.
-		// Every string value is matched, never a key: a message here is the
-		// runner protocol's, not an event, so the event's own fields mean
-		// nothing in it (a finish's result holds a command's output).
-		b, _ = redact.Known.HideJSON(b, wireJSON)
-		method, rd = http.MethodPost, bytes.NewReader(b)
-		if c.Timeout > 0 {
-			longer := *c
-			longer.Timeout += time.Duration(len(b)) * time.Second / bodyRate
-			c = &longer
-		}
-	} else if out == nil {
-		method = http.MethodPost // a POST with no body, such as a stop
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u, rd)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	if rd != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return 0, unsent(err)
+	return callCounted(ctx, c, u, token, body, out, errOut, limit, nil)
+}
+
+// callCounted is callLimit that sets *got, when got is set, to the bytes of
+// the reply that arrived, read whole or not.
+func callCounted(ctx context.Context, c *http.Client, u, token string, body, out, errOut any, limit int64, got *int64) (int, error) {
+	resp, status, err := send(ctx, c, u, token, body, out == nil, errOut)
+	if resp == nil {
+		return status, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 && !jobs.FromControl(resp.Header) {
-		// A status control did not send (a proxy's 404 or 502 while
-		// control's container restarts) is no answer from control, never a
-		// refusal, a stale attempt or control's own failure: every caller
-		// waits it out as it does a dropped connection (Fable 2026-12-23: a
-		// proxy's 404 to a heartbeat stopped a running turn). A 2xx is
-		// read as it is: no proxy makes one up, and a control before 0.7.2
-		// marks nothing, so its answers still stand.
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		if no, ok := errOut.(*refusal); ok && resp.StatusCode == http.StatusBadRequest {
-			// A control before 0.7.2 that speaks an older protocol, known by
-			// its own words.
-			if json.Unmarshal(b, no) == nil {
-				if _, ok := jobs.ControlProtocol(no.Error); ok {
-					return resp.StatusCode, nil
-				}
-			}
-			*no = refusal{}
-		}
-		if resp.StatusCode == http.StatusRequestEntityTooLarge {
-			// One status is read, for one purpose: a proxy with a body
-			// limit (nginx's default is 1 MB) answers 413 for good, so the
-			// runner sends less (send, deliver). It is still no answer from
-			// control (errTooLarge is errNotControl), and ends nothing.
-			return 0, errTooLarge
-		}
-		return 0, errNotControl
-	}
-	if resp.StatusCode == http.StatusRequestTimeout {
-		// Control's own 408 (jobs, whole): it did not get the whole call, so
-		// nothing decided it, and it is as one never answered. A proxy's is
-		// no answer already (above).
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return 0, errTimedOut
-	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if got != nil {
+		*got = int64(len(b))
+	}
 	if err != nil {
 		if timedOut(err) {
 			return resp.StatusCode, errReplyTimedOut
@@ -2149,6 +2162,110 @@ func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, 
 		_ = json.Unmarshal(b, errOut)
 	}
 	return resp.StatusCode, nil
+}
+
+// send makes the call callLimit and callStream read: resp, when not nil, is
+// a reply of control's whose body the caller reads and closes; with none,
+// status and err are the call's answer. noOut is a call that reads no
+// reply, POSTed even with no body (a stop). The time it is given is c's, and
+// the time body needs at bodyRate.
+func send(ctx context.Context, c *http.Client, u, token string, body any, noOut bool, errOut any) (*http.Response, int, error) {
+	method, rd, err := requestBody(body, noOut)
+	if err != nil {
+		return nil, 0, err
+	}
+	if rd != nil {
+		c = longer(c, int64(rd.Len()))
+	}
+	return sendOn(ctx, c, u, token, method, rd, errOut)
+}
+
+// requestBody is the method and body of a call with body (GET with none).
+func requestBody(body any, noOut bool) (string, *bytes.Reader, error) {
+	if body == nil {
+		if noOut {
+			return http.MethodPost, nil, nil // a POST with no body, such as a stop
+		}
+		return http.MethodGet, nil, nil
+	}
+	b, err := json.Marshal(body)
+	if err != nil {
+		return "", nil, err
+	}
+	// Everything a runner sends control leaves this process here: every
+	// credential this runner handled is hidden in it (redact.Known), as in
+	// its own record. Control never learns the value; only its place.
+	// Every string value is matched, never a key: a message here is the
+	// runner protocol's, not an event, so the event's own fields mean
+	// nothing in it (a finish's result holds a command's output).
+	b, _ = redact.Known.HideJSON(b, wireJSON)
+	return http.MethodPost, bytes.NewReader(b), nil
+}
+
+// bodyTime is the time n bytes of a call's body are given at bodyRate.
+func bodyTime(n int) time.Duration { return time.Duration(n) * time.Second / bodyRate }
+
+// sendOn is send with its request's method and body made.
+func sendOn(ctx context.Context, c *http.Client, u, token, method string, rd *bytes.Reader, errOut any) (*http.Response, int, error) {
+	var in io.Reader
+	if rd != nil {
+		in = rd
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, in)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if rd != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, 0, unsent(err)
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			resp.Body.Close()
+		}
+	}()
+	if resp.StatusCode/100 != 2 && !jobs.FromControl(resp.Header) {
+		// A status control did not send (a proxy's 404 or 502 while
+		// control's container restarts) is no answer from control, never a
+		// refusal, a stale attempt or control's own failure: every caller
+		// waits it out as it does a dropped connection (Fable 2026-12-23: a
+		// proxy's 404 to a heartbeat stopped a running turn). A 2xx is
+		// read as it is: no proxy makes one up, and a control before 0.7.2
+		// marks nothing, so its answers still stand.
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if no, ok := errOut.(*refusal); ok && resp.StatusCode == http.StatusBadRequest {
+			// A control before 0.7.2 that speaks an older protocol, known by
+			// its own words.
+			if json.Unmarshal(b, no) == nil {
+				if _, ok := jobs.ControlProtocol(no.Error); ok {
+					return nil, resp.StatusCode, nil
+				}
+			}
+			*no = refusal{}
+		}
+		if resp.StatusCode == http.StatusRequestEntityTooLarge {
+			// One status is read, for one purpose: a proxy with a body
+			// limit (nginx's default is 1 MB) answers 413 for good, so the
+			// runner sends less (send, deliver). It is still no answer from
+			// control (errTooLarge is errNotControl), and ends nothing.
+			return nil, 0, errTooLarge
+		}
+		return nil, 0, errNotControl
+	}
+	if resp.StatusCode == http.StatusRequestTimeout {
+		// Control's own 408 (jobs, whole): it did not get the whole call, so
+		// nothing decided it, and it is as one never answered. A proxy's is
+		// no answer already (above).
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return nil, 0, errTimedOut
+	}
+	keep = true
+	return resp, resp.StatusCode, nil
 }
 
 // What a call to control (callLimit) answers when it gets no reply it can
@@ -2209,4 +2326,141 @@ func askFailed(err error) string {
 		return "control could not be reached"
 	}
 	return "control could not be asked"
+}
+
+// callStream POSTs body and reads the reply as a stream (jobs.StreamType):
+// one JSON entry a line, each of at most limit bytes, handed to add as it
+// comes, until the line that says End. A reply that is no stream, or ends
+// without End, is no answer (errReplyUnread), whatever add got.
+//
+// The time it is given is not the whole call's, as callLimit's, since a
+// stream of a large record takes as long as its bytes need: c's limit, and
+// the time body needs at bodyRate, bound the wait for the reply to begin, and
+// after that c's limit bounds each wait for more of it, on the clock after
+// (watchStill). A stream that goes on is not ended by it; one that stands
+// still for c's limit is (errReplyTimedOut).
+//
+// *got, when got is set, is the bytes of the reply that arrived, whole or
+// cut.
+func callStream(ctx context.Context, c *http.Client, after func(time.Duration) <-chan time.Time, u, token string, body any, limit int64, add func(jobs.HistoryEntry) error, got *int64) (int, error) {
+	method, rd, err := requestBody(body, false)
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	idle := c.Timeout
+	var still atomic.Bool
+	var moved atomic.Int64
+	if idle > 0 {
+		first := idle
+		if rd != nil {
+			first += bodyTime(rd.Len())
+		}
+		done := make(chan struct{})
+		defer close(done)
+		go watchStill(after, first, idle, &moved, func() { still.Store(true); cancel() }, done)
+	}
+	open := *c
+	open.Timeout = 0
+	resp, status, err := sendOn(ctx, &open, u, token, method, rd, nil)
+	if resp == nil {
+		if still.Load() {
+			return status, errTimedOut
+		}
+		return status, err
+	}
+	defer resp.Body.Close()
+	if status != http.StatusOK || resp.Header.Get("Content-Type") != jobs.StreamType {
+		// Control's answer of a read that failed, or refused, before its first
+		// line: read as any reply's status.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		if status/100 == 2 {
+			return status, errReplyUnread
+		}
+		return status, nil
+	}
+	got_ := &movedReader{r: resp.Body, moved: &moved}
+	if got != nil {
+		defer func() { *got = got_.bytes }()
+	}
+	lines := bufio.NewReaderSize(got_, 64<<10)
+	var buf []byte // a line's bytes, used again for the next: decoding copies them
+	for {
+		line, err := readLine(lines, limit, buf[:0])
+		buf = line
+		if err != nil {
+			if still.Load() || timedOut(err) {
+				return status, errReplyTimedOut
+			}
+			return status, errReplyUnread
+		}
+		var e jobs.HistoryEntry
+		if json.Unmarshal(line, &e) != nil {
+			return status, errReplyNotJSON
+		}
+		if e.End {
+			return status, nil
+		}
+		if add(e) != nil {
+			return status, errReplyNotJSON
+		}
+	}
+}
+
+// watchStill ends a stream once it stood still: it waits first, then idle,
+// again and again on after, and calls cut at the first wait over which no
+// byte came (moved), until done. A stream that goes on is never cut.
+func watchStill(after func(time.Duration) <-chan time.Time, first, idle time.Duration, moved *atomic.Int64, cut func(), done <-chan struct{}) {
+	for d := first; ; d = idle {
+		seen := moved.Load()
+		select {
+		case <-done:
+			return
+		case <-after(d):
+		}
+		if moved.Load() == seen {
+			cut()
+			return
+		}
+	}
+}
+
+// movedReader is a stream's body that counts the reads that got bytes, and
+// the bytes (read by its own reader only).
+type movedReader struct {
+	r     io.Reader
+	moved *atomic.Int64
+	bytes int64
+}
+
+func (m *movedReader) Read(p []byte) (int, error) {
+	n, err := m.r.Read(p)
+	if n > 0 {
+		m.moved.Add(1)
+		m.bytes += int64(n)
+	}
+	return n, err
+}
+
+// errLineTooLong: a line of a stream passed the read limit.
+var errLineTooLong = errors.New("runner: a line of the reply is too long")
+
+// readLine is the next line of r, without its newline, of at most limit
+// bytes, in line's room. A stream that ends before a newline has no line
+// there.
+func readLine(r *bufio.Reader, limit int64, line []byte) ([]byte, error) {
+	for {
+		part, err := r.ReadSlice('\n')
+		if int64(len(line)+len(part)) > limit+1 {
+			return nil, errLineTooLong
+		}
+		if err == nil {
+			return append(line, part[:len(part)-1]...), nil
+		}
+		if err != bufio.ErrBufferFull {
+			return nil, err
+		}
+		line = append(line, part...)
+	}
 }

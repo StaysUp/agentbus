@@ -236,6 +236,39 @@ func TestLoadInACgroupOnAShortMachine(t *testing.T) {
 	}
 }
 
+// A cgroup of 1 GiB that uses little, under one of 2 GiB that is nearly
+// full: what is available is what the fuller one has left, the least left
+// over every limit on the path, and the limit shown stays the smallest. The
+// stalls are still the smallest one's. A limit on the path whose use cannot
+// be read leaves available out: it could be less.
+func TestLoadUnderAFullerParentCgroup(t *testing.T) {
+	const child, parent = "/sys/fs/cgroup/system.slice/agentbus.service", "/sys/fs/cgroup/system.slice"
+	const gb, mb = int64(1 << 30), int64(1 << 20)
+	files := with(linuxHost, map[string]string{
+		"/proc/meminfo":            "MemTotal:       16777216 kB\nMemFree:         8388608 kB\nMemAvailable:    8388608 kB\n",
+		child + "/memory.max":      "1073741824\n",
+		child + "/memory.current":  "104857600\n",
+		child + "/memory.stat":     "inactive_file 0\n",
+		child + "/memory.pressure": "some avg10=0.00 avg60=0.00 avg300=0.00 total=11\n",
+		child + "/cpu.pressure":    "some avg10=0.00 avg60=0.00 avg300=0.00 total=12\n",
+		parent + "/memory.max":     "2147483648\n",
+		parent + "/memory.current": "2040109465\n",
+		parent + "/memory.stat":    "inactive_file 0\n",
+	})
+	m := linuxAt(loadStart, files)
+	if m.scope != "cgroup" || m.group != child || m.limit == nil || *m.limit != gb || m.memStalled == nil || *m.memStalled != 11 {
+		t.Fatalf("scope %s of %s, limit %v, stalls %v: want the child's 1 GiB and its stalls", m.scope, m.group, m.limit, m.memStalled)
+	}
+	if want := 2*gb - 2040109465; m.available == nil || *m.available != want {
+		t.Fatalf("available %v, want %d (about %d MiB), what the parent has left", m.available, want, want/mb)
+	}
+	// The parent's use unread: available could be less than the child's
+	// own room, so it is left out.
+	if m := linuxAt(loadStart, with(files, map[string]string{parent + "/memory.current": ""})); m.available != nil || m.limit == nil || *m.limit != gb {
+		t.Fatalf("the parent's use unread: available %v, limit %v; want no available and the 1 GiB limit", m.available, m.limit)
+	}
+}
+
 // Two readings with no time between them, or a clock that went back, say
 // nothing of stalls, and no CPU ticks between them nothing of the CPU. What
 // does not rest on them stays.

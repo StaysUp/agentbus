@@ -67,6 +67,11 @@ var keptFields = map[string][]string{
 		"Package.Needs.Name", "Package.Needs.Version", "Package.Needs.OS", "Package.Needs.How", "Package.Needs.Short", "Package.Needs.URL",
 		// A secret's name, never its value.
 		"Secret",
+		// A step of a turn's start or call: one word of a fixed list
+		// (TurnStep), matched as Automation.Step, whose JSON name it shares.
+		// Control keeps only a word of a-z and _, at most 32 bytes
+		// (CheckSteps), so no path, name or text can be put there.
+		"Steps.Step",
 		// An integration's name, a package's (packages.NameShape).
 		"Integration",
 		// A machine's label, a name or name@version of a fixed shape
