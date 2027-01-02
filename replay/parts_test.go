@@ -11,6 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/adapter/anthropic"
+	"github.com/staysup/agentbus/adapter/chatcompletions"
+	"github.com/staysup/agentbus/adapter/openai"
+	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -178,6 +182,43 @@ func TestCodexToolsAsTheAdapterNamesThem(t *testing.T) {
 		}
 		if got := (codex{}).parts(in, "go").side(); got != tc.side {
 			t.Errorf("%s: side %v, want %v", tc.name, got, tc.side)
+		}
+	}
+}
+
+// OffersTools, piece by piece, says of a stored call what request.side says
+// of it whole, in each format.
+func TestOffersToolsIsTheOtherSideOfASideCall(t *testing.T) {
+	type split = func([]byte) (body.Request, error)
+	for _, tc := range []struct {
+		name, req string
+		split     split
+		f         format
+		side      bool
+	}{
+		{"claude, tools", `{"messages":[{"role":"user","content":"a"}],"tools":[{"name":"Bash"}]}`, anthropic.Adapter{}.Split, claude{}, false},
+		{"claude, none", `{"messages":[{"role":"user","content":"a"}],"tools":[]}`, anthropic.Adapter{}.Split, claude{}, true},
+		{"codex, a list", `{"input":[{"type":"message","role":"user"}],"tools":[{"type":"web_search"}]}`, openai.Adapter{}.Split, codex{}, false},
+		{"codex, an item", `{"input":[{"type":"additional_tools","tools":[{"type":"custom","name":"exec"}]},{"type":"message","role":"user"}]}`, openai.Adapter{}.Split, codex{}, false},
+		{"codex, a search's output", `{"input":[{"type":"tool_search_output","tools":[{"type":"namespace","name":"n","tools":[{"name":"x"}]}]}]}`, openai.Adapter{}.Split, codex{}, false},
+		{"codex, an empty item", `{"input":[{"type":"additional_tools","tools":[]},{"type":"message","role":"user"}]}`, openai.Adapter{}.Split, codex{}, true},
+		{"codex, none", `{"input":[{"type":"message","role":"user"}]}`, openai.Adapter{}.Split, codex{}, true},
+		{"opencode, tools", `{"messages":[{"role":"user","content":"a"}],"tools":[{"type":"function","function":{"name":"bash"}}]}`, chatcompletions.Adapter{}.Split, chatCompletions{}, false},
+		{"opencode, functions", `{"messages":[{"role":"user","content":"a"}],"functions":[{"name":"bash"}]}`, chatcompletions.Adapter{}.Split, chatCompletions{}, false},
+		{"opencode, none", `{"messages":[{"role":"user","content":"a"}]}`, chatcompletions.Adapter{}.Split, chatCompletions{}, true},
+	} {
+		r, err := tc.split([]byte(tc.req))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := store.CallContext{Request: r.Top}
+		offers := false
+		for _, p := range r.Pieces {
+			c.Pieces = append(c.Pieces, store.Piece{Kind: p.Kind, Label: p.Label, JSON: p.JSON})
+			offers = offers || OffersTools(p.Kind, p.JSON)
+		}
+		if side := tc.f.parts(tc.f.splitCall(c), "a").side(); side != tc.side || offers == side {
+			t.Errorf("%s: side %v, want %v; a piece offers tools %v", tc.name, side, tc.side, offers)
 		}
 	}
 }

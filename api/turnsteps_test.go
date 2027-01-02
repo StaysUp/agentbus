@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,10 +56,15 @@ func TestATurnShowsTakenAndItsSteps(t *testing.T) {
 	if code := getJSON(t, e, "/api/v0/turns?session=s1", &list); code != 200 {
 		t.Fatalf("GET turns: %d", code)
 	}
+	var ids []string
 	for _, row := range list.Turns {
+		ids = append(ids, row.ID)
 		if row.Taken == nil || row.StartSteps != nil || row.CallSteps != nil {
 			t.Errorf("turn %s in the list: taken %v, steps %+v %+v; want taken and no steps", row.ID, row.Taken, row.StartSteps, row.CallSteps)
 		}
+	}
+	if slices.Sort(ids); !slices.Equal(ids, []string{"t_new", "t_old"}) {
+		t.Errorf("the list has the turns %v, want t_new and t_old once each", ids)
 	}
 	// The older runner's turn: taken, and no steps at all, as absent.
 	resp, b := do(t, e.req(t, "GET", "/api/v0/turns/t_old?session=s1", nil))

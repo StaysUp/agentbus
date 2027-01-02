@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/credentials"
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/queue"
 )
@@ -190,7 +191,8 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	session := assignedSession(j)
 	rl := gateway.Relayed{Session: session, Turn: j.Turn, Path: "/" + rest,
 		Edited: gateway.EditedOf(r.Header.Get(gateway.EditedHeader)), Changed: gateway.ChangedOf(r.Header.Get(gateway.EditedHeader)), OffLine: gateway.OffLineOf(r.Header.Get(gateway.LineHeader)),
-		Live: func() *gateway.Refusal { return s.mayStillSend(j) }}
+		Steps: s.relayedSteps(r.Header.Get(gateway.EditedHeader), j.Turn),
+		Live:  func() *gateway.Refusal { return s.mayStillSend(j) }}
 	g := gatewayFor(up.Gateways, r.Method, rl.Path)
 	// Read once the call holds its turn open: the record and a renewal can
 	// take a while. A call that goes with no credential reads none.
@@ -205,6 +207,18 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	g.ServeRelayed(w, r, rl)
+}
+
+// relayedSteps is the steps of turn's call in v, its EditedHeader, as its
+// runner measured them: nil when they fail the check every runner's steps pass
+// (event.CheckSteps, record.go).
+func (s *Server) relayedSteps(v, turn string) []event.TurnStep {
+	steps := gateway.StepsOf(v)
+	if why := event.CheckSteps(event.ModelRequested, steps); why != "" {
+		s.stepsLeftOut("turn", turn, why)
+		return nil
+	}
+	return steps
 }
 
 // mayStillSend refuses a model call of j's turn once the turn was stopped, or a key it
