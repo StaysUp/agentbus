@@ -82,7 +82,8 @@ func fakeCompose() {
 			k.Items = append(k.Items, json.RawMessage(it))
 		}
 		b, _ := json.Marshal(k)
-		if os.WriteFile(filepath.Join(conf, "conversation-"+id), b, 0o600) != nil {
+		if err := os.WriteFile(filepath.Join(conf, "conversation-"+id), b, 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, "its conversation is not kept:", err)
 			os.Exit(1)
 		}
 	}
@@ -185,11 +186,12 @@ func TestXProcEachTurnIsInstructedByItsOwnAlone(t *testing.T) {
 	for _, h := range []struct {
 		name, file, other, config string
 		fields                    map[string]any
-		told                      bool // the rules and the role are in the turn's message
+		home                      string // agent: its files are control's; person: the machine's own
+		told                      bool   // the rules and the role are in the turn's message
 	}{
-		{name: "claude", file: "CLAUDE.md", other: "projects/p/memory/MEMORY.md", config: ".claude", fields: map[string]any{"access": "subscription"}},
-		{name: "codex", file: "AGENTS.md", other: "skills/draw/SKILL.md", config: ".codex", fields: map[string]any{"access": "subscription"}},
-		{name: "opencode", file: "AGENTS.md", other: "skills/draw/SKILL.md", config: ".config/opencode", told: true,
+		{name: "claude", file: "CLAUDE.md", other: "projects/p/memory/MEMORY.md", config: ".claude", home: "agent", fields: map[string]any{"access": "subscription"}},
+		{name: "codex", file: "AGENTS.md", other: "skills/draw/SKILL.md", config: ".codex", home: "person", fields: map[string]any{"access": "subscription"}},
+		{name: "opencode", file: "AGENTS.md", other: "skills/draw/SKILL.md", config: ".config/opencode", home: "agent", told: true,
 			fields: map[string]any{"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}},
 	} {
 		for _, replay := range []bool{true, false} {
@@ -221,7 +223,7 @@ func TestXProcEachTurnIsInstructedByItsOwnAlone(t *testing.T) {
 				team, teamKey := keyBelow(t, x, x.tok, "team")
 				fields := func(role string) map[string]any {
 					m := maps.Clone(h.fields)
-					m["harness"], m["name"], m["mode"], m["home"], m["description"] = h.name, "Builder", "direct", "person", role
+					m["harness"], m["name"], m["mode"], m["home"], m["description"] = h.name, "Builder", "direct", h.home, role
 					return m
 				}
 				code, raw := doAs(t, x, teamKey, "POST", "/api/v0/agents", packagestest.Fields(fields("Role one.")))
@@ -229,8 +231,18 @@ func TestXProcEachTurnIsInstructedByItsOwnAlone(t *testing.T) {
 				if code != 201 || json.Unmarshal(raw, &agent) != nil {
 					t.Fatalf("the agent: %d %s", code, raw)
 				}
+				if h.home == "agent" {
+					conf = filepath.Join(x.runnerHomes["far"], "work", "homes", "agents", agent.ID, h.config)
+				}
 				put := func(path, text string) {
 					t.Helper()
+					if ofControl := h.home == "agent" && !strings.HasPrefix(path, "projects/"); ofControl && text == "" {
+						x.removeFile(agent.ID, path)
+						return
+					} else if ofControl {
+						x.putFile(agent.ID, path, text)
+						return
+					}
 					p := filepath.Join(conf, path)
 					if text == "" {
 						if err := os.Remove(p); err != nil {
@@ -312,7 +324,12 @@ func TestXProcEachTurnIsInstructedByItsOwnAlone(t *testing.T) {
 						}
 					}
 				}
-				for _, k := range kinds {
+				// The last is there from the second turn on: the agent's first turn
+				// makes its home, where its memory is.
+				for i, k := range kinds {
+					if i == len(kinds)-1 {
+						turn("all but one set")
+					}
 					now[k] = k + " one."
 					set[k](now[k])
 				}
