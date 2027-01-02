@@ -338,12 +338,30 @@ runs in your real home: `CLAUDE.md`, hooks, plugins, skills, and logins such as 
 `ssh` and `gitconfig`.
 
 From 0.7.8 a new agent gets a home of its own unless it is made with `home: person`. Its
-home holds nothing of yours: only what the agent writes there and its memory files, the `.md` files
-of its package's or its own `memory`. AgentBus holds those files, and the home on each
-machine has a read-only copy. Each turn starts with the files as AgentBus has them then, so the agent
-is told the same on every machine. To change one, edit the agent. A change made in the home lasts until the agent's next turn there. That turn moves the
+home holds nothing of yours: only what the agent writes there and the agent's files. AgentBus holds
+those files, and the home on each machine has a read-only copy. Each turn starts with the files as
+AgentBus has them then, so the agent is told the same on every machine.
+
+An agent's files are its tool's instruction file (`CLAUDE.md` for Claude Code, `AGENTS.md` for Codex
+and OpenCode, `GEMINI.md` for Antigravity), other `.md` files, and its skills: any file in
+`skills/<name>/`, or `config/skills/<name>/` for Antigravity. A skill's file need not be text. It is
+not marked as a program, so a skill runs a script as `sh script.sh`. No other file can be given, so a
+login or a setting there is never touched. A package gives an agent its first files. Write one with
+`PUT /api/v0/agents/{id}/files/{path}`, with the file's bytes as the body, and remove one with
+`DELETE`:
+
+```sh
+curl -X PUT -H "Authorization: Bearer $KEY" --data-binary @SKILL.md \
+  "$AGENTBUS/api/v0/agents/{id}/files/skills/review/SKILL.md"
+```
+
+A file has at most 1 MiB, and an agent at most 2,000 files and 16 MiB. A write over a limit is refused.
+The bytes of a file you replace or remove stay in `files` in control's data folder in this release.
+Back that folder up with the rest: an agent whose file is missing there starts no turn that needs it.
+
+A change made in the home lasts until the agent's next turn there. That turn moves the
 changed file to `memory-kept` in the home, and its `run.started` names it in `home_kept`. The home
-keeps the newest 100, and they go with the home. A file you take out of `memory` leaves each home the same way. Other
+keeps the newest 100, and they go with the home. A file you remove leaves each home the same way. Other
 files the agent writes there are its own, and stay on that machine. A Claude Code agent loads no MCP
 server from the folder's `.mcp.json`, only AgentBus's tools. Codex and Antigravity still load what
 the folder's own files name. To give an agent a server, add an integration. The folder's own `CLAUDE.md`, `AGENTS.md` and `.claude` files
