@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -220,27 +221,60 @@ func TestTextsBecomeFiles(t *testing.T) {
 	}
 }
 
-// A stop between two agents loses no text, and a second run does the rest.
-func TestStoppedBetweenAgents(t *testing.T) {
-	home := v082(t)
-	u, _ := upgradeOf(home)
-	n := 0
-	u.at = func(string) error {
-		if n++; n == 2 {
-			return errors.New("stopped by a test")
-		}
-		return nil
+// A stop at any step leaves every agent's row as it was. The next run starts from the
+// beginning: it makes a file of every text, and the copy it names as the way back
+// holds every row as 0.8.2 wrote it. The stopped run's copy stays, whole too.
+func TestStoppedAtEachStep(t *testing.T) {
+	stopped := errors.New("stopped by a test")
+	for _, c := range []struct {
+		step   string
+		nth    int
+		copies int
+	}{{"copy", 1, 0}, {"store", 1, 1}, {"store", 2, 1}, {"open", 1, 1}, {"rows", 1, 1}} {
+		t.Run(c.step+strconv.Itoa(c.nth), func(t *testing.T) {
+			home := v082(t)
+			before := rows(t, home)
+			u, _ := upgradeOf(home)
+			n := 0
+			u.at = func(step string) error {
+				if step == c.step {
+					if n++; n == c.nth {
+						return stopped
+					}
+				}
+				return nil
+			}
+			if err := u.run(); !errors.Is(err, stopped) {
+				t.Fatalf("the run: %v", err)
+			}
+			if !maps.Equal(rows(t, home), before) || len(copies(t, home)) != c.copies {
+				t.Fatalf("after the stop: %d copies, and rows %q", len(copies(t, home)), rows(t, home))
+			}
+			u, out := upgradeOf(home)
+			u.now = func() time.Time { return at.Add(time.Second) }
+			if err := u.run(); err != nil || !strings.Contains(out.String(), "Done: 3 files of 2 agents.") {
+				t.Fatalf("the second run: %v\n%s", err, out)
+			}
+			got, versions := files(t, home)
+			sameFiles(t, got)
+			if versions["Builder"] != 1 || versions["Coder"] != 1 {
+				t.Errorf("the agents are at %v", versions)
+			}
+			all := copies(t, home)
+			if len(all) != c.copies+1 || !strings.Contains(out.String(), "Copy "+all[len(all)-1]+" to jobs.db") {
+				t.Errorf("the copies are %q, and it said:\n%s", all, out)
+			}
+			for _, saved := range all {
+				dir := t.TempDir()
+				if err := os.Link(saved, filepath.Join(dir, "jobs.db")); err != nil {
+					t.Fatal(err)
+				}
+				if !maps.Equal(rows(t, dir), before) {
+					t.Errorf("the copy %s is not whole", filepath.Base(saved))
+				}
+			}
+		})
 	}
-	if err := u.run(); err == nil || !strings.Contains(err.Error(), "stopped after 1 of 2 agents") {
-		t.Fatalf("the run: %v", err)
-	}
-	u, out := upgradeOf(home)
-	u.now = func() time.Time { return at.Add(time.Second) }
-	if err := u.run(); err != nil || !strings.Contains(out.String(), "Done: 1 file of 1 agent.") {
-		t.Fatalf("the second run: %v\n%s", err, out)
-	}
-	got, _ := files(t, home)
-	sameFiles(t, got)
 }
 
 // 0.8.2 took two paths that one disk may take for one file, and a path that is

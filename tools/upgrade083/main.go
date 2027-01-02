@@ -13,9 +13,12 @@
 // It looks at every agent before it writes. One text that 0.8.3 cannot name as a
 // file stops it there: it says which agent and which path, and the folder is as it
 // was, so the release the person had starts on it still. It refuses while agentbus
-// runs. It copies jobs.db beside itself first: that is the way back. Each agent is
-// one write, so a stop at any point loses nothing and a second run does the rest. A
-// run with nothing to do changes nothing. It prints names, ids, paths and counts,
+// runs. It copies jobs.db beside itself first: that is the way back. The
+// bytes of every text go in the store first, and then every row changes in one
+// transaction. So a stop at any point leaves each row as it was, or has them all
+// changed, and a second run starts from the beginning. A stopped run's copy of
+// jobs.db stays. It is whole, and the person may remove it. A run with nothing to do
+// changes nothing. It prints names, ids, paths and counts,
 // never a text. An agent that was removed keeps its texts in its row.
 //
 // Nothing else in AgentBus knows the older form, but for control's refusal to start

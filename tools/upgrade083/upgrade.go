@@ -33,9 +33,9 @@ type upgrade struct {
 	home string
 	out  io.Writer
 	now  func() time.Time
-	// at, in tests, is told of each agent before it is written, and fails the run
-	// there with the error it answers.
-	at func(id string) error
+	// at, in tests, is told of each step before it is taken, and fails the run there
+	// with the error it answers.
+	at func(step string) error
 }
 
 // agent is one agent whose row holds texts: its row's fields, the texts by path, and
@@ -48,6 +48,13 @@ type agent struct {
 }
 
 func (u *upgrade) say(format string, args ...any) { fmt.Fprintf(u.out, format+"\n", args...) }
+
+func (u *upgrade) step(name string) error {
+	if u.at == nil {
+		return nil
+	}
+	return u.at(name)
+}
 
 func (u *upgrade) run() error {
 	home, err := filepath.Abs(u.home)
@@ -91,25 +98,18 @@ func (u *upgrade) run() error {
 		return fmt.Errorf("the record's owner could not be read, and nothing was changed: %w", err)
 	}
 	saved := jobs + ".before-0.8.3-" + u.now().UTC().Format("20060102T150405.000000000")
+	if err := u.step("copy"); err != nil {
+		return err
+	}
 	if err := copyDB(jobs, saved); err != nil {
 		return fmt.Errorf("jobs.db could not be copied, so nothing was changed: %w", err)
 	}
 	u.say("Copied jobs.db to %s.", saved)
-	files, closeFiles, err := openStore(home)
-	if err != nil {
-		return err
+	if err := u.move(home, jobs, owner, list); err != nil {
+		return fmt.Errorf("no agent was changed: %w. Run this again: it starts from the beginning, and makes a copy of its own. The copy this run made stays, and you may remove it", err)
 	}
-	defer closeFiles()
-	q, err := queue.Open(jobs, u.now, owner)
-	if err != nil {
-		return err
-	}
-	defer q.Close()
 	n := 0
-	for i, a := range list {
-		if err := u.move(q, files, a); err != nil {
-			return fmt.Errorf("stopped after %d of %d agents, at %s: %w. No text is lost: run this again to do the rest", i, len(list), a, err)
-		}
+	for _, a := range list {
 		n += len(a.texts)
 		u.say("%s: %s.", a, count(len(a.texts), "file", "files"))
 	}
@@ -194,32 +194,51 @@ func (a *agent) plan() (bad []string) {
 	return bad
 }
 
-// move puts a's texts in the store, then names them in its row in their place.
-func (u *upgrade) move(q *queue.Queue, files filestore.Store, a *agent) error {
-	if u.at != nil {
-		if err := u.at(a.id); err != nil {
-			return err
-		}
-	}
-	for p, f := range a.files {
-		if err := files.Put(context.Background(), f.Hash, strings.NewReader(a.texts[p])); err != nil {
-			return fmt.Errorf("a file could not be put in the folder %s: %w", filesDir, err)
-		}
-	}
-	var err error
-	if a.row["files"], err = json.Marshal(a.files); err != nil {
-		return err
-	}
-	if a.row["updated"], err = json.Marshal(u.now().UTC()); err != nil {
-		return err
-	}
-	delete(a.row, "memory")
-	data, err := json.Marshal(a.row)
+// move puts every text of list in the store, then names them all in the rows, in one
+// transaction. Until that one ends, every row is as it was: bytes no row names do no
+// harm, and the next run puts the same ones.
+func (u *upgrade) move(home, jobs string, owner ids.OwnerID, list []*agent) error {
+	files, closeFiles, err := openStore(home)
 	if err != nil {
 		return err
 	}
-	_, err = q.SetAgentAt(a.id, data, agentrow.Change{Keys: []string{a.id + ".files"}})
-	return err
+	defer closeFiles()
+	now := u.now().UTC()
+	var set []queue.AgentData
+	for _, a := range list {
+		if err := u.step("store"); err != nil {
+			return err
+		}
+		for p, f := range a.files {
+			if err := files.Put(context.Background(), f.Hash, strings.NewReader(a.texts[p])); err != nil {
+				return fmt.Errorf("a file could not be put in the folder %s: %w", filesDir, err)
+			}
+		}
+		if a.row["files"], err = json.Marshal(a.files); err != nil {
+			return err
+		}
+		if a.row["updated"], err = json.Marshal(now); err != nil {
+			return err
+		}
+		delete(a.row, "memory")
+		data, err := json.Marshal(a.row)
+		if err != nil {
+			return err
+		}
+		set = append(set, queue.AgentData{ID: a.id, Data: data, Change: agentrow.Change{Keys: []string{a.id + ".files"}}})
+	}
+	if err := u.step("open"); err != nil {
+		return err
+	}
+	q, err := queue.Open(jobs, u.now, owner)
+	if err != nil {
+		return err
+	}
+	defer q.Close()
+	if err := u.step("rows"); err != nil {
+		return err
+	}
+	return q.SetAgents(set)
 }
 
 // ownerOf is the one owner of the record at path.
