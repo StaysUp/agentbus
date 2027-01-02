@@ -22,15 +22,23 @@ var (
 )
 
 // file is the bytes of the file of hash, which the attempt's start named. It
-// waits for control as every read of a turn's setup does (await, forSetup).
+// waits for control as every read of a turn's setup does (await, forSetup). Each
+// try has the time the file's size needs on a slow line (longer).
 func (at *attempt) file(ctx context.Context, hash string) ([]byte, error) {
 	r := at.r
+	var size int64
+	for _, f := range at.agent.Files {
+		if f.Hash == hash {
+			size = f.Size
+		}
+	}
+	c := longer(r.client(), size)
 	var b []byte
 	var status int
 	end := at.await(ctx, forSetup, func(ctx context.Context) verdict {
 		var err error
 		b = nil
-		status, err = callLimit(ctx, r.client(), at.path("file"), r.token, jobs.FileAsk{Number: at.a.Number, Hash: hash}, &b, nil, homefiles.MaxFileBytes+1)
+		status, err = callLimit(ctx, c, at.path("file"), r.token, jobs.FileAsk{Number: at.a.Number, Hash: hash}, &b, nil, homefiles.MaxFileBytes+1)
 		return verdictOf(status, err)
 	})
 	switch {
