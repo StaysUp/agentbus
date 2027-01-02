@@ -339,13 +339,14 @@ fi
 if old_release; then
   install_tools "$dir"
 fi
-# The one-time upgrade of an older record, which agentbus names when it needs it.
-# Before agentbus, so it is there. A release before 0.8.0 has none by this name.
-if [ -f "$tmp/upgrade080" ]; then
-  cp "$tmp/upgrade080" "$dir/.upgrade080.new"
-  chmod 755 "$dir/.upgrade080.new"
-  mv -f "$dir/.upgrade080.new" "$dir/upgrade080"
-fi
+# The one-time upgrades of older data, which agentbus names when it needs one.
+# Before agentbus, so they are there. An older release has none by these names.
+for up in upgrade080 upgrade083; do
+  [ -f "$tmp/$up" ] || continue
+  cp "$tmp/$up" "$dir/.$up.new"
+  chmod 755 "$dir/.$up.new"
+  mv -f "$dir/.$up.new" "$dir/$up"
+done
 # Copy then rename, so a running agentbus is never half overwritten.
 cp "$tmp/agentbus" "$dir/.agentbus.new"
 chmod 755 "$dir/.agentbus.new"

@@ -733,6 +733,12 @@ func start(c config) (*service, error) {
 	if err := recordsUpgraded(records...); err != nil {
 		return nil, err
 	}
+	// Last, the one step that reads jobs.db of this shape.
+	if c.hasQueue() {
+		if err := agentTextsMoved(c.home); err != nil {
+			return nil, err
+		}
+	}
 	if err := os.MkdirAll(c.home, 0o700); err != nil {
 		return nil, fmt.Errorf("data folder %s could not be made: %w", c.home, err)
 	}

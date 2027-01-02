@@ -219,7 +219,7 @@ func CheckField(f *Fields) (field, why string) {
 	case f.Description != nil && (len(*f.Description) > MaxDescription || !utf8.ValidString(*f.Description) || strings.ContainsRune(*f.Description, 0)):
 		return "description", "description must be at most " + strconv.Itoa(MaxDescription) + " bytes (16 KiB) of text"
 	}
-	if why := filesWhy(f.Harness, f.Files); why != "" {
+	if why := FilesWhy(f.Harness, f.Files); why != "" {
 		return "files", why
 	}
 	if len(f.Needs) > 0 {
@@ -246,10 +246,10 @@ func CheckField(f *Fields) (field, why string) {
 	return "", ""
 }
 
-// filesWhy is why an agent on the harness called name cannot have files, or "":
+// FilesWhy is why an agent on the harness called name cannot have files, or "":
 // the limits and shapes every agent's are held to, then the paths its tool takes.
 // A harness not known is another check's to refuse.
-func filesWhy(name string, files map[string]homefiles.File) string {
+func FilesWhy(name string, files map[string]homefiles.File) string {
 	if why := homefiles.CheckFiles(files); why != "" {
 		return why
 	}
@@ -568,7 +568,7 @@ func (e Editor) UpdateIf(id ids.AgentID, f Fields, match agentrow.Version) (Agen
 	if f.Mode != "" && f.Mode != s.list[i].Mode {
 		return Agent{}, &Invalid{ModeFixed}
 	}
-	if f.Harness != s.list[i].Harness && filesWhy(f.Harness, s.list[i].Files) != "" {
+	if f.Harness != s.list[i].Harness && FilesWhy(f.Harness, s.list[i].Files) != "" {
 		return Agent{}, &Invalid{FilesOfAnother}
 	}
 	a := s.list[i]
@@ -635,7 +635,7 @@ func (s *Store) withFile(id ids.AgentID, path string, f homefiles.File, match ag
 		files = map[string]homefiles.File{}
 	}
 	files[path] = f
-	if why := filesWhy(a.Harness, files); why != "" {
+	if why := FilesWhy(a.Harness, files); why != "" {
 		return 0, Agent{}, &Invalid{why}
 	}
 	a.Files = files

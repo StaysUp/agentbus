@@ -4,6 +4,9 @@
 - **A runner of 0.8.2 or older runs no turn of an agent that has files.** The
   turn ends failed and says to update AgentBus there. Update control first, then
   every runner.
-- **The texts an agent holds in `memory` are not carried over.** Save each one
-  again with the `PUT` above. A home that has them keeps them as they are; a new
-  home starts without them.
+- **If an agent of yours has texts in `memory`, run `upgrade083` once.** Stop
+  AgentBus, install, run `upgrade083 ~/.local/share/agentbus` (or your
+  `AGENTBUS_HOME`), and start again. It makes a file of each text and copies
+  `jobs.db` first. Only the machine with the data folder needs it. With no such
+  text there is nothing to do: `agentbus up` and `agentbus server` say so at
+  start when a folder needs it, and change nothing in it.
