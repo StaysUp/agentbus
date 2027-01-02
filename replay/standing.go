@@ -24,6 +24,7 @@ package replay
 // codex, and a changed CLAUDE.md never reached a session's later turns.)
 
 import (
+	"bytes"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -59,7 +60,7 @@ var claudeFacts = []string{envHeader, "Called the ", "Result of calling the "}
 // claudeInstructs is how many leading blocks of m, a person's message, are
 // Claude Code's reminders, and which of them instruct; nil when none does.
 func claudeInstructs(m json.RawMessage) (blocks []json.RawMessage, instructs []bool) {
-	if role(m) != "user" || !strings.Contains(string(m), "system-reminder>") {
+	if role(m) != "user" || !bytes.Contains(m, []byte("system-reminder")) {
 		return nil, nil
 	}
 	ctx, rest := claude{}.context(m)
