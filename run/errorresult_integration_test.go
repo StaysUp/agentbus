@@ -39,3 +39,21 @@ func TestAnAgentsLongErrorIsKeptWhole(t *testing.T) {
 		t.Errorf("error tail of %d bytes, past its %d", len(got.ErrorTail), ErrorTailMax)
 	}
 }
+
+// Claude Code's error end with no result says why in errors (2.1.358,
+// 2027-01-02, harness's TestErrorEndReadsClaudesErrors holds its line): the first
+// is the turn's error, and all are in its error_tail, a secret hidden.
+func TestAnErrorResultWithNoResultSaysWhy(t *testing.T) {
+	const key = "FAKEerrorsList0123456789"
+	redact.Known.Remember(key)
+	script := `printf '%s\n' '{"type":"result","subtype":"error_max_turns","is_error":true,"errors":["Reached maximum number of turns (2) with ` + key + `","and ` + key + ` again"]}'; exit 1`
+	e, st := signInEngine(t, script, "")
+	got := endedTurn(t, e, st, Request{})
+	first := "Reached maximum number of turns (2) with " + redact.Marker
+	if got.State != store.RunFailed || got.Error != first {
+		t.Errorf("state %s, error %q, want %s and %q", got.State, got.Error, store.RunFailed, first)
+	}
+	if want := first + "\nand " + redact.Marker + " again"; got.ErrorTail != want {
+		t.Errorf("error tail %q, want %q", got.ErrorTail, want)
+	}
+}

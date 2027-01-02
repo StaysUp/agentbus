@@ -39,7 +39,10 @@ func (claude) Info() Info {
 		// refused it, Claude Code 2.1.333, 2026-12-07: "API Error: Connection
 		// refused ..."; an expired login: "Failed to authenticate: ... Run
 		// `claude auth login`", 0.6.12 first run). Its subtype said success.
-		ErrorEnd:           &ErrorEnd{When: map[string]any{"type": "result", "is_error": true}, Text: "result"},
+		// Stopped at its turn limit (CLAUDE_CODE_MAX_TURNS) it wrote no result,
+		// and why in errors, a list; its subtype said error_max_turns (2.1.358,
+		// 2027-01-02, a local stand-in model).
+		ErrorEnd:           &ErrorEnd{When: map[string]any{"type": "result", "is_error": true}, Text: "result", List: "errors"},
 		Access:             standardAccess("Claude Code's own login", []string{"sonnet", "opus", "haiku"}, "Anthropic API key"),
 		Replay:             FormatAnthropic,
 		ReplayOnOpenRouter: true,

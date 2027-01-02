@@ -329,15 +329,19 @@ type Failure struct {
 // object on one line whose fields When names hold the values given (a string
 // or a bool), and the field Text names holding why, as the harness wrote it.
 // A field is named by its path, its keys joined with dots ("error.message").
+// List, when set, names a field holding whys as a list, read when the field
+// Text names holds no text.
 // Each harness's own shape is data in its file, read by the one Read below.
 type ErrorEnd struct {
 	When map[string]any
 	Text string
+	List string
 }
 
 // Read is why the run ended in an error, when line is e's line: the text at
-// e.Text, as the harness wrote it, or ok false. The text is the agent's own
-// output: whoever records it cleans and bounds it.
+// e.Text, or the texts in the list at e.List, one a line, as the harness wrote
+// them, or ok false. The text is the agent's own output: whoever records it
+// cleans and bounds it.
 func (e ErrorEnd) Read(line []byte) (text string, ok bool) {
 	var v map[string]any
 	if json.Unmarshal(line, &v) != nil {
@@ -349,10 +353,21 @@ func (e ErrorEnd) Read(line []byte) (text string, ok bool) {
 		}
 	}
 	t, _ := fieldAt(v, e.Text)
-	if text, _ = t.(string); strings.TrimSpace(text) == "" {
+	if text, _ = t.(string); strings.TrimSpace(text) != "" {
+		return text, true
+	}
+	if e.List == "" {
 		return "", false
 	}
-	return text, true
+	l, _ := fieldAt(v, e.List)
+	list, _ := l.([]any)
+	var whys []string
+	for _, w := range list {
+		if why, _ := w.(string); strings.TrimSpace(why) != "" {
+			whys = append(whys, why)
+		}
+	}
+	return strings.Join(whys, "\n"), len(whys) > 0
 }
 
 // DoneEnd is how one harness's stdout says its turn is over: a JSON object on

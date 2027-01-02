@@ -49,3 +49,36 @@ func TestErrorEnd(t *testing.T) {
 		t.Error("the shell writes no error end")
 	}
 }
+
+// Claude Code's error end with no text in result says why in errors: its texts,
+// one a line. What is not text is left out, and a result with text is read as
+// before. No other harness's errors field is read.
+func TestErrorEndReadsClaudesErrors(t *testing.T) {
+	for _, c := range []struct {
+		harness, line, want string
+	}{
+		// claude 2.1.358, 2027-01-02, CLAUDE_CODE_MAX_TURNS=2 and a local
+		// stand-in model (cut to the fields that matter, its session id made
+		// up; key order as printed).
+		{"claude", `{"duration_api_ms":15,"stop_reason":"tool_use","session_id":"0b8e0b4e-0000-4000-8000-000000000000","terminal_reason":"max_turns","is_error":true,"num_turns":3,"subtype":"error_max_turns","errors":["Reached maximum number of turns (2)"],"type":"result","duration_ms":40}`,
+			"Reached maximum number of turns (2)"},
+		// Made up from here on, in that shape.
+		{"claude", `{"type":"result","is_error":true,"errors":["first","second"]}`, "first\nsecond"},
+		{"claude", `{"type":"result","is_error":true,"errors":[42,null,{"message":"no"}," ","why"]}`, "why"},
+		{"claude", `{"type":"result","is_error":true,"result":" ","errors":["why"]}`, "why"},
+		{"claude", `{"type":"result","is_error":true,"result":"said","errors":["why"]}`, "said"},
+		{"claude", `{"type":"result","is_error":true,"errors":[]}`, ""},
+		{"claude", `{"type":"result","is_error":true,"errors":[42]}`, ""},
+		{"claude", `{"type":"result","is_error":true,"errors":"why"}`, ""},
+		{"claude", `{"type":"result","is_error":false,"errors":["why"]}`, ""},
+		{"codex", `{"type":"turn.failed","errors":["why"],"":["why"]}`, ""},
+		{"agy", `{"status":"ERROR","errors":["why"]}`, ""},
+		{"opencode", `{"type":"error","errors":["why"]}`, ""},
+	} {
+		h, _ := Get(c.harness)
+		got, ok := h.Info().ErrorEnd.Read([]byte(c.line))
+		if got != c.want || ok != (c.want != "") {
+			t.Errorf("%s %s: %q %v, want %q", c.harness, c.line, got, ok, c.want)
+		}
+	}
+}
