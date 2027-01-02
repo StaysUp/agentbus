@@ -51,8 +51,8 @@ package runner
 // control has (an end not yet sent is kept and left alone) or whose lease
 // ran out, and control closes every run of such a turn whose run.ended it
 // did not get, unsettled, with plain words (jobs.closeOpenRuns,
-// RunNotEndedText; jobs.CloseLost, RunnerLostText). A run.ended the runner
-// did send is stored after every event before it, and says unsettled
+// RunNotEndedText; jobs.CloseLost, store.RunnerLostText). A run.ended the
+// runner did send is stored after every event before it, and says unsettled
 // itself when a call of the turn outlasted the settle.
 
 import (

@@ -189,7 +189,7 @@ func closeLostBefore(q *queue.Queue, st *store.Store, now time.Time) (int, error
 		}
 		if _, _, err := st.Append(event.Event{ID: queue.NewID("evt_"), Kind: event.RunEnded, Time: now,
 			Session: h.Session, Turn: h.Turn, Hold: h.Hold, Unsettled: true, State: store.RunFailed,
-			Error: RunnerLostText}); err != nil {
+			Error: store.RunnerLostText}); err != nil {
 			return n, err
 		}
 		n++
@@ -304,7 +304,7 @@ func TestLostCloserRunnerBackAfterLease(t *testing.T) {
 	if n, err := c.Close(e.q, e.st, e.now()); err != nil || n != 0 {
 		t.Errorf("sweep after the runner came back: closed %d (%v), want none", n, err)
 	}
-	if ends := runEndsOf(t, e.st, s.a, "hold_a1"); len(ends) != 1 || ends[0].State != store.RunFailed || !ends[0].Unsettled || ends[0].Error != RunnerLostText {
+	if ends := runEndsOf(t, e.st, s.a, "hold_a1"); len(ends) != 1 || ends[0].State != store.RunFailed || !ends[0].Unsettled || ends[0].Error != store.RunnerLostText {
 		t.Fatalf("a's run has ends %+v, want the closer's one", ends)
 	}
 	lateStart(t, e, s, &c, e.st)
@@ -314,7 +314,7 @@ func TestLostCloserRunnerBackAfterLease(t *testing.T) {
 	if h, err := e.st.OpenHoldsOfTurn(s.c.Turn); err != nil || len(h) != 0 {
 		t.Fatalf("c's runs still open: %+v (%v)", h, err)
 	}
-	if ends := runEndsOf(t, e.st, s.c, "hold_c2"); len(ends) != 1 || ends[0].State != store.RunFailed || !ends[0].Unsettled || ends[0].Error != RunnerLostText {
+	if ends := runEndsOf(t, e.st, s.c, "hold_c2"); len(ends) != 1 || ends[0].State != store.RunFailed || !ends[0].Unsettled || ends[0].Error != store.RunnerLostText {
 		t.Fatalf("c's late run has ends %+v, want one, as the sweep writes it", ends)
 	}
 	if n, err := c.Close(e.q, e.st, e.now()); err != nil || n != 0 {
@@ -374,7 +374,7 @@ func TestLostCloserRetriesAFailedClose(t *testing.T) {
 	if h, err := e.st.OpenHoldsOfTurn(s.c.Turn); err != nil || len(h) != 0 {
 		t.Fatalf("c's runs still open: %+v (%v)", h, err)
 	}
-	if ends := runEndsOf(t, e.st, s.c, "hold_c2"); len(ends) != 1 || ends[0].Error != RunnerLostText {
+	if ends := runEndsOf(t, e.st, s.c, "hold_c2"); len(ends) != 1 || ends[0].Error != store.RunnerLostText {
 		t.Fatalf("c's late run has ends %+v, want one", ends)
 	}
 }
@@ -499,7 +499,7 @@ func TestTakeClosesTheLostTurnBeforeTheNext(t *testing.T) {
 	if h, err := e.st.OpenHoldsOfTurn(first.Turn); err != nil || len(h) != 0 {
 		t.Fatalf("the next turn is out while the lost one is open: %+v (%v)", h, err)
 	}
-	if ends := runEndsOf(t, e.st, first, "hold_1"); len(ends) != 1 || ends[0].State != store.RunFailed || !ends[0].Unsettled || ends[0].Error != RunnerLostText {
+	if ends := runEndsOf(t, e.st, first, "hold_1"); len(ends) != 1 || ends[0].State != store.RunFailed || !ends[0].Unsettled || ends[0].Error != store.RunnerLostText {
 		t.Fatalf("the lost run's ends: %+v", ends)
 	}
 	if n, err := e.s.CloseLost(); err != nil || n != 0 {
