@@ -185,6 +185,9 @@ var (
 	// createSessionNeedsConflict is a 409 POST /sessions returns when its
 	// machine lacks what its agent needs.
 	createSessionNeedsConflict = fail(http.StatusConflict, "When its machine lacks what its agent needs (from.needs and needs on the agent), read error for what is missing and how to get it.")
+	// createSessionWorkspaceKindConflict is a 409 POST /sessions returns when
+	// workspace names a workspace of a kind this version does not run.
+	createSessionWorkspaceKindConflict = fail(http.StatusConflict, "When the named workspace is of a kind this version does not run, use another workspace, or send agent with a folder.")
 )
 
 const createConflictIntro = "The request is refused; read the JSON `error` field for which case. "
@@ -565,7 +568,7 @@ var routes = slices.Concat([]route{
 			"It is an on over the session (GET /api/v0/ons lists it, by the opening turn), as POST /api/v0/ons would make it, and that turn may remove it with DELETE /api/v0/ons/{id}. A retry with idempotency_key makes no second one. A session an API key opens reports to no session.",
 		body: SessionRequest{},
 		replies: createReplies(ok(201, CreateSessionResponse{}, "The session."), ok(202, MachineAction{}, "A session made from a typed folder: its check (kind folder.check) is queued, and its machine's runner has not registered the folder yet. Send the same request again."),
-			createAgentModeConflict, createSessionAgentConflict, createSessionScratchConflict, createSessionNeedsConflict,
+			createAgentModeConflict, createSessionWorkspaceKindConflict, createSessionAgentConflict, createSessionScratchConflict, createSessionNeedsConflict,
 			fail(404, "No such workspace (none made, and no folder check of this service makes it), or this service keeps no queue."),
 			fail(403, "A turn token with no workspace to create a session in, or, for a turn that works in no folder, a workspace its session did not make, a folder, or a scratch own on a machine not its own. Or the asking turn's agent's key, or one above it, has ended: error names that key to a caller that may read it (getKey)."), tooMany,
 			fail(503, "A typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")),

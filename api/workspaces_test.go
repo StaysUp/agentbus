@@ -158,7 +158,7 @@ func TestOpenAPICreate409RoutesDescribe(t *testing.T) {
 	doc := loadSpec(t)
 	cases := map[string][]string{
 		"/api/v0/workspaces": {"`error`", "more room", "mode AgentBus does not know"},
-		"/api/v0/sessions":   {"`error`", "more room", "mode AgentBus does not know", "another agent", "from.needs", "scratch own"},
+		"/api/v0/sessions":   {"`error`", "more room", "mode AgentBus does not know", "kind this version does not run", "another agent", "from.needs", "scratch own"},
 	}
 	for p, wants := range cases {
 		op := doc.Paths.Find(p).Post
@@ -181,10 +181,35 @@ func TestOpenAPICreate409RoutesDescribe(t *testing.T) {
 		if strings.Contains(desc, "nothing is recorded") {
 			t.Errorf("POST %s 409 should not claim nothing is recorded unconditionally: %q", p, desc)
 		}
-		if strings.Contains(desc, "send a new key") && !strings.Contains(desc, "other fields") {
-			t.Errorf("POST %s 409 ties a new idempotency_key only to other fields: %q", p, desc)
+		idem := clauseAfterWhen(desc, "idempotency_key")
+		if !strings.Contains(idem, "other fields") || !strings.Contains(idem, "send a new key") {
+			t.Errorf("POST %s 409 idempotency clause should tie send a new key to other fields: idem=%q desc=%q", p, idem, desc)
+		}
+		mode := clauseAfterWhen(desc, "a workspace or mode")
+		if strings.Contains(mode, "send a new key") {
+			t.Errorf("POST %s 409 mode clause must not recommend send a new key: mode=%q", p, mode)
 		}
 	}
+}
+
+// clauseAfterWhen is the merged 409 sentence that contains substr (between ". When " boundaries).
+func clauseAfterWhen(doc, substr string) string {
+	const sep = ". When "
+	for i := 0; i < len(doc); {
+		end := strings.Index(doc[i:], sep)
+		var chunk string
+		if end < 0 {
+			chunk = doc[i:]
+			i = len(doc)
+		} else {
+			chunk = doc[i : i+end]
+			i += end + len(sep)
+		}
+		if strings.Contains(chunk, substr) {
+			return chunk
+		}
+	}
+	return ""
 }
 
 // A workspace needs exactly one of folder or folder_ref, and a bad folder_ref
