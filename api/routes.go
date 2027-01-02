@@ -170,18 +170,64 @@ var (
 	noSession   = fail(http.StatusNotFound, "No such session.")
 	mismatch    = ok(http.StatusConflict, StoreMismatch{}, "The cursor belongs to another store. Start over from the snapshot.")
 
-	// idempotentConflictReply is the 409 every store-backed create POST can
-	// give when an idempotency_key is reused with other fields.
-	idempotentConflictReply = fail(http.StatusConflict, "idempotency_key already made this with other fields; send a new key.")
+	// idempotentConflictReply is one 409 the shared idempotency guard returns.
+	idempotentConflictReply = fail(http.StatusConflict, "When idempotency_key already made this with other fields, send a new key.")
+	// createAgentModeConflict is a 409 POST /workspaces and /sessions return
+	// when a workspace or mode would give the agent more room than its mode, or
+	// when the agent has a mode AgentBus does not know.
+	createAgentModeConflict = fail(http.StatusConflict, "When a workspace or mode would give the agent more room than its mode, or the agent has a mode AgentBus does not know, change the workspace, agent or mode.")
+	// createSessionAgentConflict is a 409 POST /sessions returns when the
+	// session is already bound to another agent.
+	createSessionAgentConflict = fail(http.StatusConflict, "When the session is already bound to another agent, read error for why.")
+	// createSessionScratchConflict is a 409 POST /sessions returns for scratch
+	// placement a turn cannot satisfy yet.
+	createSessionScratchConflict = fail(http.StatusConflict, "When a scratch of its own (scratch own, or a turn's session that names no place) is sent from a turn no runner has taken, whose machine is not known, or scratch asker from a turn that works in a folder, read error for why.")
+	// createSessionNeedsConflict is a 409 POST /sessions returns when its
+	// machine lacks what its agent needs.
+	createSessionNeedsConflict = fail(http.StatusConflict, "When its machine lacks what its agent needs (from.needs and needs on the agent), read error for what is missing and how to get it.")
+	// createSessionWorkspaceKindConflict is a 409 POST /sessions returns when
+	// workspace names a workspace of a kind this version does not run.
+	createSessionWorkspaceKindConflict = fail(http.StatusConflict, "When the named workspace is of a kind this version does not run, use another workspace, or send agent with a folder.")
 )
+
+const createConflictIntro = "The request is refused; read the JSON `error` field for which case. "
+
+// mergeCreateConflict is the one 409 description for store-backed creates.
+func mergeCreateConflict(parts ...string) string {
+	doc := createConflictIntro
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if !strings.HasSuffix(p, ".") {
+			p += "."
+		}
+		doc += p + " "
+	}
+	return strings.TrimSpace(doc)
+}
 
 // createReplies are the responses every store-backed create POST can give: its
 // success, plus the ones the shared idempotency guard returns (400, 409, 500).
 // A route that resolves a typed folder adds its own (404, 429, 503) as extra.
+// Every error-only 409 among those and in extra is one merged description,
+// since describe cannot list the same status twice.
 // Deriving them from one place keeps a returnable status from going
 // undocumented (his rule, 2026-11-21: one shared pipeline, not per-handler).
 func createReplies(success reply, extra ...reply) []reply {
-	return slices.Concat([]reply{success, badRequest, idempotentConflictReply, storeFailed}, extra)
+	var conflictParts []string
+	var tail []reply
+	for _, r := range extra {
+		if r.status == http.StatusConflict && r.errorOnly() {
+			conflictParts = append(conflictParts, r.doc)
+			continue
+		}
+		tail = append(tail, r)
+	}
+	conflictParts = append([]string{idempotentConflictReply.doc}, conflictParts...)
+	merged := fail(http.StatusConflict, mergeCreateConflict(conflictParts...))
+	return slices.Concat([]reply{success, badRequest, merged, storeFailed}, tail)
 }
 
 // startTurn's 400 and 500, saying what each means for a turn.
@@ -491,6 +537,7 @@ var routes = slices.Concat([]route{
 			"Send folders_of instead of a folder to make a new workspace of another workspace's folder (your own turn's by default). With agent, the workspace takes that saved agent's mode; start_agent sends both. An agent of any mode but direct is refused with 409, and a command with 410.",
 		body: WorkspaceRequest{},
 		replies: createReplies(ok(201, Workspace{}, "The workspace."), ok(202, MachineAction{}, "The check of the typed folder (kind folder.check), queued: the workspace is made once it registers it."),
+			createAgentModeConflict,
 			jobKeyEnded, fail(404, "This service keeps no queue, or no such machine."), tooMany,
 			fail(503, "The service is stopping, or a typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")),
 		serve: plain((*API).createWorkspace)},
@@ -520,12 +567,11 @@ var routes = slices.Concat([]route{
 			"A session a turn token opens reports to that turn, whoever starts its turns (an ask, a follow-up POST /api/v0/turns, a result AgentBus delivers into it): a reply is delivered to the opening turn's session as its next turn. report chooses when. done, the default: once the session's work is done, the reply of its latest turn; a turn that ends while the session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) sends nothing, and a turn that fails or is stopped with nothing in flight is delivered too. every: each turn's reply as it ends. none: nothing; read the record or register an on yourself. An agent that wants to say something midway sends it itself. " +
 			"It is an on over the session (GET /api/v0/ons lists it, by the opening turn), as POST /api/v0/ons would make it, and that turn may remove it with DELETE /api/v0/ons/{id}. A retry with idempotency_key makes no second one. A session an API key opens reports to no session.",
 		body: SessionRequest{},
-		// Its 409 says more than createReplies' does.
-		replies: []reply{ok(201, CreateSessionResponse{}, "The session."), badRequest,
-			fail(409, "idempotency_key already made this with other fields; send a new key. Or a scratch of its own (scratch own, or a turn's session that names no place) from a turn no runner has taken, whose machine is not known, or scratch asker from a turn that works in a folder. Or its machine lacks what its agent needs (from.needs and needs on the agent): error says what is missing and how to get it."),
-			storeFailed, ok(202, MachineAction{}, "A session made from a typed folder: its check (kind folder.check) is queued, and its machine's runner has not registered the folder yet. Send the same request again."), fail(404, "No such workspace (none made, and no folder check of this service makes it), or this service keeps no queue."),
+		replies: createReplies(ok(201, CreateSessionResponse{}, "The session."), ok(202, MachineAction{}, "A session made from a typed folder: its check (kind folder.check) is queued, and its machine's runner has not registered the folder yet. Send the same request again."),
+			createAgentModeConflict, createSessionWorkspaceKindConflict, createSessionAgentConflict, createSessionScratchConflict, createSessionNeedsConflict,
+			fail(404, "No such workspace (none made, and no folder check of this service makes it), or this service keeps no queue."),
 			fail(403, "A turn token with no workspace to create a session in, or, for a turn that works in no folder, a workspace its session did not make, a folder, or a scratch own on a machine not its own. Or the asking turn's agent's key, or one above it, has ended: error names that key to a caller that may read it (getKey)."), tooMany,
-			fail(503, "A typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")},
+			fail(503, "A typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")),
 		// The handler checks the named workspace exists (404).
 		serve: plain((*API).createSession)},
 	{method: "GET", path: "/api/v0/sessions", op: "listSessions", level: policy.Read, in: inItems, res: policy.Session,

@@ -151,6 +151,67 @@ func TestCreateRoutesDocumentConflict(t *testing.T) {
 	}
 }
 
+// POST /workspaces and /sessions document every 409 their handlers return, not
+// only an idempotency_key clash, so clients read error for the case.
+func TestOpenAPICreate409RoutesDescribe(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t)
+	cases := map[string][]string{
+		"/api/v0/workspaces": {"`error`", "more room", "mode AgentBus does not know"},
+		"/api/v0/sessions":   {"`error`", "more room", "mode AgentBus does not know", "kind this version does not run", "another agent", "from.needs", "scratch own"},
+	}
+	for p, wants := range cases {
+		op := doc.Paths.Find(p).Post
+		if op == nil {
+			t.Fatalf("POST %s is missing", p)
+		}
+		resp := op.Responses.Status(http.StatusConflict)
+		if resp == nil || resp.Value == nil {
+			t.Fatalf("POST %s does not document 409", p)
+		}
+		desc := ""
+		if resp.Value.Description != nil {
+			desc = *resp.Value.Description
+		}
+		for _, want := range wants {
+			if !strings.Contains(desc, want) {
+				t.Errorf("POST %s 409 should mention %q: %q", p, want, desc)
+			}
+		}
+		if strings.Contains(desc, "nothing is recorded") {
+			t.Errorf("POST %s 409 should not claim nothing is recorded unconditionally: %q", p, desc)
+		}
+		idem := clauseAfterWhen(desc, "idempotency_key")
+		if !strings.Contains(idem, "other fields") || !strings.Contains(idem, "send a new key") {
+			t.Errorf("POST %s 409 idempotency clause should tie send a new key to other fields: idem=%q desc=%q", p, idem, desc)
+		}
+		mode := clauseAfterWhen(desc, "a workspace or mode")
+		if strings.Contains(mode, "send a new key") {
+			t.Errorf("POST %s 409 mode clause must not recommend send a new key: mode=%q", p, mode)
+		}
+	}
+}
+
+// clauseAfterWhen is the merged 409 sentence that contains substr (between ". When " boundaries).
+func clauseAfterWhen(doc, substr string) string {
+	const sep = ". When "
+	for i := 0; i < len(doc); {
+		end := strings.Index(doc[i:], sep)
+		var chunk string
+		if end < 0 {
+			chunk = doc[i:]
+			i = len(doc)
+		} else {
+			chunk = doc[i : i+end]
+			i += end + len(sep)
+		}
+		if strings.Contains(chunk, substr) {
+			return chunk
+		}
+	}
+	return ""
+}
+
 // A workspace needs exactly one of folder or folder_ref, and a bad folder_ref
 // shape is refused.
 func TestCreateWorkspaceValidation(t *testing.T) {
