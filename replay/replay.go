@@ -41,6 +41,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1473,8 +1474,10 @@ func cutTurnSystem(t, prior string) (string, error) {
 }
 
 // newInEnv is what env, a fresh environment, tells the model that prior does
-// not: the deferred tools prior never names, under the same header, and the
-// MCP instructions section when prior does not hold it as it is now. It is
+// not: the deferred tools prior never names, under the same header, the
+// MCP instructions section when prior does not hold it as it is now, and each
+// skill prior does not list as it is now, as a resumed process tells of them
+// (2.1.358, 2027-01-02; it takes back none that is gone either). It is
 // "" when there is nothing new, so an unchanged turn's request stays as it
 // was. A tool prior names and env does not is not announced as gone: the
 // request's own tools list is the new process's, and a deferred tool that is
@@ -1527,8 +1530,35 @@ func newInEnv(env, prior string) string {
 			parts = append(parts, sec)
 		}
 	}
+	if i, skip, wrapped, ok := markIn(env, skillsHeader); ok {
+		sec := env[i+skip:]
+		for _, end := range []string{"\n\n" + upsHeader, "\n\n" + dateHeader} {
+			if wrapped {
+				end = closeSystemReminder
+			}
+			sec, _, _ = strings.Cut(sec, end)
+		}
+		at := skillLine.FindAllStringIndex(sec, -1)
+		var add []string
+		for k, m := range at {
+			end := len(sec)
+			if k+1 < len(at) {
+				end = at[k+1][0]
+			}
+			if s := strings.TrimSpace(sec[m[0]:end]); !strings.Contains(prior, s) {
+				add = append(add, s)
+			}
+		}
+		if len(add) > 0 {
+			parts = append(parts, strings.TrimSpace(sec[:at[0][0]])+"\n\n"+strings.Join(add, "\n"))
+		}
+	}
 	return strings.Join(parts, "\n\n")
 }
+
+// skillLine opens a skill in the skills listing: "- name: " or, for a
+// plugin's, "- plugin:name: ".
+var skillLine = regexp.MustCompile(`(?m)^- [^\s:]+(:[^\s:]+)*: `)
 
 // systemText is the text of msgs' role-system messages, one after another:
 // what the history has told the model of its environment.
