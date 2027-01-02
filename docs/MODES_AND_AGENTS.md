@@ -416,8 +416,18 @@ so signing it in never touches yours. A link to a login in its home is removed.
 If the tool later reads that login signed out, or it stops working while a turn runs, the turn
 ends and says where to copy the login line, then what the tool said. A login stays on the machine where it was signed in. A turn that names no machine can go
 to a machine where the home is not signed in, and then ends naming that machine: sign the home
-in there too, or name the machine. `home` cannot be changed later: to use your own login, create
-another agent with `home: person` and start a new session with it.
+in there too, or name the machine.
+
+An edit changes `home` either way (`PUT /api/v0/agents/{id}` with `home`). The agent keeps its
+id, key, sessions and record, and `login` is set as a create sets it. Its next turns run in the
+new home, their conversation taken from the record; a turn already asked, or running, ends in the
+home it was asked in. The agent's own home stays on each machine as it was, with its login and
+what it wrote there, and is used again when it goes back: to undo, make the same edit back.
+Nothing is deleted or converted. An agent moved to `home: person` keeps its files on AgentBus,
+unused: no turn writes them in your home. The reply's `warnings` name each machine where a turn
+would now lack a login, in the words that turn would end with. A move to `home: person` gives the
+agent your own setup of its tool there, so it is decided as a create of such an agent is: a key
+that may not make an agent may not move one there.
 
 An agent can use an API key instead. Set it once as a secret: an OpenRouter key
 (`model/openrouter`) for any OpenRouter model, or the vendor's own key (`model/anthropic` for Claude

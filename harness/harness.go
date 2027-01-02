@@ -77,7 +77,7 @@ func (i Info) TakesFile(p string) bool {
 	folders := strings.Split(p, "/")
 	name := folders[len(folders)-1]
 	return strings.HasSuffix(name, ".md") && !slices.ContainsFunc(folders[:len(folders)-1], func(f string) bool {
-		return strings.Contains(strings.TrimSuffix(f, ".md"), ".")
+		return strings.Contains(f, ".") && !strings.HasSuffix(f, ".md")
 	})
 }
 
