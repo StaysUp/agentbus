@@ -223,8 +223,12 @@ func TestXProcAnUpgradedRecordAnswersAsBefore(t *testing.T) {
 	// A page's head says the record's last seq, and a start of a service writes
 	// events of its own: that one number, of three pages, is left out.
 	last := regexp.MustCompile(`^(200 \{"store":"st_[0-9a-f]+","seq":)[0-9]+`)
+	// A turn answers taken since 0.8.3, the time of its turn.taken, just
+	// before its machine: a field added, taken out here so every other byte
+	// is still the one before.
+	taken := regexp.MustCompile(`,"taken":"[0-9T:.Z-]+"(,"machine":)`)
 	for k, w := range want.Answers {
-		g := got[k]
+		g := taken.ReplaceAllString(got[k], "$1")
 		if !strings.HasPrefix(k, "the stream") {
 			g, w = last.ReplaceAllString(g, "$1"), last.ReplaceAllString(w, "$1")
 		}

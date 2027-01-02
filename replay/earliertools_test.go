@@ -3,6 +3,7 @@ package replay
 import (
 	gocontext "context"
 	"encoding/json"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -445,5 +446,26 @@ func TestRequestsAtOnceReadTheHistoryUnderItsLock(t *testing.T) {
 		}
 		wg.Wait()
 		wantHistory(t, "a request after them", historyOf(t, r, t2Announcing, true), historyWithout)
+	}
+}
+
+// A turn that ends (Forget) as soon as a request has taken blocks out of the
+// history: the request read whether it had ended under the lock that ends it
+// (-race), and sends the history without the blocks.
+func TestATurnEndsAsARequestChangesTheHistory(t *testing.T) {
+	for range 20 {
+		r := New(earlierToolsSource(t))
+		wantHistory(t, "the first request", historyOf(t, r, t2Announcing, true), historyWith)
+		hd := r.held[[2]string{"s", "t2"}]
+		fit := hd.fit
+		sent := make(chan string)
+		go func() { sent <- historyOf(t, r, t2Loop, false) }()
+		for changed := false; !changed; runtime.Gosched() {
+			r.mu.Lock()
+			changed = hd.fit != fit
+			r.mu.Unlock()
+		}
+		r.Forget("s", "t2")
+		wantHistory(t, "the request", <-sent, historyWithout)
 	}
 }

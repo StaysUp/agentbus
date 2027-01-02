@@ -28,6 +28,7 @@ import (
 	"sync"
 
 	"github.com/staysup/agentbus/body"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/replay"
 	"github.com/staysup/agentbus/run"
@@ -171,9 +172,9 @@ func (h *History) read(at *attempt, q jobs.HistoryRead) (jobs.HistoryAnswer, err
 // readIn is read, stopped once ctx ends.
 func (h *History) readIn(ctx context.Context, at *attempt, q jobs.HistoryRead) (jobs.HistoryAnswer, error) {
 	var a jobs.HistoryAnswer
-	err := h.ask(ctx, at, q, func(ctx context.Context, c *http.Client, u, token string, q jobs.HistoryRead) (int, error) {
+	err := h.ask(ctx, at, q, func(ctx context.Context, c *http.Client, u, token string, q jobs.HistoryRead, got *int64) (int, error) {
 		a = jobs.HistoryAnswer{}
-		return callLimit(ctx, c, u, token, q, &a, nil, readLimit)
+		return callCounted(ctx, c, u, token, q, &a, nil, readLimit, got)
 	})
 	return a, err
 }
@@ -184,20 +185,37 @@ func (h *History) readIn(ctx context.Context, at *attempt, q jobs.HistoryRead) (
 // made again by the rule of any read (ask). Each line is at most readLimit;
 // the whole has no bound.
 func (h *History) stream(ctx context.Context, at *attempt, q jobs.HistoryRead, start func() func(jobs.HistoryEntry) error) error {
-	return h.ask(ctx, at, q, func(ctx context.Context, c *http.Client, u, token string, q jobs.HistoryRead) (int, error) {
-		return callStream(ctx, c, at.r.stillClock(), u, token, q, readLimit, start())
+	return h.ask(ctx, at, q, func(ctx context.Context, c *http.Client, u, token string, q jobs.HistoryRead, got *int64) (int, error) {
+		return callStream(ctx, c, at.r.stillClock(), u, token, q, readLimit, start(), got)
 	})
 }
 
 // ask makes the read q through at with do, waiting for control as read says.
-func (h *History) ask(ctx context.Context, at *attempt, q jobs.HistoryRead, do func(ctx context.Context, c *http.Client, u, token string, q jobs.HistoryRead) (int, error)) error {
+// do sets *got to the bytes of the reply that arrived.
+func (h *History) ask(ctx context.Context, at *attempt, q jobs.HistoryRead, do func(ctx context.Context, c *http.Client, u, token string, q jobs.HistoryRead, got *int64) (int, error)) error {
 	q.Number, q.Protocol = at.a.Number, jobs.ProtocolVersion
 	r := at.r
 	var status int
 	var err error
 	said := false
+	var got int64
+	// The model call's Meter, when a gateway's goes with the read: of ctx,
+	// the caller's, not of the wait each try is made under.
+	meter := gateway.MeterOf(ctx)
 	try := func(ctx context.Context) verdict {
-		status, err = do(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/attempts/"+at.a.ID+"/read", r.token, q)
+		got = 0
+		status, err = do(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/attempts/"+at.a.ID+"/read", r.token, q, &got)
+		if status == http.StatusOK {
+			// A read control opened: it counts once for each try, a stream
+			// cut and read again too, with the bytes of it that arrived. It
+			// counts for the attempt's start (at.reads, read as the turn
+			// starts) and for the model call it was made for, when a
+			// gateway's Meter goes with it.
+			at.reads.Read(got)
+			if meter != nil {
+				meter.Read(got)
+			}
+		}
 		v := verdictOf(status, err)
 		if v == noAnswer && !said {
 			said = true

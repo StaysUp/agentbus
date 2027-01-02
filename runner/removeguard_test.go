@@ -90,6 +90,7 @@ var engineAllowed = map[string]string{
 	"RemoveHome":      "reclaimHome alone (homeRemovals), on an archive control recorded",
 	"RemoveAgentHome": "reclaimRecorded alone (homeRemovals), on an agent's removal control recorded",
 	"ClearIdleTemps":  "reclaimTurnTemps, the one function's turns' temp folders; a removal, so the funnel alone calls it",
+	"Now":             "the clock a turn's start is timed by (run.Steps); it reads the time and removes nothing",
 }
 
 func TestOnlyReclaimRemoves(t *testing.T) {
