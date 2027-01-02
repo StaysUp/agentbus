@@ -2,59 +2,58 @@ package queue
 
 import (
 	"path/filepath"
-	"sync"
 	"testing"
 )
 
 // Two handles on one queue file, as control and a second process that writes
-// to its database: each one's writes wait for the other's, and none fails
-// with "database is locked". A transaction that read before it wrote met
-// the other's commit in between and failed at once, SQLITE_BUSY_SNAPSHOT
-// (517), which no busy timeout waits out (TestXProcNoteLife on Ubuntu CI,
-// 2026-11-28 to 2026-12-03). Write transactions now take the lock as they
-// begin.
+// to its database. A reads, B writes, then A writes: A's write would fail at
+// once with "database is locked" (517, SQLITE_BUSY_SNAPSHOT), because what A
+// read is out of date, and no busy timeout waits that out (TestXProcNoteLife on
+// Ubuntu CI, 2026-11-28 to 2026-12-03). So a transaction takes the write lock
+// as it begins, before it reads, and B can't write in between.
 func TestTwoHandlesWriteWithoutLocked(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
-	a, err := openRooted(path, nil, "own_0123456789abcdef")
+	open := func() *Queue {
+		q, err := openRooted(path, nil, "own_0123456789abcdef")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { q.Close() })
+		return q
+	}
+	a, b := open(), open()
+	// B is refused at once where it would wait for the lock.
+	if _, err := b.db.Exec(`PRAGMA busy_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
+	const write = `INSERT INTO notes(team, session, turn, text, created) VALUES('` + DefaultTeam + `', 's', 't', 'a note', 0)`
+
+	// 1. A begins, and reads.
+	tx, err := a.db.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { a.Close() })
-	r := runner(t, a, 1)
-	j := job(t, a, "k1")
-	_, at := take(t, a, r)
-	if _, _, err := a.Start(r.ID, at.ID, at.Number, lease); err != nil {
+	defer func() { _ = tx.Rollback() }()
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM notes`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	b, err := openRooted(path, nil, "own_0123456789abcdef")
-	if err != nil {
+
+	// 2. B can't write: A has the lock.
+	if _, err := b.db.Exec(write); err == nil {
+		t.Error("B wrote between A's read and A's write")
+	}
+
+	// 3. A writes, and is done.
+	if _, err := tx.Exec(write); err != nil {
+		t.Fatalf("A's write after its read: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { b.Close() })
-	var wg sync.WaitGroup
-	errs := make(chan error, 2)
-	for _, q := range []*Queue{a, b} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for range 100 {
-				n, err := plainNote(q, j, "a note")
-				if err != nil {
-					errs <- err
-					return
-				}
-				// Delivered at once, so the session's notes stay under their
-				// cap.
-				if err := q.NotesDelivered(DefaultTeam, j.Session, j.Turn, []int64{n.ID}); err != nil {
-					errs <- err
-					return
-				}
-			}
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Fatal(err)
+
+	// 4. Now B can write.
+	if _, err := b.db.Exec(write); err != nil {
+		t.Errorf("B's write once A is done: %v", err)
 	}
 }
