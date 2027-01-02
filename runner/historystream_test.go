@@ -396,17 +396,19 @@ func TestAStreamThatStandsStillIsReadAgain(t *testing.T) {
 	}
 	base := continueSession(t, 0.01, whole, reading)
 	stalled, release := make(chan struct{}), make(chan struct{})
-	var tries, stood atomic.Int64
+	var stood atomic.Int64
 	got := continueSession(t, 0.01, whole, reading, func(c *storeControl, r *Runner, at *attempt) {
 		// A limit, so the stream is watched; the still clock is the test's.
 		client := *r.cfg.HTTP
 		client.Timeout = time.Hour
 		r.cfg.HTTP = &client
 		r.still = func() func(time.Duration) <-chan time.Time {
-			first := tries.Add(1) == 1
+			// It runs out for the stream that stands still, whichever read
+			// that is, and not for the one made after it.
+			before := stood.Load() == 0
 			return func(time.Duration) <-chan time.Time {
 				ch := make(chan time.Time, 1)
-				if first {
+				if before {
 					go func() { <-stalled; ch <- time.Time{} }()
 				}
 				return ch
