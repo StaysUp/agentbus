@@ -9,6 +9,7 @@ package run
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -83,11 +84,15 @@ func resultReason(text string, hide ...string) (line, whole string) {
 	return event.ErrorLine(whole), whole
 }
 
+// terminalFormat matches terminal control sequences that start with ESC [
+// and stray ESC bytes.
+var terminalFormat = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~])?`)
+
 // errorLines are the non-empty lines of b, a child's stderr, as UTF-8 with
-// no control characters but tabs, with each of hide and every credential
-// this process handled replaced. cut says b lost its start (the buffer kept only
-// its last bytes): then its first line is dropped, as it may start inside a
-// secret, which then equals no known value.
+// no colour codes and no control characters but tabs, with each of hide and
+// every credential this process handled replaced. cut says b lost its start
+// (the buffer kept only its last bytes): then its first line is dropped, as it
+// may start inside a secret, which then equals no known value.
 func errorLines(b []byte, cut bool, hide ...string) []string {
 	if cut {
 		i := bytes.IndexByte(b, '\n')
@@ -98,7 +103,7 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 	}
 	s := strings.ToValidUTF8(string(b), "�")
 	s = strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\t' {
+		if r == '\n' || r == '\t' || r == '\x1b' {
 			return r
 		}
 		if unicode.IsControl(r) {
@@ -106,8 +111,8 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 		}
 		return r
 	}, s)
-	// Before any cut, on the whole text, so none cuts a value.
-	s = redact.String(s, hide...)
+	// Hide credentials in the whole buffer before choosing or truncating a line.
+	s = redact.StringWithout(s, terminalFormat, hide...)
 	var lines []string
 	for _, l := range strings.Split(s, "\n") {
 		if l = strings.TrimRight(l, " \t"); l != "" {
