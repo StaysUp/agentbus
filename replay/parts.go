@@ -17,6 +17,7 @@ package replay
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -97,9 +98,16 @@ func (r *Replayer) parse(data []byte, prompt string) (request, bool) {
 	return r.f.parts(in, prompt), true
 }
 
-// readCall reads a stored call the same way.
-func (r *Replayer) readCall(c store.CallContext, prompt string) request {
-	return r.f.parts(r.f.splitCall(c), prompt)
+// readCall reads a stored call the same way. prompts are the forms its turn's
+// prompt may have in it (turnInfo.forms): it is read by the one it holds last.
+func (r *Replayer) readCall(c store.CallContext, prompts ...string) request {
+	in, prompt := r.f.splitCall(c), prompts[0]
+	if len(prompts) > 1 {
+		if i := personAt(r.f, in.msgs, prompts...); i >= 0 && !r.f.isPrompt(in.msgs[i], prompt) {
+			prompt = prompts[1]
+		}
+	}
+	return r.f.parts(in, prompt)
 }
 
 // splitFields takes a body apart into its top-level fields, the list under
@@ -314,6 +322,7 @@ func (c chatCompletions) parts(in input, prompt string) request {
 	req.main = req.prompted
 	req.at.at = chatPromptAt(in.msgs, prompt)
 	if p := req.at.at; p >= 0 {
+		req.at.n = slices.IndexFunc(userTexts(in.msgs[p]), func(s string) bool { return samePrompt(s, prompt) })
 		req.fresh = true
 		for _, m := range in.msgs[p+1:] {
 			switch role(m) {
@@ -336,9 +345,10 @@ func (c chatCompletions) parts(in input, prompt string) request {
 // freshAt is where a fresh Claude Code request has its parts.
 type freshAt struct {
 	// text is the prompt's text block's text value; at is the message that
-	// holds it, the last of the person's messages.
-	text json.RawMessage
-	at   int
+	// holds it, the last of the person's messages, and n its place there, as
+	// promptTexts counts.
+	text  json.RawMessage
+	at, n int
 	// end is where the person's message, and AgentBus's notes after it,
 	// end: the first message of the rest of the request. sys is the first
 	// role-system message (end-1), or -1 in the reminder layout.
@@ -440,7 +450,7 @@ func freshLayout(msgs []json.RawMessage, prompt string) (freshAt, bool) {
 			}
 		}
 	}
-	return freshAt{text: text, at: at, end: end, sys: sys, after: blocks[p+1:], env: env}, true
+	return freshAt{text: text, at: at, n: p, end: end, sys: sys, after: blocks[p+1:], env: env}, true
 }
 
 // isReminder says b is a text block of Claude Code's own context.
@@ -474,7 +484,8 @@ func personsMessage(msgs []json.RawMessage) int {
 }
 
 // promptTexts, for each format: the texts isPrompt compares with a prompt,
-// read as isPrompt reads them (segments).
+// read as isPrompt reads them (segments), each at its part's place in m
+// (opening.n).
 
 func (claude) promptTexts(m json.RawMessage) []string { return userTexts(m) }
 

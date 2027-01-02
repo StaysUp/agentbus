@@ -223,12 +223,12 @@ memory index and its skills. Each turn starts a new process, which reads them as
 AgentBus puts the earlier turns in front of its requests. It keeps one copy of each there, and only while
 it is what this turn is given. A copy that changed or was removed is taken out, and the new one goes with
 your message. That holds for what is told at the head of a message too: while it stays the same, later
-messages go out without it. AgentBus finds these places by its record of each turn, so your own words
-stay, whatever they look like.
+messages go out without it. AgentBus finds these places by its record of each turn, not by how a text
+reads, so what you quote in a message is not taken for one of them.
 
-While nothing changes, the requests only grow at their end and the vendor's prompt cache holds. A change
-costs the cache once: the first one what follows the old copy, mostly the whole conversation, a later one
-what follows the last change. What stands at the head of the request costs the whole each time: in Claude
+While nothing changes, what was sent before stays as it was and the vendor's prompt cache holds, until the
+history is shortened to fit its budget. A change costs the cache once: the first one what follows the old
+copy, mostly the whole conversation, a later one what follows the last change. What stands at the head of the request costs the whole each time: in Claude
 Code a rule or the role, in OpenCode its `AGENTS.md` and skills. When text in Claude's earlier messages
 changes, its thinking after that place is left out. A changed rule or role alone leaves the thinking in.
 

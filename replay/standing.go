@@ -17,8 +17,8 @@ package replay
 //     change there costs the whole.
 //
 // The record says where an instruction can stand, never how a text reads. Each
-// turn's prompt is recorded whole, with how much of it AgentBus told at its
-// head (turn.started's context). So openings finds where each turn opens, and
+// turn's prompt is recorded whole, with what AgentBus put at its head
+// (turn.started's context). So openings finds where each turn opens, and
 // only what stands there in front of the person's words can instruct: what
 // AgentBus told, and the tool's own blocks. A person's words, and a message
 // that opens no recorded turn, are never touched, whatever they look like.
@@ -41,7 +41,6 @@ import (
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -53,26 +52,30 @@ type instructions struct {
 }
 
 // told is what AgentBus told the turn at the head of its prompt: the rules
-// and the role, where the tool has no other place for them. Earlier turns
-// given as text come after it and are no part of it.
-func (ti turnInfo) told() string {
-	return notice.ToldIn(ti.prompt[:len(ti.prompt)-len(ti.words)])
+// and the role, where the tool has no other place for them.
+func (ti turnInfo) told() string { return toldIn(ti.prompt, len(ti.prompt)-len(ti.words)) }
+
+// forms are the texts a request of the turn may hold its prompt as: whole, and
+// without what it was told, as it goes out while the history holds that.
+func (ti turnInfo) forms() []string {
+	if told := ti.told(); told != "" {
+		return []string{ti.prompt, ti.prompt[len(told):]}
+	}
+	return []string{ti.prompt}
 }
 
-// opening is where a turn of the record opens in a conversation.
+// opening is where a turn of the record opens in a conversation: its prompt is
+// text n of message at (promptTexts). told is what text holds at its head of
+// what the turn was told, by the record.
 type opening struct {
-	at   int    // the message with its prompt
-	text string // the prompt as that message holds it, "" when the record does not say
-	told string // what the turn was told at the head of text, by the record
-	// bare says the record finds the prompt without told too (Start.Keys). A
-	// control from before 2027-01-02 does not, and a prompt sent without it
-	// would be lost in the history's summary.
-	bare bool
+	at, n      int
+	text, told string
 }
 
 // openings finds where each turn up to from opens in msgs, oldest first, as
 // segments does, but by the keys of its prompt alone (promptKey), so it reads
-// no prompt.
+// no prompt. Every message of several texts seen so far opens a turn of its own,
+// so none takes a later message for an earlier turn's prompt (2027-01-02).
 func openings(f format, starts []Start, from string, msgs []json.RawMessage) []opening {
 	first := slices.IndexFunc(starts, func(s Start) bool { return s.Turn == from })
 	if first < 0 {
@@ -80,10 +83,10 @@ func openings(f format, starts []Start, from string, msgs []json.RawMessage) []o
 	}
 	texts := map[string][]opening{}
 	for i, m := range msgs {
-		for _, t := range f.promptTexts(m) {
+		for n, t := range f.promptTexts(m) {
 			if strings.TrimSpace(t) != "" {
 				k := promptKey(t)
-				texts[k] = append(texts[k], opening{at: i, text: t})
+				texts[k] = append(texts[k], opening{at: i, n: n, text: t})
 			}
 		}
 	}
@@ -91,19 +94,19 @@ func openings(f format, starts []Start, from string, msgs []json.RawMessage) []o
 	end := len(msgs)
 	for _, s := range starts[first:] {
 		o := opening{at: -1}
-		for _, k := range s.Keys {
+		for i, k := range s.Keys {
 			l := texts[k]
 			for len(l) > 0 && l[len(l)-1].at >= end {
 				l = l[:len(l)-1]
 			}
 			if texts[k] = l; len(l) > 0 && l[len(l)-1].at > o.at {
-				o = l[len(l)-1]
+				if o = l[len(l)-1]; i == 0 { // the whole prompt
+					o.told = toldIn(o.text, s.Context)
+				}
 			}
 		}
 		if o.at >= 0 {
 			end = o.at
-			o.told = notice.ToldIn(o.text[:min(max(s.Context, 0), len(o.text))])
-			o.bare = slices.Contains(s.Keys, promptKey(o.text[len(o.told):]))
 			out = append(out, o)
 		}
 		if s.Transcript {
@@ -132,18 +135,15 @@ func (r *Replayer) prepare(session, from string, h *history, now instructions, m
 		out := *h
 		msgs := slices.Clone(h.messages)
 		var head []json.RawMessage
-		head, out.lacks = r.f.standing(msgs, opens, now.items, front)
 		out.told = false
 		for _, o := range opens {
-			if o.told == "" {
-				continue
-			}
-			if o.told == now.told && o.bare && !front && !out.told {
+			if o.told != "" && o.told == now.told && !front && !out.told {
 				out.told = true
-				continue
+			} else if o.told != "" {
+				msgs[o.at] = setText(msgs[o.at], o.n, o.text, o.text[len(o.told):])
 			}
-			msgs[o.at] = mapPrompt(msgs[o.at], func(s string) (string, bool) { return strings.CutPrefix(s, o.told) })
 		}
+		head, out.lacks = r.f.standing(msgs, opens, now.items, front)
 		src := append(slices.Clone(h.src[:min(len(h.src), len(msgs))]), make([]source, max(0, len(msgs)-len(h.src)))...)
 		out.messages, out.src = slices.Clip(head), make([]source, len(head))
 		for i, m := range msgs {
@@ -179,38 +179,28 @@ func tokensOf(msgs []json.RawMessage) int {
 	return n
 }
 
-// mapPrompt is m, a message with a turn's prompt, with the last of its texts
-// that to changes as to has it.
-func mapPrompt(m json.RawMessage, to func(string) (string, bool)) json.RawMessage {
-	c := field(m, "content")
-	if body.IsString(c) {
-		if s, ok := to(textOf(c)); ok {
-			m, _ = setField(m, "content", jsonString(s))
+// setText is m with text in place of its text n (promptTexts), which is was. A
+// Codex prompt in several parts has no one place for it, and stays.
+func setText(m json.RawMessage, n int, was, text string) json.RawMessage {
+	c, v := field(m, "content"), jsonString(text)
+	if blocks, ok := body.Elements(c); ok {
+		if !samePrompt(textOf(field(blocks[n], "text")), was) {
+			return m
 		}
-		return m
+		blocks[n], _ = setField(blocks[n], "text", v)
+		v = joinArray(blocks)
 	}
-	blocks, _ := body.Elements(c)
-	for i := len(blocks) - 1; i >= 0; i-- {
-		if t := field(blocks[i], "text"); body.IsString(t) {
-			if s, ok := to(textOf(t)); ok {
-				blocks[i], _ = setField(blocks[i], "text", jsonString(s))
-				m, _ = setField(m, "content", joinArray(blocks))
-				return m
-			}
-		}
-	}
+	m, _ = setField(m, "content", v)
 	return m
 }
 
-// untold is a fresh request whose prompt goes without told, which the history
-// holds.
-func (q request) untold(told string) request {
-	cut := func(s string) (string, bool) { return strings.CutPrefix(s, told) }
+// untold is a fresh request of ti whose prompt goes without what it was told,
+// which the history holds.
+func (q request) untold(ti turnInfo) request {
+	words := ti.prompt[len(ti.told()):]
 	q.msgs = slices.Clone(q.msgs)
-	q.msgs[q.at.at] = mapPrompt(q.msgs[q.at.at], cut)
-	if s, ok := cut(textOf(q.at.text)); ok {
-		q.at.text = jsonString(s)
-	}
+	q.msgs[q.at.at] = setText(q.msgs[q.at.at], q.at.n, ti.prompt, words)
+	q.at.text = jsonString(words)
 	return q
 }
 
@@ -241,7 +231,7 @@ func claudeOpens(msgs []json.RawMessage, opens []opening) []opening {
 	for at > 0 && isClaudeNote(msgs[at]) {
 		at--
 	}
-	return append([]opening{{at: at}}, opens...)
+	return append([]opening{{at: at, n: len(userTexts(msgs[at])) - 1}}, opens...)
 }
 
 // claudeGiven are the blocks that instruct in front of the prompt of each of
@@ -258,8 +248,7 @@ func claudeGiven(msgs []json.RawMessage, opens []opening) [][]claudeBlock {
 			blocks, _ := body.Elements(field(msgs[at], "content"))
 			end := len(blocks)
 			if at == o.at {
-				for end--; end > 0 && o.text != "" && textOf(field(blocks[end], "text")) != o.text; end-- {
-				}
+				end = min(max(o.n, 0), end)
 			} else if end == 0 || isClaudeNote(msgs[at]) || slices.ContainsFunc(blocks, func(b json.RawMessage) bool {
 				t := body.Label(b, "type")
 				return !isReminder(b) && t != "image" && t != "document"
@@ -267,7 +256,7 @@ func claudeGiven(msgs []json.RawMessage, opens []opening) [][]claudeBlock {
 				break
 			}
 			var here []claudeBlock
-			for n, b := range blocks[:max(end, 0)] {
+			for n, b := range blocks[:end] {
 				t := strings.TrimLeft(strings.TrimPrefix(textOf(field(b, "text")), reminderMark), "\n")
 				if isReminder(b) && !slices.ContainsFunc(claudeFacts, func(f string) bool { return strings.HasPrefix(t, f) }) {
 					here = append(here, claudeBlock{at, n, b})

@@ -436,8 +436,9 @@ func (r *Replayer) segments(session, from string, msgs []json.RawMessage) ([]seg
 	var segs []segment
 	for _, s := range starts[at:] {
 		if p, ok := prompts[s.Turn]; ok {
+			told := toldIn(p, s.Context)
 			for i := end - 1; i >= 0; i-- {
-				if r.f.isPrompt(msgs[i], p) {
+				if r.f.isPrompt(msgs[i], p) || told != "" && r.f.isPrompt(msgs[i], p[len(told):]) {
 					segs = append(segs, segment{turn: s.Turn, prompt: p, words: wordsOf(p, s.Context), start: i})
 					end = i
 					break

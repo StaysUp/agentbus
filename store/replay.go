@@ -475,7 +475,7 @@ var turnStartsBatch = 512
 // was at its start, and in batches: each is read by a statement of its own,
 // which has ended before each is called on its rows, so a slow each holds
 // nothing of the store.
-func (s *Store) TurnStarts(session string, keys func(prompt string) []string, each func(TurnStartRow) error) error {
+func (s *Store) TurnStarts(session string, keys func(prompt string, context int) []string, each func(TurnStartRow) error) error {
 	var below int64
 	if err := s.r.QueryRow(`SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session = ?`, session).Scan(&below); err != nil {
 		return fmt.Errorf("store: read turns: %w", err)
@@ -499,7 +499,7 @@ func (s *Store) TurnStarts(session string, keys func(prompt string) []string, ea
 
 // turnStarts is one batch of TurnStarts: the turn.started rows of session
 // below seq below, newest first, and the seq of the last.
-func (s *Store) turnStarts(session string, below int64, keys func(string) []string) ([]TurnStartRow, int64, error) {
+func (s *Store) turnStarts(session string, below int64, keys func(string, int) []string) ([]TurnStartRow, int64, error) {
 	rows, err := s.r.Query(`SELECT e.seq, e.turn, json_extract(f.data, '$.text'), json_extract(f.data, '$.context'),
 		json_extract(f.data, '$.continuity')
 		FROM events e JOIN events f ON f.seq = (SELECT MIN(g.seq) FROM events g INDEXED BY events_by_turn
@@ -518,7 +518,7 @@ func (s *Store) turnStarts(session string, below int64, keys func(string) []stri
 		if err := rows.Scan(&last, &t, &p, &c, &k); err != nil {
 			return nil, 0, fmt.Errorf("store: read turns: %w", err)
 		}
-		out = append(out, TurnStartRow{Turn: t, Transcript: k.String == "transcript", Context: len(c.String), Keys: keys(c.String + p.String)})
+		out = append(out, TurnStartRow{Turn: t, Transcript: k.String == "transcript", Context: len(c.String), Keys: keys(c.String+p.String, len(c.String))})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("store: read turns: %w", err)

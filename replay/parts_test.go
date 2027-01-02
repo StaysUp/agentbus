@@ -132,7 +132,7 @@ func TestEnvironmentIsNoStandingContext(t *testing.T) {
 	if !ok || !req.fresh {
 		t.Fatalf("the reminder layout does not read fresh: %+v", req)
 	}
-	now := instructions{items: claude{}.given(req.msgs, []opening{{at: req.at.at, text: "which word?"}})}
+	now := instructions{items: claude{}.given(req.msgs, []opening{{at: req.at.at, n: req.at.n}})}
 	_, ready, _, err := r.prepare("s", "t1", h, now, "claude-x", 1)
 	if err != nil {
 		t.Fatal(err)
