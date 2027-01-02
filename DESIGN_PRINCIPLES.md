@@ -123,10 +123,13 @@ leaves the box: model calls, tools, delivery.
     starts open wherever today is open. Narrowing is a separate, deliberate
     step, decided from the record.
 35. **Nothing AgentBus keeps grows without a bound.** Whatever AgentBus stores
-    or starts has a limit and a cleanup, on by default and changeable, so it can
-    never fill a disk or exhaust memory. If an edge or an existing rule already
-    holds it, that counts. Otherwise the design adds the smallest one. This is
-    about AgentBus's own resources, never about what agents write.
+    or starts has a limit and a cleanup, on by default, so it can never fill a
+    disk or exhaust memory. A limit a person may need to move can be changed; a
+    small one inside the code can be fixed. The record is not cut by default:
+    near a full disk, control takes no new turns and says why. If an edge or an
+    existing rule already holds it, that counts. Otherwise the design adds the
+    smallest one. This is about AgentBus's own resources, never about what
+    agents write.
 
 ## How we decide and change things
 
