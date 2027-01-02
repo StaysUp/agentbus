@@ -64,6 +64,39 @@ func TestModeFlags(t *testing.T) {
 	}
 }
 
+// An unrecognised command is an error, not a request for usage. Name it
+// before the usage, and quote control characters rather than printing them.
+func TestUnknownCommand(t *testing.T) {
+	t.Parallel()
+	home := filepath.Join(t.TempDir(), "unused")
+	for _, h := range []string{home, "relative"} {
+		// Nothing about an unknown command needs the data folder, even
+		// when AGENTBUS_HOME is not a path a service would accept.
+		env := func(k string) string {
+			if k == "AGENTBUS_HOME" {
+				return h
+			}
+			return ""
+		}
+		for _, c := range []struct {
+			command string
+			want    string
+		}{
+			{"doctor", `agentbus: unknown command "doctor"`},
+			{"satrt", `agentbus: unknown command "satrt"`},
+			{"bad\ncommand", `agentbus: unknown command "bad\ncommand"`},
+		} {
+			var out, errb bytes.Buffer
+			if code := run([]string{c.command}, env, &out, &errb); code != 2 || out.Len() != 0 || errb.String() != c.want+"\n"+usage+"\n" {
+				t.Errorf("AGENTBUS_HOME=%q, %q: exit %d, stdout %q, stderr %q; want 2, empty stdout and %q before usage", h, c.command, code, out.String(), errb.String(), c.want)
+			}
+		}
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatalf("unknown command touched the data folder: %v", err)
+	}
+}
+
 // The usage text lists the commands a person runs, and nothing for agents:
 // no agentbus api (retired in 0.6.12) and no agentbus connect.
 func TestUsageGroups(t *testing.T) {

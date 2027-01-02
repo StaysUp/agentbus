@@ -103,7 +103,12 @@ func main() {
 }
 
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	if len(args) == 1 && (args[0] == "version" || args[0] == "--version" || args[0] == "-version") {
+	if len(args) > 0 && (args[0] == "version" || args[0] == "--version" || args[0] == "-version") {
+		if len(args) > 1 {
+			fmt.Fprintf(stderr, "agentbus version: unexpected argument %q\n", args[1])
+			fmt.Fprintln(stderr, usage)
+			return 2
+		}
 		fmt.Fprintln(stdout, versionLine(debug.ReadBuildInfo()))
 		return 0
 	}
@@ -121,6 +126,20 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	if args[0] == "connect" {
 		fmt.Fprintln(stderr, connectRemoved)
 		return 2
+	}
+
+	// Parse service commands before looking up their data folders. A bad
+	// command line needs no valid AGENTBUS_HOME, and should say what is wrong
+	// with the command instead of reporting a data-folder error.
+	var c config
+	switch args[0] {
+	case "join", "login", "open", "record": // These parse their own arguments.
+	default:
+		var ok bool
+		c, ok = parse(args, "", stderr)
+		if !ok {
+			return 2
+		}
 	}
 
 	// net/http writes some of its own messages to the global logger, and they
@@ -186,10 +205,6 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 			state = stateOf(runnerRoot)
 		}
 		return runRecord(args[1:], home, state, stdout, stderr)
-	}
-	c, ok := parse(args, home, stderr)
-	if !ok {
-		return 2
 	}
 	switch c.mode {
 	case modeRunner:

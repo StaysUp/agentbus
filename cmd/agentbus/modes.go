@@ -121,6 +121,7 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 		fmt.Fprintln(stderr, connectorRetired(args[1:]))
 		return c, false
 	default:
+		fmt.Fprintf(stderr, "agentbus: unknown command %q\n", args[0])
 		fmt.Fprintln(stderr, usage)
 		return c, false
 	}
