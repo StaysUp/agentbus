@@ -51,10 +51,7 @@ func TestBaseForKeepsTheHistoryForTheTurn(t *testing.T) {
 			}
 		}
 		r.Forget("s", "t2")
-		r.mu.Lock()
-		kept := len(r.hists) + len(r.bases)
-		r.mu.Unlock()
-		if kept != 0 {
+		if kept := r.heldCount(); kept != 0 {
 			t.Fatalf("with calls %v: %d entries outlive the turn", calls, kept)
 		}
 	}

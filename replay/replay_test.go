@@ -842,7 +842,7 @@ func TestRequestsWithoutToolsAreSideCalls(t *testing.T) {
 		c.Pieces = kept
 		return c
 	}()
-	if _, err := New(src).history("s", "t1", false); err == nil || !strings.Contains(err.Error(), "made no model call") {
+	if _, err := New(src).history("s", "t1"); err == nil || !strings.Contains(err.Error(), "made no model call") {
 		t.Errorf("a turn of side calls only: err %v, want one that made no model call", err)
 	}
 }
@@ -910,7 +910,7 @@ func TestSubagentWithTheSamePromptIsNotMain(t *testing.T) {
 	subStored := strings.Replace(t1Last, `{"type":"text","text":"b","cache_control":{"type":"ephemeral"}}`,
 		`{"type":"text","text":"You are a search agent."}`, 1)
 	src.addCall(t, "t1", "x-9", subStored, `{"role":"assistant","content":[{"type":"text","text":"subagent report"}]}`, "end_turn")
-	h, err := New(src).history("s", "t1", false)
+	h, err := New(src).history("s", "t1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -985,21 +985,13 @@ func TestFullMemoKeepsOpenTurnsIdentity(t *testing.T) {
 		t.Fatal("the main thread's first request was not spliced")
 	}
 	// Fill the memo with closed turns' identities, then one more turn.
-	for i := 0; i < memoMax; i++ {
-		id := "c" + strings.Repeat("x", i%7) + string(rune('a'+i%26)) + string(rune('a'+i/26))
-		src.turns[id] = fakeTurn{prompt: "p", closed: true}
-		r.mu.Lock()
-		r.mains[[2]string{"s", id}] = "closed"
-		r.mu.Unlock()
-	}
+	r.fillHeld(src, memoMax)
 	src.addTurn("t3", "and again?", "t1")
 	if rw := r.Rewrite("s", "t3", []byte(t2First("and again?")), allBetas); rw.Body == nil {
 		t.Fatalf("t3's first request: %+v", rw)
 	}
-	r.mu.Lock()
-	_, kept := r.mains[[2]string{"s", "t2"}]
-	n := len(r.mains)
-	r.mu.Unlock()
+	hd := r.heldOf("s", "t2")
+	kept, n := hd != nil && hd.mainKnown, r.heldCount()
 	if !kept || n != 2 {
 		t.Errorf("open turn t2 kept %v, %d identities left, want t2 kept and only open turns left", kept, n)
 	}
@@ -1069,7 +1061,7 @@ func TestOldCompactedSideCallIsNotTheBase(t *testing.T) {
 	ft := src.turns["t1"]
 	ft.exchanges[0].Compacted = true
 	src.turns["t1"] = ft
-	h, err := New(src).history("s", "t1", false)
+	h, err := New(src).history("s", "t1")
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}

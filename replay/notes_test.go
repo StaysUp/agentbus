@@ -751,7 +751,7 @@ func TestSummaryKeepsTheMessagesOfACompactedTurn(t *testing.T) {
 			src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 
 			rr := c.replayer(src)
-			h, err := rr.history("s", "t1", false)
+			h, err := rr.history("s", "t1")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -218,7 +218,7 @@ func TestEarlierToolsGoFromAFittedHistory(t *testing.T) {
 	r := New(src)
 	r.SetBudget(func() float64 { return 0.002 })
 	size := func() (n int) {
-		for _, m := range r.fits[[2]string{"s", "t2"}].messages {
+		for _, m := range r.fitOf("s", "t2").messages {
 			n += approxTokens(m)
 		}
 		return n
@@ -275,7 +275,7 @@ func TestEarlierToolsStayOutOfARequestAtTheSameTime(t *testing.T) {
 	testwait.Until(t, "the request without the beta waits for the build", func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		f := r.flights[[2]string{"s", "t2"}]
+		f := r.flightOf("s", "t2")
 		return f != nil && f.waiters == 2
 	})
 	close(src.release)

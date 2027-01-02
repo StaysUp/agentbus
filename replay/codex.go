@@ -117,11 +117,16 @@ func (codex) note(text string) json.RawMessage { return openai.DeveloperMessage(
 // of roles; only a function call needs its output next to it.
 func (codex) ran(text string) []json.RawMessage { return []json.RawMessage{openai.UserMessage(text)} }
 
-// refusal is an OpenAI error. codex-cli does not retry a 400.
-func (codex) refusal(msg string) *gateway.Refusal {
+// refusal is an OpenAI error: a 503 codex-cli sends again, a 400 it does
+// not (Replayer.unread).
+func (codex) refusal(msg string, status int) *gateway.Refusal {
+	kind := "invalid_request_error"
+	if status >= 500 {
+		kind = "server_error"
+	}
 	b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": msg,
-		"type": "invalid_request_error", "code": "agentbus_replay_failed"}})
-	return &gateway.Refusal{Status: 400, ContentType: "application/json", Body: b}
+		"type": kind, "code": "agentbus_replay_failed"}})
+	return &gateway.Refusal{Status: status, ContentType: "application/json", Body: b}
 }
 
 func (codex) freshRule() string {
