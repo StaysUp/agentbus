@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -390,5 +391,210 @@ func TestCopyGrantsPipe(t *testing.T) {
 	var e *Error
 	if err := testwait.Recv(t, "CopyGrants to refuse a named pipe", done); !errors.As(err, &e) {
 		t.Errorf("a pipe: %v, want an Error", err)
+	}
+}
+
+// A copy that stops part way leaves no cut file in the session's home (and
+// keeps an earlier intact copy as the runner's), so the next turn copies the
+// whole file (#1084).
+func TestCopyGrantsStoppedHalfway(t *testing.T) {
+	if os.Getenv("AGENTBUS_TEST_STOPPED_HALFWAY") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestCopyGrantsStoppedHalfway$")
+		cmd.Env = append(os.Environ(), "AGENTBUS_TEST_STOPPED_HALFWAY=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	user, dir := t.TempDir(), t.TempDir()
+	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	full := strings.Repeat("x", 8000)
+	write(t, filepath.Join(user, ".gitconfig"), full)
+
+	restore := limitFileSize(t, 4096)
+	if restore == nil {
+		t.Skip("no RLIMIT_FSIZE here")
+	}
+	first := CopyGrants(home, record, user, []string{"~/.gitconfig"}, signIns)
+	restore()
+	if first == nil {
+		t.Fatal("the first copy did not fail")
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".gitconfig")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf(".gitconfig exists after failed first copy: %v", err)
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("staging file left behind after failed first copy: %v %v", entries, err)
+	}
+	if rec, err := os.ReadFile(record); err != nil || len(rec) != 0 {
+		t.Fatalf("record after failed first copy: %q %v", rec, err)
+	}
+	if err := CopyGrants(home, record, user, []string{"~/.gitconfig"}, signIns); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".gitconfig")); err != nil || string(b) != full {
+		t.Fatalf("got %d of %d bytes after second copy (err=%v)", len(b), len(full), err)
+	}
+
+	// An interrupted refresh of a newer source leaves the earlier copy intact
+	// and recorded as the runner's, and updates cleanly on the following turn.
+	age(t, filepath.Join(user, ".gitconfig"), time.Hour)
+	age(t, filepath.Join(home, ".gitconfig"), time.Hour)
+	newer := strings.Repeat("y", 9000)
+	write(t, filepath.Join(user, ".gitconfig"), newer)
+	restore2 := limitFileSize(t, 4096)
+	if restore2 == nil {
+		t.Fatal("could not limit file size on second pass")
+	}
+	refreshErr := CopyGrants(home, record, user, []string{"~/.gitconfig"}, signIns)
+	restore2()
+	if refreshErr == nil {
+		t.Fatal("the interrupted refresh copy did not fail")
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".gitconfig")); err != nil || string(b) != full {
+		t.Fatalf("earlier copy was overwritten by partial refresh: got %d bytes (err=%v)", len(b), err)
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 1 || entries[0].Name() != ".gitconfig" {
+		t.Fatalf("unexpected files in home after failed refresh: %v %v", entries, err)
+	}
+	if rec, err := os.ReadFile(record); err != nil || string(rec) != ".gitconfig" {
+		t.Fatalf("record after failed refresh: %q %v, want .gitconfig", rec, err)
+	}
+	if err := CopyGrants(home, record, user, []string{"~/.gitconfig"}, signIns); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".gitconfig")); err != nil || string(b) != newer {
+		t.Fatalf("got %d of %d bytes after third copy (err=%v)", len(b), len(newer), err)
+	}
+}
+
+// A granted filename near the 255-byte filesystem component limit copies and
+// revokes cleanly because the temporary staging basename does not append to it.
+func TestCopyGrantsLongName(t *testing.T) {
+	user, dir := t.TempDir(), t.TempDir()
+	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	longName := strings.Repeat("a", 250)
+	nested := filepath.Join(".config", longName)
+	write(t, filepath.Join(user, longName), "top-level")
+	write(t, filepath.Join(user, nested), "nested-level")
+
+	if err := CopyGrants(home, record, user, []string{"~/" + longName, "~/.config/" + longName}, signIns); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, longName)); err != nil || string(b) != "top-level" {
+		t.Fatalf("top-level 250B file: %q %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, nested)); err != nil || string(b) != "nested-level" {
+		t.Fatalf("nested 250B file: %q %v", b, err)
+	}
+	if err := CopyGrants(home, record, user, nil, signIns); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{longName, nested} {
+		if _, err := os.Lstat(filepath.Join(home, rel)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s remained after revocation: %v", rel, err)
+		}
+	}
+}
+
+// Pre-existing sibling .agentbus-tmp* files — whether owned by the session or
+// copied by another grant — are never removed or overwritten by staging.
+func TestCopyGrantsKeepsExistingTempNames(t *testing.T) {
+	user, dir := t.TempDir(), t.TempDir()
+	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(home, "config.agentbus-tmp"), "session-owned")
+	write(t, filepath.Join(user, "config"), "granted-config")
+	write(t, filepath.Join(user, "peer.agentbus-tmp"), "granted-peer-tmp")
+	write(t, filepath.Join(user, "peer"), "granted-peer")
+
+	if err := CopyGrants(home, record, user, []string{"~/config", "~/peer.agentbus-tmp", "~/peer"}, signIns); err != nil {
+		t.Fatal(err)
+	}
+	for rel, want := range map[string]string{
+		"config.agentbus-tmp": "session-owned",
+		"config":              "granted-config",
+		"peer.agentbus-tmp":   "granted-peer-tmp",
+		"peer":                "granted-peer",
+	} {
+		if b, err := os.ReadFile(filepath.Join(home, rel)); err != nil || string(b) != want {
+			t.Errorf("%s: got %q (%v), want %q", rel, b, err, want)
+		}
+	}
+	if err := CopyGrants(home, record, user, nil, signIns); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, "config.agentbus-tmp")); err != nil || string(b) != "session-owned" {
+		t.Errorf("session-owned config.agentbus-tmp after revocation: %q %v", b, err)
+	}
+	for _, rel := range []string{"config", "peer.agentbus-tmp", "peer"} {
+		if _, err := os.Lstat(filepath.Join(home, rel)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("revoked %s still present: %v", rel, err)
+		}
+	}
+}
+
+// A staging file recorded before the runner died mid-copy is removed on the
+// next reconciliation, whether the grant is kept or has been revoked.
+func TestCopyGrantsCleansRecordedStageAfterKill(t *testing.T) {
+	user, dir := t.TempDir(), t.TempDir()
+	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(user, ".gitconfig"), "[user]\n")
+	if err := CopyGrants(home, record, user, []string{"~/.gitconfig"}, signIns); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a runner killed mid-refresh after staging was recorded, followed
+	// by complete grant revocation before the next turn.
+	leftover := ".agentbus-tmp-0123456789abcdef"
+	write(t, filepath.Join(home, leftover), "partial-secret-refresh")
+	write(t, record, ".gitconfig\n"+leftover+stageMark)
+	if err := CopyGrants(home, record, user, nil, signIns); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".gitconfig", leftover} {
+		if _, err := os.Lstat(filepath.Join(home, rel)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s left behind after revocation: %v", rel, err)
+		}
+	}
+	if rec, err := os.ReadFile(record); err != nil || len(rec) != 0 {
+		t.Errorf("record after revocation cleanup: %q %v", rec, err)
+	}
+
+	// Simulate a runner killed during a first-ever copy (no completed files in
+	// record yet, only a nested staging entry) and all grants revoked.
+	nestedLeftover := filepath.Join(".config", ".agentbus-tmp-fedcba9876543210")
+	write(t, filepath.Join(home, nestedLeftover), "partial-first-copy")
+	write(t, record, nestedLeftover+stageMark)
+	if err := CopyGrants(home, record, user, nil, signIns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, nestedLeftover)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("nested staging file left behind: %v", err)
+	}
+	if rec, err := os.ReadFile(record); err != nil || len(rec) != 0 {
+		t.Errorf("record after nested staging cleanup: %q %v", rec, err)
+	}
+
+	// A tampered staging path outside the home is refused, never removed.
+	outside := filepath.Join(dir, "outside")
+	write(t, outside, "keep")
+	write(t, record, "../outside"+stageMark)
+	if err := CopyGrants(home, record, user, nil, signIns); err == nil {
+		t.Error("a record naming a staging path out of the home was accepted")
+	}
+	if _, err := os.Lstat(outside); err != nil {
+		t.Errorf("outside file was touched: %v", err)
 	}
 }
