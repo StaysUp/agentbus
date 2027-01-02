@@ -21,6 +21,17 @@ func TestVersionCommand(t *testing.T) {
 	}
 }
 
+// A version alias is a known command even when given a bad argument.
+func TestVersionUnexpectedArgument(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{"version", "--version", "-version"} {
+		var out, errs bytes.Buffer
+		if code := run([]string{arg, "x"}, os.Getenv, &out, &errs); code != 2 || out.Len() != 0 || errs.String() != "agentbus version: unexpected argument \"x\"\n"+usage+"\n" {
+			t.Errorf("%s x: exit %d, stdout %q, stderr %q; want 2 and an unexpected argument before usage", arg, code, out.String(), errs.String())
+		}
+	}
+}
+
 func TestVersionLine(t *testing.T) {
 	// Not parallel: it sets version and commit, which every service in this process reads.
 	src := &debug.BuildInfo{Main: debug.Module{Version: "v0.0.0-20261106195453-e4fed25c0ffe"}, Settings: []debug.BuildSetting{
