@@ -16,9 +16,9 @@ import (
 	"github.com/staysup/agentbus/queue"
 )
 
-// HarnessReportWait bounds how long GET /api/v0/harnesses waits for a runner
-// that has enrolled but not yet reported its first probe, as just after
-// agentbus up starts.
+// HarnessReportWait bounds how long GET /api/v0/harnesses/{id}/models waits for
+// a runner that has enrolled but not yet reported its first probe, as just
+// after agentbus up starts.
 const HarnessReportWait = 15 * time.Second
 
 // Harness is one harness in GET /api/v0/harnesses.
@@ -26,7 +26,8 @@ type Harness struct {
 	Name     string `json:"name" doc:"The harness, as an agent names it, such as claude or codex. Planned harnesses are listed too, with disabled set."`
 	Label    string `json:"label" doc:"Its name for a screen, such as Claude Code."`
 	Disabled bool   `json:"disabled,omitempty" doc:"True when no agent can be saved on it yet, as for a planned harness. It is not probed."`
-	Found    bool   `json:"found" doc:"The binary is on the PATH of a runner seen in the last minute."`
+	Found    bool   `json:"found" doc:"The binary is on the PATH of a runner seen in the last minute. When checked is false, false means not yet checked rather than missing."`
+	Checked  bool   `json:"checked" doc:"True once this harness is found on an online machine, or every online machine visible to the caller has reported and at least one checked it. False while an online machine in not_reported has not reported yet and none has found it, or when no online machine has reported it yet: a caller reads false as not checked, never as missing."`
 	Version  string `json:"version,omitempty" doc:"From <bin> --version, on the first runner that found it (the newest seen). Absent when not found or not shaped like a version."`
 	SignedIn *bool  `json:"signed_in,omitempty" doc:"Login on the same runner as a yes or no: true for yes, false for no, absent for unknown. Kept beside login through 0.6.x; it goes in 0.7.0."`
 	Login    string `json:"login,omitempty" doc:"yes, no, ineligible or unknown, on the same runner: runners[] says each runner's, with since and reason. Absent when not found."`
@@ -82,31 +83,41 @@ type RunnerHarness struct {
 	LoginReading
 }
 
+// UnreportedRunner is an online machine whose runner has not reported its
+// tools yet since it started.
+type UnreportedRunner struct {
+	Runner string `json:"runner" names:"machine,leave" doc:"The machine's id (con_ and 16 hex digits), as GET /api/v0/runners and runner.reported name it."`
+	Name   string `json:"name" names:"machine,leave" doc:"The runner's name."`
+}
+
 // HarnessList is the answer to GET /api/v0/harnesses.
 type HarnessList struct {
-	Harnesses []Harness `json:"harnesses"`
+	Harnesses   []Harness          `json:"harnesses" doc:"Every harness in the registry, followed by planned harnesses with disabled set."`
+	NotReported []UnreportedRunner `json:"not_reported" doc:"Online machines visible to the caller whose runners speak control's protocol and have not reported their tools yet since starting, newest seen first. Empty once every such machine has reported; read this route again on a runner.reported event."`
 }
 
 func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
-	// Wait for a runner just started, then read the rows from the runners'
-	// reports (runnerReports): this list is a view of their harnesses
-	// sections, of the runners online that have reported.
-	if _, err := a.reportedRunners(r.Context()); err != nil {
-		a.internal(w)
-		return
-	}
+	// Answer at once from the runners' current reports (runnersFor): online
+	// machines that have not reported yet are listed in not_reported so callers
+	// can re-read on runner.reported instead of waiting up to 15 seconds.
 	reports, _, _, err := a.runnersFor(r, "listHarnesses")
 	if err != nil {
 		a.internal(w)
 		return
 	}
 	var runners []RunnerInfo
+	notReported := []UnreportedRunner{}
 	for _, rn := range reports {
-		if rn.Online && rn.ReportedAt != nil {
+		if !rn.Online {
+			continue
+		}
+		if rn.ReportedAt != nil {
 			runners = append(runners, rn)
+		} else if !rn.olderRefused && rn.Role != queue.RoleConnector {
+			notReported = append(notReported, UnreportedRunner{Runner: rn.ID, Name: rn.Name})
 		}
 	}
 	list := make([]Harness, 0, len(harness.All())+len(harness.Planned()))
@@ -126,6 +137,7 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		ag.Checked = ag.Found || (len(ag.Runners) > 0 && len(notReported) == 0)
 		// Whether a key is set is answered only by GET /api/v0/subscriptions
 		// (api_keys for a stored key, env_keys for an agent's key_env); this
 		// view names the key (key_name) and the variable (key_env), not its
@@ -136,7 +148,7 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 		list = append(list, Harness{Name: p.Name, Label: p.Label, Disabled: true, Access: []AccessOption{}, Runners: []RunnerHarness{}, AlwaysOff: alwaysOff(p), Tools: p.ToolServer,
 			UsesLogin: harness.UsesLogin(p), ForAgents: !p.NoModel})
 	}
-	writeJSON(w, http.StatusOK, HarnessList{list})
+	writeJSON(w, http.StatusOK, HarnessList{Harnesses: list, NotReported: notReported})
 }
 
 // reportedRunners are the runners seen within queue.RunnerFresh that have

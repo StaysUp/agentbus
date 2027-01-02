@@ -71,7 +71,8 @@ type RunnerInfo struct {
 	// Finishing: the runner said it was told to stop (queue.FinishingNow).
 	Finishing *queue.Finishing `json:"finishing,omitempty" doc:"Set while its runner was asked to stop and finishes the turns it runs first, taking no new ones: agentbus up's built-in runner when up starts from another build, and agentbus runner -finish-within on SIGTERM, as at an upgrade. turns is how many it still runs. New turns for this machine wait, queued, and start on the runner that replaces it once those have ended; each such turn says so (wait_reason runner_finishing). The runner reports it, control only reads it. Absent when its runner reports nothing of it, and once it is offline."`
 	// OlderProtocol: the refusal control keeps on the runner.
-	OlderProtocol int `json:"older_protocol,omitempty" doc:"Set when its last call was refused for speaking an older runner protocol: this machine runs an older AgentBus, and takes no work until it is updated there. Its rows then read unknown with reason older_agentbus. Absent when it speaks control's."`
+	OlderProtocol int  `json:"older_protocol,omitempty" doc:"Set when its last call was refused for speaking an older runner protocol: this machine runs an older AgentBus, and takes no work until it is updated there. Its rows then read unknown with reason older_agentbus. Absent when it speaks control's."`
+	olderRefused  bool `json:"-"`
 }
 
 // RunnerWall is an older runner's last probe of its wall. No turn runs in one
@@ -302,7 +303,7 @@ func (a *API) withoutMachineHomes(v RunnerInfo) RunnerInfo {
 func runnerInfo(rn queue.Runner, now time.Time) RunnerInfo {
 	v := RunnerInfo{Viewed: viewOf(everyones{}), ID: rn.MachineID(), Machine: rn.MachineID(), Name: rn.Name, Role: "runner", Online: now.Sub(rn.Seen) <= queue.RunnerFresh,
 		LastSeen: rn.LastSeen().UTC(), NeverConnected: rn.Never(now), NotRunning: rn.NotRunning(now), Enrolled: rn.Created.UTC(), Capacity: rn.Capacity, CapacitySet: rn.CapacitySet, Harnesses: []RunnerProbe{},
-		Folders: rn.FolderRows(now), Generation: rn.Generation, Traits: rn.Traits(now), OlderProtocol: rn.Protocol}
+		Folders: rn.FolderRows(now), Generation: rn.Generation, Traits: rn.Traits(now), OlderProtocol: rn.Protocol, olderRefused: !rn.ProtocolAt.IsZero()}
 	v.LabelsSet = append([]string{}, rn.SetLabels...)
 	v.Labels = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(rn.Labels), rn.SetLabels...))))
 	if v.Labels == nil {
