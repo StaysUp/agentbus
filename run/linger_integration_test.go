@@ -56,6 +56,9 @@ func TestLingeringChildEndsAsItsHarnessEndedIt(t *testing.T) {
 	}{
 		{"a result", `{"type":"result","subtype":"success","session_id":"s1","result":"done"}`, store.TurnCompleted, "", 0},
 		{"an error result", `{"type":"result","is_error":true,"session_id":"s1","result":"API Error: refused"}`, store.TurnFailed, "API Error: refused", -1},
+		// No result, why in errors: a slow SessionEnd hook of the person's kept it up
+		// (Claude Code 2.1.358, 2027-01-02). It read as completed.
+		{"an error result with no result", `{"type":"result","subtype":"error_max_turns","is_error":true,"session_id":"s1","errors":["Reached maximum number of turns (2)"]}`, store.TurnFailed, "Reached maximum number of turns (2)", -1},
 		// Its SIGTERM handler exits 0: the error result still says how it ended.
 		{"an error result, then exit 0 on SIGTERM", `{"type":"result","is_error":true,"session_id":"s1","result":"API Error: refused"}`, store.TurnFailed, "API Error: refused", -1},
 	} {
