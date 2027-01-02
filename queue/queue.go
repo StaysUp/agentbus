@@ -3067,8 +3067,12 @@ func (q *Queue) PinLogin(runnerID, attemptID string, number int, c LoginChoice) 
 // PinFiles records files, what its agent's files were as control read them for
 // the attempt's start, once: a start sent again gets what the first one took, and
 // a runner may fetch just these (NamesFile), whatever an edit made of the
-// agent since. It returns the attempt's files.
+// agent since. An agent with none is recorded as that, {}, which is not the same as
+// an attempt nothing was recorded on yet, NULL. It returns the attempt's files.
 func (q *Queue) PinFiles(runnerID, attemptID string, number int, files map[string]homefiles.File) (pinned map[string]homefiles.File, err error) {
+	if files == nil {
+		files = map[string]homefiles.File{}
+	}
 	data, err := json.Marshal(files)
 	if err != nil {
 		return nil, err

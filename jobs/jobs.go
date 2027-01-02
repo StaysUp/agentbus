@@ -1496,11 +1496,9 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 				if j.Spec.AgentID != "" {
 					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err == nil {
 						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Rules: above}
-						if len(ag.Files) > 0 {
-							if st.Agent.Files, err = s.cfg.Queue.PinFiles(rn.ID, a.ID, a.Number, ag.Files); err != nil {
-								s.queueError(w, err)
-								return
-							}
+						if st.Agent.Files, err = s.cfg.Queue.PinFiles(rn.ID, a.ID, a.Number, ag.Files); err != nil {
+							s.queueError(w, err)
+							return
 						}
 						if st.Signin == "" {
 							st.Signin = cmp.Or(filesWhy(st.Agent, rn.Name, b.Protocol), rulesWhy(st.Agent, rn.Name, b.Protocol))

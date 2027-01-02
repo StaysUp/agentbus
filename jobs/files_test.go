@@ -183,6 +183,33 @@ func TestATurnKeepsTheFilesItStartedWith(t *testing.T) {
 	}
 }
 
+// An attempt has one list of files from its first start, none as well: a start sent
+// again after the agent lost its file names it still, and one sent again after an
+// agent with none got a file names none.
+func TestAStartSentAgainHasTheSameFiles(t *testing.T) {
+	e := newFilesEnv(t)
+	none := e.take()
+	e.start(none, ProtocolVersion)
+	f := e.give("CLAUDE.md", "v1")
+	if st := e.start(none, ProtocolVersion); len(st.Agent.Files) != 0 {
+		t.Errorf("it started with none, and sent again names %v", st.Agent.Files)
+	}
+	if code, _ := e.ask(e.token, none, 1, f.Hash); code != http.StatusForbidden {
+		t.Errorf("the file it did not start with: %d", code)
+	}
+	one := e.take()
+	e.start(one, ProtocolVersion)
+	if _, err := e.saved.As(nil, nil).RemoveFile(e.agent.ID, "CLAUDE.md", agentrow.Any); err != nil {
+		t.Fatal(err)
+	}
+	if st := e.start(one, ProtocolVersion); !reflect.DeepEqual(st.Agent.Files, map[string]homefiles.File{"CLAUDE.md": f}) {
+		t.Errorf("it started with one, and sent again names %v", st.Agent.Files)
+	}
+	if code, b := e.ask(e.token, one, 1, f.Hash); code != 200 || b != "v1" {
+		t.Errorf("the file it started with: %d %q", code, b)
+	}
+}
+
 // A file the store holds damaged, or holds no more, is 410, in words that name
 // neither its hash nor its path, and never its bytes.
 func TestADamagedFileIsNotGiven(t *testing.T) {
