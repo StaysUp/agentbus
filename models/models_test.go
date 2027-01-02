@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -184,5 +185,47 @@ func TestVendorListsFollowPages(t *testing.T) {
 	}
 	if len(seen) != 4 {
 		t.Errorf("calls %v", seen)
+	}
+}
+
+// The Claude Models API includes deprecated models by default. A deprecated
+// model remains selectable for an account that already has access, but its
+// display label says what the provider reported.
+func TestAnthropicMarksDeprecatedModel(t *testing.T) {
+	var calls int
+	f := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != "GET" || r.URL.Path != "/v1/models" ||
+			r.Header.Get("Anthropic-Version") != "2023-06-01" ||
+			r.Header.Get("X-Api-Key") != fakeKey || strings.Contains(r.URL.RawQuery, fakeKey) {
+			t.Errorf("unexpected list request")
+		}
+		switch calls {
+		case 1:
+			if r.URL.RawQuery != "limit=1000" {
+				t.Errorf("first page query: %s", r.URL.RawQuery)
+			}
+			w.Write([]byte(`{"data":[{"id":"claude-opus-5-6","display_name":"Claude Opus 5.6","lifecycle":"active"},{"id":"claude-opus-4-5-20251101","display_name":"Claude Opus 4.5","lifecycle":"deprecated"}],"has_more":true,"last_id":"claude-opus-4-5-20251101"}`))
+		case 2:
+			if r.URL.RawQuery != "after_id=claude-opus-4-5-20251101&limit=1000" {
+				t.Errorf("next page query: %s", r.URL.RawQuery)
+			}
+			w.Write([]byte(`{"data":[{"id":"claude-older-reply","display_name":"Earlier response"},{"id":"claude-no-label","lifecycle":"deprecated"},{"id":"claude-unknown-lifecycle","display_name":"Unknown","lifecycle":"future"}],"has_more":false}`))
+		default:
+			t.Error("unexpected extra page")
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer f.Close()
+	got, err := Anthropic(context.Background(), withKey(f.Client(), "X-Api-Key", fakeKey), f.URL)
+	want := []Model{
+		{ID: "claude-opus-5-6", Label: "Claude Opus 5.6"},
+		{ID: "claude-opus-4-5-20251101", Label: "Claude Opus 4.5 (deprecated)"},
+		{ID: "claude-older-reply", Label: "Earlier response"},
+		{ID: "claude-no-label", Label: "claude-no-label (deprecated)"},
+		{ID: "claude-unknown-lifecycle", Label: "Unknown"},
+	}
+	if err != nil || !slices.Equal(got, want) || calls != 2 {
+		t.Fatalf("Anthropic catalog: got %v, want %v, calls %d, err %v", got, want, calls, err)
 	}
 }

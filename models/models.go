@@ -40,7 +40,7 @@ var ErrServer = errors.New("the harness could not list its models just now")
 // Model is one model an access offers.
 type Model struct {
 	ID    string `json:"id" doc:"The model's name, as the agent's model names it."`
-	Label string `json:"label,omitempty" doc:"Its name for a screen, when the source gives one."`
+	Label string `json:"label,omitempty" doc:"Its name for a screen, when the source gives one; Anthropic models reported deprecated are marked in the label."`
 }
 
 // List is the models of one harness on one access.
@@ -184,6 +184,7 @@ func Anthropic(ctx context.Context, do Do, base string) ([]Model, error) {
 			Data []struct {
 				ID          string `json:"id"`
 				DisplayName string `json:"display_name"`
+				Lifecycle   string `json:"lifecycle"`
 			} `json:"data"`
 			HasMore bool   `json:"has_more"`
 			LastID  string `json:"last_id"`
@@ -199,7 +200,20 @@ func Anthropic(ctx context.Context, do Do, base string) ([]Model, error) {
 			return nil, err
 		}
 		for _, d := range page.Data {
-			out = append(out, Model{ID: d.ID, Label: d.DisplayName})
+			label := d.DisplayName
+			// Anthropic's default listing includes deprecated models for accounts
+			// that still have access. Mark the display label without changing IDs
+			// or dropping selectable models (Models API, checked 2027-01-01).
+			if d.Lifecycle == "deprecated" {
+				if !labelOK(label) || !labelOK(label+" (deprecated)") {
+					label = d.ID
+				}
+				label += " (deprecated)"
+				if !labelOK(label) {
+					label = "Deprecated model"
+				}
+			}
+			out = append(out, Model{ID: d.ID, Label: label})
 		}
 		if !page.HasMore || page.LastID == "" || page.LastID == after {
 			break
