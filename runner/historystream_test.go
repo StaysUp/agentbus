@@ -193,6 +193,43 @@ func TestAStreamCutBeforeItsEndIsReadAgain(t *testing.T) {
 	}
 }
 
+// The history step counts what the streams really read (#1033): one read
+// for each stream control opened, a stream cut and read again twice, and
+// the bytes that arrived, those of the cut stream too. Whole, they are
+// control's own count of what it answered; with the cut, as many reads, and
+// no byte more than control wrote.
+func TestTheHistoryStepCountsACutStreamAgain(t *testing.T) {
+	seed, _ := threeCallTurn(t)
+	whole := func(st *store.Store) string {
+		from := seed(st)
+		_, late := threeCallTurn(t)
+		late(st)
+		return from
+	}
+	base := continueSession(t, 0.01, whole, reading)
+	if base.counted != int64(base.reads) || base.countedBytes != int64(base.bytes) || base.counted == 0 {
+		t.Fatalf("whole: the runner counted %d reads of %d bytes, control answered %d of %d", base.counted, base.countedBytes, base.reads, base.bytes)
+	}
+	var cut atomic.Bool
+	got := continueSession(t, 0.01, whole, reading, func(c *storeControl, r *Runner, at *attempt) {
+		c.reader = &hookReader{Store: c.st, onCall: func(string) error {
+			if cut.CompareAndSwap(false, true) {
+				return errors.New("the store failed")
+			}
+			return nil
+		}}
+	})
+	if !cut.Load() {
+		t.Fatal("no stream was cut: the test proves nothing")
+	}
+	if got.counted != base.counted+1 || got.counted != int64(got.reads) {
+		t.Fatalf("a stream cut once: the runner counted %d reads, want %d, as control's %d", got.counted, base.counted+1, got.reads)
+	}
+	if got.countedBytes <= base.countedBytes || got.countedBytes > int64(got.bytes) {
+		t.Fatalf("a stream cut once: the runner counted %d bytes, want more than the whole reads' %d and at most control's %d", got.countedBytes, base.countedBytes, got.bytes)
+	}
+}
+
 // A stream that ends without its End line is no answer, whatever lines it
 // carried (callStream).
 func TestAStreamWithoutItsEndIsNoAnswer(t *testing.T) {
@@ -203,7 +240,7 @@ func TestAStreamWithoutItsEndIsNoAnswer(t *testing.T) {
 	}))
 	defer srv.Close()
 	n := 0
-	_, err := callStream(context.Background(), srv.Client(), nil, srv.URL, "tok", jobs.HistoryRead{Op: jobs.ReadTurnRecord}, 1<<20, func(jobs.HistoryEntry) error { n++; return nil })
+	_, err := callStream(context.Background(), srv.Client(), nil, srv.URL, "tok", jobs.HistoryRead{Op: jobs.ReadTurnRecord}, 1<<20, func(jobs.HistoryEntry) error { n++; return nil }, nil)
 	if !errors.Is(err, errReplyUnread) || n != 1 {
 		t.Fatalf("a stream with no End answered %v after %d lines", err, n)
 	}

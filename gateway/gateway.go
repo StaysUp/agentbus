@@ -683,6 +683,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // serve records and forwards a call of session, and of the run turn runTurn
 // when it is set; r's path is the vendor's.
 func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn string) {
+	// The call's arrival: its time to be sent on is counted from here
+	// (Prepared).
+	arrived := g.now()
 	// A query escaped past what is read cannot be known to hold no token,
 	// nor be learned by redaction: refused before anything is kept (review
 	// r11). This reads only what the agent sent, never what goes on. A
@@ -876,6 +879,11 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		// place (Codex review, 2026-12-15).
 		evs, evErr := g.adapter.RequestEvents(plain)
 		replaced := false
+		// firstOnLine: this call fixed its turn's line (offLine), so it is
+		// the turn's first on it, and its model.requested carries the steps
+		// of its preparing (steps).
+		firstOnLine := false
+		var steps []event.TurnStep
 		bare := false // a side call that offers no tools (sideCall)
 		for _, e := range evs {
 			bare = bare || (evErr == nil && sideCall(e))
@@ -886,7 +894,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		if rl != nil {
 			ex.offLine = rl.OffLine && !bare
 		} else {
-			ex.offLine = evErr == nil && runTurn != "" && g.offLine(session, runTurn, evs, plain)
+			ex.offLine, firstOnLine = g.lineOf(session, runTurn, evs, plain, evErr == nil && runTurn != "")
 		}
 		ex.side = bare || ex.offLine
 		// A call the guard refused earlier goes back to the model under its
@@ -915,10 +923,18 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		// gateway's word alone.
 		if g.rewrite != nil && runTurn != "" && rl == nil && !bare {
 			var rw Rewrite
+			// The history step: the rewriter's time, and the reads of
+			// control's record made for this call (Meter).
+			m, began := &Meter{}, g.now()
 			if c, ok := g.rewrite.(ContextRewriter); ok {
-				rw = c.RewriteContext(r.Context(), session, runTurn, plain, betasOf(r.Header))
+				rw = c.RewriteContext(WithMeter(r.Context(), m), session, runTurn, plain, betasOf(r.Header))
 			} else {
 				rw = g.rewrite.Rewrite(session, runTurn, plain, betasOf(r.Header))
+			}
+			if reads, n := m.Reads(); firstOnLine {
+				if st, ok := event.StepOf(event.StepHistory, g.now().Sub(began), reads, n); ok {
+					steps = append(steps, st)
+				}
 			}
 			if left = r.Context().Err() != nil; left {
 				// The agent left while its call was prepared: the call goes
@@ -970,6 +986,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 				ex.probe = ex.probe || (e.Kind == event.ModelRequested && e.Probe)
 				if e.Kind == event.ModelRequested {
 					evs[i].Replayed = replayed
+					evs[i].Steps = steps
 				}
 			}
 			// A probe starts no turn and has no turn id, a run's included.
@@ -983,6 +1000,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			return
 		}
 	}
+	notePrepared(r, g.now().Sub(arrived).Milliseconds())
 	g.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), exchangeKey{}, ex)))
 }
 
@@ -1570,6 +1588,18 @@ func (g *Gateway) EndTurn(session, turn string) {
 // of a turn whose prompt cannot be read (no SetPrompts, no turn.started, an
 // empty prompt) are never off the line.
 func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) bool {
+	off, _ := g.lineOf(session, turn, evs, body, true)
+	return off
+}
+
+// lineOf is offLine for a call whose line is read (read), and first says
+// this call fixed its turn's line: it is the first request of the agent's
+// own line that the gateway has seen, as far as it keeps lines (a line let
+// go is fixed again by the next call, which then reads as first).
+func (g *Gateway) lineOf(session, turn string, evs []event.Event, body []byte, read bool) (off, first bool) {
+	if !read {
+		return false, false
+	}
 	tools := false
 	for _, e := range evs {
 		if e.Kind == event.ModelRequested {
@@ -1577,25 +1607,25 @@ func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) 
 		}
 	}
 	if !tools || g.prompts == nil {
-		return false
+		return false, false
 	}
 	line := sha256.Sum256(g.adapter.Line(body))
 	k := turnKey{session, turn}
 	if off, known := g.onLine(k, line); known {
-		return off
+		return off, false
 	}
 	prompt, found := g.prompts(session, turn)
 	if !found || strings.TrimSpace(prompt) == "" {
-		return false
+		return false, false
 	}
 	if !g.adapter.Prompted(body, prompt) {
-		return true
+		return true, false
 	}
 	g.openMu.Lock()
 	defer g.openMu.Unlock()
 	if first, ok := g.lines[k]; ok {
 		// Another request fixed it meanwhile.
-		return first.sum != line
+		return first.sum != line, false
 	}
 	if len(g.lines) >= maxLines {
 		seqs := make([]uint64, 0, len(g.lines))
@@ -1612,7 +1642,7 @@ func (g *Gateway) offLine(session, turn string, evs []event.Event, body []byte) 
 	}
 	g.lineSeq++
 	g.lines[k] = turnLine{sum: line, seq: g.lineSeq}
-	return false
+	return false, true
 }
 
 // onLine compares line with turn k's line, when it is known: off says it is
