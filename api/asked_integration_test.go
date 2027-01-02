@@ -40,7 +40,10 @@ func askEnvWith(t *testing.T, perm string) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
 	// The fake waits for its release, or for the test's end.
+	// A resumed turn is told its context in its message, before the prompt:
+	// the fake goes by the prompt.
 	script := `p=$(cat); echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
+		`case "$p" in "[AgentBus notice: context"*) p=${p#*"Your message follows.]"}; p=${p#??};; esac; ` +
 		`case "$p" in "[AgentBus notice: "*) printf '%s' "$p" > "$D/delivered-$$"; exit 0;; quick|"Review PR"*) exit 0;; esac; ` +
 		argsDump(`"$D/args-$p"`) + copyTools("tools-$p") + `env > "$D/env-$p.tmp"; pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
 		holdUntil(`$D/release-$p`)
