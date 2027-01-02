@@ -165,7 +165,7 @@ func TestPackageLayers(t *testing.T) {
 var anything = []string{"*"}
 
 // controlPackages are the control side: they never touch a person's folder.
-var controlPackages = []string{"api", "jobs", "queue", "agents", "packages", "store", "gateway", "replay", "settings", "credentials", "models", "integration"}
+var controlPackages = []string{"api", "jobs", "queue", "agents", "packages", "store", "gateway", "replay", "settings", "credentials", "models", "integration", "filestore"}
 
 // The calls that touch files or start programs. A control package makes
 // none of them, but where an entry of controlAllowed names it: its own data
@@ -837,11 +837,10 @@ func TestB(t *testing.T) {
 // The folder is named here by the command's own constant, so it is named
 // once, in the command.
 //
-// None today. The integrations were the first, and are rows of jobs.db since
-// 0.7.3 (queue/integrations.go), so package integration touches no file at all
-// and is held to that as every control package is. A store added here is held
-// to the rule above.
-var stores []struct{ pkg, dir string }
+// The integrations were the first, and are rows of jobs.db since 0.7.3
+// (queue/integrations.go), so package integration touches no file at all and is
+// held to that as every control package is. The one today is the agents' files'.
+var stores = []struct{ pkg, dir string }{{"filestore", filesDir}}
 
 // storeOf is the folder of the store that is package pkg, or "".
 func storeOf(pkg string) string {

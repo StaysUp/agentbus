@@ -18,37 +18,38 @@ import (
 
 // agentFields are what an agent package's spec may set. key_env is left to
 // the caller: it names where a key is, which is the person's to say.
-// memory is the one that is no string: its memory files, path to text, as
-// they are (memoryOf).
-var agentFields = []string{"name", "description", "harness", "access", "model", "mode", "memory"}
+// files is the one that is no string: the agent's files, path to text, as they
+// are (filesOf).
+var agentFields = []string{"name", "description", "harness", "access", "model", "mode", "files"}
 
-// memoryOf is an agent spec's memory: a map of path to text, with no
-// expression, checked as agents' memory is (homefiles.CheckTexts). Absent:
+// filesOf is an agent spec's files: a map of path to text, with no expression.
+// It answers the texts, and what an agent keeps of them, checked by the rule of
+// every agent's files but the paths its tool takes (agents.CheckField). Absent:
 // nil.
-func memoryOf(p Package) (map[string]string, *Refusal) {
-	v, ok := p.Spec["memory"]
+func filesOf(p Package) (texts map[string]string, files map[string]homefiles.File, r *Refusal) {
+	v, ok := p.Spec["files"]
 	if !ok {
-		return nil, nil
+		return nil, nil, nil
 	}
 	m, ok := v.(map[string]any)
 	if !ok {
-		return nil, refuse("spec.memory", "must be a map of each memory file's path to its text")
+		return nil, nil, refuse("spec.files", "must be a map of each file's path to its text")
 	}
-	out := make(map[string]string, len(m))
+	texts, files = make(map[string]string, len(m)), make(map[string]homefiles.File, len(m))
 	for k, t := range m {
 		text, ok := t.(string)
 		if !ok {
-			return nil, refuse("spec.memory."+k, "must be text")
+			return nil, nil, refuse("spec.files."+k, "must be text")
 		}
 		if strings.Contains(text, "$inputs") {
-			return nil, refuse("spec.memory."+k, "takes no $inputs: a memory file's text is the package's")
+			return nil, nil, refuse("spec.files."+k, "takes no $inputs: a file's text is the package's")
 		}
-		out[k] = text
+		texts[k], files[k] = text, homefiles.FileOf([]byte(text))
 	}
-	if why := homefiles.CheckTexts(out); why != "" {
-		return nil, refuse("spec.memory", "%s", why)
+	if why := homefiles.CheckFiles(files); why != "" {
+		return nil, nil, refuse("spec.files", "%s", why)
 	}
-	return out, nil
+	return texts, files, nil
 }
 
 // agentRequired are the spec fields an agent package must set, as a string
@@ -88,11 +89,14 @@ func checkAgent(p Package) *Refusal {
 		if k == "key_env" {
 			return refuse(field, "a package names no key variable; the caller sends key_env on the create")
 		}
+		if k == "memory" {
+			return refuse(field, "is called files now: each file's path to its text")
+		}
 		if !contains(agentFields, k) {
 			return refuse(field, "is not a field of an agent (%s)", strings.Join(agentFields, ", "))
 		}
-		if k == "memory" {
-			if _, r := memoryOf(p); r != nil {
+		if k == "files" {
+			if _, _, r := filesOf(p); r != nil {
 				return r
 			}
 			continue
@@ -122,7 +126,7 @@ func checkAgent(p Package) *Refusal {
 		}
 	}
 	f := sample(p, bound)
-	f.Memory, _ = memoryOf(p)
+	_, f.Files, _ = filesOf(p)
 	if field, why := agents.CheckField(&f); why != "" {
 		if in, ok := bound[field]; ok {
 			return refuse("spec."+field, "from $inputs.%s: %s", in, why)
@@ -212,6 +216,9 @@ type Filled struct {
 	Fields agents.Fields
 	// Inputs names, for each field an input gave, that input.
 	Inputs map[string]string
+	// Texts are the package's files by path, the bytes of Fields.Files: who
+	// makes the agent keeps them first.
+	Texts map[string]string
 }
 
 // FillAgent is the agent p makes with with, the caller's inputs: each
@@ -262,7 +269,7 @@ func FillAgent(p Package, with map[string]json.RawMessage) (Filled, *Refusal) {
 	out := Filled{Inputs: map[string]string{}}
 	spec := map[string]string{}
 	for k, v := range p.Spec {
-		if k == "memory" {
+		if k == "files" {
 			continue
 		}
 		s, _ := v.(string)
@@ -277,7 +284,7 @@ func FillAgent(p Package, with map[string]json.RawMessage) (Filled, *Refusal) {
 		}
 	}
 	out.Fields = fieldsOf(spec)
-	out.Fields.Memory, _ = memoryOf(p)
+	out.Texts, out.Fields.Files, _ = filesOf(p)
 	return out, nil
 }
 

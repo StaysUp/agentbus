@@ -2,12 +2,14 @@ package run
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 )
 
 func TestIDScanner(t *testing.T) {
@@ -240,19 +242,35 @@ func TestNoGitVariablePasses(t *testing.T) {
 	}
 }
 
-// A turn is told that its memory files are copies and where a changed one
-// goes, by their names and never their text. An agent with none is told nothing.
-func TestMemoryText(t *testing.T) {
-	got := memoryText("/h/.claude", "/h/memory-kept", map[string]string{"b.md": "TEXT", "CLAUDE.md": "TEXT"})
-	for _, want := range []string{"CLAUDE.md, b.md in /h/.claude are copies", "moves a changed file to /h/memory-kept."} {
-		if !strings.Contains(got, want) {
-			t.Errorf("%q does not say %q", got, want)
+// A turn is told that its files are copies and where a changed one goes, by
+// their names: a skill by its folder, and no more than 20. An agent with none is
+// told nothing.
+func TestFilesText(t *testing.T) {
+	claude, _ := harness.Get("claude")
+	agy, _ := harness.Get("agy")
+	of := func(paths ...string) map[string]homefiles.File {
+		m := map[string]homefiles.File{}
+		for _, p := range paths {
+			m[p] = homefiles.File{}
 		}
+		return m
 	}
-	if strings.Contains(got, "TEXT") {
-		t.Errorf("it tells a file's text: %q", got)
+	got := filesText(claude.Info(), "/h", of("b.md", "CLAUDE.md", "skills/review/SKILL.md", "skills/review/scripts/run.sh", "skills/a.md"))
+	want := "Your files CLAUDE.md, b.md, skills/a.md, skills/review/ in /h/.claude are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to /h/memory-kept."
+	if got != want {
+		t.Errorf("%q, want %q", got, want)
 	}
-	if got := memoryText("/h/.claude", "/h/memory-kept", nil); got != "" {
-		t.Errorf("with no memory files: %q", got)
+	if got := filesText(agy.Info(), "/h", of("config/skills/review/SKILL.md")); !strings.HasPrefix(got, "Your files config/skills/review/ in /h/.gemini are") {
+		t.Errorf("agy: %q", got)
+	}
+	var many []string
+	for i := range 25 {
+		many = append(many, fmt.Sprintf("%02d.md", i))
+	}
+	if got := filesText(claude.Info(), "/h", of(many...)); !strings.Contains(got, "18.md, 19.md and 5 more in /h/.claude") {
+		t.Errorf("25 files: %q", got)
+	}
+	if got := filesText(claude.Info(), "/h", nil); got != "" {
+		t.Errorf("with no files: %q", got)
 	}
 }

@@ -36,6 +36,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/workspace"
@@ -231,6 +232,7 @@ CREATE TABLE IF NOT EXISTS attempts (
 	home_login  INTEGER,
 	login_refused TEXT,
 	lines       TEXT,
+	files       TEXT,
 	UNIQUE(job, number)
 );
 CREATE INDEX IF NOT EXISTS attempts_runner ON attempts(runner, state);
@@ -3060,6 +3062,46 @@ func (q *Queue) PinLogin(runnerID, attemptID string, number int, c LoginChoice) 
 			a.ID).Scan(&pinned.Own, &pinned.Home, &pinned.Refused)
 	})
 	return pinned, err
+}
+
+// PinFiles records files, what its agent's files were as control read them for
+// the attempt's start, once: a start sent again gets what the first one took, and
+// a runner may fetch just these (NamesFile), whatever an edit made of the
+// agent since. It returns the attempt's files.
+func (q *Queue) PinFiles(runnerID, attemptID string, number int, files map[string]homefiles.File) (pinned map[string]homefiles.File, err error) {
+	data, err := json.Marshal(files)
+	if err != nil {
+		return nil, err
+	}
+	err = q.tx(func(tx *sql.Tx) error {
+		a, _, err := current(tx, q.txNow(), runnerID, attemptID, number)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE attempts SET files = ? WHERE id = ? AND files IS NULL`, string(data), a.ID); err != nil {
+			return fmt.Errorf("queue: write attempt: %w", err)
+		}
+		var kept string
+		if err := tx.QueryRow(`SELECT files FROM attempts WHERE id = ?`, a.ID).Scan(&kept); err != nil {
+			return fmt.Errorf("queue: read attempt: %w", err)
+		}
+		return json.Unmarshal([]byte(kept), &pinned)
+	})
+	return pinned, err
+}
+
+// NamesFile says hash is of a file PinFiles recorded on the attempt. An attempt
+// that is not the runner's current one is refused as Current refuses it.
+func (q *Queue) NamesFile(runnerID, attemptID string, number int, hash string) (named bool, err error) {
+	if _, err := q.Current(runnerID, attemptID, number); err != nil {
+		return false, err
+	}
+	err = q.rd.QueryRow(`SELECT EXISTS (SELECT 1 FROM attempts, json_each(attempts.files) f WHERE attempts.id = ? AND json_extract(f.value, '$.hash') = ?)`,
+		attemptID, hash).Scan(&named)
+	if err != nil {
+		return false, fmt.Errorf("queue: read attempt: %w", err)
+	}
+	return named, nil
 }
 
 // Pinned is the rules and snapshot PinRules recorded on the attempt, or

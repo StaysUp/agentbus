@@ -917,14 +917,14 @@ type Event struct {
 	// 0.7.8 on: which login it ran on (harness.AgentLoginMachine,
 	// AgentLoginHome or AgentLoginNone).
 	Login string `json:"login,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on (agent_home): the login it ran on. machine: the tool's own login on the runner's machine, as its user logged it in, with the tool's config in the agent's home. home: a login kept in the agent's home. none: a key, with no login of the tool's. Absent for any other run."`
-	// HomeWritten, on run.started: the agent's memory files the runner
-	// wrote into its home for this run (homefiles.WriteTexts), relative to
-	// the tool's config folder. Names only, never their text.
-	HomeWritten []string `json:"home_written,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on: the agent's memory files written into its home for this run, as paths below the tool's config folder there, such as CLAUDE.md. A file the home holds as it was last written there is not written again. Absent when none was written."`
-	// HomeKept, on run.started: where the runner put what was at a memory
-	// file's place and was not its own (homefiles.Placed), relative to the
-	// home. HomeWritten names paths below the config folder, so it cannot.
-	HomeKept []string `json:"home_kept,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on: where the runner moved each memory file that was changed in the home, before it wrote the agent's own there, as paths below the home, such as memory-kept/3/.claude/CLAUDE.md. The home keeps the newest 100. Absent when none was moved."`
+	// HomeWritten, on run.started: the agent's files the runner wrote into its
+	// home for this run (homefiles.WriteFiles), relative to the tool's config
+	// folder. Names only, never what they hold.
+	HomeWritten []string `json:"home_written,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on: the agent's files written into its home for this run, as paths below the tool's config folder there, such as CLAUDE.md or skills/review/SKILL.md. A file the home holds as it was last written there is not written again. Absent when none was written."`
+	// HomeKept, on run.started: where the runner put what was at a file's place
+	// and was not its own (homefiles.Placed), relative to the home. HomeWritten
+	// names paths below the config folder, so it cannot.
+	HomeKept []string `json:"home_kept,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on: where the runner moved each of the agent's files that was changed in the home, before it wrote the agent's own there, as paths below the home, such as memory-kept/3/.claude/CLAUDE.md. The home keeps the newest 100, and all that one start moved. Absent when none was moved."`
 	Hold     string   `json:"hold,omitempty" doc:"On run.started and run.ended: names one run's child."`
 	// ExitCode, only on run.ended from a run: the child's exit code, or
 	// 128 plus the signal that ended it. Nil for a child closed by a service

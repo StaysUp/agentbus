@@ -23,6 +23,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/packages/packagestest"
@@ -1396,7 +1397,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 				}
 				live := makeKeyAs(t, e, token, "live-"+rt.op)
 				switch rt.op {
-				case "updateAgent", "removeAgent", "removeAutomation", "removeOn", "endSignIn": // the first key made what they name, or holds it
+				case "updateAgent", "removeAgent", "putAgentFile", "removeAgentFile", "removeAutomation", "removeOn", "endSignIn": // the first key made what they name, or holds it
 					live.Key = token
 				}
 				mcpBefore := e.store.Last()
@@ -1430,7 +1431,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 				giveMachine(t, e, strings.Split(tc.path, "/")[4], live.ID)
 			}
 			switch rt.op {
-			case "updateAgent", "removeAgent", "removeAutomation", "removeOn", "endSignIn": // the first key made what they name, or holds it
+			case "updateAgent", "removeAgent", "putAgentFile", "removeAgentFile", "removeAutomation", "removeOn", "endSignIn": // the first key made what they name, or holds it
 				live.Key = token
 			}
 			var rd io.Reader
@@ -1623,6 +1624,12 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 	if err != nil {
 		t.Fatal(err)
 	}
+	agFiles, err := agStore.Create(agents.Fields{Name: "Files Agent", Harness: "claude", Access: agents.Subscription, Mode: settings.ModeDirect,
+		Files: map[string]homefiles.File{"CLAUDE.md": homefiles.FileOf([]byte("rules"))}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.Files = fileStoreIn(t, filepath.Join(t.TempDir(), "files"))
 	agDel, err := agStore.Create(agents.Fields{Name: "Del Agent", Harness: "claude", Access: agents.Subscription, Mode: settings.ModeDirect})
 	if err != nil {
 		t.Fatal(err)
@@ -1791,6 +1798,8 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 		"PATCH /api/v0/sessions/{id}":                     {path: "/api/v0/sessions/" + sMain, body: `{"title":"renamed"}`},
 		"POST /api/v0/agents":                             {path: "/api/v0/agents", body: packagestest.Agent(`{"name":"Created Agent","harness":"claude","access":"subscription","mode":"direct"}`)},
 		"PUT /api/v0/agents/{id}":                         {path: "/api/v0/agents/" + string(agEdit.ID), body: `{"name":"Edited Agent","harness":"claude","access":"subscription","mode":"direct"}`},
+		"PUT /api/v0/agents/{id}/files/{path}":            {path: "/api/v0/agents/" + string(agFiles.ID) + "/files/skills/a/new.sh", body: "echo hi"},
+		"DELETE /api/v0/agents/{id}/files/{path}":         {path: "/api/v0/agents/" + string(agFiles.ID) + "/files/CLAUDE.md"},
 		"DELETE /api/v0/agents/{id}":                      {path: "/api/v0/agents/" + string(agDel.ID)},
 		"POST /api/v0/tools":                              {path: "/api/v0/tools", body: `{"name":"all_routes_tool","description":"list turns","inputs":{"type":"object","properties":{}},"where":"control","run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`},
 		"POST /api/v0/automations":                        {path: "/api/v0/automations", body: auto("created_live")},

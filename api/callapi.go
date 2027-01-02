@@ -229,8 +229,14 @@ func (a *API) runCall(r *http.Request, only string, args map[string]any) toolRes
 	if rt != nil && streams(rt) {
 		return toolFail("this route is a stream, which a tool call cannot follow: read the record with GET /api/v0/sessions/{id}/events instead")
 	}
+	if rt != nil && rt.bodyBytes {
+		return toolFail("this route takes a file's bytes as they are, which a tool call cannot carry: write the file from a cockpit or a script")
+	}
 	rec := &toolRecorder{header: http.Header{}}
 	http.Handler(a).ServeHTTP(rec, inner)
+	if !utf8.Valid(rec.body.Bytes()) {
+		return toolFail("the file is not text, so a tool call cannot show it")
+	}
 	text := callReplyCut(strings.TrimSpace(rec.body.String()), from, method == http.MethodGet)
 	if rec.code >= 400 {
 		res := toolFail(toolStatus(rec.code) + ": " + text)

@@ -80,10 +80,11 @@ type Agent struct {
 	// changes its harness or access; never sent. An agent saved before has
 	// none and never gains one: its turns run as before (queue.Spec.AgentLogin).
 	Login string `json:"login,omitempty"`
-	// Memory are the agent's memory files, path to text. Each machine's home
-	// gets them as they are here, at each turn's start (homefiles.WriteTexts).
-	// Only an agent with a Login has them.
-	Memory map[string]string `json:"memory,omitempty"`
+	// Files are the agent's files, each a path below its tool's config folder to
+	// the hash and size of its bytes, which control's file store keeps
+	// (filestore). Each machine's home gets them as they are here, at each turn's
+	// start (homefiles.WriteFiles). Only an agent with a Login has them.
+	Files map[string]homefiles.File `json:"files,omitempty"`
 	// KeyID is the id of the agent's own key, from its row (Backend), never
 	// from this JSON: the row is the one owner of it.
 	KeyID string `json:"-"`
@@ -114,9 +115,9 @@ const (
 	HomeAgent = "agent"
 )
 
-// MemoryNeedsHome is why memory files are refused on an agent whose home
-// is not its own, or that was saved before 0.7.8: nothing writes them there.
-const MemoryNeedsHome = "memory is only for an agent with a home of its own made from 0.7.8 on: its memory files are written in that home"
+// FilesNeedHome is why files are refused on an agent whose home is not its
+// own, or that was saved before 0.7.8: nothing writes them there.
+const FilesNeedHome = "files are only for an agent with a home of its own made from 0.7.8 on: they are written in that home"
 
 // BadHome is why a home is refused: a word that names none.
 const BadHome = "home must be person or agent"
@@ -134,11 +135,13 @@ type Fields struct {
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
 	Mode        string  `json:"mode,omitempty" doc:"direct: where the agent's edits land on a folder, the folder itself. In a session with no folder it changes nothing. On a create it goes over the package's: absent in both, or another word, is refused with 400 and nothing is saved. An agent's mode is never changed: an update that sends another than the agent's is refused with 400, and absent keeps it."`
-	// Memory: nil keeps the agent's on an update; an empty map clears it.
-	Memory map[string]string `json:"memory,omitempty" doc:"The agent's memory files, for an agent whose home is its own (home agent): each a path below the tool's config folder in that home, ending in .md, such as CLAUDE.md, AGENTS.md or memory/notes.md, to its text. At most 20 files and 64 KiB of text in all. No two paths may differ only in the case of their letters or in how an accent is stored, and none may be another's folder. AgentBus holds the files and each home has a read-only copy: at each of the agent's turns the runner writes them there as they are here, so an update reaches every machine at the agent's next turn there, and a file taken out leaves the home then. A change made in the home does not come back here: the next turn there moves the changed file to memory-kept in the home, which keeps the newest 100, and run.started names it in home_kept. Optional. On an update, absent keeps them, {} clears them, and a map replaces them all."`
 	// Needs: nil keeps the agent's on an update; an empty list clears them.
 	Needs []needs.RunnerNeed `json:"needs,omitempty" doc:"What a machine must have to run the agent's turns, beside what its package needs (from.needs): a list as a package's needs.runner is, checked by the same rule, such as [{\"name\":\"always-on\",\"how\":\"Runs on the office server only.\"}]. A name no runner looks for is met by a label of that name on a machine (PUT /api/v0/runners/{id}/labels/{label}). Its turns run only on a machine that has all of from.needs and all of these; a turn no machine has them for is refused with 409, and one whose machine may yet have them waits. Optional. On an update, absent keeps them and [] clears them. A session already on a machine that lacks one takes no more turns there: they wait, saying why, until it has it or the need is removed."`
-	Home  string             `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person is the person's own config folder (rules, MCP servers, plugins, skills). agent, the default since 0.7.8, is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which holds nothing of yours: its memory files, and what the agent writes there itself. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. On access subscription Claude Code uses the login already on the machine that runs the turn (login machine); Codex and agy use a login kept in the agent's home there, which you log in with the line GET /api/v0/runners lists under logins, and until then their turns there end failed, naming the machine and the line (login home). On a key no login is used (login none). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
+	// Files are a new agent's first files, which its package gives. No request
+	// carries them: a file is written by itself (Editor.SetFile), and an update
+	// keeps the agent's.
+	Files map[string]homefiles.File `json:"-"`
+	Home  string                    `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person is the person's own config folder (rules, MCP servers, plugins, skills). agent, the default since 0.7.8, is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which holds nothing of yours: its files (PUT /api/v0/agents/{id}/files/{path}), and what the agent writes there itself. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. On access subscription Claude Code uses the login already on the machine that runs the turn (login machine); Codex and agy use a login kept in the agent's home there, which you log in with the line GET /api/v0/runners lists under logins, and until then their turns there end failed, naming the machine and the line (login home). On a key no login is used (login none). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
 }
 
 // BadMode is why a mode is refused: absent on a create, or a word that names
@@ -190,7 +193,7 @@ func Check(f *Fields) string {
 }
 
 // CheckField is Check, with the field the refusal is about: name,
-// description, harness, access, model, key_env, mode, home, memory or needs. Both "" when f is
+// description, harness, access, model, key_env, mode, home, files or needs. Both "" when f is
 // fine.
 func CheckField(f *Fields) (field, why string) {
 	f.Name = strings.TrimSpace(f.Name)
@@ -199,8 +202,6 @@ func CheckField(f *Fields) (field, why string) {
 		return "mode", BadMode
 	case f.Home != "" && f.Home != HomePerson && f.Home != HomeAgent:
 		return "home", BadHome
-	case homefiles.CheckTexts(f.Memory) != "":
-		return "memory", homefiles.CheckTexts(f.Memory)
 	case NameWhy(f.Name) != "":
 		return "name", NameWhy(f.Name)
 	case planned(f.Harness):
@@ -217,6 +218,9 @@ func CheckField(f *Fields) (field, why string) {
 		return "model", "model must match " + run.ModelShape.String()
 	case f.Description != nil && (len(*f.Description) > MaxDescription || !utf8.ValidString(*f.Description) || strings.ContainsRune(*f.Description, 0)):
 		return "description", "description must be at most " + strconv.Itoa(MaxDescription) + " bytes (16 KiB) of text"
+	}
+	if why := filesWhy(f.Harness, f.Files); why != "" {
+		return "files", why
 	}
 	if len(f.Needs) > 0 {
 		if r := checkNeeds(f); r != nil {
@@ -240,6 +244,25 @@ func CheckField(f *Fields) (field, why string) {
 		return "key_env", "key_env is for openrouter agents only"
 	}
 	return "", ""
+}
+
+// filesWhy is why an agent on the harness called name cannot have files, or "":
+// the limits and shapes every agent's are held to, then the paths its tool takes.
+// A harness not known is another check's to refuse.
+func filesWhy(name string, files map[string]homefiles.File) string {
+	if why := homefiles.CheckFiles(files); why != "" {
+		return why
+	}
+	h, ok := harness.Get(name)
+	if !ok {
+		return ""
+	}
+	for p := range files {
+		if !h.Info().TakesFile(p) {
+			return "a file's path is not one its tool takes: " + h.Info().FilesTaken()
+		}
+	}
+	return ""
 }
 
 // checkNeeds holds f's needs to the one check of a need (needs.Parse), as a
@@ -473,10 +496,13 @@ func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) 
 	if a.Home == "" {
 		a.Home = HomeAgent
 	}
-	if len(f.Memory) > 0 && a.Home != HomeAgent {
-		return Agent{}, &Invalid{MemoryNeedsHome}
+	if len(f.Files) > 0 && a.Home != HomeAgent {
+		return Agent{}, &Invalid{FilesNeedHome}
 	}
 	a.set(f)
+	if len(f.Files) > 0 {
+		a.Files = maps.Clone(f.Files)
+	}
 	// A new agent with a home of its own is built from its own fields, with
 	// the login its harness and access say (harness.AgentLoginOf).
 	if a.Home == HomeAgent {
@@ -542,28 +568,113 @@ func (e Editor) UpdateIf(id ids.AgentID, f Fields, match agentrow.Version) (Agen
 	if f.Mode != "" && f.Mode != s.list[i].Mode {
 		return Agent{}, &Invalid{ModeFixed}
 	}
-	if len(f.Memory) > 0 && s.list[i].Login == "" {
-		return Agent{}, &Invalid{MemoryNeedsHome}
+	if f.Harness != s.list[i].Harness && filesWhy(f.Harness, s.list[i].Files) != "" {
+		return Agent{}, &Invalid{FilesOfAnother}
 	}
-	list := append([]Agent(nil), s.list...)
-	list[i].set(f)
+	a := s.list[i]
+	a.set(f)
 	// Only an agent that has a login is given one again: one saved before
 	// 0.7.8 never gains one, whatever its harness or access becomes.
-	if list[i].Login != "" {
-		list[i].Login = loginOf(list[i])
+	if a.Login != "" {
+		a.Login = loginOf(a)
 	}
-	list[i].Updated = s.now().UTC()
-	data, err := json.Marshal(list[i])
+	return e.put(i, a, match)
+}
+
+// put saves a as the agent at i, still at the version match, as one change made
+// by e's caller. The store's lock is held.
+func (e Editor) put(i int, a Agent, match agentrow.Version) (Agent, error) {
+	s := e.s
+	a.Updated = s.now().UTC()
+	data, err := json.Marshal(a)
 	if err != nil {
 		return Agent{}, err
 	}
-	c := e.change(changedFields(s.list[i], list[i])...)
+	c := e.change(changedFields(s.list[i], a)...)
 	c.If = match
-	if list[i].Version, err = s.b.SetAgentAt(string(id), data, c); err != nil {
+	if a.Version, err = s.b.SetAgentAt(string(a.ID), data, c); err != nil {
 		return Agent{}, fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
-	s.list = list
-	return list[i], nil
+	s.list = slices.Clone(s.list)
+	s.list[i] = a
+	return a, nil
+}
+
+// FilesOfAnother is why an update that changes an agent's harness is refused:
+// the agent has files at paths only the tool it has takes.
+const FilesOfAnother = "harness: the agent has files at paths that tool does not take; remove them first"
+
+// ErrNoFile is a path the agent has no file at.
+var ErrNoFile = errors.New("agents: the agent has no such file")
+
+// CheckFile says whether SetFile would take f at path now, as its error: it is
+// asked before the bytes are kept, so a write that is refused keeps none.
+func (s *Store) CheckFile(id ids.AgentID, path string, f homefiles.File, match agentrow.Version) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _, err := s.withFile(id, path, f, match)
+	return err
+}
+
+// withFile is agent id, at its place in the list, with f at path, or why it
+// cannot be.
+func (s *Store) withFile(id ids.AgentID, path string, f homefiles.File, match agentrow.Version) (int, Agent, error) {
+	i := s.index(id)
+	if i < 0 {
+		return 0, Agent{}, ErrNotFound
+	}
+	a := s.list[i]
+	if match != agentrow.Any && match != a.Tag() {
+		return 0, Agent{}, agentrow.ErrChanged
+	}
+	if a.Login == "" {
+		return 0, Agent{}, &Invalid{FilesNeedHome}
+	}
+	files := maps.Clone(a.Files)
+	if files == nil {
+		files = map[string]homefiles.File{}
+	}
+	files[path] = f
+	if why := filesWhy(a.Harness, files); why != "" {
+		return 0, Agent{}, &Invalid{why}
+	}
+	a.Files = files
+	return i, a, nil
+}
+
+// SetFile names f as the agent's file at path, in place of one there. Its bytes
+// are in control's file store before this is called, so a row never names a file
+// nobody kept. match is UpdateIf's.
+func (e Editor) SetFile(id ids.AgentID, path string, f homefiles.File, match agentrow.Version) (Agent, error) {
+	e.s.mu.Lock()
+	defer e.s.mu.Unlock()
+	i, a, err := e.s.withFile(id, path, f, match)
+	if err != nil {
+		return Agent{}, err
+	}
+	return e.put(i, a, match)
+}
+
+// RemoveFile takes the file at path out of the agent: ErrNoFile when it has
+// none there. Its bytes stay in the store. match is UpdateIf's.
+func (e Editor) RemoveFile(id ids.AgentID, path string, match agentrow.Version) (Agent, error) {
+	s := e.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.index(id)
+	if i < 0 {
+		return Agent{}, ErrNotFound
+	}
+	a := s.list[i]
+	if match != agentrow.Any && match != a.Tag() {
+		return Agent{}, agentrow.ErrChanged
+	}
+	if _, ok := a.Files[path]; !ok {
+		return Agent{}, ErrNoFile
+	}
+	a.Files = maps.Clone(a.Files)
+	delete(a.Files, path)
+	return e.put(i, a, match)
 }
 
 // Remove removes an agent and ends its key, with every key made below it. Its
@@ -691,12 +802,6 @@ func (a *Agent) set(f Fields) {
 			a.Needs = slices.Clone(f.Needs)
 		}
 	}
-	if f.Memory != nil {
-		a.Memory = nil
-		if len(f.Memory) > 0 {
-			a.Memory = maps.Clone(f.Memory)
-		}
-	}
 }
 
 // loginOf is the login a's harness and access give it (harness.AgentLoginOf).
@@ -741,7 +846,7 @@ func changedFields(old, now Agent) []string {
 	}{{"name", old.Name, now.Name}, {"harness", old.Harness, now.Harness}, {"access", old.Access, now.Access},
 		{"model", old.Model, now.Model}, {"key_env", old.KeyEnv, now.KeyEnv}, {"description", old.Description, now.Description},
 		{"mode", old.Mode, now.Mode}, {"login", old.Login, now.Login},
-		{"memory", fmt.Sprint(old.Memory), fmt.Sprint(now.Memory)}, {"needs", needsText(old.Needs), needsText(now.Needs)}} {
+		{"files", fmt.Sprint(old.Files), fmt.Sprint(now.Files)}, {"needs", needsText(old.Needs), needsText(now.Needs)}} {
 		if f.a != f.b {
 			out = append(out, string(now.ID)+"."+f.name)
 		}

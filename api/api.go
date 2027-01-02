@@ -38,6 +38,8 @@ import (
 	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/filestore"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 
 	"github.com/staysup/agentbus/integration"
@@ -117,6 +119,10 @@ type Config struct {
 	// Agents are the saved agents: /api/v0/agents, and the agent a turn
 	// names. Nil lists none, saves none, and lets a turn name a harness only.
 	Agents *agents.Store
+
+	// Files is control's file store, which keeps the bytes of the agents' files
+	// (agentfiles.go). Nil keeps none: a write of one is refused.
+	Files filestore.Store
 
 	// Jobs serves the runner protocol (api/jobs.go), and closes a session's
 	// copy: package jobs. Nil answers the runner protocol 404.
@@ -371,6 +377,8 @@ func bodyLimit(r *http.Request) int64 {
 		return MaxRunBody
 	case p == "/api/v0/events":
 		return MaxEventBody
+	case isAgentFile(p):
+		return homefiles.MaxFileBytes
 	case isIntegrationGit(p):
 		// git's own body, streamed to the integration's service and never
 		// held (integration.Edge.Git): the service bounds it.
@@ -448,6 +456,11 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		wait := a.cfg.BodyTimeout
 		if isIntegrationHTTP(r.URL.Path) {
 			wait = IntegrationTimeout
+		}
+		if isAgentFile(r.URL.Path) {
+			// The time a file of its size needs on a slow line, as a runner's
+			// call is given.
+			wait += time.Duration(min(max(r.ContentLength, 0), homefiles.MaxFileBytes)) * time.Second / jobs.BodyRate
 		}
 		setReadDeadline(w, wait)
 	}

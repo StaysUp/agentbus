@@ -14,20 +14,21 @@ import (
 )
 
 // A home made anew, after the person moved the earlier one away, gets the
-// agent's memory files: the record of what was written belongs to one home. The
+// agent's files: the record of what was written belongs to one home. The
 // earlier home stays as it was.
-func TestAHomeMadeAnewGetsItsMemory(t *testing.T) {
+func TestAHomeMadeAnewGetsItsFiles(t *testing.T) {
 	t.Parallel()
 	d := t.TempDir()
 	homes := AgentHomes{Dir: filepath.Join(d, "agents"), Made: filepath.Join(d, "made")}
 	agent := ids.AgentID("a_0123456789abcdef")
+	ht := withFiles(homeTurn{}, map[string]string{"a.md": "text"})
 	give := func() (string, []string) {
 		t.Helper()
 		dir, why := homes.Make(agent)
 		if why != "" {
 			t.Fatal(why)
 		}
-		w, err := homefiles.WriteTexts(dir, ".claude", homes.memoryRecord(agent), map[string]string{"a.md": "text"}, (*os.Root).RemoveAll)
+		w, err := homefiles.WriteFiles(dir, ".claude", homes.filesRecord(agent), ht.files, ht.file, (*os.Root).RemoveAll)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +55,7 @@ func TestAHomeMadeAnewGetsItsMemory(t *testing.T) {
 	}
 }
 
-// A home that holds read-only memory files and a read-only folder in what it
+// A home that holds read-only files and a read-only folder in what it
 // kept is cleared past the bound, and removed whole with its records.
 func TestAHomeOfReadOnlyFilesIsRemoved(t *testing.T) {
 	t.Parallel()
@@ -63,9 +64,9 @@ func TestAHomeOfReadOnlyFilesIsRemoved(t *testing.T) {
 	agent := ids.AgentID("a_0123456789abcdef")
 	start := func(text string) agentHomeSet {
 		t.Helper()
-		set := e.setUpAgentHome(agent, claude, nil, homeTurn{login: harness.AgentLoginNone, memory: map[string]string{"m/a.md": text}}, nil)
-		if set.memoryWhy != "" || set.why != "" {
-			t.Fatal(set.memoryWhy, set.why)
+		set := e.setUpAgentHome(agent, claude, nil, withFiles(homeTurn{login: harness.AgentLoginNone}, map[string]string{"m/a.md": text}), nil)
+		if set.filesWhy != "" || set.why != "" {
+			t.Fatal(set.filesWhy, set.why)
 		}
 		return set
 	}
@@ -111,7 +112,7 @@ func TestAHomeOfReadOnlyFilesIsRemoved(t *testing.T) {
 // Two turns of one agent start at once in its one home with two texts, as when
 // control's edit comes between them: each start works, the file is one of the
 // two, whole, and nothing counts as the home's own change.
-func TestTurnsAtOnceWriteOneHomesMemory(t *testing.T) {
+func TestTurnsAtOnceWriteOneHomesFiles(t *testing.T) {
 	t.Parallel()
 	e := homeLoginEngine(t)
 	claude, _ := harness.Get("claude")
@@ -122,9 +123,9 @@ func TestTurnsAtOnceWriteOneHomesMemory(t *testing.T) {
 		for _, text := range texts {
 			wg.Go(func() {
 				<-start
-				set := e.setUpAgentHome(builtAgent, claude, nil, homeTurn{login: harness.AgentLoginNone, memory: map[string]string{"CLAUDE.md": text}}, nil)
-				if set.memoryWhy != "" || len(set.placed.Kept) != 0 {
-					t.Errorf("%q kept %v", set.memoryWhy, set.placed.Kept)
+				set := e.setUpAgentHome(builtAgent, claude, nil, withFiles(homeTurn{login: harness.AgentLoginNone}, map[string]string{"CLAUDE.md": text}), nil)
+				if set.filesWhy != "" || len(set.placed.Kept) != 0 {
+					t.Errorf("%q kept %v", set.filesWhy, set.placed.Kept)
 				}
 				if b, err := os.ReadFile(filepath.Join(set.dir, ".claude", "CLAUDE.md")); err != nil || !slices.Contains(texts, string(b)) {
 					t.Errorf("a turn reads %d bytes, %v", len(b), err)

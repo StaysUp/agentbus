@@ -30,7 +30,7 @@ type toldTurn struct {
 	config         string // a .codex/config.toml in the folder
 	rules          []Rules
 	role, prompt   string
-	memory         map[string]string
+	files          map[string]string
 }
 
 func toldEngine(t *testing.T) (*Engine, *store.Store) {
@@ -52,7 +52,9 @@ func (c toldTurn) start(t *testing.T, e *Engine, session, folder string) (*Turn,
 		}
 	}
 	r := Request{NewSession: session, Harness: c.harness, Folder: folder, Prompt: c.prompt, Access: harness.API, StandIn: "abs_test",
-		AgentID: "a_0123456789abcdef", AgentName: "B", AgentDescription: c.role, Rules: c.rules, AgentHome: c.home, AgentLogin: c.login, Memory: c.memory}
+		AgentID: "a_0123456789abcdef", AgentName: "B", AgentDescription: c.role, Rules: c.rules, AgentHome: c.home, AgentLogin: c.login}
+	ht := withFiles(homeTurn{}, c.files)
+	r.Files, r.File = ht.files, ht.file
 	if c.harness == "opencode" {
 		r.Access, r.KeyEnv, r.Model = harness.OpenRouter, "OPENROUTER_API_KEY", "m/x"
 	}
@@ -242,8 +244,9 @@ func TestAResumedTurnIsToldItsRules(t *testing.T) {
 				return string(b)
 			}
 			r := Request{NewSession: "s1", Harness: name, Folder: folder, Access: harness.API, StandIn: "abs_test", Token: "abr_test-token", APIURL: "http://127.0.0.1:1",
-				AgentID: "a_0123456789abcdef", AgentName: "B", AgentDescription: "Builds.", AgentHome: true, AgentLogin: harness.AgentLoginNone,
-				Memory: map[string]string{"notes.md": "x"}}
+				AgentID: "a_0123456789abcdef", AgentName: "B", AgentDescription: "Builds.", AgentHome: true, AgentLogin: harness.AgentLoginNone}
+			ht := withFiles(homeTurn{}, map[string]string{"notes.md": "x"})
+			r.Files, r.File = ht.files, ht.file
 			for i, rule := range []string{"", "Rule one.", "Rule two.", ""} {
 				if i > 0 {
 					r.NewSession, r.Session, r.Folder = "", "s1", ""
@@ -321,15 +324,15 @@ func TestAResumedTurnIsToldItsRules(t *testing.T) {
 	}
 }
 
-// With no rules no turn stops for what it is told: an agent whose memory has a file
+// With no rules no turn stops for what it is told: an agent whose files have one
 // below AGENTS.md or GEMINI.md runs, its home holds its own files only, and a prompt
 // that leaves no room for the role in agy's one argument, or is a command of agy's own,
 // goes without it, which its record says.
 func TestNoRulesStopNoTurn(t *testing.T) {
 	for name, c := range map[string]toldTurn{
-		"opencode":                  {harness: "opencode", memory: map[string]string{"AGENTS.md/note.md": "x"}},
-		"agy":                       {harness: "agy", memory: map[string]string{"GEMINI.md/note.md": "x"}},
-		"agy, large memory":         {harness: "agy", memory: map[string]string{"GEMINI.md": strings.Repeat("x", 30000)}},
+		"opencode":                  {harness: "opencode", files: map[string]string{"AGENTS.md/note.md": "x"}},
+		"agy":                       {harness: "agy", files: map[string]string{"GEMINI.md/note.md": "x"}},
+		"agy, a large file":         {harness: "agy", files: map[string]string{"GEMINI.md": strings.Repeat("x", 30000)}},
 		"agy, a command of its own": {harness: "agy", role: "Builds.", prompt: "/plan it"},
 		"agy, a long prompt":        {harness: "agy", role: strings.Repeat("r", 16000), prompt: strings.Repeat("p", 120000)},
 	} {
@@ -357,7 +360,7 @@ func TestNoRulesStopNoTurn(t *testing.T) {
 				t.Errorf("the record says it was not told: %q", notTold)
 			}
 			home, _, _ := e.ownAgentHome("a_0123456789abcdef")
-			for p, text := range c.memory {
+			for p, text := range c.files {
 				if b, err := os.ReadFile(filepath.Join(home, h.Info().ConfigDir, p)); err != nil || string(b) != text {
 					t.Errorf("%s in the home: %d bytes, %v", p, len(b), err)
 				}

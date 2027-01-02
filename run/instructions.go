@@ -4,7 +4,7 @@ package run
 // Claude Code's --append-system-prompt-file and codex's
 // developer_instructions. First the rules of the keys
 // above its agent's (rulesText), then the saved agent's name and role
-// (agentText), then what its memory files are (memoryText), then the turn's own
+// (agentText), then what its files are (filesText), then the turn's own
 // facts (turnText). The words are
 // fixed: no setting holds a text for every turn (0.7.4). What a person wants an
 // agent to be told is the agent's role, the rules of a key above it, or the
@@ -22,11 +22,13 @@ package run
 
 import (
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/notice"
 )
 
@@ -131,15 +133,32 @@ func agentText(name, description string) string {
 	return text
 }
 
-// memoryText is what a turn is told of its agent's memory files: that the ones
-// in config, its tool's config folder, are copies, and where a change made there
-// goes. "" for an agent with none.
-func memoryText(config, kept string, memory map[string]string) string {
-	if len(memory) == 0 {
+// maxFilesNamed bounds how many of its files a turn is told by name.
+const maxFilesNamed = 20
+
+// filesText is what a turn is told of its agent's files: that those in its
+// tool's config folder in home are copies, and where a change made there goes. A
+// skill is named by its folder. "" for an agent with none.
+func filesText(i harness.Info, home string, files map[string]homefiles.File) string {
+	if len(files) == 0 {
 		return ""
 	}
-	return "Your memory files " + strings.Join(slices.Sorted(maps.Keys(memory)), ", ") + " in " + config +
-		" are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to " + kept + "."
+	seen := map[string]bool{}
+	for p := range files {
+		if rest, ok := strings.CutPrefix(p, i.Skills+"/"); ok {
+			if skill, _, in := strings.Cut(rest, "/"); in {
+				p = i.Skills + "/" + skill + "/"
+			}
+		}
+		seen[p] = true
+	}
+	names := slices.Sorted(maps.Keys(seen))
+	more := ""
+	if n := len(names) - maxFilesNamed; n > 0 {
+		names, more = names[:maxFilesNamed], " and "+strconv.Itoa(n)+" more"
+	}
+	return "Your files " + strings.Join(names, ", ") + more + " in " + filepath.Join(home, i.ConfigDir) +
+		" are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to " + filepath.Join(home, homefiles.KeptDir) + "."
 }
 
 // turnText is what a turn cannot learn elsewhere: the session it is in, where

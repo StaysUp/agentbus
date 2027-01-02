@@ -286,8 +286,10 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 	// attempts/{id}/decision (0.7.4): no call waits for a person. 19 without the
 	// five blob routes and runner/removed (0.7.7): Copy is retired.
 	// 18 in 0.8.1: GET and POST runner/join for the three of runner/login.
-	if n != 18 {
-		t.Errorf("the runner protocol has %d operations, want 18", n)
+	// 19 with attempts/{id}/file in protocol 29 (a runner fetches its turn's
+	// agent's files).
+	if n != 19 {
+		t.Errorf("the runner protocol has %d operations, want 19", n)
 	}
 	e := newEnv(t)
 	for p, want := range map[string]string{

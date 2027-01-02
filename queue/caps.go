@@ -469,6 +469,9 @@ func addColumns(db *sql.DB) error {
 		{"notes", "claimed", "TEXT"},
 		// 0.7.3: an attempt keeps the lines its turn started with (live.go).
 		{"attempts", "lines", "TEXT"},
+		// 0.8.3: its agent's files, path to hash and size, as its start took
+		// them (PinFiles).
+		{"attempts", "files", "TEXT"},
 		// 0.7.2: what the record does not hold yet, and why an on ended
 		// (due.go).
 		{"jobs", "asked_due", "INTEGER"},
