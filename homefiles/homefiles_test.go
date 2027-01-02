@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -397,6 +398,14 @@ func TestCopyGrantsPipe(t *testing.T) {
 // keeps an earlier intact copy as the runner's), so the next turn copies the
 // whole file (#1084).
 func TestCopyGrantsStoppedHalfway(t *testing.T) {
+	if os.Getenv("AGENTBUS_TEST_STOPPED_HALFWAY") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestCopyGrantsStoppedHalfway$")
+		cmd.Env = append(os.Environ(), "AGENTBUS_TEST_STOPPED_HALFWAY=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
 	user, dir := t.TempDir(), t.TempDir()
 	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
 	if err := os.Mkdir(home, 0o700); err != nil {
