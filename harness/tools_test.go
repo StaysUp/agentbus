@@ -119,6 +119,12 @@ func TestOpencodeToolServer(t *testing.T) {
 		headers["Authorization"] != "Bearer {env:"+ToolsKeyEnv+"}" {
 		t.Errorf("server %v", server)
 	}
+	// The V1-compatible server configuration is normalized by OpenCode 2.
+	// Keep the turn's server enabled and its explicit two-minute
+	// timeout instead of inheriting the client's defaults.
+	if server["enabled"] != true || server["timeout"] != float64(120000) {
+		t.Errorf("tool server enabled and timeout: %v", server)
+	}
 	perm := cfg["agent"].(map[string]any)[opencodeAgent].(map[string]any)["permission"].(map[string]any)
 	// The person's own rules come before these, and OpenCode takes the last
 	// that matches (core/src/permission.ts): any rule here that matches a tool
