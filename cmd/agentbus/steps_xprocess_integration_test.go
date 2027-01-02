@@ -20,7 +20,7 @@ import (
 )
 
 // Every wait AgentBus adds to a turn is a step with its time, in the record
-// (#1040), across processes: control (agentbus server) and a runner
+// (#1033), across processes: control (agentbus server) and a runner
 // (agentbus runner). A proxy in front of control holds one of the runner's
 // reads of a session's history, and while it holds it the test moves the
 // runner's clock on 29 s (AGENTBUS_TEST_CLOCK_SKEW_FILE): that read then

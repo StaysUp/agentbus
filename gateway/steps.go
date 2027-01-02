@@ -1,6 +1,6 @@
 package gateway
 
-// What a model call waited for before the gateway sent it on (#1040): the
+// What a model call waited for before the gateway sent it on (#1033): the
 // call's steps on its model.requested, and its time in the service log's
 // request line (prepare_ms).
 

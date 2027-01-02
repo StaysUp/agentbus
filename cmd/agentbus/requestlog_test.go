@@ -40,7 +40,7 @@ func TestRequestLogSaysTheAgentLeft(t *testing.T) {
 }
 
 // A model call the gateway sent on has its prepare_ms in its request line
-// (#1040), beside the whole duration; a request the gateway sends on no
+// (#1033), beside the whole duration; a request the gateway sends on no
 // model call of, such as the API's, has none.
 func TestRequestLogSaysHowLongACallWasPrepared(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "service.log")

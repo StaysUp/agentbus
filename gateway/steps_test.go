@@ -14,7 +14,7 @@ import (
 )
 
 // What the runner's gateway did with a turn's first call before sending it
-// on is a step of that call's model.requested (#1040), and its time is the
+// on is a step of that call's model.requested (#1033), and its time is the
 // request line's prepare_ms: by the gateway's clock, which a test moves.
 
 // slowRewriter prepares a call in took by the gateway's clock, making reads
