@@ -484,13 +484,22 @@ type leftOut struct {
 var summaryHead = summaryMark + " AgentBus shortened them to keep the conversation within its budget: " +
 	"each keeps the person's words, the model's last words and AgentBus's notes, and names the tool calls; " +
 	"their results and the model's other words are left out, and a long text is cut. Files may have changed since: read them again before relying on them. " +
-	"A turn's full record: " + apiGet("/api/v0/turns/<turn>/record") + ", and its tool calls with their inputs at /api/v0/turns/<turn>/tools."
+	turnRoutes("<turn>")
+
+// turnRoutes says where a turn is whole. Its message and reply come first, with
+// the route that holds them: /record holds neither, and a model sent there for
+// the person's words found nothing (the context experiment, 2027-01-02).
+func turnRoutes(turn string) string {
+	route := "/api/v0/turns/" + turn
+	return "A turn's whole message and reply: " + apiGet(route) + ". Its commands with their output are at " + route +
+		"/record, and its tool calls with their inputs at " + route + "/tools."
+}
 
 // logStart finds each turn's log in a summary's text.
 var logStart = regexp.MustCompile(`\n\nTurn (\S+)\. The person wrote:\n`)
 
 // leftLine reads a summary's left-out line.
-var leftLine = regexp.MustCompile(`^\n\nLeft out here: (\d+) earlier turns?, from turn (\S*) to turn (\S*)\. Their records are at the route above\.`)
+var leftLine = regexp.MustCompile(`^\n\nLeft out here: (\d+) earlier turns?, from turn (\S*) to turn (\S*)\. They are at the routes above\.`)
 
 // parseSummary reads a summary's text back: its left-out line and its logs.
 // A text that does not open with summaryHead (written by another build) is
@@ -580,7 +589,7 @@ func (s *summary) text(j int) string {
 		if left.n == 1 {
 			word = "turn"
 		}
-		fmt.Fprintf(&b, "\n\nLeft out here: %d earlier %s, from turn %s to turn %s. Their records are at the route above.", left.n, word, left.oldest, left.newest)
+		fmt.Fprintf(&b, "\n\nLeft out here: %d earlier %s, from turn %s to turn %s. They are at the routes above.", left.n, word, left.oldest, left.newest)
 	}
 	for _, e := range all[s.fold:] {
 		b.WriteString("\n\n" + e.text)
@@ -756,7 +765,7 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 		calls = append(calls, c...)
 	}
 	var b strings.Builder
-	b.WriteString("Turn " + s.turn + ". The person wrote:\n" + clipLong(strings.TrimSpace(s.words)))
+	b.WriteString("Turn " + s.turn + ". The person wrote:\n" + clipWords(strings.TrimSpace(s.words), s.turn))
 	if len(calls) > 0 {
 		shown := calls
 		if len(shown) > summaryCalls {
@@ -769,7 +778,7 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 	}
 	writeNewest(&b, notes)
 	if len(texts) > 0 {
-		b.WriteString("\nThe model's last words:\n" + clipLong(strings.TrimSpace(texts[len(texts)-1])))
+		b.WriteString("\nThe model's last words:\n" + clipWords(strings.TrimSpace(texts[len(texts)-1]), s.turn))
 	}
 	writeNewest(&b, ran)
 	return b.String()
@@ -863,6 +872,15 @@ func clipLong(s string) string {
 		return s
 	}
 	return clip(s, logBytes) + " (cut: the whole text is in the turn's record)"
+}
+
+// clipWords is clipLong for turn's own message or reply, which the turn's route
+// holds whole.
+func clipWords(s, turn string) string {
+	if len(s) <= logBytes {
+		return s
+	}
+	return clip(s, logBytes) + " (cut: the whole text is at /api/v0/turns/" + turn + ")"
 }
 
 // apiGet is the call_api call that reads path of the API, with the turn's

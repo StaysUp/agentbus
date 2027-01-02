@@ -888,8 +888,7 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 		h.failed = "its harness compacted its context, and " + how
 		note += " The turn did not finish: " + how + "."
 	}
-	note += " Every call of the turn is in AgentBus's record: " + apiGet("/api/v0/turns/"+turn+"/record") +
-		". It may have changed files: check the folder before going on."
+	note += " " + turnRoutes(turn) + " The turn may have changed files: check the folder before going on."
 	h.add("", "", -2, r.f.note(note))
 	// The notes given after base, which it does not carry, are said here,
 	// at the next turn's start (notes.go).

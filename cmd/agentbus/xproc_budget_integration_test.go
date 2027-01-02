@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -110,6 +111,49 @@ func (x *xproc) runTurns(folderRef, machine string, prompts ...string) string {
 	return session
 }
 
+// wordsRoute is the first route a text of AgentBus's in a request names for a
+// turn: where the model looks for what the person and the model said in it.
+var wordsRoute = regexp.MustCompile(`call_api GET \\"(/api/v0/turns/[^"\\]+)\\"`)
+
+// pointerHoldsWords: the route that body names after mark, read for turn,
+// gives the turn's message and its reply.
+func (x *xproc) pointerHoldsWords(body, mark, turn, prompt, reply string) {
+	t := x.t
+	t.Helper()
+	_, after, ok := strings.Cut(body, mark)
+	m := wordsRoute.FindStringSubmatch(after)
+	if !ok || m == nil {
+		t.Fatalf("no route for a turn after %q in:\n%s", mark, body)
+	}
+	route := strings.ReplaceAll(m[1], "<turn>", turn)
+	code, b := x.get(route)
+	if code != 200 || !strings.Contains(string(b), prompt) || !strings.Contains(string(b), reply) {
+		t.Errorf("GET %s, the route the model is told, is %d and does not hold the message %q and the reply %q:\n%s", route, code, prompt, reply, b)
+	}
+}
+
+// turnSaying is the id of session's turn whose message is prompt.
+func (x *xproc) turnSaying(session, prompt string) string {
+	t := x.t
+	t.Helper()
+	code, b := x.get("/api/v0/turns?session=" + session)
+	var l struct {
+		Turns []struct {
+			ID string `json:"id"`
+		} `json:"turns"`
+	}
+	if code != 200 || json.Unmarshal(b, &l) != nil {
+		t.Fatalf("turns of %s: %d %s", session, code, b)
+	}
+	for _, tu := range l.Turns {
+		if _, one := x.get("/api/v0/turns/" + tu.ID); strings.Contains(string(one), `"prompt":"`+prompt+`"`) {
+			return tu.ID
+		}
+	}
+	t.Fatalf("no turn %q in %s", prompt, b)
+	return ""
+}
+
 func TestXProcHistoryBudget(t *testing.T) {
 	t.Parallel()
 	folder := t.TempDir()
@@ -133,6 +177,9 @@ func TestXProcHistoryBudget(t *testing.T) {
 	if got := v.with("Earlier turns of this session, in short."); len(got) == 0 {
 		t.Fatal("no request to the vendor carried a shortened history")
 	}
+	// The log's pointer leads to what a turn in it said, whole.
+	x.pointerHoldsWords(v.with("Earlier turns of this session, in short.")[0], "Earlier turns of this session, in short.",
+		x.turnSaying(session, "turn one"), "turn one", "Noted: kiwi.")
 	// The step reached control's record from the runner.
 	waitFor(t, "history.shortened in control's record", func() bool {
 		return hasKind(x.recordKinds(session), "history.shortened")
@@ -181,4 +228,6 @@ func TestXProcCompactionMidTurn(t *testing.T) {
 	if strings.Contains(three[0], "HARNESS SUMMARY") || !strings.Contains(three[0], "compacted its context") {
 		t.Errorf("turn three's history carries the harness's summary or no note:\n%s", three[0])
 	}
+	// The note on the turn its harness compacted leads to what it said.
+	x.pointerHoldsWords(three[0], "compacted its context", x.turnSaying(session, "turn two"), "turn two", "Noted: kiwi.")
 }
