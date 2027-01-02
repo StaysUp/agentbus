@@ -62,20 +62,13 @@ const setLabelsCol = `(SELECT json_group_array(label) FROM (SELECT ml.label FROM
 // SetLabelBy sets label on machine (its id, con_ and 16 hex digits), asked
 // by by, whom actor names for the record (its by, in JSON). A label already
 // set changes nothing and records nothing. It answers the machine's row;
-// ErrBadState for a label of another shape, ErrNotFound for no such
-// machine, ErrTooManyLabels past MaxSetLabels.
+// ErrBadState for a label of another shape, what changeMachine refuses, ErrTooManyLabels past MaxSetLabels.
 func (q *Queue) SetLabelBy(team, machine, label string, by *By, actor json.RawMessage) (Runner, error) {
 	if !LabelOK(label) {
 		return Runner{}, ErrBadState
 	}
 	now := q.now()
-	err := q.tx(func(tx *sql.Tx) error {
-		if err := q.askerLive(tx, team, by); err != nil {
-			return err
-		}
-		if _, err := machineRowTx(tx, team, machine); err != nil {
-			return err
-		}
+	err := q.changeMachine(team, machine, "setMachineLabel", by, func(tx *sql.Tx, _ string) error {
 		var held, has int
 		if err := tx.QueryRow(`SELECT COUNT(*), COALESCE(SUM(label = ?), 0) FROM machine_labels WHERE team = ? AND machine = ? AND removed IS NULL`,
 			label, team, machine).Scan(&held, &has); err != nil {
@@ -103,7 +96,7 @@ func (q *Queue) SetLabelBy(team, machine, label string, by *By, actor json.RawMe
 
 // RemoveLabelBy removes label, set through the API, from machine, asked by
 // by, whom actor names for the record. It answers the machine's row;
-// ErrBadState for a label of another shape, ErrNotFound for no such machine,
+// ErrBadState for a label of another shape, what changeMachine refuses,
 // ErrLabelNotSet when the label is not set
 // there through the API (a runner's -labels is its runner's own).
 func (q *Queue) RemoveLabelBy(team, machine, label string, by *By, actor json.RawMessage) (Runner, error) {
@@ -111,13 +104,7 @@ func (q *Queue) RemoveLabelBy(team, machine, label string, by *By, actor json.Ra
 		return Runner{}, ErrBadState
 	}
 	now := q.now()
-	err := q.tx(func(tx *sql.Tx) error {
-		if err := q.askerLive(tx, team, by); err != nil {
-			return err
-		}
-		if _, err := machineRowTx(tx, team, machine); err != nil {
-			return err
-		}
+	err := q.changeMachine(team, machine, "removeMachineLabel", by, func(tx *sql.Tx, _ string) error {
 		res, err := tx.Exec(`UPDATE machine_labels SET removed = ?, removed_actor = ?, removed_due = `+nextDue+`
 			WHERE team = ? AND machine = ? AND label = ? AND removed IS NULL`, nanos(now), string(actor), team, machine, label)
 		if err != nil {

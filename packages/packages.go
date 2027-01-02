@@ -91,7 +91,7 @@ type Package struct {
 	Inputs      *Inputs           `json:"inputs,omitempty" doc:"What the caller may or must give when adding it, as with on the create call: a JSON Schema object of string properties. For a tool or an automation: its arguments, of any JSON type. Absent: it takes none."`
 	Uses        []string          `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as tool/ask_agent. Facts for the person: nothing is added or granted by them."`
 	Needs       *Needs            `json:"needs,omitempty" doc:"For an agent, an integration or an automation: what it needs to work. secret (an integration's) and runner each say how a person meets them, and policy (an agent's) is the lines an agent made from the package gets on its key. agents and integrations (an automation's) name those its steps use. An unmet need stops no add. Another field is refused."`
-	Spec        map[string]any    `json:"spec,omitempty" doc:"Every kind but a tool and an automation: the body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of; and memory, the agent's memory files, each path (ending in .md, below the tool's config folder in the agent's home, such as CLAUDE.md) to its text, as it is, with no $inputs: at most 20 files and 64 KiB. For an integration: name (the package's own), title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete; repository; auth), http (endpoint, auth, user, paths) and git (endpoint, user), each value as it is: it takes no inputs, so its addresses are the package's. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
+	Spec        map[string]any    `json:"spec,omitempty" doc:"Every kind but a tool and an automation: the body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of; and files, the agent's files, each path (below the tool's config folder in the agent's home, such as CLAUDE.md or skills/review/SKILL.md) to its text, as it is, with no $inputs. A package is at most 64 KiB, its files with it. For an integration: name (the package's own), title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete; repository; auth), http (endpoint, auth, user, paths) and git (endpoint, user), each value as it is: it takes no inputs, so its addresses are the package's. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
 	Call        *Call             `json:"call,omitempty" doc:"A tool's, in place of spec: the one call on this API it makes, with its caller's own key. The call's own answer is the tool's."`
 	On          *AutomationStarts `json:"on,omitempty" doc:"An automation's: what starts it."`
 	Steps       []AutomationStep  `json:"steps,omitempty" doc:"An automation's: 1 to 20 steps. Each starts once the steps it needs have ended completed: those its needs names, or the one written before it."`
@@ -185,9 +185,9 @@ func Parse(data []byte) (Package, error) {
 		return Package{}, err
 	}
 	// The file as written, comments too: a release packs the file itself,
-	// so nothing in it may look like a secret, read as a value or not.
+	// so it may hold no key of AgentBus's, read as a value or not.
 	if line := secretLine(data); line > 0 {
-		return Package{}, refuse("", "line %d looks like it holds a secret (a key, a token or a password); a package holds none, in a comment neither", line)
+		return Package{}, refuse("", "line %d holds a key or a token of AgentBus; a package holds no secret, in a comment neither", line)
 	}
 	return p, nil
 }
@@ -209,23 +209,16 @@ func File(text, kind string) (Package, *Refusal) {
 	return p, nil
 }
 
-// secretLine is the first line of data that holds something shaped like a
-// secret, from 1, or 0 for none.
+// secretLine is the first line of data that holds a credential AgentBus
+// handles or issued (redact.String), from 1, or 0 for none.
 func secretLine(data []byte) int {
 	for i, line := range strings.Split(string(data), "\n") {
-		// needs.secret with a brace, as JSON has it, reads as a secret's name
-		// and its value. What its how says is checked as any text.
-		line = secretHow.ReplaceAllString(line, "need: {how")
 		if redact.String(line) != line {
 			return i + 1
 		}
 	}
 	return 0
 }
-
-// secretHow is the start of needs.secret written with a brace, its first text
-// on the same line or the next.
-var secretHow = regexp.MustCompile(`"?\bsecret"?\s*:\s*\{\s*(?:"?(?:how|short|url)\b|$)`)
 
 // notYAML is the refusal of a file YAML cannot read, with its line when the
 // parser named one. The parser's own words are never passed on.
@@ -327,7 +320,7 @@ func fromTree(tree any) (Package, error) {
 		return Package{}, refuse("", "a package is one object with %s", strings.Join(header, ", "))
 	}
 	// No field, at any depth, may hold a secret: by its name, or by a value
-	// shaped like one.
+	// that holds one of AgentBus's.
 	if r := noSecrets(m, ""); r != nil {
 		return Package{}, r
 	}
@@ -442,7 +435,7 @@ func fromTree(tree any) (Package, error) {
 }
 
 // noSecrets refuses a key that names a secret (an api_key, a token, a
-// password), and a string that looks like one, anywhere in v.
+// password), and a string that holds one of AgentBus's, anywhere in v.
 func noSecrets(v any, field string) *Refusal {
 	switch v := v.(type) {
 	case map[string]any:
@@ -464,7 +457,7 @@ func noSecrets(v any, field string) *Refusal {
 		}
 	case string:
 		if redact.String(v) != v {
-			return refuse(field, "looks like it holds a secret (a key, a token or a password); a package holds none")
+			return refuse(field, "holds a key or a token of AgentBus; a package holds no secret")
 		}
 	}
 	return nil

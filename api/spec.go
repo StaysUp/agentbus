@@ -31,7 +31,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/packages"
-	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 )
@@ -61,8 +60,8 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"A result it asks for comes back to a session as a later turn. The token stops working when the turn's child exits. " +
 	"An asked turn finds who asked it in its instructions and in its own turn's origin. " +
 	"Its folder may not hold the asker's work: GET /api/v0/turns/{id}/tools says what that turn did.\n" +
-	"- On loopback, the default, the `Host` must be `127.0.0.1`, `localhost` or `[::1]` with the service's port, or the answer is 403. " +
-	"On another address, such as `0.0.0.0`, any `Host` is accepted and the token is the guard.\n" +
+	"- On loopback, the default, the `Host` must be `127.0.0.1`, `localhost` or `[::1]` with the service's port, a name given with `-host` with that port, or the host of the address given with `-url` (such as `control.example` for `-url https://control.example`, behind a proxy), or the answer is 403. " +
+	"On another address, such as `0.0.0.0`, any `Host` is accepted and the token is the guard. `X-Forwarded-*` and `Forwarded` are never read.\n" +
 	"- A browser page from any origin may call the API: CORS answers `Access-Control-Allow-Origin: *` and allows `Authorization`. " +
 	"No cookies are used, so the token is the guard. `agentbus up -origin <url>` locks it to that one origin. " +
 	"A preflight (`OPTIONS`) under `/api/` gets 204 without a token and allows `Authorization`, `Content-Type` and `If-Match`; " +
@@ -131,6 +130,7 @@ var turnTokenDoc = map[string]string{
 	"stopTurn":           docStop,
 	"listAgents":         docAnyRead,
 	"getAgent":           docAnyRead,
+	"getAgentFile":       docAnyRead,
 	"listPackages":       docAnyRead,
 	"listIntegrations":   docAnyRead,
 	"getIntegration":     docAnyRead,
@@ -213,7 +213,6 @@ var constraints = map[string]func(*openapi3.Schema){
 	// AgentRequest (PUT) and NewAgent (POST) share the same field rules
 	// (registered once in init below); only mode differs.
 	"SavedAgent.mode":    modeEnum,
-	"SavedAgent.box":     func(s *openapi3.Schema) { s.Enum = []any{policy.BoxNone, policy.BoxAsker} },
 	"SavedAgent.harness": nameAgentHarnesses,
 	"AgentRequest":       closed,
 	"AgentRequest.mode": func(s *openapi3.Schema) {
@@ -270,10 +269,6 @@ func init() {
 		"harness": func(s *openapi3.Schema) { s.Enum = harnessEnum(); nameAgentHarnesses(s) },
 		"access":  func(s *openapi3.Schema) { s.Enum = accessEnum() },
 		"model":   pattern(runModel.String()),
-		"box": func(s *openapi3.Schema) {
-			s.Type = &openapi3.Types{"string", "null"}
-			s.Enum = []any{"", policy.BoxNone, policy.BoxAsker, nil}
-		},
 		"key_env": pattern(agents.KeyEnvShape()),
 	}
 	for _, typ := range []string{"AgentRequest", "NewAgent"} {
@@ -427,6 +422,18 @@ func fieldsOf(t reflect.Type) []reflect.StructField {
 	return out
 }
 
+// machineLeft ends the description of each field that names a machine (namesMachine).
+const machineLeft = "Left out for a key with a line on a tree (Tree::) that may not list this machine, unless its own turn runs there."
+
+// docOf is what the description says of f: its doc tag, and machineLeft where that holds.
+func docOf(f reflect.StructField) string {
+	doc := f.Tag.Get("doc")
+	if namesMachine(f) {
+		doc += " " + machineLeft
+	}
+	return doc
+}
+
 // finish gives each component's fields their descriptions and constraints.
 func (c *components) finish() error {
 	if c.clash != nil {
@@ -452,7 +459,7 @@ func (c *components) finish() error {
 			if p.Ref != "" {
 				// A field of a component type: openapi3gen gives a bare $ref,
 				// which can carry neither a description nor null.
-				doc := f.Tag.Get("doc")
+				doc := docOf(f)
 				switch {
 				case f.Type.Kind() == reflect.Pointer && !omitempty(f.Tag):
 					p = &openapi3.SchemaRef{Value: &openapi3.Schema{Description: doc,
@@ -461,6 +468,9 @@ func (c *components) finish() error {
 					p = &openapi3.SchemaRef{Value: &openapi3.Schema{Description: doc, AllOf: openapi3.SchemaRefs{p}}}
 				}
 			} else {
+				if namesMachine(f) {
+					p.Value.Description = docOf(f)
+				}
 				// openapi3gen hands the field's tag to its items too.
 				if it := p.Value.Items; it != nil && it.Value != nil {
 					it.Value.Description = ""
@@ -701,7 +711,7 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 		}
 		if strings.Contains(rt.path, "{path}") {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("path").
-				WithDescription("A path of the integration's service, one or more parts with their slashes, such as octo/repo.git/info/refs. Only the paths the integration lists are passed.").
+				WithDescription(rt.pathDoc).
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
 		}
 		if strings.Contains(rt.path, "{n}") {
@@ -743,6 +753,9 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			}
 			op.RequestBody = &openapi3.RequestBodyRef{Value: openapi3.NewRequestBody().WithRequired(!rt.bodyOpt).WithJSONSchemaRef(ref)}
 		}
+		if rt.bodyBytes {
+			op.RequestBody = &openapi3.RequestBodyRef{Value: openapi3.NewRequestBody().WithRequired(!rt.bodyOpt).WithContent(bytesContent())}
+		}
 		for _, r := range repliesOf(rt) {
 			var resp *openapi3.ResponseRef
 			switch {
@@ -754,6 +767,8 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 				// Any JSON value: the bytes as stored, never re-encoded.
 				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc).
 					WithContent(openapi3.NewContentWithJSONSchema(&openapi3.Schema{}))}
+			case r.bytes:
+				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc).WithContent(bytesContent())}
 			case r.empty:
 				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc)}
 			case r.body == nil:
@@ -868,7 +883,12 @@ func replyKey(status int, doc string) string { return strconv.Itoa(status) + " "
 
 // errorOnly says r is an error reply described by its words alone, which
 // describe may share between operations.
-func (r reply) errorOnly() bool { return r.body == nil && !r.stream && !r.raw && !r.empty }
+func (r reply) errorOnly() bool { return r.body == nil && !r.stream && !r.raw && !r.bytes && !r.empty }
+
+// bytesContent is a file's bytes as they are, in a request or a reply.
+func bytesContent() openapi3.Content {
+	return openapi3.NewContentWithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}, []string{"application/octet-stream"})
+}
 
 // repliesOf are rt's replies as describe tells them: its own, then the 403 and,
 // for a route with a token, the 401 that the service answers before the route.
@@ -890,7 +910,7 @@ func repliesOf(rt route) []reply {
 // accessReplies are the 403 and, for a route with a token, the 401 that the
 // service answers before rt.
 func accessReplies(rt route) []reply {
-	forbidden := fail(http.StatusForbidden, "The service is on loopback and the Host header does not name it on 127.0.0.1, localhost or [::1].")
+	forbidden := fail(http.StatusForbidden, "The service is on loopback and the Host header does not name it: not 127.0.0.1, localhost or [::1] with its port, nor a -host name, nor the host of its -url.")
 	forbidden.name = "ForbiddenHost"
 	if !rt.public && !rt.self {
 		forbidden.doc += " Or a turn that works in no folder asked to put work outside its own scratch; or a policy refused the call: then action, on, rule, side and chain say what refused it."
@@ -910,11 +930,11 @@ const runnerIntro = "How a runner, the one program of each machine, talks to con
 	"A turn job names its turn id when it is made, and the runner starts the turn with that id, whichever attempt runs it. The client API never shows jobs or attempts. " +
 	"This protocol is our own code's, between our own binaries. It is not a public promise and may change in any release. " +
 	"The client API, for people, programs and agents, is at `/api/v0/openapi.json`.\n\n" +
-	"**Auth.** All of it is under `/api/v0/runner/` and takes a runner's own token, never an API key. A machine joins only by `agentbus join` (`agentbus login` does the same): it asks, the person approves, and the runner token comes back once. " +
+	"**Auth.** All of it is under `/api/v0/runner/` and takes a runner's own token, never an API key. A machine joins only by `agentbus join` (`agentbus login` does the same): it brings a join code made ahead, and the runner token comes back once (`POST /api/v0/runner/join`). " +
 	"`register` is for the built-in runner of `agentbus up` alone, with an enrollment token that `up` makes at each start, keeps in memory and never writes. " +
-	"A removed runner's token works no more; `agentbus join` on that machine asks to join again. The cockpit never calls these routes. " +
+	"A removed runner's token works no more; `agentbus join` on that machine, with a code made for it, adds it again. The cockpit never calls these routes. " +
 	"A runner pulls work and is never called, so it works behind NAT.\n\n" +
-	"**Versions.** Register, login and every take carry `protocol`. A runner that speaks an older one than control takes is refused with 400 and gets no work until AgentBus is updated there; so is a newer one. " +
+	"**Versions.** Register, join and every take carry `protocol`. A runner that speaks an older one than control takes is refused with 400 and gets no work until AgentBus is updated there; so is a newer one. " +
 	"A runner also refuses a control older than itself. A route added without a version change is additive: an older runner never calls it (the decision read, 0.6.1). " +
 	"Run the same agentbus release on both sides.\n\n" +
 	"**Attempts and leases.** Every call after take names its attempt id and number. A call for an attempt that is not current gets 409 with `stale: true`, and the runner stops that turn. " +

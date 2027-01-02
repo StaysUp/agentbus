@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 )
 
 // queueRemoval queues r on machine conA and answers its job.
@@ -136,4 +138,25 @@ func barrier(t *testing.T, q *Queue, ws ids.WorkspaceID, notBefore *time.Time) J
 		t.Fatal(err)
 	}
 	return j
+}
+
+// What an agent is when it is removed does not say where a home of it was made: one
+// that was on Codex and is on Claude Code now has a home, with a login, on every
+// machine that made it early. So its removal goes to each machine signed in, though
+// no turn of it ran. (Review of the audit fixes, 2026-12-31.)
+func TestARemovedAgentsHomeGoesFromEveryMachine(t *testing.T) {
+	q := keysQueue(t)
+	capsRunner(t, q, nil, &Capabilities{Machine: conA})
+	capsRunner(t, q, nil, &Capabilities{Machine: conB})
+	for id, now := range map[string]string{
+		"a_moved":  `{"id":"a_moved","harness":"claude","home":"agent","login":"machine"}`,
+		"a_person": `{"id":"a_person","harness":"claude","home":"person"}`,
+	} {
+		if _, err := q.AddAgent(id, json.RawMessage(now), policy.Spec{}, agentrow.Change{Keys: []string{id}}); err != nil {
+			t.Fatal(err)
+		}
+		if n, gone, err := q.QueueRemoval(DefaultTeam, Removal{Event: "evt_" + id, Seq: 1, Why: "person", Agent: ids.AgentID(id)}, ""); err != nil || n != 2 || len(gone) != 0 {
+			t.Errorf("%s: %d removals, gone %v, %v; want one for each machine", id, n, gone, err)
+		}
+	}
 }

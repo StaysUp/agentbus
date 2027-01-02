@@ -168,7 +168,7 @@ func TestFixedMachinesUseTheirIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := strings.Join(plan, " | ")
-	for _, want := range []string{"SEARCH j USING INDEX jobs_turn (turn=?)", "SEARCH s USING INDEX sqlite_autoindex_copies_1 (id=?)", "SEARCH f USING INDEX sqlite_autoindex_copies_1 (id=?)"} {
+	for _, want := range []string{"SEARCH j USING INDEX jobs_turn (turn=?)", "SEARCH wm USING INDEX sqlite_autoindex_copies_1 (id=?)"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("plan %q lacks %q", all, want)
 		}

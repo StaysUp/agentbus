@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/cost"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // The tests build their price files from the built-in table, so a change to
@@ -217,14 +218,14 @@ func TestErrorsUseFixedWording(t *testing.T) {
 		bufio.NewReader(c).ReadString('\n')
 		io.WriteString(c, "HTTP/1.1 503 Authorization: Bearer secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 	}()
+	defer ln.Close()
 	url := "http://" + ln.Addr().String() + "/prices.json"
 	if code, _, errOut := check(t, "-url", url); code != 2 || errOut != "pricecheck: fetch price file: HTTP status 503\n" {
 		t.Errorf("503: code %d, stderr %q; want 2 and only the status code", code, errOut)
 	}
 
-	// Once the listener is closed nothing answers, and Go's dial error stays out.
-	ln.Close()
-	if code, _, errOut := check(t, "-url", url); code != 2 || errOut != "pricecheck: fetch price file: the request failed or timed out\n" {
+	// Where nothing answers, Go's dial error stays out.
+	if code, _, errOut := check(t, "-url", testwait.NoServer+"/prices.json"); code != 2 || errOut != "pricecheck: fetch price file: the request failed or timed out\n" {
 		t.Errorf("refused: code %d, stderr %q; want 2 and fixed wording", code, errOut)
 	}
 }

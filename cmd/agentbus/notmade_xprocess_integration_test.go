@@ -5,16 +5,16 @@ package main
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/packages/packagestest"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -150,48 +150,32 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 }
 
 // Across processes, control and a runner of its own: a session begun in a
-// terminal, whose agent gave it a resume id, takes no turn in the box on Claude
-// Code or OpenCode, which keep no session of their own in the box: the turn is
-// queued and ends failed with the reason, on the record, and its agent never
-// runs (#877). The sessions are written to control's record and the runner's,
-// as a real one is in both, with both stopped (each holds its record's lock).
-func TestXProcTerminalSessionTakesNoBoxedTurn(t *testing.T) {
+// terminal, on the person's own Claude Code login, goes on with its vendor's id on
+// an agent stored with the box. In the box it was refused (#877), since Claude Code
+// kept no session there. The session is written to control's record and the
+// runner's, as a real one is in both, with both stopped (each holds its record's
+// lock).
+func TestXProcTerminalSessionGoesOnWithAStoredBoxedAgent(t *testing.T) {
 	t.Parallel()
 	folder := realTemp(t)
-	// OpenCode's key goes to a vendor no call reaches: the turn ends first.
-	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("a model call reached the vendor: %s", r.URL.Path)
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	t.Cleanup(vendor.Close)
-	x := startServerEnv(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + vendor.URL}, "claude", "opencode")
+	x := startServerEnv(t, nil, "claude")
 	t.Cleanup(func() {
 		if t.Failed() {
 			b, _ := os.ReadFile(logOf(x.serverHome, "service.log"))
 			t.Logf("control's service.log:\n%s", b)
 		}
 	})
-	x.setModelKey("openrouter", testORKey)
-	mark := filepath.Join(t.TempDir(), "ran")
-	x.setAgentEnv("ABTEST_FAKE_MARK=" + mark)
+	report := filepath.Join(t.TempDir(), "report")
+	x.setAgentEnv("ABTEST_FAKE_OUT=" + report)
 	x.addRunner("far", folder)
 	f := x.folders()[0]
-	agents := map[string]string{}
-	for _, body := range []map[string]any{
-		{"home": "person", "mode": "direct", "box": "", "name": "BoxedClaude", "harness": "claude", "access": "subscription"},
-		{"home": "person", "mode": "direct", "box": "", "name": "BoxedOpenCode", "harness": "opencode", "access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"},
-	} {
-		code, raw := x.post("/api/v0/agents", packagestest.Fields(body))
-		var a struct{ ID, Box string }
-		if code != http.StatusCreated || json.Unmarshal(raw, &a) != nil || a.ID == "" || a.Box == "none" {
-			t.Fatalf("save the boxed agent %s: %d %s", body["name"], code, raw)
-		}
-		agents[body["harness"].(string)] = a.ID
-	}
+	agent := claudeAgent(t, x, "Stored")
+	x.leaveAsEarlier(&leftByEarlier{boxed: []ids.AgentID{ids.AgentID(agent)}})
 
 	home := x.runnerHomes["far"]
 	_ = x.runnerCmd(t, "far").Process.Signal(syscall.SIGTERM)
 	testwait.Recv2(t, "the runner to stop", x.runnerDone["far"])
+	const resume = "0b5b9a7e-1111-4222-8333-444455556666"
 	no, exit := false, 0
 	now := time.Now().UTC()
 	x.whileStopped(func() {
@@ -200,15 +184,12 @@ func TestXProcTerminalSessionTakesNoBoxedTurn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var evs []event.Event
-			for _, h := range []string{"claude", "opencode"} {
-				// A session from before workspaces had ids of their own is in
-				// the workspace of its own id.
-				s := "term_" + h
-				evs = append(evs,
-					event.Event{ID: "wc_" + s, Kind: event.WorkspaceCreated, Time: now, Workspace: s, Folder: folder, FolderRef: f.Ref, Machine: f.Machine, Sandbox: &no},
-					event.Event{ID: "evt_a_" + s, Kind: event.RunStarted, Time: now, Session: s, Hold: "hold_" + s, Harness: h, Folder: folder, FolderRef: f.Ref},
-					event.Event{ID: "evt_b_" + s, Kind: event.RunEnded, Time: now, Session: s, Hold: "hold_" + s, ExitCode: &exit, ResumeID: "0b5b9a7e-1111-4222-8333-444455556666"})
+			// A session from before workspaces had ids of their own is in the
+			// workspace of its own id.
+			evs := []event.Event{
+				{ID: "wc_term", Kind: event.WorkspaceCreated, Time: now, Workspace: "term", Folder: folder, FolderRef: f.Ref, Machine: f.Machine, Sandbox: &no},
+				{ID: "evt_a", Kind: event.RunStarted, Time: now, Session: "term", Hold: "hold_1", Harness: "claude", Folder: folder, FolderRef: f.Ref, OwnLogin: true},
+				{ID: "evt_b", Kind: event.RunEnded, Time: now, Session: "term", Hold: "hold_1", ExitCode: &exit, ResumeID: resume},
 			}
 			for _, ev := range evs {
 				if _, _, err := st.Append(ev); err != nil {
@@ -220,17 +201,14 @@ func TestXProcTerminalSessionTakesNoBoxedTurn(t *testing.T) {
 	})
 	x.runRunnerAt(x.base, "far", home, folder)
 
-	const reason = "this session cannot be continued in the box: it was started from a terminal, not by AgentBus"
-	for _, h := range []string{"claude", "opencode"} {
-		code, st := x.startTurnX(map[string]any{"session": "term_" + h, "agent": agents[h], "prompt": "next"})
-		if code != http.StatusAccepted || st.Turn == "" {
-			t.Fatalf("POST /turns on the terminal session of %s: %d %+v, want 202", h, code, st)
-		}
-		if state, why := waitEndedState(t, x, st.Turn); state != "failed" || !strings.Contains(why, reason) {
-			t.Fatalf("a boxed %s turn of a session begun in a terminal: %s %q, want failed with the reason", h, state, why)
-		}
+	code, st := x.startTurnX(map[string]any{"session": "term", "agent": agent, "prompt": "next"})
+	if code != http.StatusAccepted || st.Turn == "" {
+		t.Fatalf("POST /turns on the terminal session: %d %+v, want 202", code, st)
 	}
-	if _, err := os.Stat(mark); err == nil {
-		t.Fatal("an agent ran in a session begun in a terminal")
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
+		t.Fatalf("a turn of a session begun in a terminal: %s %q, want completed", state, why)
+	}
+	if args := readReport(t, report).Args; !slices.Contains(args, resume) {
+		t.Errorf("claude was started with %q, want the terminal's session %s resumed", args, resume)
 	}
 }

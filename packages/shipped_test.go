@@ -2,6 +2,7 @@ package packages
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/policy"
@@ -11,17 +12,22 @@ import (
 // copy of the folder, an apply, unapplied work.
 var copyWords = regexp.MustCompile(`(?i)\bcop(y|ies)\b|\bappl(y|ied|ies)\b|unapplied`)
 
+// general are the agent packages with no role. They bring no lines: an agent
+// made from one manages AgentBus as the key that made it may (#1026).
+var general = map[string]bool{"agy": true, "claude": true, "codex": true, "opencode": true}
+
 // The agents AgentBus ships work in the place they are given: none asks for a
 // copy, and no text of theirs speaks of a copy or an apply. The general ones'
-// packages forbid changing permissions.
+// packages bring no lines, and say how to take managing away; a role's
+// package forbids changing permissions.
 func TestShippedAgentsAreDirect(t *testing.T) {
 	s, err := Builtin()
 	if err != nil {
 		t.Fatal(err)
 	}
 	agents := s.List(KindAgent)
-	if len(agents) != 9 {
-		t.Fatalf("%d agent packages, want the nine", len(agents))
+	if len(agents) != 10 {
+		t.Fatalf("%d agent packages, want the ten", len(agents))
 	}
 	for _, p := range agents {
 		if mode := p.Spec["mode"]; mode != policy.Direct {
@@ -34,6 +40,15 @@ func TestShippedAgentsAreDirect(t *testing.T) {
 			}
 		}
 		lines := p.Lines()
+		if general[p.Package] {
+			if lines.Allow != nil || len(lines.Forbid) != 0 {
+				t.Errorf("%s, a general package, brings lines: %+v", p.Package, lines)
+			}
+			if !strings.Contains(p.Description, "forbid permissions") {
+				t.Errorf("%s: its description does not say how to take managing away", p.Package)
+			}
+			continue
+		}
 		if lines.Allow != nil {
 			continue // an allow list: it keeps only what it names
 		}
@@ -43,10 +58,10 @@ func TestShippedAgentsAreDirect(t *testing.T) {
 	}
 }
 
-// Every agent AgentBus ships may run without the box, and nothing else that is
-// filed under permissions: no key, no agent, no secret, no machine. The word
-// box in its lines opens that one action, on any object a line can name.
-func TestShippedAgentsMayRunWithoutTheBoxAndChangeNoPermission(t *testing.T) {
+// No role agent AgentBus ships may do anything that is filed under permissions,
+// on any object a line can name: no key, no agent, no secret, no machine. And
+// every word of any agent package's lines is one AgentBus knows: none is retired.
+func TestShippedAgentsChangeNoPermission(t *testing.T) {
 	s, err := Builtin()
 	if err != nil {
 		t.Fatal(err)
@@ -57,12 +72,15 @@ func TestShippedAgentsMayRunWithoutTheBoxAndChangeNoPermission(t *testing.T) {
 	}
 	for _, p := range s.List(KindAgent) {
 		lines := p.Lines()
-		if !decide(lines, policy.BoxAsk()) {
-			t.Errorf("%s: its key does not let it run without the box", p.Package)
+		if w := lines.Warnings(nil); len(w) != 0 {
+			t.Errorf("%s: its lines hold a word that matches nothing: %q", p.Package, w)
+		}
+		if general[p.Package] {
+			continue
 		}
 		asked := 0
 		for action, level := range policy.Actions() {
-			if level != policy.Permissions || action == policy.BoxAsk().Action {
+			if level != policy.Permissions {
 				continue
 			}
 			asked++

@@ -187,6 +187,7 @@ func TestXProcTheFirstAutomations(t *testing.T) {
 	t.Cleanup(srv.Close)
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_PACKAGES=" + registryOf(t, "../../packages/dist", srv.URL), "AGENTBUS_TEST_INTEGRATION_ROOTS=" + certFile(t, srv),
 		"AGENTBUS_TEST_UPSTREAM=" + firstVendor(t), "AGENTBUS_TEST_CLOCK_SKEW_FILE=" + clock}, "claude")
+	x.sharesAll()
 	file, _ := json.Marshal(map[string]any{"name": "github_create_issue", "arguments": map[string]any{"owner": "o", "repo": "r", "title": "Say why"}})
 	x.setAgentEnv("ABTEST_FAKE_BODY="+retryBody, "ABTEST_FAKE_CALL=1", "ABTEST_FAKE_MCP2="+string(file), "ABTEST_FAKE_MCP2_CONTAINS=File issues in",
 		"ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+hold, "ABTEST_FAKE_WAIT_PROMPT=hold on",
@@ -489,7 +490,7 @@ func TestXProcAnAutomationWhoseIntegrationHasNoToken(t *testing.T) {
 			t.Fatalf("add %s: %d %s", pkg, code, raw)
 		}
 	}
-	lead := boxAgent(t, x, "Lead", "")
+	lead := claudeAgent(t, x, "Lead")
 	x.addRunner("far")
 	code, by := x.startTurnX(map[string]any{"agent": lead, "prompt": "add it"})
 	if code/100 != 2 {

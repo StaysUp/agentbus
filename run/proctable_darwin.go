@@ -38,8 +38,9 @@ func readProcs(minStart int64) ([]proc, error) {
 // bootID names this boot of the system, for a saved tree (treefile.go): the
 // start time of launchd, pid 1, which starts once per boot and keeps the
 // time it was given when the clock changes. Read from the process table, as
-// the tree is: a walled runner may not read kern.boottime or
-// kern.bootsessionuuid (refused in a Copy wall, macOS 13, 2026-12-19). ""
+// the tree is: a runner inside a turn in the box, up to 0.7.8, could not read
+// kern.boottime or kern.bootsessionuuid (refused in a Copy wall, macOS 13,
+// 2026-12-19). ""
 // when it cannot be read; nothing is saved or matched then.
 func bootID() string {
 	k, err := unix.SysctlKinfoProc("kern.proc.pid", 1)

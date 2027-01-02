@@ -29,7 +29,7 @@ func wsStarted(t *testing.T, s *Store, session, turn, folder, ref string, at tim
 
 func sessionIn(t *testing.T, s *Store, id string) *Session {
 	t.Helper()
-	snap, err := s.Sessions(-1, 0, 0)
+	snap, err := s.Sessions(-1, 0, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

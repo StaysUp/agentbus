@@ -28,7 +28,6 @@ import (
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
-	"github.com/staysup/agentbus/wall"
 )
 
 // The test binary doubles as the fake agent. With RUNNER_FAKE_AGENT set it
@@ -142,20 +141,9 @@ type world struct {
 	settings *settings.Files
 }
 
-// worldProbe is the wall probe of newWorld's runner, and worldWalled is told
-// each wall its engine is asked to build. A test may set them for its own
-// world, and puts them back. newWorld reads both once, as it starts: its
-// runner probes on a goroutine of its own until the test's cleanup stops
-// it, after the test's defers have put them back and while a later world
-// of the same test sets them for itself (a data race, CI 2026-12-16 at
-// 4dd0230, TestABoxedTurnsWallIsInTheShapeItsProbeReadingNamed).
-var (
-	worldProbe  = func() wall.Result { return wall.Result{Version: wall.Version, Levels: wall.Levels} }
-	worldWalled = func(run.Wall) {}
-	// worldProbeEvery is the probe interval newWorld's control gives its
-	// runner; 0 is control's own default (harness.ProbeEvery).
-	worldProbeEvery time.Duration
-)
+// worldProbeEvery is the probe interval newWorld's control gives its
+// runner; 0 is control's own default (harness.ProbeEvery).
+var worldProbeEvery time.Duration
 
 func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	t.Helper()
@@ -169,7 +157,6 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 		t.Fatal(err)
 	}
 	log := filepath.Join(dir, "fake.log")
-	probe, walled := worldProbe, worldWalled
 	st, err := store.Open(filepath.Join(dir, "events.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -177,12 +164,6 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	eng, err := run.New(run.Config{Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), TurnTempRoot: filepath.Join(t.TempDir(), "ab"), TurnTempOwner: "test", RunGrace: time.Second,
 		Wire: func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 			return run.Launch{Path: self, Env: append(os.Environ(), "RUNNER_FAKE_AGENT=1", "RUNNER_FAKE_LOG="+log)}, nil
-		},
-		// A Copy turn runs in a wall; these tests are about the runner, so the
-		// stand-in runs the agent as it is (run and wall test the wall).
-		Wall: func(w run.Wall, argv []string) ([]string, string, error) {
-			walled(w)
-			return argv, "stand-in", os.Mkdir(w.Dir, 0o700)
 		}})
 	if err != nil {
 		t.Fatal(err)
@@ -237,8 +218,7 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	// One runner holds the folders and does their jobs, as on every machine.
 	r, err := Enroll(ctx, Config{Queue: plane.URL, EnrollToken: enrollTok, Name: "test",
 		Engine: eng, Store: st, StopWait: 5 * time.Second, Logf: t.Logf, Workdir: filepath.Join(dir, "worktrees"), Folders: fr,
-		Settings: set,
-		Wall:     func(context.Context) wall.Result { return probe() }})
+		Settings: set})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,70 +727,25 @@ func TestCommandWaitsForALostAttemptsAgent(t *testing.T) {
 	}
 }
 
-// A boxed turn's wall is built in the shape the runner's probe named when it
-// allowed the turn: the one reading goes with the turn to the wall's
-// builder, which reads no probe itself (found in review 2026-11-29,
-// t_f7f7177fbdaec80a: the builder read a flag every probe overwrote, so a
-// failed probe during a turn's preparation gave it the open shape).
-func TestABoxedTurnsWallIsInTheShapeItsProbeReadingNamed(t *testing.T) {
-	for _, noSockets := range []bool{true, false} {
-		shapes := make(chan bool, 8)
-		defer func(p func() wall.Result, w func(run.Wall)) { worldProbe, worldWalled = p, w }(worldProbe, worldWalled)
-		worldProbe = func() wall.Result {
-			return wall.Result{Version: wall.Version, Levels: wall.Levels, NoSockets: noSockets}
-		}
-		worldWalled = func(w run.Wall) { shapes <- w.NoSockets }
-		w := newWorld(t, 1)
-		src := t.TempDir()
-		write(t, filepath.Join(src, "a.txt"), "v1\n")
-		j := w.create(t, queue.Spec{Harness: "claude", AgentID: "claude", Folder: src, Prompt: "write b.txt two"}) // in the box
-		w.release()
+// A runner builds no wall and reports none, and takes and runs every turn:
+// one, and one more of its session (#915).
+func TestARunnerWithNoWallRunsEveryTurn(t *testing.T) {
+	w := newWorld(t, 1)
+	src := t.TempDir()
+	write(t, filepath.Join(src, "a.txt"), "v1\n")
+	w.release()
+	for range 2 {
+		j := w.create(t, queue.Spec{Harness: "claude", AgentID: "claude", Folder: src, Prompt: "write b.txt two"})
 		waitFor(t, "the turn finished", func() bool { return w.job(t, j.ID).Ended != nil })
 		if n := w.job(t, j.ID); n.State != queue.Finished {
 			t.Fatalf("the turn %s: %s", n.State, n.Result)
 		}
-		select {
-		case got := <-shapes:
-			if got != noSockets {
-				t.Errorf("the wall was built with sockets closed %v; the probe that allowed the turn said %v", got, noSockets)
-			}
-		default:
-			t.Error("no wall was built for the boxed turn")
-		}
-	}
-}
-
-// A world's runner probes with the probe its world started with, for its
-// whole life: worldProbe set later, by a later world of the same test or by
-// the test's deferred restore, reaches no runner already running. It did,
-// as a data race that failed TestABoxedTurnsWallIsInTheShapeItsProbeReadingNamed
-// in CI (2026-12-16, at 4dd0230): the runner read the variable on every probe
-// until the test's cleanup stopped it, which runs after the test's defers.
-func TestWorldKeepsTheProbeItStartedWith(t *testing.T) {
-	var mine, later atomic.Int64
-	defer func(p func() wall.Result, every time.Duration) { worldProbe, worldProbeEvery = p, every }(worldProbe, worldProbeEvery)
-	// Probes come one interval apart: a short one, so the next comes soon.
-	worldProbeEvery = 50 * time.Millisecond
-	worldProbe = func() wall.Result {
-		mine.Add(1)
-		return wall.Result{Version: wall.Version, Levels: wall.Levels}
-	}
-	newWorld(t, 1)
-	waitFor(t, "the runner's first wall probe", func() bool { return mine.Load() > 0 })
-	worldProbe = func() wall.Result {
-		later.Add(1)
-		return wall.Result{Version: wall.Version, Levels: wall.Levels}
-	}
-	from := mine.Load()
-	waitFor(t, "the runner's next wall probe", func() bool { return mine.Load() > from || later.Load() > 0 })
-	if later.Load() > 0 {
-		t.Fatal("the runner probed with a worldProbe set after its world started")
 	}
 }
 
 // A restarted runner (a saved identity) has probed nothing yet: before it
-// takes work, control's report of the process before it is replaced, so no
-// walled turn goes to it on the old wall report (found in review
+// takes work, control's report of the process before it is replaced, so
+// the old wall report of a 0.7.8 process goes (found in review
 // 2026-12-02). It counts its generation on from control's.
 func TestSavedIdentityReplacesTheOldReport(t *testing.T) {
 	dir := t.TempDir()

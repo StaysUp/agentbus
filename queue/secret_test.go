@@ -25,7 +25,7 @@ func TestReplaceKeySecretKeepsKeyTreeAndSignIns(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := madeKey(t, q, "child", parent.ID, policy.Spec{})
-	agentKey, err := q.AddAgent("a_sub", json.RawMessage(`{"id":"a_sub"}`), policy.Spec{}, agentrow.Change{Asker: byRef(parent.ID), Keys: []string{"a_sub"}}, nil)
+	agentKey, err := q.AddAgent("a_sub", json.RawMessage(`{"id":"a_sub"}`), policy.Spec{}, agentrow.Change{Asker: byRef(parent.ID), Keys: []string{"a_sub"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestWhoMayReplaceAKeysSecret(t *testing.T) {
 	person := madeKey(t, q, "person", root.ID, policy.Spec{})
 	beside := madeKey(t, q, "beside", root.ID, policy.Spec{})
 	below := madeKey(t, q, "below", person.ID, policy.Spec{})
-	own, err := q.AddAgent("a_owned", json.RawMessage(`{"id":"a_owned"}`), policy.Spec{}, agentrow.Change{Asker: byRef(person.ID), Keys: []string{"a_owned"}}, nil)
+	own, err := q.AddAgent("a_owned", json.RawMessage(`{"id":"a_owned"}`), policy.Spec{}, agentrow.Change{Asker: byRef(person.ID), Keys: []string{"a_owned"}})
 	if err != nil {
 		t.Fatal(err)
 	}

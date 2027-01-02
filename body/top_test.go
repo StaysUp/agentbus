@@ -141,3 +141,33 @@ func TestJoinTopRefusesBadOffsets(t *testing.T) {
 		t.Errorf("join: %s %v", b, err)
 	}
 }
+
+// CutFields takes out the named fields of the object itself, and no other: not
+// a short one, one of the same name deeper down, or a value that is a name.
+// Put back, every byte is as it was.
+func TestCutFields(t *testing.T) {
+	long := `"` + strings.Repeat(`v\"},`, 10) + `"`
+	for _, tc := range []struct{ obj, want string }{
+		{`{"a":1,"out":` + long + `,"b":2}`, `{"a":1,"out":0,"b":2}`},
+		{`{"out":` + long + `}`, `{"out":0}`},
+		{" {\n\"out\" : " + long + " ,\t\"in\":{\"out\":" + long + "} } ", " {\n\"out\" : 0 ,\t\"in\":0 } "},
+		{`{"out":"short","x":{"out":` + long + `},"y":["out",` + long + `],"z":"out"}`, ``},
+		{`{"in":[1,2],"out":{"a":` + long + `},"out":` + long + `}`, `{"in":[1,2],"out":0,"out":0}`},
+		{`{}`, ``}, {`[` + long + `]`, ``}, {`not json "out"`, ``}, {`{"out":` + long, ``}, {``, ``},
+	} {
+		skel, ps := CutFields([]byte(tc.obj), 20, "out", "in")
+		if tc.want == "" {
+			tc.want = tc.obj
+		}
+		if string(skel) != tc.want || (len(ps) == 0) != (tc.want == tc.obj) {
+			t.Errorf("%s\ncut to %s (%d pieces), want %s", tc.obj, skel, len(ps), tc.want)
+		}
+		at, got := make([]int, len(ps)), make([][]byte, len(ps))
+		for i, p := range ps {
+			at[i], got[i] = p.At, p.JSON
+		}
+		if back, err := JoinTop(skel, at, got); err != nil || string(back) != tc.obj {
+			t.Errorf("%s\njoined back as %s, %v", tc.obj, back, err)
+		}
+	}
+}

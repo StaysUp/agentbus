@@ -150,6 +150,13 @@ func (q *Queue) QueueRemoval(team string, r Removal, machine string) (n int, gon
 	if err != nil {
 		return 0, nil, err
 	}
+	if r.Agent != "" {
+		signedIn, err := q.signedInMachines(team)
+		if err != nil {
+			return 0, nil, err
+		}
+		machines = append(machines, signedIn...)
+	}
 	// A session with no folder is on no machine until its first turn starts.
 	// Its removal waits in the line behind that turn, and goes where it goes
 	// (scratchMachine).
@@ -247,8 +254,9 @@ func (q *Queue) machineOfCopy(team string, ws ids.WorkspaceID) (string, error) {
 }
 
 // ranOn are the machines a turn of r's session was taken on, or one that may
-// hold something of r's agent: a turn in its own home, or a turn in the box
-// that acted with its key, a command it handed over too, which used its cache.
+// hold something of r's agent: a turn in its own home, or a turn in the box,
+// before 0.8, that acted with its key, a command it handed over too, which
+// used its cache.
 func (q *Queue) ranOn(team string, r Removal) ([]string, error) {
 	where, args := `j.session = ?`, []any{team, r.Session}
 	if r.Agent != "" {
@@ -270,6 +278,21 @@ func (q *Queue) ranOn(team string, r Removal) ([]string, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// signedInMachines are the machines that may hold something of a removed agent
+// though no turn of it ran there: every one signed in. A runner makes a home before
+// the first turn (WantedHomes), and the agent's tool, home and access may each have
+// changed since, so what the agent is now does not say where a home was made. A
+// machine that holds none has nothing to do.
+func (q *Queue) signedInMachines(team string) (out []string, err error) {
+	rns, err := q.Runners(team)
+	for _, rn := range rns {
+		if rn.Caps != nil && rn.Caps.Role == "" {
+			out = append(out, rn.MachineID())
+		}
+	}
+	return out, err
 }
 
 // machineLive says whether a sign-in holds machine: seen or not, it may come
@@ -323,10 +346,7 @@ var removeTake = `(j.kind = 'turn' AND NOT EXISTS (SELECT 1 FROM jobs rr WHERE r
 func endRemovalsTx(tx *sql.Tx, now time.Time) error {
 	res, _ := json.Marshal(Result{Refused: MachineRemovedWhy, Status: 409, OutcomeDue: true})
 	if _, err := tx.Exec(`UPDATE jobs SET state = ?, reason = ?, result = ?, updated = ?, ended = ?
-		WHERE state = 'queued' AND kind = '`+KindRemove+`' AND (CASE WHEN json_extract(spec, '$.remove.scratch') IS NOT NULL
-			THEN EXISTS (SELECT 1 FROM copies s WHERE s.id = `+jobCopyKey("jobs")+` AND s.team = jobs.team AND `+copyMachineGone("s")+`)
-			ELSE NOT EXISTS (SELECT 1 FROM runners r WHERE r.team = jobs.team
-				AND r.removed IS NULL AND `+roleColOf("r")+` = '' AND `+machineColOf("r")+` = json_extract(jobs.spec, '$.machine')) END)`,
+		WHERE state = 'queued' AND kind = '`+KindRemove+`' AND `+machineGone("jobs.team", jobMachine("jobs")),
 		Failed, ReasonSetup, string(res), nanos(now), nanos(now)); err != nil {
 		return fmt.Errorf("queue: write job: %w", err)
 	}

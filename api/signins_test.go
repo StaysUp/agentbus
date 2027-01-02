@@ -138,10 +138,10 @@ func TestEndingASignInClosesItsStream(t *testing.T) {
 	t.Cleanup(func() { resp.Body.Close() })
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(nil, 1<<20)
-	if _, _, err := e.store.Append(event.Event{ID: "evt_before", Kind: "x.before", Time: time.Now().UTC()}); err != nil {
+	if _, _, err := e.store.Append(event.Event{ID: "evt_before", Kind: event.RunnerGone, Time: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	for !strings.Contains(sc.Text(), "x.before") {
+	for !strings.Contains(sc.Text(), "evt_before") {
 		if !sc.Scan() {
 			t.Fatalf("the stream closed before the sign-in ended: %v", sc.Err())
 		}
@@ -149,11 +149,11 @@ func TestEndingASignInClosesItsStream(t *testing.T) {
 	if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+held.ID+"/signins/"+signIn, ""); code != http.StatusNoContent {
 		t.Fatalf("end the sign-in: %d %s", code, raw)
 	}
-	if _, _, err := e.store.Append(event.Event{ID: "evt_after", Kind: "x.after", Time: time.Now().UTC()}); err != nil {
+	if _, _, err := e.store.Append(event.Event{ID: "evt_after", Kind: event.RunnerGone, Time: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	for sc.Scan() {
-		if strings.Contains(sc.Text(), "x.after") {
+		if strings.Contains(sc.Text(), "evt_after") {
 			t.Fatalf("the ended sign-in's open stream went on: %s", sc.Text())
 		}
 	}
@@ -309,12 +309,12 @@ func TestAnOnNamesTheSignInItWasRegisteredThrough(t *testing.T) {
 func TestWhatARevokeEndsCountsTheSignInsOfKeysTheCallerReads(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
-	held := makeKeyAs(t, e, token, "held")
+	held := keyWith(t, e, token, "held", `"policy":`+sharesAllJSON()) // with the reader, below it
 	shown, hidden := makeKeyAs(t, e, held.Key, "shown"), makeKeyAs(t, e, held.Key, "hidden")
 	for _, k := range []MadeKey{shown, hidden} {
 		signInWith(t, e, k.Key)
 	}
-	code, raw := with(t, e, token, "POST", "/api/v0/keys", `{"name":"reader","policy":{"forbid":[{"action":"getKey","on":"Key::hidden"}]}}`)
+	code, raw := with(t, e, held.Key, "POST", "/api/v0/keys", `{"name":"reader","policy":{"forbid":[{"action":"getKey","on":"Key::hidden"}]}}`)
 	var reader MadeKey
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &reader) != nil {
 		t.Fatalf("make the reader: %d %s", code, raw)
@@ -325,7 +325,7 @@ func TestWhatARevokeEndsCountsTheSignInsOfKeysTheCallerReads(t *testing.T) {
 	}{{"the person", token, 2}, {"a reader that may not read one", reader.Key, 1}} {
 		code, raw := with(t, e, c.key, "GET", "/api/v0/keys/"+held.ID+"/made", "")
 		var m KeyMade
-		if code != http.StatusOK || json.Unmarshal([]byte(raw), &m) != nil || m.Ends.SignIns != c.want || len(m.Ends.Keys) != c.want {
+		if code != http.StatusOK || json.Unmarshal([]byte(raw), &m) != nil || m.Ends.SignIns != c.want || len(m.Ends.Keys) != c.want+1 { // and the reader
 			t.Errorf("%s: %d %s, want %d sign-ins and keys", c.who, code, raw, c.want)
 		}
 	}

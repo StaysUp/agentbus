@@ -11,12 +11,13 @@ import (
 	"strings"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 )
 
 // eventsByIDsSQL reads n events by their ids. It names its index: left to
 // itself SQLite takes events_turn, and reads every event of no session.
 func eventsByIDsSQL(n int) string {
-	return `SELECT seq, data FROM events INDEXED BY events_id WHERE session = '' AND turn = ''
+	return `SELECT seq, data, beside FROM events INDEXED BY events_id WHERE session = '' AND turn = ''
 		AND json_extract(data, '$.id') IN (?` + strings.Repeat(",?", n-1) + `) ORDER BY seq`
 }
 
@@ -36,7 +37,7 @@ func (s *Store) EventsByID(ids ...string) ([]event.Event, error) {
 // WholeEvents are up to limit events of kind, whole, with seq greater than
 // after, oldest first.
 func (s *Store) WholeEvents(kind event.Kind, after int64, limit int) ([]event.Event, error) {
-	return s.wholeEvents(`SELECT seq, data FROM events WHERE kind = ? AND seq > ? ORDER BY seq LIMIT ?`, string(kind), after, limit)
+	return s.wholeEvents(`SELECT seq, data, beside FROM events WHERE kind = ? AND seq > ? ORDER BY seq LIMIT ?`, string(kind), after, limit)
 }
 
 func (s *Store) wholeEvents(query string, args ...any) ([]event.Event, error) {
@@ -48,12 +49,12 @@ func (s *Store) wholeEvents(query string, args ...any) ([]event.Event, error) {
 	var out []event.Event
 	for rows.Next() {
 		var seq int64
-		var data []byte
-		if err := rows.Scan(&seq, &data); err != nil {
+		var form eventForm
+		if err := rows.Scan(&seq, &form.data, &form.beside); err != nil {
 			return nil, fmt.Errorf("store: read events: %w", err)
 		}
 		var e event.Event
-		if err := json.Unmarshal(data, &e); err != nil {
+		if err := form.decode(&e); err != nil {
 			return nil, fmt.Errorf("store: read events: %w", err)
 		}
 		e.Seq = seq
@@ -84,7 +85,7 @@ func indexRun(x execer, e event.Event) error {
 	switch e.Kind {
 	case event.AutomationRunStarted:
 		_, err = x.Exec(`INSERT INTO left_runs(seq, run, hears, ended) VALUES(?, ?, ?, 0) ON CONFLICT DO NOTHING`, e.Seq, run, hears(e.Automation))
-		for _, above := range append([]string{e.Automation.ID}, e.Automation.Runs...) {
+		for _, above := range append([]string{string(e.Automation.ID)}, e.Automation.Runs...) {
 			if err == nil && above != "" {
 				_, err = x.Exec(`INSERT INTO runs_below(above, seq) VALUES(?, ?) ON CONFLICT DO NOTHING`, above, e.Seq)
 			}
@@ -126,13 +127,13 @@ const indexRunsSQL = `DELETE FROM left_runs; DELETE FROM runs_below;
 		UNION SELECT r.value, l.seq FROM left_runs l JOIN events e ON e.seq = l.seq, json_each(e.data, '$.automation.below_runs') r WHERE l.ended = 0;
 	INSERT INTO meta(key, value) VALUES('left_runs', '` + indexRunsMark + `') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`
 
-const leftRunsSQL = `SELECT e.seq, e.data FROM left_runs l CROSS JOIN events e ON e.seq = l.seq WHERE l.ended = ? AND l.seq > ? ORDER BY l.seq LIMIT ?`
+const leftRunsSQL = `SELECT e.seq, e.data, e.beside FROM left_runs l CROSS JOIN events e ON e.seq = l.seq WHERE l.ended = ? AND l.seq > ? ORDER BY l.seq LIMIT ?`
 
 // OpenRuns are the automation.run.started events of the runs that have not
 // ended, oldest first, however many have.
 func (s *Store) OpenRuns() ([]event.Event, error) { return s.wholeEvents(leftRunsSQL, 0, 0, -1) }
 
-const openRunsBelowSQL = `SELECT e.seq, e.data FROM runs_below b CROSS JOIN events e ON e.seq = b.seq WHERE b.above = ? ORDER BY b.seq`
+const openRunsBelowSQL = `SELECT e.seq, e.data, e.beside FROM runs_below b CROSS JOIN events e ON e.seq = b.seq WHERE b.above = ? ORDER BY b.seq`
 
 // OpenRunsBelow are such events of the open runs below above, at any depth: a
 // run, or an automation, which every run of it is below. It reads no other run.
@@ -155,7 +156,7 @@ type Run struct {
 // runCols and runEnd read a run whose start is s, its end by its id, which the
 // run's fixes (api: runEndedID).
 const (
-	runCols = `s.seq, s.data, e.seq, e.data`
+	runCols = `s.seq, s.data, s.beside, e.seq, e.data, e.beside`
 	runEnd  = ` LEFT JOIN events e INDEXED BY events_id ON e.session = '' AND e.turn = '' AND json_extract(e.data, '$.id') = 'evt_az_' || json_extract(s.data, '$.automation.run')`
 )
 
@@ -196,9 +197,9 @@ func (s *Store) LastRuns(names []string) (map[string]Run, error) {
 }
 
 // RunPage is up to limit runs newest first, before a seq (0: from the newest), of
-// the automation of this name, or, for "", of each whose name keep holds; more says
+// the automation of this name, or, for "", of all, that keep holds; more says
 // there are older ones. It is one read, which goes on past those not kept.
-func (s *Store) RunPage(name string, before int64, limit int, keep func(name string) bool) (runs []Run, more bool, err error) {
+func (s *Store) RunPage(name string, before int64, limit int, keep func(of *event.Automation) bool) (runs []Run, more bool, err error) {
 	if before == 0 {
 		before = 1<<63 - 1
 	}
@@ -207,7 +208,7 @@ func (s *Store) RunPage(name string, before int64, limit int, keep func(name str
 		args = append(args, name)
 	}
 	err = s.eachRun(runPageSQL(name != ""), args, func(r Run) bool {
-		if !keep(r.Start.Automation.Name) {
+		if !keep(r.Start.Automation) {
 			return true
 		}
 		if more = len(runs) == limit; !more {
@@ -228,18 +229,20 @@ func (s *Store) eachRun(query string, args []any, do func(Run) bool) error {
 	for rows.Next() {
 		var r Run
 		var at sql.NullInt64
-		var start, end []byte
-		if err := rows.Scan(&r.Start.Seq, &start, &at, &end); err != nil {
+		var start, end eventForm
+		var endData sql.NullString
+		if err := rows.Scan(&r.Start.Seq, &start.data, &start.beside, &at, &endData, &end.beside); err != nil {
 			return fmt.Errorf("store: read runs: %w", err)
 		}
 		if at.Valid {
 			r.End = &event.Event{}
-			err = json.Unmarshal(end, r.End)
+			end.data = endData.String
+			err = end.decode(r.End)
 			r.End.Seq = at.Int64
 		}
 		seq := r.Start.Seq
 		if err == nil {
-			err = json.Unmarshal(start, &r.Start)
+			err = start.decode(&r.Start)
 		}
 		if err != nil {
 			return fmt.Errorf("store: read runs: %w", err)
@@ -257,13 +260,19 @@ func (s *Store) eachRun(query string, args []any, do func(Run) bool) error {
 // runTitlesSQL reads, for a JSON list of runs, the title in the file each started
 // with: its start and its automation's add, by their ids (api: runStartedID,
 // automationAddedID).
-const runTitlesSQL = `SELECT runs.value, COALESCE(json_extract(a.data, '$.automation.package_file.title'), '') FROM json_each(?) runs
+const runTitlesSQL = `SELECT runs.value, json_extract(a.data, '$.automation.id'), COALESCE(json_extract(a.data, '$.automation.package_file.title'), '') FROM json_each(?) runs
 	CROSS JOIN events s INDEXED BY events_id ON s.session = '' AND s.turn = '' AND json_extract(s.data, '$.id') = 'evt_ar_' || runs.value
 	CROSS JOIN events a INDEXED BY events_id ON a.session = '' AND a.turn = '' AND json_extract(a.data, '$.id') = 'evt_aa_' || json_extract(s.data, '$.automation.id')`
 
-// RunTitles are the titles of the automations of runs, by run, in one read.
-func (s *Store) RunTitles(runs []string) (map[string]string, error) {
-	out := map[string]string{}
+// RunTitle is the automation a run was of: its id, and the title in its file.
+type RunTitle struct {
+	Automation ids.AutomationID
+	Title      string
+}
+
+// RunTitles are the automations of runs, by run, in one read.
+func (s *Store) RunTitles(runs []string) (map[string]RunTitle, error) {
+	out := map[string]RunTitle{}
 	if len(runs) == 0 {
 		return out, nil
 	}
@@ -277,11 +286,12 @@ func (s *Store) RunTitles(runs []string) (map[string]string, error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var run, title string
-		if err := rows.Scan(&run, &title); err != nil {
+		var run string
+		var of RunTitle
+		if err := rows.Scan(&run, &of.Automation, &of.Title); err != nil {
 			return nil, fmt.Errorf("store: read titles: %w", err)
 		}
-		out[run] = title
+		out[run] = of
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: read titles: %w", err)

@@ -86,7 +86,7 @@ func TestAStepOfACopyAgentMakesNoCopy(t *testing.T) {
 		x.copyAgent(t, agentIDOf(t, x.env, name))
 	}
 	x.add(t, gapScan)
-	saveAgent(t, x.env, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Lead","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	saveAgent(t, x.env, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`))
 	ref, m := x.folderRef(t, namedDir(t, "held"))
 	workspaces := func() int { return countKindAPI(t, x.env, event.WorkspaceCreated) }
 

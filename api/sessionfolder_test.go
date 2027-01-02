@@ -42,7 +42,7 @@ func TestSessionFromFolderTakesAgentsMode(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	copier := saveCopyAgent(t, e, `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
-	direct := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Direct","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	direct := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Direct","harness":"claude","access":"subscription","mode":"direct"}`))
 	ref, machine := e.folderRef(t, t.TempDir())
 	of := func(agent ids.AgentID) string {
 		return fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":%q}`, agent, ref, machine)

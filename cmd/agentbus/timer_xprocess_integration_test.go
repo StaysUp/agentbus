@@ -85,7 +85,7 @@ func TestXProcATimer(t *testing.T) {
 	t.Parallel()
 	clock := filepath.Join(t.TempDir(), "clock")
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_CLOCK_SKEW_FILE=" + clock}, "claude")
-	boxAgent(t, x, "Writer", "")
+	claudeAgent(t, x, "Writer")
 	x.setAgentEnv("ABTEST_FAKE_STDOUT=done")
 	code, raw := x.get("/api/v0/keys")
 	var keys struct {
@@ -164,7 +164,8 @@ func TestXProcOneTimeTimer(t *testing.T) {
 	t.Parallel()
 	clock := filepath.Join(t.TempDir(), "clock")
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_CLOCK_SKEW_FILE=" + clock}, "claude")
-	boxAgent(t, x, "Writer", "")
+	x.sharesAll()
+	claudeAgent(t, x, "Writer")
 
 	// Find Writer's own key and the root key.
 	code, raw := x.get("/api/v0/keys")

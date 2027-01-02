@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // relayFor serves calls as control's relay does: each through g.ServeRelayed,
@@ -214,10 +215,7 @@ func TestARefusalSaysWhoWroteIt(t *testing.T) {
 // turn and no credential; the runner gets a 502 that says it plainly; the
 // call is recorded as failed.
 func TestRelayedUpstreamFailureLoggedAndRecorded(t *testing.T) {
-	upstream := httptest.NewServer(http.NotFoundHandler())
-	addr := upstream.URL
-	upstream.Close()
-	srv, _, mem, logs := relayFor(t, addr, nil)
+	srv, _, mem, logs := relayFor(t, testwait.NoServer, nil)
 	resp := relayedPost(t, srv.URL)
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()

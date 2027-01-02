@@ -50,7 +50,7 @@ func TestXProcPersonsLineRunsInTheSessionsFolder(t *testing.T) {
 	}
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + upstream.URL})
 	x.setModelKey("openrouter", testORKey)
-	code, raw := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}))
 	var ag struct {
 		ID string `json:"id"`
@@ -164,7 +164,7 @@ func TestXProcPersonsLineRunsInTheSessionsFolder(t *testing.T) {
 	// first turn's, before its own prompt.
 	var carried string
 	for _, b := range seen() {
-		if strings.Contains(b, `"go on"`) {
+		if strings.Contains(b, quoteJSON(toldGLM("go on"))) {
 			carried = b
 		}
 	}
@@ -178,7 +178,7 @@ func TestXProcPersonsLineRunsInTheSessionsFolder(t *testing.T) {
 	if !strings.Contains(carried, `{"role":"assistant","content":"Noted: kiwi."}`) {
 		t.Fatalf("the agent's request after the line is not a replay: %s", carried)
 	}
-	if i, j := strings.Index(carried, "agentbus vars: 0"), strings.Index(carried, `"go on"`); i > j {
+	if i, j := strings.Index(carried, "agentbus vars: 0"), strings.Index(carried, quoteJSON(toldGLM("go on"))); i > j {
 		t.Fatalf("the line's output is not before the new prompt: %s", carried)
 	}
 	// The session's row names its agent, not the shell.

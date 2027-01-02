@@ -47,7 +47,6 @@ package store
 import (
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -263,6 +262,7 @@ type placeFold struct {
 	// or reply past it, so every place's piece is in it.
 	indexed indexMark
 
+	lists  *lists
 	calls  map[inSession]*placeCall
 	places map[inSession]*placeRow
 	// dirty lists the places to write, in the order they were first changed.
@@ -277,7 +277,7 @@ type placeFold struct {
 }
 
 func newPlaceFold(q querier, stored bool, mark placeMark) *placeFold {
-	return &placeFold{q: q, stored: stored, mark: mark,
+	return &placeFold{q: q, lists: newLists(q), stored: stored, mark: mark,
 		indexed: indexMark{math.MaxInt64, math.MaxInt64},
 		calls:   map[inSession]*placeCall{}, places: map[inSession]*placeRow{},
 		events: map[int64]*placeEvent{}, replies: map[inSession][]int64{}, gone: map[inSession][]int64{}}
@@ -479,8 +479,8 @@ func (f *placeFold) touch(x inSession, c *placeCall) error {
 	}
 	if c.refs < 0 {
 		var id int64
-		var list string
-		err := f.q.QueryRow(`SELECT rowid, pieces FROM calls WHERE exchange = ? AND session = ?`, x.name, x.session).Scan(&id, &list)
+		var list []byte
+		err := f.q.QueryRow(`SELECT rowid, list FROM calls WHERE exchange = ? AND session = ?`, x.name, x.session).Scan(&id, &list)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -490,9 +490,9 @@ func (f *placeFold) touch(x inSession, c *placeCall) error {
 		if id > f.indexed.call {
 			return errNotIndexed
 		}
-		var refs []pieceRef
-		if json.Unmarshal([]byte(list), &refs) != nil {
-			refs = nil // as search_index reads it: no pieces
+		refs, err := f.lists.pieces(list)
+		if err != nil && !unreadable(err) {
+			return err
 		}
 		for n, r := range refs {
 			if !searchedRef(r) {
@@ -594,17 +594,21 @@ func (f *placeFold) put(session string, p place) error {
 func (f *placeFold) text(session string, c candidate) error {
 	// json_type, not a comparison of the text: SQLite's text functions stop
 	// at a NUL, which a prompt can hold.
-	var data string
-	err := f.q.QueryRow(`SELECT data FROM events WHERE seq = ? AND json_type(data, '$.text') = 'text'`, c.seq).Scan(&data)
+	var form eventForm
+	err := f.q.QueryRow(`SELECT data, beside FROM events WHERE seq = ? AND json_type(data, '$.text') = 'text'`, c.seq).Scan(&form.data, &form.beside)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	data, err := form.whole()
+	if err != nil {
+		return err
+	}
 	e := &placeEvent{session: session, candidate: c, size: len(data)}
 	if f.feeder {
-		text, _ := eventText([]byte(data))
+		text, _ := eventText(data)
 		e.text = foldText(text)
 		f.size += len(data)
 	}

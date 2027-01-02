@@ -19,7 +19,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -101,7 +100,7 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 		t.Fatalf("the vendor saw %v, want the probe and the call on the runner's own login", got)
 	}
 	// A key turn: through control's relay, which adds control's key.
-	code, b := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "OR", "harness": "claude",
+	code, b := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": "OR", "harness": "claude",
 		"access": "openrouter", "model": "anthropic/claude-haiku-5-5", "key_env": "AB_TEST_OR_KEY"}))
 	var ag struct {
 		ID string `json:"id"`
@@ -193,15 +192,10 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 }
 
 // 0.6.11 slice 5, across processes: control in this process, and a runner in
-// its own process that walls its Copy turns. A walled plan turn runs on its
-// tool's own login in the runner user's real home: its wall hides the
-// runner's data folder whole and nothing of the tool's login, and its call
-// reaches the vendor on that login. A key turn on the same runner keeps its
-// clean home and a wall that hides the tool's login file. The wall here is
-// the stand-in, which logs the srt settings the runner built (srt cannot
-// wall inside another wall); run/wall_integration_test.go checks the same
-// with the real srt.
-func TestXProcOwnLoginWalledTurn(t *testing.T) {
+// its own process. A plan turn runs on its tool's own login in the runner
+// user's real home, and its call reaches the vendor on that login. A key turn
+// on the same runner has a clean home of the session's.
+func TestXProcOwnLoginTurn(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
 	var hits []string
@@ -238,52 +232,37 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 	tok := readToken(t, serverHome)
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: serverHome, base: "http://" + server.addr, tok: tok}
 	folder := realTemp(t)
-	log := filepath.Join(t.TempDir(), "walls.jsonl")
 	report := filepath.Join(t.TempDir(), "report.json")
-	machine, runnerData := spawnWallRunner(t, x, "walled", folder, true, log, "AGENTBUS_TEST_UPSTREAM="+vendor.URL,
+	machine, runnerData := spawnOwnRunner(t, x, "own", folder, "AGENTBUS_TEST_UPSTREAM="+vendor.URL,
 		"ABTEST_FAKE_CALL=1", `ABTEST_FAKE_BODY={"model":"claude-haiku-5-5","messages":[{"role":"user","content":"hi"}]}`,
 		"ABTEST_FAKE_OUT="+report, "CLAUDE_CONFIG_DIR=")
 	if d, err := filepath.EvalSymlinks(runnerData); err == nil {
 		runnerData = d
 	}
-	waitWallReport(t, x, "walled")
 	waitFor(t, "the runner's report says claude is logged in", func() bool {
-		r, ok := x.runnerNamed("walled")
+		r, ok := x.runnerNamed("own")
 		login, _ := r.login("claude")
 		return ok && login == "yes"
 	})
 	if code, _ := putSecret(t, server, tok, "model/anthropic", "sk-ant-api03-FAKE-control-key-0123456789"); code != http.StatusOK {
 		t.Fatalf("set the key: %d", code)
 	}
-	code, ag := sendAPI(t, server, tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "", "name": "Keyed", "harness": "claude", "access": "api"}))
+	code, ag := sendAPI(t, server, tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": "Keyed", "harness": "claude", "access": "api"}))
 	if code != http.StatusCreated {
 		t.Fatalf("create the key agent: %d %v", code, ag)
 	}
-	run := func(agent string) (wallLine, map[string]string) {
+	run := func(agent string) map[string]string {
 		t.Helper()
-		before := len(wallLines(t, log))
 		os.Remove(report)
 		j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(folder), "machine": machine, "agent": agent, "prompt": "hi"})
 		if j = waitJob(t, server, tok, j.ID); j.State != queue.Finished {
-			t.Fatalf("%s's walled turn: %s %s", agent, j.State, j.Result)
+			t.Fatalf("%s's turn: %s %s", agent, j.State, j.Result)
 		}
-		lines := wallLines(t, log)
-		if len(lines) != before+1 {
-			t.Fatalf("%s's walled turn built %d walls, want 1", agent, len(lines)-before)
-		}
-		return lines[len(lines)-1], envOf(t, report)
+		return envOf(t, report)
 	}
 	under := func(p, dir string) bool { return p == dir || strings.HasPrefix(p, dir+string(filepath.Separator)) }
 
-	own, ownEnv := run(boxedAgent(t, x, map[string]any{"name": "Own", "harness": "claude", "access": "subscription"}))
-	if !slices.Contains(own.Settings.Filesystem.DenyRead, stateOf(runnerData)) {
-		t.Errorf("the own-login turn's wall does not hide the runner's state folder %s: %q", stateOf(runnerData), own.Settings.Filesystem.DenyRead)
-	}
-	for _, d := range own.Settings.Filesystem.DenyRead {
-		if under(login, d) || under(d, realHome) {
-			t.Errorf("the own-login turn's wall hides %s, of the real home %s", d, realHome)
-		}
-	}
+	ownEnv := run(agentOf(t, x, map[string]any{"name": "Own", "harness": "claude", "access": "subscription"}))
 	if ownEnv["HOME"] != realHome || ownEnv["CLAUDE_CONFIG_DIR"] != "" {
 		t.Errorf("the own-login turn ran with HOME %q CLAUDE_CONFIG_DIR %q, want the real home %s", ownEnv["HOME"], ownEnv["CLAUDE_CONFIG_DIR"], realHome)
 	}
@@ -294,10 +273,7 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 		t.Fatalf("the vendor saw %v, want the own-login turn's call on its own login", got)
 	}
 
-	key, keyEnv := run(ag["id"].(string))
-	if !slices.Contains(key.Settings.Filesystem.DenyRead, stateOf(runnerData)) || !slices.Contains(key.Settings.Filesystem.DenyRead, login) {
-		t.Errorf("the key turn's wall hides %q, want the state folder %s and the login %s", key.Settings.Filesystem.DenyRead, stateOf(runnerData), login)
-	}
+	keyEnv := run(ag["id"].(string))
 	keyHome, _ := filepath.EvalSymlinks(keyEnv["HOME"])
 	if keyHome == realHome || !under(keyHome, workOf(runnerData)) {
 		t.Errorf("the key turn ran with HOME %q, want a clean home of the session's", keyEnv["HOME"])

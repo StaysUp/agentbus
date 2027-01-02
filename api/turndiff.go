@@ -115,6 +115,7 @@ type ToolCall struct {
 	InputCut    bool            `json:"input_left_out,omitempty" doc:"The input is over 4 KiB: GET /api/v0/sessions/{id}/events?turn={turn} has it whole."`
 	Commands    []string        `json:"commands,omitempty" doc:"The shell commands the call runs, when it runs any."`
 	Error       *bool           `json:"error,omitempty" doc:"From the call's tool.completed. Absent until it came, or when the vendor did not say."`
+	Outside     bool            `json:"outside,omitempty" doc:"True: a file tool's call that names a path outside the turn's folders, as its tool.outside says. Nothing was refused. Absent otherwise, and before 0.8."`
 	RefusedRule string          `json:"refused_rule,omitempty" doc:"The harness's replacement the gateway refused the call by, such as Bash run_in_background=true -> run_command. On a turn from before 0.7.4 it can be a forbid entry of the permission rules."`
 }
 
@@ -291,6 +292,11 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 	// The gateway stores a call's tool.refused before its tool.requested,
 	// so a refusal waits here for its call.
 	refused := map[string]string{}
+	// A call's tool.outside comes before or after its tool.requested: they meet at
+	// the end, by exchange and tool id, since a tool id can repeat in a turn.
+	type callKey struct{ exchange, tool string }
+	marked := map[callKey]bool{}
+	var toolKeys []callKey // of each of Tools
 	page := activityPageLimit
 	if a.activityPage > 0 {
 		page = a.activityPage
@@ -305,7 +311,7 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 			after = rec.Seq
 			switch rec.Kind {
 			case event.ModelRequested, event.ModelResponded, event.ToolRequested, event.ToolCompleted,
-				event.ToolRefused, event.NetworkRefused:
+				event.ToolRefused, event.ToolOutside, event.NetworkRefused:
 			default:
 				continue
 			}
@@ -356,6 +362,7 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 				}
 				toolIdx[e.ToolID] = len(out.Tools)
 				out.Tools = append(out.Tools, tc)
+				toolKeys = append(toolKeys, callKey{e.Exchange, e.ToolID})
 				// Every tool call reserves a FIFO slot so request and result pair
 				// one-to-one. A shell call's slot is its command record (running
 				// until its result comes; dropped at the end if it was refused —
@@ -368,6 +375,9 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 				}
 				if q := doneWaiting[e.ToolID]; len(q) > 0 {
 					applyDone(slot, q[0]) // its result came first
+					if q[0].err != nil {
+						out.Tools[len(out.Tools)-1].Error = q[0].err
+					}
 					doneWaiting[e.ToolID] = q[1:]
 				} else {
 					cmdWaiting[e.ToolID] = append(cmdWaiting[e.ToolID], slot)
@@ -394,6 +404,8 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 				if e.ToolID != "" {
 					refused[e.ToolID] = e.Rule
 				}
+			case event.ToolOutside:
+				marked[callKey{e.Exchange, e.ToolID}] = true
 			case event.NetworkRefused:
 				out.Network = append(out.Network, NetworkRefusal{Host: e.Host, Error: e.Error})
 			}
@@ -401,6 +413,9 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 		if !more {
 			break
 		}
+	}
+	for i, k := range toolKeys {
+		out.Tools[i].Outside = marked[k]
 	}
 	// Drop the commands of refused tool calls: the gateway stopped them, so
 	// they never ran. A refusal can arrive before or after its tool.requested,

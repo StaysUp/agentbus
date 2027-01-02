@@ -137,3 +137,19 @@ func TestTextsOfAPlatform(t *testing.T) {
 		t.Errorf("on linux: %+v", m)
 	}
 }
+
+// A need's name is a label's, so each label may be needed: always-on too. The
+// rest of its check is the packages' (packages/needs_test.go).
+func TestANeedsNameIsALabelsName(t *testing.T) {
+	t.Parallel()
+	for _, ok := range []string{"always-on", "browseros", "gpu.a100", "Office:2", "claude"} {
+		if _, r := Parse([]any{map[string]any{"name": ok, "how": "h"}}, "needs"); r != nil {
+			t.Errorf("%s: %v", ok, r)
+		}
+	}
+	for _, no := range []string{"", "-on", "always on", "a@1", strings.Repeat("a", 65)} {
+		if _, r := Parse([]any{map[string]any{"name": no, "how": "h"}}, "needs"); r == nil || r.Field != "needs[0].name" {
+			t.Errorf("%q: %v", no, r)
+		}
+	}
+}

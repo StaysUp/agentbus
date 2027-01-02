@@ -116,9 +116,9 @@ var dataFiles = []string{PolicyFile, AgentsFile, ToolsFile, "token", "turn_keys"
 
 // runnerFiles are a runner's own files in its state folder, which no turn
 // may edit: a turn that edited them could rewrite a turn's record, take the
-// runner's identity, change its folders or retire up's built-in runner
-// (build).
-var runnerFiles = []string{"runner.json", "events.db", "folders.json", "build"}
+// runner's identity, change its folders, retire up's built-in runner (build) or
+// have the runner of one control start for another (control.json).
+var runnerFiles = []string{"runner.json", "events.db", "folders.json", "build", "control.json"}
 
 // DataFiles are control's own files in its data folder dir: a runner that
 // hides that folder from its turns (up's built-in one) protects them too.

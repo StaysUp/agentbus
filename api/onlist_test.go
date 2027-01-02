@@ -22,7 +22,6 @@ func TestListOns(t *testing.T) {
 	t.Parallel()
 	grants := map[string]run.Grant{"abr_copy": {Session: "s_asker", Turn: "t_copy", Root: "s_asker"}}
 	e, _ := rulesEnv(t, grants)
-	seedReach(t, e.store)
 	path := filepath.Join(t.TempDir(), "jobs.db")
 	q, err := queuetest.Open(path, nil, "own_0123456789abcdef")
 	if err != nil {
@@ -30,7 +29,9 @@ func TestListOns(t *testing.T) {
 	}
 	t.Cleanup(func() { q.Close() })
 	e.api.cfg.Queue = q
-	e.api.cfg.Keys = keysIn(q, token)
+	keys := keysIn(q, token)
+	e.api.cfg.Keys = keys
+	seedReachOf(t, e.store, keys.first)
 	register := func(subject, session string, maker queue.Maker) string {
 		t.Helper()
 		on, err := q.RegisterOn(queue.DefaultTeam, queue.OnTurnCompleted, subject, session, "", maker)

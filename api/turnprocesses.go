@@ -18,7 +18,7 @@ import (
 // TurnProcesses is the answer to GET /api/v0/turns/{id}/processes.
 type TurnProcesses struct {
 	Turn      string              `json:"turn" doc:"The turn's id, as asked."`
-	Machine   string              `json:"machine,omitempty" doc:"The machine whose runner read the processes: the one that ran the turn (con_ and 16 hex digits). Absent when no runner has taken the turn."`
+	Machine   string              `json:"machine,omitempty" names:"machine,leave" doc:"The machine whose runner read the processes: the one that ran the turn (con_ and 16 hex digits). Absent when no runner has taken the turn."`
 	Ended     bool                `json:"ended" doc:"The turn had ended before its machine was read, so every process listed outlived it: its end, or the runner's sweep a minute later at most, stops it, and one listed again then is one the sweep could not stop. false: the turn was running, or waiting to start, when it was asked."`
 	Processes []queue.TurnProcess `json:"processes" doc:"Each process running on the machine that carries the turn's tag, oldest first: the turn's agent and every process it started, detached ones too. Every one listed is running as it is read; one that ended, or that the turn's end or the sweep stopped, is not listed. Empty when none runs."`
 	More      bool                `json:"more,omitempty" doc:"More processes carry the tag than one answer holds (1000, or 1 MiB of command lines); processes has the oldest."`

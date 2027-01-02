@@ -13,14 +13,14 @@ import (
 	"testing"
 )
 
-// An agent made from a package with memory files, across processes
+// An agent made from a package with files, across processes
 // (control and a separate runner), sent no home: its home is its own, it is
 // saved with login machine, and its first turn starts on a runner where its
 // home holds no login. The turn runs in the agent's own home on the
 // machine's login: the home's config folder, the login store variable set
 // empty in the environment and never in --settings (where empty reads as
 // unset), the credential variables pinned empty, only AgentBus's tools, and
-// the memory files written into the home. Its home read not logged in by
+// the files written into the home. Its home read not logged in by
 // the runner stops none of its turns, and GET /api/v0/runners lists no
 // login line for it.
 func TestXProcPackageAgentOnTheMachinesLogin(t *testing.T) {
@@ -32,7 +32,7 @@ func TestXProcPackageAgentOnTheMachinesLogin(t *testing.T) {
 	pkg := `{"package": "mem_builder", "kind": "agent", "version": 1, "title": "Builder",
 		"description": "Builds.",
 		"spec": {"name": "Builder", "harness": "claude", "access": "subscription", "mode": "direct",
-			"memory": {"CLAUDE.md": "Run the tests before you finish.\n", "memory/MEMORY.md": "- notes go here\n"}}}`
+			"files": {"CLAUDE.md": "Run the tests before you finish.\n", "memory/MEMORY.md": "- notes go here\n"}}}`
 	if err := os.WriteFile(filepath.Join(reg, "agents", "mem_builder.yaml"), []byte(pkg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -41,12 +41,12 @@ func TestXProcPackageAgentOnTheMachinesLogin(t *testing.T) {
 	code, raw := g.x.post("/api/v0/agents", map[string]any{"from": map[string]any{"package": "mem_builder"}})
 	var made struct {
 		ID, Home, Login string
-		Memory          map[string]string
+		Files           []struct{ Path, Hash string }
 	}
 	if code != 201 || json.Unmarshal(raw, &made) != nil || made.ID == "" {
 		t.Fatalf("made from the package: %d %.300s", code, raw)
 	}
-	if made.Home != "agent" || made.Login != "machine" || made.Memory["CLAUDE.md"] != "Run the tests before you finish.\n" {
+	if made.Home != "agent" || made.Login != "machine" || len(made.Files) != 2 || made.Files[0].Path != "CLAUDE.md" || made.Files[1].Path != "memory/MEMORY.md" {
 		t.Fatalf("the agent made: %+v", made)
 	}
 	home := filepath.Join(g.root, "work", "homes", "agents", made.ID)
@@ -88,7 +88,7 @@ func TestXProcPackageAgentOnTheMachinesLogin(t *testing.T) {
 
 	for name, want := range map[string]string{"CLAUDE.md": "Run the tests before you finish.\n", "memory/MEMORY.md": "- notes go here\n"} {
 		if b, err := os.ReadFile(filepath.Join(conf, name)); err != nil || string(b) != want {
-			t.Errorf("the memory file %s: %q %v", name, b, err)
+			t.Errorf("the file %s: %q %v", name, b, err)
 		}
 	}
 	if _, err := os.Lstat(filepath.Join(conf, ".credentials.json")); !errors.Is(err, fs.ErrNotExist) {

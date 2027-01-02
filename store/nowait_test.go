@@ -36,7 +36,7 @@ func TestListDoesNotWaitForAFold(t *testing.T) {
 	}
 	pinned := make(chan error, 1)
 	go func() {
-		_, err := s.Sessions(pin, 0, 10)
+		_, err := s.Sessions(pin, 0, 10, nil)
 		pinned <- err
 	}()
 	<-entered // the pinned fold reads the record from the start, and holds

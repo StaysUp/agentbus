@@ -1,8 +1,9 @@
 package run
 
 // An agent's last error lines, for its turn's run.ended when it exits
-// with an error: what it wrote to stderr, bounded, with anything shaped
-// like a secret hidden by package redact. Without it the record says only
+// with an error: what it wrote to stderr, bounded, with every
+// credential this process handled hidden (package redact). Without it the
+// record says only
 // "failed", and the reason sits in the runner's own log
 // (logs/runs/<session>.log).
 
@@ -83,10 +84,10 @@ func resultReason(text string, hide ...string) (line, whole string) {
 }
 
 // errorLines are the non-empty lines of b, a child's stderr, as UTF-8 with
-// no control characters but tabs, with each of hide and anything shaped
-// like a secret replaced. cut says b lost its start (the buffer kept only
+// no control characters but tabs, with each of hide and every credential
+// this process handled replaced. cut says b lost its start (the buffer kept only
 // its last bytes): then its first line is dropped, as it may start inside a
-// secret that neither hide nor the shapes would know.
+// secret, which then equals no known value.
 func errorLines(b []byte, cut bool, hide ...string) []string {
 	if cut {
 		i := bytes.IndexByte(b, '\n')
@@ -105,10 +106,7 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 		}
 		return r
 	}, s)
-	// Before any cut, on the whole text, so a label and its value on the
-	// next line are seen together: every credential this process handled,
-	// then what looks like one. Hashes, ids, addresses and signatures stay
-	// whole.
+	// Before any cut, on the whole text, so none cuts a value.
 	s = redact.String(s, hide...)
 	var lines []string
 	for _, l := range strings.Split(s, "\n") {

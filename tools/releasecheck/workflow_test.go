@@ -378,8 +378,8 @@ func TestBuildChecksTheRegistryEveryRun(t *testing.T) {
 	}
 	with, _ := build.Steps[p]["with"].(map[string]any)
 	for _, k := range []string{"registry", "cockpit"} {
-		if with[k] != "${{ needs.tag.outputs.snapshot == 'true' && 'main' || needs.tag.outputs.tag }}" {
-			t.Errorf("release-prep packs the %s at %v, want main for a dry run and the tag for a release", k, with[k])
+		if with[k] != "${{ needs.tag.outputs.snapshot == 'true' && (inputs.with || 'main') || needs.tag.outputs.tag }}" {
+			t.Errorf("release-prep packs the %s at %v, want the branch a dry run was given, or main, and the tag for a release", k, with[k])
 		}
 	}
 	c := prep.Runs.Steps[find(prep.Runs.Steps, "run", "pack-cockpit.sh")]

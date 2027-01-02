@@ -77,7 +77,8 @@ type Gateway struct {
 	// that carries it fixes the turn's line (offLine). Nil: no line is known,
 	// so no call is off it.
 	prompts func(session, turn string) (prompt string, found bool)
-	prefix  string // cut from the vendor path before anything reads it (SetPrefix)
+	files   func(session, turn string) FileCalls // nil unless SetFiles was called
+	prefix  string                               // cut from the vendor path before anything reads it (SetPrefix)
 	// upWait: how long a call whose next hop refuses the connection is held
 	// and tried again (SetUpstreamWait, waitUp); zero sends the error on.
 	upWait time.Duration
@@ -424,6 +425,8 @@ type exchange struct {
 	// replaced: the run turn's replaced tools (Guard.Replaced), refused in
 	// the reply.
 	replaced []harness.Replacement
+	// files: the run turn's file tools, for the mark on their calls (SetFiles).
+	files FileCalls
 	// edited: what AgentBus changed in the harness's request (Rewrite's
 	// Edited, or a relayed call's EditedHeader), put on model.responded.
 	edited []string
@@ -889,6 +892,9 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		if g.guard != nil && runTurn != "" && rl == nil {
 			ex.replaced = g.guard.Replaced(session, runTurn)
 		}
+		if g.files != nil && runTurn != "" && rl == nil {
+			ex.files = g.files(session, runTurn)
+		}
 		var replayed int
 		// A call off the turn's line still goes to the rewriter, whose own
 		// rule for the main thread passes it on unchanged (replay isMain),
@@ -1228,6 +1234,7 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 		}
 	}
 	out := evs[:0]
+	var marks []event.Event // the calls that name a path outside the turn's folders
 	for _, e := range evs {
 		// A reply cut off claims no tool call and no turn end. What it showed
 		// of the vendor's shapes is still true, so schema.unexpected stays.
@@ -1257,8 +1264,11 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 			}
 		}
 		out = append(out, e)
+		if e.Kind == event.ToolRequested && ex.files.outside(e.ToolName, e.ToolInput, ex.side) {
+			marks = append(marks, event.Event{Kind: event.ToolOutside, ToolID: e.ToolID, ToolName: e.ToolName})
+		}
 	}
-	g.emit(ex, out)
+	g.emit(ex, append(out, marks...))
 }
 
 // maxDecoded bounds a decompressed copy, the adapter's and nothing else: a

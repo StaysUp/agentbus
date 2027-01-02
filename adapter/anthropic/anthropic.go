@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"unicode"
@@ -840,9 +841,15 @@ func turnEnd(stop string) (event.Outcome, bool) {
 // the count. LiteLLM re-counts the text with a tokenizer instead (its
 // anthropic_passthrough_logging_handler.py, read 2026-11-05); we have no
 // Claude tokenizer, so we report a lower bound and keep the partial text.
+//
+// A connection can drop inside a line. Once message_start has come, a last
+// data line with no line end whose JSON is incomplete is left out, so the
+// stream reads as one that ended before that line. Any other line that is not
+// JSON is an error.
 func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 	var r reply
 	var streamErr string
+	started := false
 	stopped := false
 	finalCount := false
 	type partial struct {
@@ -890,6 +897,9 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 			} `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(strings.TrimSpace(data)), &ev); err != nil {
+			if started && unended(body) && incomplete(data) && !sc.Scan() {
+				break
+			}
 			return r, "", fmt.Errorf("anthropic stream event: %w", err)
 		}
 		if (ev.Type == "content_block_start" || ev.Type == "content_block_delta") && ev.Index < 0 {
@@ -899,6 +909,7 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 		checkUsage(u, ev.Usage)
 		switch ev.Type {
 		case "message_start":
+			started = true
 			r.Model = ev.Message.Model
 			r.Usage = ev.Message.Usage
 			if role, ok := adapter.String(ev.Message.Role); ok && role != "" {
@@ -1010,4 +1021,18 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 		return r, "the stream ended before message_stop", nil
 	}
 	return r, "", nil
+}
+
+// unended reports whether body's last line has no line end. A CR is one too.
+func unended(body []byte) bool {
+	last := body[bytes.LastIndexByte(body, '\n')+1:]
+	return len(last) > 0 && bytes.IndexByte(last, '\r') < 0
+}
+
+// incomplete reports whether data is the start of a JSON value and stops
+// before its end, as opposed to text no later byte could make JSON.
+func incomplete(data string) bool {
+	var v json.RawMessage
+	err := json.NewDecoder(strings.NewReader(data)).Decode(&v)
+	return err == io.EOF || err == io.ErrUnexpectedEOF
 }

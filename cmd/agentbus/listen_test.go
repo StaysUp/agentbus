@@ -16,7 +16,7 @@ import (
 
 func TestNotPackedLine(t *testing.T) {
 	t.Parallel()
-	got := notPackedLine("127.0.0.1:8787")
+	got := notPackedLine(linkBase("127.0.0.1:8787", ""))
 	for _, want := range []string{
 		"The cockpit is not packed in this build",
 		"serve the API only",
@@ -367,7 +367,7 @@ func TestSignInLink(t *testing.T) {
 		// port is still only text here, never parsed as a URL.
 		"127.0.0.1:http-alt": "http://127.0.0.1:http-alt/?t=abc",
 	} {
-		if got := signInLink(listen, "abc"); got != want {
+		if got := signInLink(linkBase(listen, ""), "abc"); got != want {
 			t.Errorf("%s: %s, want %s", listen, got, want)
 		}
 	}

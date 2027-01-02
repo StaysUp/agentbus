@@ -6,7 +6,7 @@
 # A v* tag push: `tag` checks the tag, `gate` checks that main's CI passed on
 # the tag's exact commit (it runs no test again), and `build` builds everything
 # the release publishes,
-# with no secret: the cockpit, the registry's packages, the tools bundles, goreleaser with
+# with no secret: the cockpit, the registry's packages, goreleaser with
 # --skip=publish, and tools/release-files.sh, which gathers the files. Then
 # `publish`, with the tokens and no checkout, creates the GitHub release from
 # those files with gh and puts the formula in staysup/homebrew-tap with gh api.
@@ -20,6 +20,10 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      with:
+        description: The branch of the cockpit and of the registry to build with, such as next/080.
+        default: main
 
 permissions: {}
 
@@ -91,7 +95,7 @@ jobs:
           esac
 
   # Everything that runs code runs here, with no secret and read access only:
-  # the cockpit's npm install scripts, the tools' containers, goreleaser.
+  # the cockpit's npm install scripts, goreleaser.
   build:
     name: Build
     needs: tag
@@ -106,13 +110,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # A dry run packs the cockpit's main and the registry's: both are tagged
-      # only for a release. With the last tag's cockpit a trial build showed
+      # A dry run packs the cockpit's branch and the registry's that it was
+      # given, main if none: both are tagged only for a release. With the last tag's cockpit a trial build showed
       # the last release's pages (2026-12-24).
       - uses: ./.github/actions/release-prep
         with:
-          cockpit: ${{ needs.tag.outputs.snapshot == 'true' && 'main' || needs.tag.outputs.tag }}
-          registry: ${{ needs.tag.outputs.snapshot == 'true' && 'main' || needs.tag.outputs.tag }}
+          cockpit: ${{ needs.tag.outputs.snapshot == 'true' && (inputs.with || 'main') || needs.tag.outputs.tag }}
+          registry: ${{ needs.tag.outputs.snapshot == 'true' && (inputs.with || 'main') || needs.tag.outputs.tag }}
 
       - name: Get goreleaser
         run: |
@@ -142,7 +146,7 @@ jobs:
             notes="$RUNNER_TEMP/snapshot-notes.md"
             printf 'Snapshot of %s, after %s. Not a release.\n' "$(git rev-parse HEAD)" "$TAG" >"$notes"
           fi
-          sh tools/release-files.sh dist build/tools-source "$notes" "$RUNNER_TEMP/release"
+          sh tools/release-files.sh dist "$notes" "$RUNNER_TEMP/release"
           ls -l "$RUNNER_TEMP/release" "$RUNNER_TEMP/release/release"
 
       # actions/upload-artifact v7.0.2. Kept 7 days, so a failed publish can

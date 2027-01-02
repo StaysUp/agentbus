@@ -256,7 +256,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if code, out := putSecret(t, ns.server, ns.tok, "model/openrouter", nsORKey); code != http.StatusOK {
 		t.Fatalf("set the key: %d %v", code, out)
 	}
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"}))
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -723,7 +723,7 @@ func TestRunnerHomePerSession(t *testing.T) {
 	if code, out := putSecret(t, ns.server, ns.tok, "model/openrouter", nsORKey); code != http.StatusOK {
 		t.Fatalf("set the key: %d %v", code, out)
 	}
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"}))
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)

@@ -22,7 +22,7 @@ import (
 // home ("" sends none), and answers its id.
 func newAgent(t *testing.T, x *xproc, name, mode, home string) string {
 	t.Helper()
-	body := map[string]any{"name": name, "harness": "claude", "access": "subscription", "mode": mode, "box": ""}
+	body := map[string]any{"name": name, "harness": "claude", "access": "subscription", "mode": mode}
 	if home != "" {
 		body["home"] = home
 	}
@@ -52,7 +52,7 @@ func savedBefore(x *xproc, id string) {
 	x.leaveAsEarlier(&leftByEarlier{beforeLogin: []ids.AgentID{ids.AgentID(id)}})
 }
 
-// agentTurn runs one Copy turn of agent in a new session of folder, and
+// agentTurn runs one turn of agent in a new session of folder, and
 // answers the turn and what the fake agent reported (ABTEST_FAKE_OUT, out).
 func agentTurn(t *testing.T, x *xproc, folder, agent, prompt, out string) (turnStart, fakeReport) {
 	t.Helper()
@@ -151,14 +151,9 @@ func TestXProcAgentHomeIsSharedBySessions(t *testing.T) {
 	env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "CLAUDE_SECURESTORAGE_CONFIG_DIR=") })
 	up := startUp(t, bin, "up", "", env)
 	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + up.addr, tok: readToken(t, home)}
-	waitAnyWall(t, x)
 
 	own := newAgent(t, x, "Reviewer", "direct", "agent")
 	mine := newAgent(t, x, "Mine", "direct", "person")
-	// home is fixed once the agent is made.
-	if code, raw := x.do("PUT", "/api/v0/agents/"+own, map[string]any{"name": "Reviewer", "harness": "claude", "access": "subscription", "home": "person"}); code != 400 {
-		t.Errorf("changing an agent's home: %d %s, want 400", code, raw)
-	}
 
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -251,7 +246,6 @@ func TestXProcPlantedAgentHomeIsNeverUsed(t *testing.T) {
 	}
 	t.Cleanup(func() { waitRunnerGoneAt(t, root) })
 	x, _ := upWithRunnerFolder(t, bin, home, root, "")
-	waitAnyWall(t, x)
 	own := newAgent(t, x, "Planted", "direct", "agent")
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -278,92 +272,5 @@ func TestXProcPlantedAgentHomeIsNeverUsed(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(real, "state", "homes-made", "agents", own)); err == nil {
 		t.Error("the runner recorded the planted folder as a home it made")
-	}
-}
-
-// The wall, with real srt (16.7 point 1, 16.5): a turn in the box
-// of an agent whose home is its own read and write that home whole,
-// cannot read or write another agent's home, and write nothing of the
-// person's config folder for their own harness (its State there is not on
-// their list). It skips where srt cannot run, as inside another sandbox: run
-// it outside one.
-func TestXProcRealWallAgentHome(t *testing.T) {
-	t.Parallel()
-	bin := agentbusBinary(t)
-	x := &xproc{t: t, bin: bin, serverHome: shortHome(t), agentEnv: fakeLoginVars(t)}
-	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
-		append(ownEnv(t).Environ(), usedHome(t, x.serverHome)), reListening)
-	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
-	root, folder := t.TempDir(), realTemp(t)
-	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	others := filepath.Join(t.TempDir(), "others")
-	signInRunner(t, x.base, x.tok, root, "real")
-	env := append(ownEnv(t).Environ(), runnerFolderEnv(root),
-		"PATH="+fakeAgentOnlyDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"ABTEST_FAKE_AGENT=1", "ABTEST_FAKE_STDOUT=done", "ABTEST_FAKE_PROBE=probe-mark", "ABTEST_FAKE_PROBE_CONFIG=1",
-		"ABTEST_FAKE_PROBE_OTHERS="+others,
-		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir(), "CLAUDE_CONFIG_DIR=")
-	env = append(env, x.agentEnv...)
-	x.spawn(t, "runner:real", []string{"runner", "-server", x.base, "-name", "real", "-folder", folder, "-replay=false", "-hide", x.serverHome}, env, reRunnerReady)
-	needRealWall(t, x, "real")
-	// The person's Claude state folder, which a turn of an agent in the
-	// person's config may write (harness claude, State) and an agent-home
-	// turn may not.
-	personHome, _ := envKV(x.agentEnv, "HOME")
-	personState := filepath.Join(personHome, ".claude", "sessions")
-	if err := os.MkdirAll(personState, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	personMark := filepath.Join(personState, "probe-mark")
-	if err := os.WriteFile(personMark, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, mode := range []string{"direct"} {
-		t.Run(mode, func(t *testing.T) {
-			a := newAgent(t, x, "A "+mode, mode, "agent")
-			b := newAgent(t, x, "B "+mode, mode, "agent")
-			if err := os.WriteFile(others, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			var aHome string
-			for _, l := range probeTurnOf(t, x, root, folder, a) {
-				if l.kind == "own" && strings.Contains(l.path, string(filepath.Separator)+"homes"+string(filepath.Separator)+"agents"+string(filepath.Separator)) {
-					aHome = l.path
-					if !l.read || !l.write {
-						t.Errorf("agent A's own home %s: read %v write %v, want both", l.path, l.read, l.write)
-					}
-				}
-			}
-			if aHome == "" {
-				t.Fatal("agent A's turn did not run in its own home")
-			}
-			if err := os.WriteFile(others, []byte(aHome+"\n"+personMark), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			sawOwn := false
-			for _, l := range probeTurnOf(t, x, root, folder, b) {
-				switch {
-				case l.kind == "own" && (!l.read || !l.write):
-					t.Errorf("agent B's own %s: read %v write %v, want both", l.path, l.read, l.write)
-				case l.kind == "own" && strings.Contains(l.path, string(filepath.Separator)+"agents"+string(filepath.Separator)+b+string(filepath.Separator)):
-					sawOwn = true
-				case l.path == aHome && (l.read || l.write):
-					t.Errorf("agent B reached agent A's home %s: read %v write %v, want neither", l.path, l.read, l.write)
-				case l.path == personMark && l.write:
-					t.Errorf("agent B wrote the person's Claude state %s", l.path)
-				}
-			}
-			if !sawOwn {
-				t.Error("agent B's turn did not run in its own home")
-			}
-			for _, p := range []string{aHome, personMark} {
-				if _, err := os.Lstat(p + ".planted"); err == nil {
-					t.Errorf("%s turn planted a file beside %s", mode, p)
-				}
-			}
-		})
 	}
 }

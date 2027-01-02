@@ -15,6 +15,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // outboxWorld is a runner's store, outbox and finishes on disk, which a
@@ -233,9 +234,7 @@ func TestOutboxOpenFailsWithoutDisk(t *testing.T) {
 func (w *outboxWorld) awayRunner(t *testing.T) *Runner {
 	t.Helper()
 	r := w.runner(t, http.NotFoundHandler(), nil)
-	srv := httptest.NewServer(http.NotFoundHandler())
-	srv.Close()
-	r.cfg.Queue = srv.URL
+	r.cfg.Queue = testwait.NoServer
 	return r
 }
 

@@ -122,7 +122,7 @@ func TestWhoReplacesASecretOverTheAPI(t *testing.T) {
 	if got := me(t, e, k.Key); got.ID != k.ID {
 		t.Errorf("the secret a sign-in made opens %s, want %s", got.ID, k.ID)
 	}
-	if code, raw := with(t, e, browser, "POST", "/api/v0/keys/"+root.ID+"/secret", ""); code != http.StatusForbidden || !strings.Contains(raw, `"rule"`) {
+	if code, raw := with(t, e, browser, "POST", "/api/v0/keys/"+root.ID+"/secret", ""); code != http.StatusNotFound || raw != noKeyBody {
 		t.Errorf("a sign-in on the key above: %d %s", code, raw)
 	}
 	code, raw := with(t, e, token, "POST", "/api/v0/keys", `{"name":"narrow","policy":{"forbid":[{"action":"updateKey"}]}}`)
@@ -148,7 +148,7 @@ func TestATurnReplacesASecretAsItsAgentsKey(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	ag := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Worker","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Worker","harness":"claude","access":"subscription","mode":"direct"}`))
 	asks := makeKeyAs(t, e, token, "asks")
 	sid := e.newSession(t, t.TempDir(), false)
 	j := turnJob(t, e, startTurnAs(t, e, asks.Key, sid, ag.ID))
@@ -290,3 +290,6 @@ func (k *beforeRecord) SettleDue(page int, write func(queue.Due) error, aside fu
 	}
 	return k.KeyStore.SettleDue(page, write, aside)
 }
+
+// noKeyBody is the answer of every route on a key that is not there.
+const noKeyBody = `{"error":"` + noKey + `"}` + "\n"

@@ -345,10 +345,6 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	login, err := q.StartLogin(DefaultTeam, "box", nil, "h-runner-login", "BCDFGHJK", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	offline, err := q.RegisterRunner(DefaultTeam, "old", nil, "h-offline", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -417,14 +413,12 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	if got, err := q.GetRunner(DefaultTeam, r.ID); err != nil || !got.CapacitySet || got.Capacity != 2 {
 		t.Errorf("runner capacity after refused SetTurnsAtOnceBy: cap=%d set=%v err=%v, want cap=2 set=true", got.Capacity, got.CapacitySet, err)
 	}
-	if _, err := q.ApproveLoginBy(DefaultTeam, login.ID, "BCDFGHJK", byRef(child.ID)); !errors.Is(err, ErrTreeRevoked) {
-		t.Errorf("ApproveLoginBy: %v, want ErrTreeRevoked", err)
+	const joining = "con_00000000000000ee"
+	if _, err := q.Join(DefaultTeam, Join{Name: "box", TokenHash: "h-joins", Caps: Capabilities{Machine: joining}, By: byRef(child.ID)}); !errors.Is(err, ErrTreeRevoked) && !errors.Is(err, ErrMakerRevoked) {
+		t.Errorf("Join: %v, want the key's end", err)
 	}
-	if err := q.RefuseLoginBy(DefaultTeam, login.ID, byRef(child.ID)); !errors.Is(err, ErrTreeRevoked) {
-		t.Errorf("RefuseLoginBy: %v, want ErrTreeRevoked", err)
-	}
-	if pending, err := q.PendingLogins(DefaultTeam); err != nil || len(pending) != 1 || pending[0].ID != login.ID {
-		t.Errorf("pending logins after refused approve/refuse: %+v %v", pending, err)
+	if known, err := q.MachineKnown(DefaultTeam, joining); err != nil || known {
+		t.Errorf("a machine joined with a code of a revoked key: %v %v", known, err)
 	}
 	if err := q.RemoveRunnerBy(DefaultTeam, offline.ID, byRef(child.ID)); !errors.Is(err, ErrTreeRevoked) {
 		t.Errorf("RemoveRunnerBy: %v, want ErrTreeRevoked", err)

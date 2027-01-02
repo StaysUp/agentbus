@@ -44,7 +44,10 @@ CREATE TABLE IF NOT EXISTS events (
 	kind    TEXT    NOT NULL,
 	time    INTEGER NOT NULL,
 	client  TEXT    NOT NULL,
-	data    TEXT    NOT NULL
+	data    TEXT    NOT NULL,
+	-- The large fields of the event, out of data and compressed; NULL when none
+	-- is (eventform.go). Read data in Go only together with it.
+	beside  BLOB
 );
 CREATE INDEX IF NOT EXISTS events_session ON events(session, seq);
 CREATE INDEX IF NOT EXISTS events_kind ON events(kind, seq);
@@ -151,6 +154,10 @@ CREATE TABLE IF NOT EXISTS owner (
 );
 `
 
+// recordSchema is everything a record has but its search index, which the
+// feeder makes (searchindex.go).
+var recordSchema = schema + callsSchema + listsSchema + consumerSchema + planSchema
+
 // Store is one events file. It is safe for concurrent use.
 type Store struct {
 	w     *sql.DB  // the one writer
@@ -235,6 +242,11 @@ var ErrInUse = errors.New("store: another agentbus service is using this data fo
 // path+".lock", next to the file, held until Close. A second Open of the same
 // store, from this process or another, fails with ErrInUse.
 func Open(path string) (*Store, error) {
+	// Before the lock's file is made: a record of another shape is refused with
+	// nothing written.
+	if err := CheckShape(path); err != nil {
+		return nil, err
+	}
 	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("store: open the lock file: %w", err)
@@ -276,6 +288,9 @@ func Open(path string) (*Store, error) {
 // every write fails. For tools that read a record, such as
 // tools/budgetcheck.
 func OpenReadOnly(path string) (*Store, error) {
+	if err := CheckShape(path); err != nil {
+		return nil, err
+	}
 	q := url.Values{}
 	q.Add("mode", "ro")
 	q.Add("_pragma", "busy_timeout(5000)")
@@ -293,6 +308,13 @@ func OpenReadOnly(path string) (*Store, error) {
 }
 
 func openLocked(path string) (*Store, error) {
+	isNew, err := checkShape(path)
+	if err == nil && isNew {
+		err = markNew(path)
+	}
+	if err != nil {
+		return nil, err
+	}
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")
@@ -347,19 +369,7 @@ func (s *Store) init() error {
 		return fmt.Errorf("store: init: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(schema); err != nil {
-		return fmt.Errorf("store: create tables: %w", err)
-	}
-	if _, err := tx.Exec(callsSchema); err != nil {
-		return fmt.Errorf("store: create tables: %w", err)
-	}
-	if err := addTopPiecesColumn(tx); err != nil {
-		return fmt.Errorf("store: add calls.top_pieces: %w", err)
-	}
-	if _, err := tx.Exec(consumerSchema); err != nil {
-		return fmt.Errorf("store: create tables: %w", err)
-	}
-	if _, err := tx.Exec(planSchema); err != nil {
+	if _, err := tx.Exec(recordSchema); err != nil {
 		return fmt.Errorf("store: create tables: %w", err)
 	}
 	step("schema")
@@ -486,7 +496,7 @@ func (s *Store) Append(e event.Event) (out event.Event, stored bool, err error) 
 // runEndedOfHoldSQL counts a hold's run.ended: a search of
 // events_session_kind under the write lock, not a read of every event of the
 // session (2 ms at 41,000 events, 2026-11-28).
-const runEndedOfHoldSQL = `SELECT COUNT(*) FROM events WHERE session = ? AND kind = 'run.ended'
+const runEndedOfHoldSQL = `SELECT COUNT(*) FROM events INDEXED BY events_session_kind WHERE session = ? AND kind = 'run.ended'
 	AND json_extract(data, '$.hold') = ?`
 
 // countByIDSQL counts the events of a session and turn with an id: one
@@ -713,10 +723,11 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 	if err != nil {
 		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
 	}
-	res, err := x.Exec(`INSERT INTO events(seq, session, turn, kind, time, client, data)
-		VALUES(?, ?, ?, ?, ?, ?, ?)
+	form := cutEvent(data)
+	res, err := x.Exec(`INSERT INTO events(seq, session, turn, kind, time, client, data, beside)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session, turn) WHERE kind = 'turn.started' AND turn <> '' DO NOTHING`,
-		e.Seq, e.Session, e.Turn, string(e.Kind), e.Time.UnixNano(), e.Client, string(data))
+		e.Seq, e.Session, e.Turn, string(e.Kind), e.Time.UnixNano(), e.Client, form.data, form.beside)
 	if err != nil {
 		return e, false, fmt.Errorf("store: write %s: %w", e.Kind, err)
 	}
@@ -847,7 +858,7 @@ func (s *Store) After(after int64, f Filter, limit int) ([]Record, error) {
 // turnKindsSQL reads a page of a turn's events of n kinds. The page's seqs come
 // from events_turn_kind alone, so no event of another kind is read.
 func turnKindsSQL(n int) string {
-	return `SELECT seq, kind, data FROM events WHERE seq IN (
+	return `SELECT seq, kind, data, beside FROM events WHERE seq IN (
 		SELECT seq FROM events INDEXED BY events_turn_kind WHERE session = ? AND turn = ? AND kind IN (?` + strings.Repeat(",?", n-1) + `)
 			AND seq > ? ORDER BY seq LIMIT ?) ORDER BY seq`
 }
@@ -862,10 +873,10 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 		// Two lookups, each on events_turn(session, turn): the turn's own
 		// events, and the session's events of no turn, whose run is read
 		// only there. Neither reads the rest of the session.
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM (
-				SELECT seq, kind, data FROM events WHERE session = ? AND turn = ? AND seq > ? AND kind <> 'session.status_changed'
+		rows, err = s.r.Query(`SELECT seq, kind, data, beside FROM (
+				SELECT seq, kind, data, beside FROM events WHERE session = ? AND turn = ? AND seq > ? AND kind <> 'session.status_changed'
 				UNION ALL
-				SELECT seq, kind, data FROM events WHERE session = ? AND turn = '' AND seq > ? AND json_extract(data, '$.run') = ?
+				SELECT seq, kind, data, beside FROM events WHERE session = ? AND turn = '' AND seq > ? AND json_extract(data, '$.run') = ?
 			) ORDER BY seq LIMIT ?`,
 			f.TurnSession, f.Turn, after, f.TurnSession, after, f.Turn, limit+1)
 	} else if f.Turn != "" && f.TurnSession != "" && len(f.Kinds) > 0 {
@@ -875,10 +886,10 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 		}
 		rows, err = s.r.Query(turnKindsSQL(len(f.Kinds)), append(args, after, limit+1)...)
 	} else if f.Turn != "" && f.TurnSession != "" {
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE turn = ? AND session = ? AND seq > ? AND kind <> 'session.status_changed' ORDER BY seq LIMIT ?`,
+		rows, err = s.r.Query(`SELECT seq, kind, data, beside FROM events WHERE turn = ? AND session = ? AND seq > ? AND kind <> 'session.status_changed' ORDER BY seq LIMIT ?`,
 			f.Turn, f.TurnSession, after, limit+1)
 	} else if f.Turn != "" {
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE turn = ? AND seq > ? AND kind <> 'session.status_changed' ORDER BY seq LIMIT ?`,
+		rows, err = s.r.Query(`SELECT seq, kind, data, beside FROM events WHERE turn = ? AND seq > ? AND kind <> 'session.status_changed' ORDER BY seq LIMIT ?`,
 			f.Turn, after, limit+1)
 	} else if f.Only && len(f.Kinds) > 0 {
 		args := []any{f.Session}
@@ -886,10 +897,10 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 			args = append(args, k)
 		}
 		args = append(args, after, limit+1)
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE session = ? AND kind IN (?`+strings.Repeat(",?", len(f.Kinds)-1)+
+		rows, err = s.r.Query(`SELECT seq, kind, data, beside FROM events WHERE session = ? AND kind IN (?`+strings.Repeat(",?", len(f.Kinds)-1)+
 			`) AND seq > ? ORDER BY seq LIMIT ?`, args...)
 	} else if f.Only {
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM events
+		rows, err = s.r.Query(`SELECT seq, kind, data, beside FROM events
 			WHERE seq > ? AND (
 				(session = ? AND kind <> 'events.dropped')
 				OR (kind = 'events.dropped' AND (
@@ -897,7 +908,7 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 					OR EXISTS (SELECT 1 FROM json_each(data, '$.sessions') WHERE value = ?))))
 			ORDER BY seq LIMIT ?`, after, f.Session, f.Session, limit+1)
 	} else {
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit+1)
+		rows, err = s.r.Query(`SELECT seq, kind, data, beside FROM events WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit+1)
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("store: read events: %w", err)
@@ -909,15 +920,19 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 			return recs, true, nil
 		}
 		var r Record
-		var data string
-		if err := rows.Scan(&r.Seq, &r.Kind, &data); err != nil {
+		var form eventForm
+		if err := rows.Scan(&r.Seq, &r.Kind, &form.data, &form.beside); err != nil {
+			return nil, false, fmt.Errorf("store: read events: %w", err)
+		}
+		data, err := form.whole()
+		if err != nil {
 			return nil, false, fmt.Errorf("store: read events: %w", err)
 		}
 		if len(recs) > 0 && size+len(data) > maxBytes {
 			return recs, true, nil
 		}
 		size += len(data)
-		r.Data = json.RawMessage(data)
+		r.Data = data
 		recs = append(recs, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -978,7 +993,22 @@ type Continuation struct {
 	// does not hold it, so a turn that would resume gets the earlier turns
 	// as text instead, where it is shown.
 	RanSinceResume bool
+	// ResumeFresh says the conversation ResumeID names began with a fresh child of
+	// AgentBus's: the first run that gave that id was a turn of ours that resumed no
+	// other. Not so for one begun in a terminal, and for one a resumed run began, as
+	// Claude Code does on /clear. A run that names its turn is always one of ours, so a
+	// record that lacks only the mark of the session's origin, or what the run was told,
+	// never reads as begun elsewhere.
+	ResumeFresh bool
+	// ResumeTold is what that first run was given (toldKinds), each piece as its
+	// context.added holds it. None when it was given none, or the record does not tell.
+	ResumeTold []string
 }
+
+// toldKinds are the pieces of context.added a conversation must have begun with for a
+// turn to go on in it. Who asked is each turn's own, and the tool server's instructions
+// are one fixed text, which the server gives.
+var toldKinds = []string{event.AddedAgentsMD, event.AddedInstructions}
 
 // withModel passes over the events of a turn that ran no model (continuity
 // none, run.ByNone), such as a shell turn. Continuation uses it, so a turn
@@ -1049,6 +1079,11 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 	c.Harness, c.Folder, c.FolderRef, c.ResumeID = agent.String, folder.String, folderRef.String, resume.String
 	c.AgentID, c.Access, c.KeyEnv, c.Model = ids.AgentID(agentID.String), access.String, keyEnv.String, model.String
 	c.ResumeAgentHome = ids.AgentID(resumeAgentHome)
+	if c.ResumeID != "" {
+		if c.ResumeFresh, c.ResumeTold, err = s.resumeStart(id, c.ResumeID); err != nil {
+			return c, err
+		}
+	}
 	holds, err := s.OpenHolds(s.Last())
 	if err != nil {
 		return c, err
@@ -1059,6 +1094,50 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 		}
 	}
 	return c, nil
+}
+
+// resumeStart is how the conversation resume names began in session, and what it was
+// given then (Continuation's ResumeFresh and ResumeTold). Each is
+// read between the start and the end of the first run that gave the id, since a turn
+// may have more runs than one. Every turn reads this, so that run is the first match of
+// the session's run.ended in their order, and its other events are found by its turn,
+// never by a walk of the session.
+func (s *Store) resumeStart(session, resume string) (fresh bool, told []string, err error) {
+	var turn string
+	var start, end int64
+	err = s.r.QueryRow(`WITH ended AS MATERIALIZED (
+			SELECT seq, turn, json_extract(data, '$.hold') AS hold FROM events INDEXED BY events_session_kind
+			WHERE session = ?1 AND kind = 'run.ended' AND json_extract(data, '$.resume_id') = ?2 ORDER BY seq LIMIT 1)
+		SELECT turn, seq, COALESCE((SELECT r.seq FROM events r INDEXED BY events_turn_kind
+			WHERE r.session = ?1 AND r.turn = ended.turn AND r.kind = 'run.started' AND r.seq < ended.seq
+				AND json_extract(r.data, '$.hold') = ended.hold ORDER BY r.seq DESC LIMIT 1), seq) FROM ended`, session, resume).Scan(&turn, &end, &start)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && turn == "" {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, fmt.Errorf("store: read how a conversation began: %w", err)
+	}
+	rows, err := s.r.Query(`SELECT COALESCE(json_extract(e.data, '$.continuity'), ''), COALESCE(json_extract(p.value, '$.kind'), ''), COALESCE(json_extract(p.value, '$.text'), '')
+		FROM events e INDEXED BY events_turn_kind LEFT JOIN json_each(e.data, '$.added') p
+		WHERE e.session = ? AND e.turn = ? AND e.kind IN ('turn.started', 'context.added') AND e.seq > ? AND e.seq < ? ORDER BY e.seq, p.key`, session, turn, start, end)
+	if err != nil {
+		return false, nil, fmt.Errorf("store: read how a conversation began: %w", err)
+	}
+	defer rows.Close()
+	fresh = true
+	for rows.Next() {
+		var continuity, kind, text string
+		if err := rows.Scan(&continuity, &kind, &text); err != nil {
+			return false, nil, fmt.Errorf("store: read how a conversation began: %w", err)
+		}
+		if continuity == "resume" {
+			fresh = false
+		}
+		if slices.Contains(toldKinds, kind) {
+			told = append(told, text)
+		}
+	}
+	return fresh, told, rows.Err()
 }
 
 // madeHere is a session.created that names a workspace, or for a session with no

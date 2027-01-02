@@ -26,15 +26,6 @@ func (m *machineTold) settle(q *Queue) {
 	if _, err := q.SettleDue(100, func(d Due) error {
 		line := ""
 		switch d.What {
-		case DueRunnerAsked:
-			line = "asked " + d.Login.Name
-		case DueJoinEnded:
-			switch {
-			case d.Login.State != LoginApproved:
-				line = "declined " + d.Login.Name + " " + d.Login.State
-			case d.Machine != "":
-				line = "enrolled " + d.Machine
-			}
 		case DueRunnerNamed:
 			line = "enrolled " + d.Machine
 		case DueRunnerGone, DueRunnerBack:
@@ -76,107 +67,58 @@ func openAt(t *testing.T, path string, c *clock) *Queue {
 	return q
 }
 
-// A data folder as an older release leaves it: requests to join, several
-// lapsed and two still waiting, and a runner that is quiet. Once upgraded,
-// none of those requests is told late: the lapsed ones expire, and one that
-// is refused, with no runner.declined, since no runner.asked was told of
-// them; the one approved gives its runner.enrolled. A request made since is
-// told whole. The quiet runner is told gone once.
-func TestOldRequestsAreNotToldLate(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
+// A data folder of 0.8.0 with a request to join still waiting, not yet told. It
+// stays where it is, and nothing tells of it: no machine waits any more. The
+// runner that is quiet is told gone once.
+func TestAnOldRequestToJoinIsKeptAndNotTold(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)}
 	path := filepath.Join(t.TempDir(), "jobs.db")
 	q := openAt(t, path, c)
 	if _, err := q.RegisterRunner(DefaultTeam, "quiet", nil, "hash-quiet", &Capabilities{Machine: "con_000000000000000c"}); err != nil {
 		t.Fatal(err)
 	}
-	// What the older release had: none of the marks' triggers, indexes or
-	// columns.
-	rows, err := q.db.Query(`SELECT type, name FROM sqlite_master WHERE (type = 'trigger' AND sql LIKE '%_due%')
-		OR (type = 'index' AND (name LIKE 'logins_%_due' OR name LIKE 'runners_%_due'))`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var drops []string
-	for rows.Next() {
-		var typ, name string
-		if err := rows.Scan(&typ, &name); err != nil {
-			t.Fatal(err)
-		}
-		drops = append(drops, `DROP `+strings.ToUpper(typ)+` `+name)
-	}
-	rows.Close()
-	for _, col := range []string{"logins.asked_due", "logins.over_due", "logins.asked", "runners.gone", "runners.went", "runners.back",
-		"runners.gone_due", "runners.back_due", "runners.named", "runners.named_due"} {
-		table, column, _ := strings.Cut(col, ".")
-		drops = append(drops, `ALTER TABLE `+table+` DROP COLUMN `+column)
-	}
-	for _, s := range drops {
+	// As 0.8.0 made it.
+	for _, s := range []string{
+		`CREATE TABLE logins (id TEXT PRIMARY KEY, team TEXT NOT NULL REFERENCES teams(id), code TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+			name TEXT NOT NULL, labels TEXT NOT NULL, capacity INTEGER NOT NULL, caps TEXT, created INTEGER NOT NULL, expires INTEGER NOT NULL,
+			state TEXT NOT NULL, runner TEXT, decided INTEGER, asked_due INTEGER, over_due INTEGER, asked INTEGER, actor TEXT NOT NULL DEFAULT '')`,
+		`CREATE TRIGGER logins_asked AFTER INSERT ON logins WHEN NEW.state = 'pending' BEGIN UPDATE logins SET asked_due = 1, asked = 1 WHERE id = NEW.id; END`,
+		`CREATE TRIGGER logins_over AFTER UPDATE OF state ON logins BEGIN UPDATE logins SET over_due = 2 WHERE id = NEW.id; END`,
+		`INSERT INTO logins(id, team, code, token_hash, name, labels, capacity, created, expires, state) VALUES('lgn_0000000000000001', '` + DefaultTeam + `', 'BCDFGHJK', 'h', 'box', '[]', 0, 1, 2, 'pending')`,
+	} {
 		if _, err := q.db.Exec(s); err != nil {
-			t.Fatalf("%s: %v", s, err)
-		}
-	}
-	ask := func(name string, caps *Capabilities) Login {
-		t.Helper()
-		l, err := q.StartLogin(DefaultTeam, name, nil, HashToken(NewID("tok_")), "BCDFGHJK", caps)
-		if err != nil {
 			t.Fatal(err)
 		}
-		return l
 	}
-	for _, n := range []string{"lapsed-1", "lapsed-2", "lapsed-3"} {
-		ask(n, nil)
-	}
-	c.add(20 * time.Minute)
-	refused := ask("refused", nil)
-	approved := ask("approved", &Capabilities{Machine: "con_000000000000000a"})
 	q.Close()
 
 	q = openAt(t, path, c)
 	t.Cleanup(func() { q.Close() })
 	m := &machineTold{t: t}
-	m.settle(q)
-	if n, err := q.ExpireLogins(); err != nil || n != 3 {
-		t.Fatalf("expire: %d %v", n, err)
-	}
-	if err := q.RefuseLogin(DefaultTeam, refused.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := q.ApproveLogin(DefaultTeam, approved.ID, "BCDFGHJK"); err != nil {
-		t.Fatal(err)
-	}
-	m.settle(q)
-	if want := []string{"enrolled con_000000000000000a"}; !slices.Equal(m.lines, want) {
-		t.Fatalf("after the upgrade: %q, want %q", m.lines, want)
-	}
-	since := ask("since", nil)
-	if err := q.RefuseLogin(DefaultTeam, since.ID); err != nil {
-		t.Fatal(err)
-	}
 	c.add(2 * time.Minute)
 	for range 2 {
 		if _, err := q.MarkGone(); err != nil {
 			t.Fatal(err)
 		}
+		m.settle(q)
 	}
-	m.settle(q)
-	got := slices.Clone(m.lines)
-	if len(got) == 5 {
-		slices.Sort(got[3:]) // found gone in one statement
+	if want := []string{"gone con_000000000000000c"}; !slices.Equal(m.lines, want) {
+		t.Errorf("the record: %q, want %q", m.lines, want)
 	}
-	if want := []string{"enrolled con_000000000000000a", "asked since", "declined since refused",
-		"gone con_000000000000000a", "gone con_000000000000000c"}; !slices.Equal(got, want) {
-		t.Fatalf("the record: %q, want %q", m.lines, want)
+	var n int
+	if err := q.db.QueryRow(`SELECT COUNT(*) FROM logins WHERE state = 'pending' AND code = 'BCDFGHJK'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("the old request: %d rows, %v; want it kept as it was", n, err)
 	}
 }
 
 // A machine told gone, or gone and not told yet, that signs in again is
-// back once its new row asks for work, never gone twice in a row: by an
-// approved request and by an enroll, the two paths that take a machine over.
+// back once its new row asks for work, never gone twice in a row: by a
+// join and by an enroll, the two paths that take a machine over.
 // A first report never takes one over: it is refused while another row holds
 // the machine, which stays gone.
 func TestTakeOverKeepsTheMachinesAbsence(t *testing.T) {
 	const machine = "con_00000000000000ab"
-	for _, path := range []string{"approved", "enrolled", "reported"} {
+	for _, path := range []string{"joined", "enrolled", "reported"} {
 		for _, told := range []bool{true, false} {
 			name := path + "/gone told"
 			if !told {
@@ -198,14 +140,8 @@ func TestTakeOverKeepsTheMachinesAbsence(t *testing.T) {
 				}
 				var again Runner
 				switch path {
-				case "approved":
-					l, err := q.StartLogin(DefaultTeam, "box", nil, "hash-new", "BCDFGHJK", &Capabilities{Machine: machine})
-					if err != nil {
-						t.Fatal(err)
-					}
-					if again, err = q.ApproveLogin(DefaultTeam, l.ID, "BCDFGHJK"); err != nil {
-						t.Fatal(err)
-					}
+				case "joined":
+					again = joinAs(t, q, &Capabilities{Machine: machine})
 				case "enrolled":
 					if again, err = q.RegisterRunner(DefaultTeam, "box", nil, "hash-new", &Capabilities{Machine: machine}); err != nil {
 						t.Fatal(err)
@@ -226,7 +162,7 @@ func TestTakeOverKeepsTheMachinesAbsence(t *testing.T) {
 				m.settle(q)
 				want := []string{"gone " + machine, "back " + machine}
 				switch path {
-				case "approved":
+				case "joined":
 					want = []string{"gone " + machine, "enrolled " + machine, "back " + machine}
 				case "reported":
 					want = want[:1]
@@ -280,16 +216,12 @@ func TestOldConnectorIsNoAbsence(t *testing.T) {
 	}
 }
 
-// A request that named no machine is told enrolled when its runner first
-// names one, after its runner.asked, from the queue: never before.
-func TestFirstReportToldAfterItsRequest(t *testing.T) {
+// A runner whose enroll named no machine is told enrolled once its first report
+// names one.
+func TestFirstReportIsToldOnce(t *testing.T) {
 	q, _ := open(t)
 	m := &machineTold{t: t}
-	l, err := q.StartLogin(DefaultTeam, "nameless", nil, "hash-n", "BCDFGHJK", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rn, err := q.ApproveLogin(DefaultTeam, l.ID, "BCDFGHJK")
+	rn, err := q.RegisterRunner(DefaultTeam, "nameless", nil, "hash-n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +232,7 @@ func TestFirstReportToldAfterItsRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.settle(q)
-	if want := []string{"asked nameless", "enrolled con_00000000000000cd"}; !slices.Equal(m.lines, want) {
+	if want := []string{"enrolled con_00000000000000cd"}; !slices.Equal(m.lines, want) {
 		t.Fatalf("the record: %q, want %q", m.lines, want)
 	}
 }

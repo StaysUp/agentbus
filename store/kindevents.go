@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -28,7 +27,7 @@ type KindEvent struct {
 // EventsOfKind reads the events of kind with seq after after, oldest first, at
 // most limit.
 func (s *Store) EventsOfKind(kind string, after int64, limit int) ([]KindEvent, error) {
-	rows, err := s.r.Query(`SELECT seq, time, session, data FROM events WHERE kind = ? AND seq > ? ORDER BY seq LIMIT ?`, kind, after, limit)
+	rows, err := s.r.Query(`SELECT seq, time, session, data, beside FROM events WHERE kind = ? AND seq > ? ORDER BY seq LIMIT ?`, kind, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: read events: %w", err)
 	}
@@ -37,8 +36,8 @@ func (s *Store) EventsOfKind(kind string, after int64, limit int) ([]KindEvent, 
 	for rows.Next() {
 		var e KindEvent
 		var when int64
-		var data string
-		if err := rows.Scan(&e.Seq, &when, &e.Session, &data); err != nil {
+		var form eventForm
+		if err := rows.Scan(&e.Seq, &when, &e.Session, &form.data, &form.beside); err != nil {
 			return nil, fmt.Errorf("store: read events: %w", err)
 		}
 		var head struct {
@@ -50,7 +49,7 @@ func (s *Store) EventsOfKind(kind string, after int64, limit int) ([]KindEvent, 
 			ArchiveWhy   string `json:"archive_why"`
 			KeyID        string `json:"key_id"`
 		}
-		if err := json.Unmarshal([]byte(data), &head); err != nil {
+		if err := form.decode(&head); err != nil {
 			return nil, fmt.Errorf("store: read events: %w", err)
 		}
 		e.ID, e.Workspace, e.Turn, e.Time = head.ID, head.Workspace, head.Turn, time.Unix(0, when).UTC()

@@ -20,11 +20,12 @@ func TestXProcAskAgentIsAPackage(t *testing.T) {
 	dir := t.TempDir()
 	report, gate := filepath.Join(dir, "report"), filepath.Join(dir, "gate")
 	x := startServerEnv(t, nil, "claude")
+	x.sharesAll()
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+gate, "ABTEST_FAKE_WAIT_PROMPT=root",
 		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
 	x.addRunner("far", t.TempDir())
-	lead := saveAgentOf(t, x, "Lead", "boxed")
-	saveAgentOf(t, x, "Helper", "boxed")
+	lead := saveAgentOf(t, x, "Lead", "narrow")
+	saveAgentOf(t, x, "Helper", "narrow")
 	session, _ := sessionIn(t, x, x.folders()[0])
 	startAs(t, x, x.tok, session, lead, "root")
 	var rep fakeReport

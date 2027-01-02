@@ -2,15 +2,16 @@ package api
 
 import (
 	"bufio"
-	"io"
+	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -139,8 +140,7 @@ func (c *countedKeys) KeyByHash(h string) (queue.Key, error) {
 	return c.KeyStore.KeyByHash(h)
 }
 
-// The key is read once for a page of events, not for each; and a turn's caller
-// is not asked again at all.
+// The key is read once for a page of events, not for each.
 func TestTheStreamReadsItsKeyOnceAPage(t *testing.T) {
 	t.Parallel()
 	x := newSessionRuleEnv(t)
@@ -156,9 +156,111 @@ func TestTheStreamReadsItsKeyOnceAPage(t *testing.T) {
 	if n := counted.n.Load(); n != 2 { // the door, and the one page
 		t.Errorf("the key was read %d times for one page, want 2", n)
 	}
-	r, _ := http.NewRequest("GET", "http://x/api/v0/events", io.NopCloser(strings.NewReader("")))
-	c := &caller{Grant: run.Grant{Turn: "t_1", Acts: "key_x"}}
-	if now, ok := x.api.keyAgain(r, c); !ok || now != c {
-		t.Error("a turn's stream asks for a key again")
+}
+
+// runningTurn starts a turn in a new session, as a runner does, and gives its
+// token and its agent's key. end ends the turn, as its runner says it did.
+func runningTurn(t *testing.T, e *env) (session, tok, agentKey string, end func()) {
+	t.Helper()
+	e.api.cfg.RunnerTokens = e.api.cfg.Jobs.TurnGrant
+	const runnerTok = "tok_stream_runner"
+	rn, err := e.q.RegisterRunner(queue.DefaultTeam, "mac", nil, queue.HashToken(runnerTok), &queue.Capabilities{Machine: e.fr.Machine()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session = e.newSession(t, t.TempDir(), false)
+	if code, raw := with(t, e, token, "POST", "/api/v0/turns", `{"session":"`+session+`","agent":"claude","prompt":"hi"}`); code != http.StatusAccepted {
+		t.Fatalf("a turn: %d %s", code, raw)
+	}
+	j, att, ok, err := e.q.Take(rn.ID, time.Hour, queue.LaneInteractive)
+	if err != nil || !ok || string(j.Session) != session {
+		t.Fatalf("take: %v %v %+v", ok, err, j)
+	}
+	code, raw := with(t, e, runnerTok, "POST", "/api/v0/runner/attempts/"+att.ID+"/start", `{"number":`+strconv.Itoa(att.Number)+`}`)
+	var st jobs.AttemptStarted
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &st) != nil || st.Token == "" {
+		t.Fatalf("start: %d", code)
+	}
+	return session, st.Token, j.Spec.AgentKey, func() {
+		t.Helper()
+		if _, err := e.q.End(rn.ID, att.ID, att.Number, queue.Finish{Status: queue.Finished}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A turn's token ends with its turn, and so does a stream opened with it: at the
+// next event, which it is not sent, and at a ping when none comes (#274).
+func TestATurnsEndEndsItsOpenStream(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		ping  time.Duration
+		event bool
+	}{"at the next event": {time.Hour, true}, "at a ping": {20 * time.Millisecond, false}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newJobsEnv(t)
+			e.api.cfg.Ping = c.ping
+			s, tok, _, end := runningTurn(t, e)
+			lines := keyStream(t, e, tok, "")
+			mark(t, e, s, "mark one")
+			if _, ok := upTo(t, lines, "mark one"); !ok {
+				t.Fatal("the stream ended while its turn runs")
+			}
+			end() // no event of it yet
+			if c.event {
+				mark(t, e, s, "mark two")
+			}
+			// With no end to the stream, the pings go on: a few are enough to say so.
+			for pings := 0; ; {
+				line, more := testwait.Recv2(t, "the stream's next line", lines)
+				if !more {
+					break
+				}
+				if strings.HasPrefix(line, ": ping") {
+					pings++
+				}
+				if strings.HasPrefix(line, "data:") || pings > 20 {
+					t.Fatalf("an ended turn's stream went on: %s", line)
+				}
+			}
+		})
+	}
+}
+
+// While its turn runs, the stream holds the lines the turn started with: a change
+// of its agent's key, or that key's end, is not the turn's end.
+func TestARunningTurnsStreamKeepsItsLines(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	e.api.cfg.Ping = time.Hour
+	s, tok, key, end := runningTurn(t, e)
+	lines := keyStream(t, e, tok, "")
+	version := func() string {
+		t.Helper()
+		k, err := e.q.Key(queue.DefaultTeam, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strconv.Itoa(k.Version)
+	}
+	if code, raw := with(t, e, token, "PATCH", "/api/v0/keys/"+key, `{"version":`+version()+`,"policy":{"forbid":[{"action":"read","on":"Session::`+s+`"}]}}`); code != http.StatusOK {
+		t.Fatalf("change the key: %d %s", code, raw)
+	}
+	mark(t, e, s, "after the change")
+	if _, ok := upTo(t, lines, "after the change"); !ok {
+		t.Error("a change of its agent's key reached a running turn's stream")
+	}
+	if _, err := e.q.RevokeKey(queue.DefaultTeam, key); err != nil {
+		t.Fatal(err)
+	}
+	mark(t, e, s, "after the key")
+	if _, ok := upTo(t, lines, "after the key"); !ok {
+		t.Error("a running turn's stream ended with its agent's key")
+	}
+	end()
+	mark(t, e, s, "after the turn")
+	if got, ok := upTo(t, lines, "after the turn"); ok || strings.Contains(got, "data:") {
+		t.Errorf("an ended turn's stream went on:\n%s", got)
 	}
 }

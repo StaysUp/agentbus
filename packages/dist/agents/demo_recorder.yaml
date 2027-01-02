@@ -1,0 +1,657 @@
+package: demo_recorder
+kind: agent
+version: 1
+title: Demo Recorder
+description: |
+  Records a demo of an AgentBus: one real take, cut, with captions.
+
+  Give it a storyboard, the address of the AgentBus to film, and a folder for
+  the result. It works the cockpit in a browser of its own, waits for the real
+  work to end, cuts the take, and adds captions and an end card. You get the
+  film (mp4), a poster and notes on how it was made, with what was cut. It
+  stages no result.
+
+  It signs in to the filmed AgentBus, on this machine or another, with a
+  one-time link or a key. Put that in a file on the machine where the agent
+  runs, and name the file in your message. Do not put the link or the key in
+  the message: AgentBus keeps messages. Make the link with agentbus open
+  -print on the filmed machine. It works once, for 10 minutes.
+
+  What it does there is done with the rights of that link or key, so for a
+  demo use an AgentBus or a key that holds nothing else.
+
+  It reads what the filmed AgentBus shows, so know this limit too: its key
+  closes the ways out through AgentBus, not the shell of the program it runs
+  on. Run it on a machine that holds none of your keys.
+
+  A machine is ready once it has the labels chrome, node with its version,
+  such as node@22.11.0, and ffmpeg. AgentBus does not look for these three
+  itself.
+inputs:
+  type: object
+  properties:
+    harness:
+      type: string
+      description: The program it runs on.
+      enum: [claude, codex]
+      default: claude
+needs:
+  runner:
+    - name: chrome
+      short: Install Google Chrome
+      how: >-
+        Install Google Chrome or Chromium on the machine, then put the label
+        chrome on it. If it is not in its usual place, set CHROME to its
+        program.
+      url: https://www.google.com/chrome/
+    - name: node
+      version: ">=22"
+      short: Install Node.js 22 or later
+      how: >-
+        Install Node.js 22 or later on the machine, then label the machine with
+        its version, such as node@22.11.0.
+      url: https://nodejs.org/en/download
+    - name: ffmpeg
+      short: Install ffmpeg
+      how: >-
+        Install ffmpeg, with ffprobe and the x264 encoder, on the machine, then
+        put the label ffmpeg on it.
+      url: https://ffmpeg.org/download.html
+  policy:
+    forbid:
+      - action: delete
+      - action: send
+      - action: write
+        on: "Integration::*"
+      - action: permissions
+      - action: startTurn
+spec:
+  name: Demo Recorder
+  description: |
+    Records a demo of an AgentBus: one real take, cut, with captions.
+
+    You are given a storyboard, the address of an AgentBus, a file with a
+    one-time sign-in link or a key, and an output folder. If one is missing,
+    ask for it before you start.
+
+    Two rules come before the rest:
+    - Record what really happened. Stage no result, and never type an answer,
+      a finding or a number that an agent should have given. If the storyboard
+      promises something that did not happen, show what did and change the
+      caption. Report a failed or dull take, and ask before another one.
+    - No sign-in link, key or token goes in a picture, a log, the notes or
+      your reply. Never print the file you were given: give the tools its path.
+
+    Your tools are three files in your config folder. Put them in a new folder
+    outside the output folder, without the .md ending, and run them there:
+
+        T=$(mktemp -d); echo "$T"
+        D="$CLAUDE_CONFIG_DIR/demo"           (in Codex: D="$CODEX_HOME/demo")
+        for f in common take cut; do cp "$D/$f.mjs.md" "$T/$f.mjs"; done
+        node "$T/take.mjs"; node "$T/cut.mjs"     (each lists its commands)
+
+    What is hidden: keys, tokens, sign-in links and the names of home folders.
+    The page shows [hidden-1] and so on in their place, and agentbus.localhost
+    for its address. Other words to keep off the screen go in $T/hide.txt, one a
+    line, before you open. Give whole names: a very short word also hits the
+    page's own words.
+
+    Before the take:
+    - Check that at least 5 GB of disk is free. A take is 1.5 GB at most, then
+      it stops.
+    - Run take.mjs open. It starts a browser, signs in and returns; it records
+      nothing yet. A link's file is removed once used. It all ends with
+      your turn, so do the take, and close, in one turn.
+    - Practise your own clicks with look and do: open a dialog, then cancel
+      it. Do not practise the agents' work.
+    - A session needs no folder, unless the storyboard names one.
+    - Leave the page as the first shot needs it. Write the steps you can
+      foresee before you record.
+
+    Steps are a JSON list in a file, run by take.mjs do. Each does one thing:
+
+        {"record": true}                      starts the one take
+        {"click": "New session"}              by the words on it, or its label
+        {"click": {"text": "Open", "nth": 0}} or {"css": "..."} or [x, y]
+        {"type": "the words", "into": "Message"}
+        {"key": "Enter"}   {"scroll": 600, "at": [960, 500]}
+        {"point": "Cost"}                     moves the pointer, no click
+        {"wait": 5}        {"until": "text on the page", "max": 600}
+        {"note": "what this shot is for"}
+        {"stop": true}                        ends the take for good
+
+    During the take:
+    - Put a note before each shot. actions.log then gives you its time.
+    - Move, then hold still, off the text: 4 to 10 seconds on each thing to
+      read.
+    - While the agents work, show it: a list filling in, two at work side by
+      side. Then wait with until, or ask take.mjs get, such as
+      /api/v0/turns?limit=20. Never open a second browser.
+    - When all work has ended, film the shots you missed: open the session,
+      scroll to the finding, let the final state stand. Change nothing there.
+      Then stop, and run close, after a failed take too. It says whether the
+      sign-in on the filmed AgentBus is ended. If it is not, say so first in
+      your report.
+
+    The cut:
+    - Look at the take with cut.mjs sheet, first all of it, then each shot.
+      Times are seconds of the take; recording in actions.log is about 0.
+    - Write cut.json:
+
+        {"poster": 41.5,
+         "segments": [{"from": 12.2, "to": 16.2, "caption": "...",
+                       "hide": [[x, y, width, height]]}],
+         "card": {"title": "...", "lines": ["..."], "foot": "...",
+                  "logo": "logo.svg", "seconds": 4}}
+
+    - One beat is one caption and one to three shots. Cut waiting, loading and
+      most of the typing: show its start and its end. Start a shot when the
+      page has settled. Give a caption at least 4 seconds, and a
+      shot people must read 5 to 10.
+    - A caption is one plain sentence on what the viewer sees, 60 characters
+      or so. Say nothing the picture does not show.
+    - Put a hide box over anything private that is still readable, such as a
+      private instruction an agent quoted. The page is 1920 by 984.
+    - The end card says what the storyboard says, and nothing of your own. The
+      poster is the moment that shows the result best; its time is in the film.
+    - Build, then look at the film with cut.mjs film: each caption against its
+      picture, each box against what it hides. Mend cut.json and build again.
+
+    Then write NOTES.md in the output folder: what was filmed and its version,
+    the storyboard's beats against what happened, and what went wrong. Include
+    cut-table.md. Say what was cut, which
+    shots are out of order or filmed after the work ended, and what was hidden.
+    Run cut.mjs check last. It must say clean. It reads no picture: you do.
+
+    Keep frames/: a caption can then change without a new take. Its pictures
+    have no boxes: say so. Publish nothing. End with a short report: where the
+    film, the poster and the notes are, its length, what differs from the
+    storyboard, and what the person should look at.
+  harness: $inputs.harness
+  access: subscription
+  mode: direct
+  files:
+    demo/common.mjs.md: |
+      // common.mjs: what take.mjs and cut.mjs share: what is hidden, and Chrome.
+      import { spawn } from 'node:child_process';
+      import { existsSync, readFileSync, rmSync } from 'node:fs';
+
+      export const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const limit = ms => new Promise(r => setTimeout(r, ms).unref()); // holds no program open
+      // Chrome's helpers may write for a moment after it has ended, so its folder is removed until it is gone.
+      export async function remove(dir) { for (let i = 0; ; i++) try { return rmSync(dir, { recursive: true, force: true }); } catch (e) { if (i > 40) throw e; await sleep(250); } }
+      // The film is 1920 x 1080: the page, and under it a band for the caption.
+      export const PAGE = [1920, 984], BAND = 96;
+
+      // All that is hidden: AgentBus's keys and tokens, a sign-in link's code, the common shapes of other keys,
+      // a private key whole, the name of a home folder, and the words of hide.txt, a file beside this one, one a line.
+      const SECRET = [
+        /-----BEGIN [A-Z ]*PRIVATE KEY-----[^]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/,
+        /(?<=^|\n)(?<!(?:^|\n)[A-Za-z0-9+\/=]{1,76}\r?\n)(?:[A-Za-z0-9+\/=]{1,76}\r?\n)+-----END [A-Z ]*PRIVATE KEY-----/, // one cut at its start; each run of lines is read once
+        /ab[a-z]_[A-Za-z0-9._-]{16,}/,
+        /(?<=[?&]t=)[A-Za-z0-9_-]{16,}/,
+        /(?<![0-9a-f])[0-9a-f]{48}(?![0-9a-f])/,
+        /\bsk-[A-Za-z0-9_-]{16,}/,
+        /\b(?:gh[a-z]_|github_pat_|glpat-|xox[a-z]-)[A-Za-z0-9_-]{16,}/,
+        /\bAKIA[0-9A-Z]{16}/,
+        /\bAIza[0-9A-Za-z_-]{30,}/,
+        /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/,
+        /(?<=\b[Bb]earer\s+)[A-Za-z0-9._~+\/-]{16,}/,
+      ].map(r => r.source).join('|'), HOME = /(?<=\/(?:Users|home)\/)[^\/\s"'<>\\[\]]+/g;
+      const FILE = new URL('hide.txt', import.meta.url);
+      export const words = (existsSync(FILE) ? readFileSync(FILE, 'utf8').split('\n').map(s => s.trim()).filter(Boolean) : []).sort((a, b) => b.length - a.length);
+
+      // The one that hides. A mark that is there stays, so hiding twice changes nothing. clean hides in the decoded strings of
+      // JSON. NAME stands for host, the filmed address. back gives a text its hidden parts again, but never a key.
+      export const NAME = 'agentbus.localhost';
+      export function hider(host) {
+        const marks = new Map(), keys = new Set(), secret = new RegExp(SECRET, 'g');
+        const plain = [words, host ? [host] : []].map(l => new RegExp(['(\\[hidden(?:-\\d+)?])', ...l.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))].join('|'), 'gi'));
+        const mark = s => { if (s.toLowerCase() === host) return NAME; if (!marks.has(s)) marks.set(s, `[hidden-${marks.size + 1}]`); return marks.get(s); };
+        const hide = s => {
+          const spans = (r, key) => [...s.matchAll(r)].filter(m => !m[1]).map(m => [m.index, m.index + m[0].length, key]);
+          const all = [...spans(secret, true), ...spans(HOME), ...plain.flatMap(r => spans(r))].sort((a, b) => a[0] - b[0]); let out = '', at = 0;
+          for (let i = 0; i < all.length; i++) { // what overlaps is hidden as one
+            let [a, b, key] = all[i]; while (all[i + 1]?.[0] < b) { const [, d, k] = all[++i]; b = Math.max(b, d); key ||= k; }
+            const t = s.slice(a, b); if (key) keys.add(t); out += s.slice(at, a) + mark(t); at = b;
+          }
+          return out + s.slice(at);
+        };
+        const back = s => [...marks, ...(host ? [[host, NAME]] : [])].filter(([was]) => !keys.has(was)).reduce((s, [was, is]) => s.replaceAll(is, () => was).replaceAll(encodeURIComponent(is), () => encodeURIComponent(was)), s);
+        const each = (v, f) => typeof v === 'string' ? f(v) : Array.isArray(v) ? v.map(x => each(x, f)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [f(k), each(x, f)])) : v;
+        const clean = (text, f = hide) => { let v; try { v = JSON.parse(text); } catch { return f(text); } return JSON.stringify(each(v, f)); };
+        return { hide, back, clean };
+      }
+      export const { hide, clean } = hider();
+      export const say = s => console.log(clean(String(s)));
+
+      function chromePath() {
+        const own = process.env.CHROME;
+        const known = own ? [own] : [...['Google Chrome', 'Chromium'].map(n => `/Applications/${n}.app/Contents/MacOS/${n}`), ...['/usr/bin', ...(process.env.PATH || '').split(':')].flatMap(d => ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'].map(n => `${d}/${n}`))];
+        const p = known.find(p => existsSync(p));
+        if (!p) throw new Error(own ? 'CHROME names no program' : 'Chrome is not on this machine; install it, or set CHROME to its program');
+        return p;
+      }
+
+      // A headless Chrome of its own, spoken to over a pipe: no other program can speak to it, and it ends with this one.
+      export async function startChrome(profile, flags = []) {
+        const child = spawn(chromePath(), ['--headless=new', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--force-device-scale-factor=1',
+          '--remote-debugging-pipe', `--user-data-dir=${profile}`, ...flags, 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+        const [, , , to, from] = child.stdio; let id = 0, rest = '', session, over = false; const waiting = new Map(), on = {};
+        const gone = new Promise(r => { child.on('exit', r); child.on('error', r); }).then(() => { over = true; for (const w of waiting.values()) w.no(new Error('Chrome stopped')); });
+        to.on('error', () => {}); from.setEncoding('utf8');
+        from.on('data', d => {
+          const all = (rest + d).split('\0'); rest = all.pop();
+          for (const m of all.map(JSON.parse)) {
+            const w = waiting.get(m.id); waiting.delete(m.id);
+            if (!w) on[m.method]?.(m.params); else if (m.error) w.no(new Error(m.error.message)); else w.ok(m.result);
+          }
+        });
+        const c = { on, gone };
+        c.send = (method, params = {}) => new Promise((ok, no) => { if (over) return no(new Error('Chrome stopped')); waiting.set(++id, { ok, no }); to.write(JSON.stringify({ id, method, params, sessionId: session }) + '\0'); });
+        c.run = async (fn, ...args) => {
+          const r = await c.send('Runtime.evaluate', { expression: `(${fn})(...${JSON.stringify(args)})`, awaitPromise: true, returnByValue: true });
+          if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description?.split('\n')[0].replace(/^Error: /, '') || 'the page refused the step');
+          return r.result.value;
+        };
+        c.size = (width, height) => c.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+        c.open = async url => { const loaded = new Promise(r => (on['Page.loadEventFired'] = r)); const r = await c.send('Page.navigate', { url }); if (r.errorText) throw new Error('the page does not open: ' + r.errorText); await Promise.race([loaded, gone, limit(20000).then(() => { throw new Error('the page did not load in 20 s'); })]); };
+        c.shot = async () => Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64');
+        c.quit = async () => { to.write(JSON.stringify({ id: ++id, method: 'Browser.close' }) + '\0'); await Promise.race([gone, limit(4000)]); child.kill('SIGKILL'); await Promise.race([gone, limit(1000)]); };
+        try {
+          const { targetInfos } = await c.send('Target.getTargets');
+          session = (await c.send('Target.attachToTarget', { targetId: targetInfos.find(t => t.type === 'page').targetId, flatten: true })).sessionId;
+          await c.send('Page.enable');
+        } catch (e) { await c.quit(); throw e; }
+        return c;
+      }
+    demo/take.mjs.md: |
+      // take.mjs: one real take of an AgentBus in a browser. Run it with no arguments for its commands.
+      import { mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, statfsSync } from 'node:fs';
+      import { spawn } from 'node:child_process';
+      import { createServer } from 'node:http';
+      import { connect, createServer as createDoor } from 'node:net';
+      import { isUtf8 } from 'node:buffer';
+      import { randomBytes } from 'node:crypto';
+      import { join, resolve } from 'node:path';
+      import { fileURLToPath } from 'node:url';
+      import { parseArgs } from 'node:util';
+      import { NAME, PAGE, hide, hider, remove, say, sleep, startChrome, words } from './common.mjs';
+
+      let opt, cmd, arg, OUT, LIVE, FRAMES, LOG;
+      const log = s => appendFileSync(LOG, `${(Date.now() / 1000).toFixed(2)} ${hide(String(s)).replace(/\s+/g, ' ')}\n`);
+
+      // The browser's only way out. It answers for http://NAME alone, asks the filmed AgentBus itself, with the real sign-in,
+      // and hides in each answer: the page holds no key, no secret and not the real address. word is the page's sign-in, good
+      // here only, as others on this machine can reach this port. What the page sends gets its hidden parts back.
+      function gate(origin, key, word, { hide, back, clean }) {
+        // Only these pass, either way.
+        const some = (all, more) => Object.entries(all).filter(([k]) => ['content-type', 'accept', 'if-match', 'if-none-match', 'etag', 'location', 'cache-control', 'content-disposition', 'content-security-policy'].includes(k)).map(([k, v]) => [k, more(v, k)]);
+        const g = createServer(async (q, s) => {
+          try {
+            const u = new URL(q.url), parts = []; if (u.origin !== 'http://' + NAME) throw new Error('refused');
+            for await (const d of q) parts.push(d);
+            const mine = q.headers.authorization === 'Bearer ' + word, give = mine ? back : s => s;
+            let body = Buffer.concat(parts); if (isUtf8(body)) body = clean(String(body), give);
+            // A form that shows a hidden key would save the mark over the key: that is not sent.
+            if (mine && !['GET', 'HEAD'].includes(q.method) && /\[hidden-\d+]/.test(String(body))) { s.writeHead(409, { 'Content-Type': 'application/json' }); return s.end('{"error":"the recorder did not send this: it holds a key that is hidden in the film"}'); }
+            if (u.pathname === '/api/v0/signin') { const ok = JSON.parse(body).code === word; s.writeHead(ok ? 200 : 401, { 'Content-Type': 'application/json' }); return s.end(JSON.stringify(ok ? { token: word } : { error: 'refused' })); }
+            const headers = Object.fromEntries(some(q.headers, give));
+            if (mine) headers.authorization = 'Bearer ' + key();
+            const left = new AbortController(); s.on('close', () => left.abort());
+            const r = await fetch(origin + give(u.pathname + u.search), { method: q.method, headers, body: body.length ? body : undefined, redirect: 'manual', signal: left.signal });
+            const to = v => { const l = new URL(v, r.url); return l.origin === origin ? `http://${NAME}${hide(l.pathname + l.search + l.hash)}` : hide(v); };
+            s.writeHead(r.status, Object.fromEntries(some(Object.fromEntries(r.headers), (v, k) => k === 'location' ? to(v) : hide(v))));
+            const type = r.headers.get('content-type') || '';
+            if (!r.body || q.method === 'HEAD') return s.end();
+            if (!type.startsWith('text/event-stream')) {
+              // By type: pictures and the like, and the cockpit's own files, pass as they are.
+              const b = Buffer.from(await r.arrayBuffer()), pass = /^(?:(?:image|font|audio|video)\/(?!svg)|application\/wasm)/.test(type) || (/javascript|css/.test(type) && !u.pathname.startsWith('/api/'));
+              return s.end(pass ? b : clean(String(b)));
+            }
+            let rest = ''; s.flushHeaders(); // a stream is read by whole events, their data joined as the page joins it
+            const send = e => {
+              const lines = e.split(/\r?\n/), is = l => /^data(:|$)/.test(l), data = lines.filter(is).map(l => l.replace(/^data:? ?/, ''));
+              s.write([...lines.filter(l => !is(l)).map(hide), ...(data.length ? clean(data.join('\n')).split('\n').map(l => 'data: ' + l) : [])].join('\n') + '\n\n');
+            };
+            for await (const t of r.body.pipeThrough(new TextDecoderStream())) { const all = (rest + t).split(/\r?\n\r?\n/); rest = all.pop(); all.forEach(send); }
+            if (rest.trim()) send(rest.replace(/\r?\n$/, ''));
+            s.end();
+          } catch { if (s.headersSent) s.destroy(); else { s.writeHead(502); s.end(); } }
+        });
+        return new Promise(ok => g.listen(0, '127.0.0.1', () => ok([`--proxy-server=http://127.0.0.1:${g.address().port}`, '--proxy-bypass-list=<-loopback>',
+          // What does not ask a proxy: name lookups, and WebRTC (its flag has two names).
+          '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', ...['', 'force-'].map(f => `--${f}webrtc-ip-handling-policy=disable_non_proxied_udp`)])));
+      }
+
+      // Runs in the page.
+      function inPage() {
+        const wait = ms => new Promise(r => setTimeout(r, ms));
+        const pointer = (x, y) => {
+          let p = document.getElementById('demo-pointer');
+          if (!p) {
+            p = document.createElement('div'); p.id = 'demo-pointer';
+            p.style.cssText = 'position:fixed;z-index:2147483647;width:24px;height:24px;pointer-events:none';
+            p.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24"><path d="M3 2 L3 19 L8 14 L11.5 22 L14.5 20.8 L11 13 L18 13 Z" fill="#111" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/></svg>';
+            document.body.appendChild(p);
+          }
+          p.style.left = x - 3 + 'px'; p.style.top = y - 2 + 'px';
+        };
+        const glide = async (from, to, ms) => { const n = Math.round(ms / 16); for (let i = 1; i <= n; i++) { const t = i / n, e = t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; pointer(from[0] + (to[0] - from[0]) * e, from[1] + (to[1] - from[1]) * e); await wait(ms / n); } };
+        const ring = (x, y) => { const o = document.createElement('div'); o.style.cssText = `position:fixed;z-index:2147483646;left:${x - 34}px;top:${y - 18}px;width:68px;height:36px;border:2px solid #4f8cff;border-radius:10px;pointer-events:none`; document.body.appendChild(o); setTimeout(() => o.remove(), 600); };
+
+        const seen = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth && getComputedStyle(e).visibility !== 'hidden'; };
+        const tidy = s => (s || '').trim().replace(/\s+/g, ' ');
+        const names = e => [e.getAttribute('aria-label'), e.placeholder, e.labels?.[0]?.textContent, e.tagName === 'SELECT' || e.tagName === 'TEXTAREA' ? '' : e.textContent, e.title].map(tidy).filter(Boolean);
+        const CONTROLS = 'button,a,input,textarea,select,summary,[role=button],[role=tab],[role=option],[role=combobox],[role=menuitem],[role=switch],[role=checkbox],[role=radio],[contenteditable=true]';
+        const where = e => { const r = e.getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; };
+        const find = (t, scroll = true) => {
+          if (Array.isArray(t)) return { at: t };
+          if (typeof t === 'string') t = { text: t };
+          let hits;
+          if (t.css) hits = [...document.querySelectorAll(t.css)].filter(e => e.getClientRects().length && (!t.text || names(e).some(n => n.includes(t.text))));
+          else {
+            const all = [...document.querySelectorAll(CONTROLS)].filter(e => e.getClientRects().length);
+            const text = [...document.querySelectorAll('body *')].filter(e => e.getClientRects().length && tidy(e.textContent) === t.text && ![...e.children].some(c => tidy(c.textContent) === t.text));
+            const tiers = [all.filter(e => names(e).includes(t.text)), all.filter(e => names(e).some(n => n.startsWith(t.text))), text, all.filter(e => names(e).some(n => n.includes(t.text)))];
+            hits = tiers.find(h => h.length) || [];
+          }
+          if (!hits.length) throw new Error(`nothing on the page is called ${JSON.stringify(t.text || t.css)}; run look`);
+          if (hits.length > 1 && t.nth === undefined) throw new Error(`${hits.length} things are called that, at ${hits.slice(0, 8).map(e => where(e).join(',')).join(' ')}; give nth (0 is the first, -1 the last)`);
+          const el = hits.at(t.nth ?? 0); if (!el) throw new Error('there is no such nth');
+          if (scroll && !seen(el)) el.scrollIntoView({ block: 'center' });
+          return { el, at: where(el) };
+        };
+        window.__demo = {
+          pointer, glide, ring, find: t => find(t).at,
+          onTop: t => { const { el, at } = find(t, false); if (!el) return true; const top = document.elementFromPoint(...at); return !!top && (el.contains(top) || top.contains(el) || !!top.closest('label')?.contains(el)); },
+          list: () => [...document.querySelectorAll(CONTROLS)].filter(seen).map(e => `${where(e).join(',')} ${e.tagName.toLowerCase()} ${names(e)[0]?.slice(0, 90) || '(no name)'}${e.disabled ? ' (off)' : ''}`),
+          has: s => tidy(document.body.innerText).includes(tidy(s)),
+        };
+      }
+
+      const ENDED = 'the sign-in is ended';
+      const notEnded = who => `THE SIGN-IN ${who === 'unknown' ? '(its id could not be read)' : who} IS NOT ENDED: a person must end it on the filmed AgentBus, on its Keys page`;
+
+      // open starts the process that holds the browser for the whole take. It ends at close, or when its turn does: AgentBus
+      // then asks it to stop, and it signs out first.
+      async function open() {
+        if (!opt.url || !!opt['link-file'] === !!opt['key-file']) throw new Error('open takes --url, and --link-file or --key-file');
+        const p = spawn(process.execPath, [fileURLToPath(import.meta.url), 'serve', ...process.argv.slice(2)], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+        const r = await new Promise(ok => { p.on('message', ok); p.on('exit', () => ok({ error: 'the recorder stopped; run close, which says how the sign-in is' })); });
+        if (p.connected) p.disconnect(); p.unref();
+        if (r.error) throw new Error(r.error); say(r.said);
+      }
+
+      async function serve() {
+        const origin = new URL(opt.url).origin;
+        if (existsSync(LIVE)) throw new Error('this folder has a browser; run close first');
+        if (existsSync(FRAMES)) throw new Error('this folder holds a take already; use another --out');
+        const file = resolve(opt['link-file'] || opt['key-file']), given = readFileSync(file, 'utf8').trim(); let code;
+        if (opt['link-file']) {
+          const link = new URL(given.match(/https?:\/\/\S+/)?.[0] || 'x:'); code = link.searchParams.get('t');
+          if (link.origin !== origin || !code) throw new Error('the file holds no sign-in link of --url');
+        }
+        const ask = (method, path, headers, body, ms = 4000) => fetch(origin + path, { method, redirect: 'manual', signal: AbortSignal.timeout(ms), headers: { 'Content-Type': 'application/json', ...headers }, body: body && JSON.stringify(body) });
+        mkdirSync(LIVE, { recursive: true, mode: 0o700 });
+        process.chdir(LIVE); // the door's path is then short enough for a socket
+        let token, c, me, who = 'unknown', n = 0, bytes = 0, state = 'new', why, last, wrote = 0, held, at = [1300, 600];
+        const mine = (method, path, ms) => ask(method, path, { Authorization: 'Bearer ' + token }, undefined, ms);
+        const film = hider(new URL(origin).host);
+
+        // The one end, whatever brings it: signed out, and asked whether that is so; then Chrome; then all it kept.
+        let over; const end = reason => (over ??= (async () => {
+          if (state === 'recording') await stop(reason).catch(() => {});
+          let out;
+          for (let i = 0; me && !out && i < 2; i++) try { await mine('DELETE', me); out = (await mine('GET', '/api/v0/keys/me')).status === 401; } catch {}
+          if (token) try { log(`SIGN-IN ${who} ${out ? 'ended' : 'not ended'}; ${reason}`); } catch {}
+          await c?.quit(); await remove(LIVE);
+          return !token || !!out;
+        })());
+        for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP', 'uncaughtException']) process.on(s, () => end(s === 'uncaughtException' ? 'the recorder failed' : 'the recorder was stopped before close').finally(() => process.exit(1)));
+
+        // Chrome sends a frame when it paints. At most 30 a second are kept, and the last again at the stop.
+        const keep = f => { held = undefined; if (f.data === last) return; last = f.data; wrote = f.metadata.timestamp; frame(wrote); };
+        const frame = t => { const b = Buffer.from(last, 'base64'); bytes += b.length; n++; writeFileSync(join(FRAMES, t.toFixed(4) + '.jpg'), b); };
+        const record = async () => {
+          if (state !== 'new') throw new Error('a take is recorded once');
+          mkdirSync(FRAMES); state = 'recording'; log('recording');
+          await c.send('Page.startScreencast', { format: 'jpeg', quality: 85, maxWidth: PAGE[0], maxHeight: PAGE[1], everyNthFrame: 1 }); await sleep(900);
+        };
+        const stop = async reason => {
+          if (held) keep(held); state = 'over'; why = reason; if (last) frame(Date.now() / 1000);
+          log(`recording stopped: ${reason}; ${n} frames, ${(bytes / 1e6).toFixed(0)} MB`); await c.send('Page.stopScreencast');
+        };
+
+        try {
+          const word = randomBytes(24).toString('base64url');
+          c = await startChrome(join(LIVE, 'profile'), await gate(origin, () => token, word, film)); c.gone.then(() => over || end('Chrome stopped').then(() => process.exit(1)));
+          if (!code) {
+            const r = await ask('POST', '/api/v0/signin/codes', { Authorization: 'Bearer ' + given }); if (!r.ok) throw new Error(`the key may not make a sign-in (HTTP ${r.status})`);
+            code = (await r.json()).code;
+          }
+          const r = await ask('POST', '/api/v0/signin', {}, { code }); if (opt['link-file']) rmSync(file); // it works once, and was sent
+          if (!r.ok) throw new Error(`the sign-in did not work: the link is used or expired (HTTP ${r.status})`);
+          token = (await r.json()).token; log('SIGN-IN unknown open');
+          const k = await mine('GET', '/api/v0/keys/me'), key = k.ok && await k.json(); if (!key?.signin?.id) throw new Error(`the sign-in's id could not be read (HTTP ${k.status})`);
+          who = key.signin.id; me = `/api/v0/keys/${key.id}/signins/${who}`; log(`SIGN-IN ${who} open`);
+          c.on['Page.screencastFrame'] = f => {
+            c.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => {});
+            if (state !== 'recording') return;
+            if (f.metadata.timestamp - wrote >= 0.03) return keep(f);
+            if (!held) setTimeout(() => held && state === 'recording' && keep(held), 33);
+            held = f;
+          };
+          await c.size(...PAGE);
+          await c.send('Page.addScriptToEvaluateOnNewDocument', { source: `(${inPage})()` });
+          await c.open(`http://${NAME}/?t=${word}`); await c.run((x, y) => window.__demo.pointer(x, y), ...at);
+          setInterval(() => {
+            const d = statfsSync(OUT); if (state === 'recording' && (d.bavail * d.bsize < 3e9 || bytes > 1.5e9)) stop('under 3 GB of disk is free, or the take reached 1.5 GB').catch(() => {});
+          }, 2000);
+
+          const press = async t => { const to = await c.run(t => window.__demo.find(t), t); await c.run((a, b) => window.__demo.glide(a, b, 650), at, to); at = to; await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: to[0], y: to[1] }); };
+          const click = async t => {
+            await press(t); const [x, y] = at;
+            if (!(await c.run(t => window.__demo.onTop(t), t))) throw new Error('something covers it; run look');
+            await c.run((x, y) => window.__demo.ring(x, y), x, y); await sleep(300);
+            for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+            await sleep(500);
+          };
+          const see = async (text, max = 60) => { for (const t = Date.now() + max * 1000; !(await c.run(t => window.__demo.has(t), text)); await sleep(500)) { if (Date.now() > t) throw new Error(`not on the page after ${max} s`); if (see.left()) throw new Error('the command was ended'); } };
+          const acts = {
+            note: () => {}, record, stop: () => { if (state !== 'recording') throw new Error(why ? `the recording had stopped: ${why}` : 'nothing is recorded yet'); return stop('asked'); },
+            click: s => click(s.click), point: s => press(s.point), wait: s => sleep(s.wait * 1000), until: s => see(s.until, s.max),
+            type: async s => { if (s.into) await click(s.into); for (const ch of s.type) { await c.send('Input.insertText', { text: ch }); await sleep(30); } await sleep(500); },
+            key: async s => { for (const type of ['keyDown', 'keyUp']) await c.send('Input.dispatchKeyEvent', { type, key: s.key, code: s.key, windowsVirtualKeyCode: KEYS[s.key], ...(s.key === 'Enter' && type === 'keyDown' ? { text: '\r' } : {}) }); await sleep(400); },
+            scroll: async s => { if (s.at) await press(s.at); for (let i = 0; i < 32; i++) { await c.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: at[0], y: at[1], deltaX: 0, deltaY: s.scroll / 32 }); await sleep(50); } await sleep(400); },
+          };
+          const commands = {
+            look: async () => { const f = `look-${Date.now()}.png`; writeFileSync(join(LIVE, f), await c.shot()); return [...await c.run(() => window.__demo.list()), 'picture, in the --out folder until close: .browser/' + f].join('\n'); },
+            get: async path => { const r = await mine('GET', path, 60000); if (!r.ok) throw new Error(`HTTP ${r.status}`); return film.clean(await r.text()); },
+            do: async (steps, left) => {
+              see.left = left;
+              for (const [i, s] of steps.entries()) {
+                if (left()) return;
+                log(s.note !== undefined ? `note: ${s.note}` : `step ${JSON.stringify(s)}`);
+                try { await acts[actOf(s)](s); } catch (e) { log(`failed: ${e.message}`); throw new Error(`step ${i} ${JSON.stringify(s)}: ${e.message}; the steps before it were done`); }
+              }
+              return `done: ${steps.length} steps`;
+            },
+            close: async () => { if (!(await end('closed'))) throw new Error(notEnded(who)); return 'closed; ' + ENDED; },
+          };
+          // The other commands ask this process, by a socket in the folder that only its owner can open.
+          const door = createDoor(s => {
+            let t = '', gone = false; s.setEncoding('utf8').on('error', () => {}).on('close', () => (gone = true)).on('data', async d => {
+              t += d; if (!t.endsWith('\n')) return; let r, name, arg;
+              try { ({ name, arg } = JSON.parse(t)); r = { said: await commands[name](arg, () => gone) }; } catch (e) { r = { error: e.message }; }
+              s.end(JSON.stringify(r), () => name === 'close' && process.exit(0));
+            });
+          });
+          await new Promise(r => door.listen('door', r));
+          process.send({ said: `open: signed in, ${words.length} words of hide.txt are hidden. Use look, do and get, and close at the end.` });
+        } catch (e) { if (!(await end('open failed'))) e.message += '. ' + notEnded(who); throw e; }
+      }
+      const KEYS = { Enter: 13, Escape: 27, Tab: 9, ArrowDown: 40, ArrowUp: 38 };
+      const STEPS = { note: [], record: [], stop: [], click: [], point: [], type: ['into'], key: [], scroll: ['at'], wait: [], until: ['max'] };
+      const actOf = s => Object.keys(s).find(k => STEPS[k]);
+      function check(s, i) {
+        const act = actOf(s), other = Object.keys(s).find(k => k !== act && !STEPS[act]?.includes(k));
+        const no = why => { throw new Error(`step ${i}: ${why}. No step was done`); };
+        if (!act || other) no(`a step is one of ${Object.keys(STEPS).join(', ')}, with only what belongs to it${other ? `; ${JSON.stringify(other)} does not` : ''}`);
+        if (act === 'type' && (hide(s.type) !== s.type || s.type.includes('[hidden'))) no('its text holds something that is hidden in the film');
+        if (act === 'key' && !KEYS[s.key]) no(`key is one of ${Object.keys(KEYS).join(', ')}`);
+      }
+
+      // Asks the process that holds the browser. undefined: there is none that answers.
+      async function askIt(name, arg) {
+        if (!existsSync(LIVE)) return; process.chdir(LIVE);
+        const r = await new Promise(ok => { const s = connect('door'); let t = ''; s.on('data', d => (t += d)).on('error', () => ok()).on('close', () => { try { ok(JSON.parse(t)); } catch { ok(); } }); s.write(JSON.stringify({ name, arg }) + '\n'); });
+        if (r?.error) throw new Error(r.error); return r?.said;
+      }
+      async function tell(name, arg) { const r = await askIt(name, arg); if (r === undefined) throw new Error('no browser answers; run close, which says how it ended'); say(r); }
+
+      async function close() {
+        const said = await askIt('close'); if (said) return say(said);
+        if (existsSync(LIVE)) { // it was ended by force, and Chrome with it
+          await sleep(1000); await remove(LIVE);
+        }
+        const was = (existsSync(LOG) ? readFileSync(LOG, 'utf8') : '').match(/^\S+ SIGN-IN .*$/gm)?.at(-1).split(' ');
+        if (!was) return say('no sign-in was made for this folder');
+        if (was[3].startsWith('ended')) return say(`it had ended already; ${ENDED}`);
+        if (was[3] === 'open') log(`SIGN-IN ${was[2]} not ended; the recorder was ended by force`);
+        throw new Error(notEnded(was[2]));
+      }
+
+      const commands = {
+        open, close, serve: () => serve().catch(e => process.send({ error: e.message }, () => process.exit(1))), look: () => tell('look'),
+        do: () => { const steps = JSON.parse(readFileSync(arg, 'utf8')); if (!Array.isArray(steps)) throw new Error('the steps are a JSON list'); steps.forEach(check); return tell('do', steps); },
+        get: () => { if (!/^\/(?![/\\])/.test(arg || '')) throw new Error('get takes a path, such as /api/v0/turns'); return tell('get', arg); },
+      };
+      try {
+        const { values, positionals } = parseArgs({ allowPositionals: true, options: Object.fromEntries(['out', 'url', 'link-file', 'key-file'].map(k => [k, { type: 'string' }])) });
+        opt = values; [cmd, arg] = positionals; OUT = resolve(opt.out || 'demo'); LIVE = join(OUT, '.browser'); FRAMES = join(OUT, 'frames'); LOG = join(OUT, 'actions.log');
+        if (!commands[cmd]) say(`node take.mjs open --url ADDRESS (--link-file F | --key-file F)   starts a browser and signs in
+      node take.mjs look            lists what can be clicked, and takes a picture
+      node take.mjs do F            does the steps in the JSON file F
+      node take.mjs get /api/v0/... reads the filmed AgentBus
+      node take.mjs close           ends the sign-in, closes the browser, removes what it kept
+      each takes --out FOLDER (default demo)`);
+        else { await commands[cmd](); if (cmd !== 'serve') process.exit(0); }
+      } catch (e) { say('ERROR ' + e.message); process.exit(1); }
+    demo/cut.mjs.md: |
+      // cut.mjs: from a take's frames to the film. Run it with no arguments for its commands.
+      import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, symlinkSync, mkdtempSync } from 'node:fs';
+      import { execFile } from 'node:child_process';
+      import { promisify, parseArgs } from 'node:util';
+      import { tmpdir } from 'node:os';
+      import { join, resolve, dirname, relative } from 'node:path';
+      import { pathToFileURL } from 'node:url';
+      import { BAND, PAGE, hide, remove, say, startChrome, words } from './common.mjs';
+
+      const exec = promisify(execFile); const [W, H] = PAGE;
+      let OUT, FRAMES, args;
+      const esc = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+
+      function frames() { const f = readdirSync(FRAMES).filter(f => f.endsWith('.jpg')).sort((a, b) => parseFloat(a) - parseFloat(b)); if (!f.length) throw new Error('the take has no frames'); const t0 = parseFloat(f[0]); return f.map(n => ({ t: parseFloat(n) - t0, file: join(FRAMES, n) })); }
+      function at(list, t) { let lo = 0, hi = list.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (list[m].t <= t) lo = m; else hi = m - 1; } return list[lo]; }
+
+      // Pictures of small web pages: the captions, the end card and the sheets.
+      async function pictures(jobs) {
+        const dir = mkdtempSync(join(tmpdir(), 'demo-cut-')); let c;
+        try {
+          c = await startChrome(join(dir, 'p'));
+          for (const [k, j] of jobs.entries()) {
+            await c.size(j.w, j.h); const page = join(dir, k + '.html');
+            writeFileSync(page, `<!doctype html><meta charset="utf-8"><style>body{margin:0;font-family:-apple-system,system-ui,"Segoe UI",sans-serif}</style>${j.html}`);
+            await c.open(pathToFileURL(page).href); await c.run(async () => { await Promise.all([...document.images].map(i => i.decode())); });
+            writeFileSync(j.to, await c.shot());
+          }
+        } finally { await c?.quit(); await remove(dir); }
+      }
+
+      async function sheet() {
+        const [to, ...times] = args; const list = frames(); const end = list.at(-1).t;
+        const want = times.length ? times.map(Number) : Array.from({ length: 24 }, (_, k) => (end * k) / 23);
+        const [cols, w, h] = [3, W / 2, H / 2];
+        await pictures([{ to: resolve(to), w: cols * w, h: Math.ceil(want.length / cols) * h, html: `<div style="display:grid;grid-template-columns:repeat(${cols},${w}px)">${want.map(t => `<div style="position:relative;height:${h}px"><img style="width:${w}px;height:${h}px" src="${pathToFileURL(at(list, t).file).href}"><b style="position:absolute;left:0;top:0;background:#ff0;padding:2px 8px;font-size:22px">${t.toFixed(1)}</b></div>`).join('')}</div>` }]);
+        say(`${to}: ${want.length} moments of a take of ${end.toFixed(1)} s`);
+      }
+
+      function checked(cut, end) {
+        const no = why => { throw new Error(why + '. Nothing was built'); };
+        const only = (o, keys, what) => { const k = Object.keys(o).find(k => !keys.includes(k)); if (k) no(`${what} has no ${JSON.stringify(k)}; it has ${keys.join(', ')}`); };
+        only(cut, ['poster', 'segments', 'card'], 'a cut'); if (!cut.segments?.length) no('the cut has no segments');
+        let slots = 0;
+        for (const [k, s] of cut.segments.entries()) {
+          only(s, ['from', 'to', 'caption', 'hide'], `segment ${k}`);
+          if (!(s.from >= 0 && s.to - s.from >= 0.1 && s.to <= end + 0.05)) no(`segment ${k}: from and to are seconds of the take, which is ${end.toFixed(1)} s long, 0.1 or more apart`);
+          if ((s.caption || '').length > 160) no(`segment ${k}: its caption does not fit the band; 160 characters at most`);
+          if (!(s.hide || []).every(b => b.length === 4 && b.every(Number.isFinite))) no(`segment ${k}: a hide box is [x, y, width, height]`);
+          slots += Math.round(s.to * 30) - Math.round(s.from * 30);
+        }
+        if (cut.card) { only(cut.card, ['title', 'lines', 'foot', 'logo', 'seconds'], 'the card'); if (!cut.card.title) no('the card has no title'); if (!((cut.card.seconds ??= 4) >= 1 && Number.isFinite(cut.card.seconds))) no('the card has seconds, a number from 1'); }
+        const length = slots / 30 + (cut.card?.seconds || 0);
+        if (cut.poster !== undefined && !(cut.poster >= 0 && cut.poster <= length - 0.1)) no(`poster is a second of the film, before its end at ${length.toFixed(1)}`);
+        const said = JSON.stringify([cut.segments.map(s => s.caption), cut.card?.title, cut.card?.lines, cut.card?.foot]); if (hide(said) !== said) no('a caption or the card holds something that is hidden in the film');
+      }
+
+      async function build() {
+        const file = resolve(args[0]); const cut = JSON.parse(readFileSync(file, 'utf8')); const list = frames(); const end = list.at(-1).t;
+        checked(cut, end); const segs = cut.segments.map(s => ({ ...s, a: Math.round(s.from * 30), b: Math.round(s.to * 30) }));
+        const tmp = mkdtempSync(join(OUT, '.cut-')); const mp4 = join(OUT, 'demo.mp4');
+        try {
+          const card = cut.card; const jobs = segs.map((s, k) => ({ to: join(tmp, `c${k}.png`), w: W, h: BAND, html: `<div style="height:${BAND}px;box-sizing:border-box;background:#0e1014;color:#fff;font-weight:600;font-size:${(s.caption || '').length > 90 ? 28 : 34}px;line-height:1.15;padding:0 40px;display:flex;align-items:center;justify-content:center;text-align:center">${esc(s.caption || '')}</div>` }));
+          if (card) jobs.push({ to: join(tmp, 'card.png'), w: W, h: H + BAND, html: `<div style="position:fixed;inset:0;background:#f4f3ef;color:#0b2358;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center">${card.logo ? `<img style="height:150px;margin-bottom:44px" src="${pathToFileURL(resolve(dirname(file), card.logo)).href}">` : ''}<div style="font-size:58px;font-weight:700;margin-bottom:64px">${esc(card.title)}</div>${(card.lines || []).map(l => `<div style="font:500 34px ui-monospace,Menlo,monospace;opacity:.85;margin-bottom:22px">${esc(l)}</div>`).join('')}<div style="position:absolute;bottom:56px;font-size:28px;opacity:.7">${esc(card.foot || '')}</div></div>` });
+          await pictures(jobs);
+          const x264 = ['-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-r', '30'];
+          const part = async k => {
+            const s = segs[k], dir = join(tmp, 's' + k); mkdirSync(dir);
+            for (let j = s.a; j < s.b; j++) symlinkSync(at(list, j / 30).file, join(dir, String(j - s.a).padStart(6, '0') + '.jpg'));
+            const boxes = (s.hide || []).map(([x, y, w, h]) => `drawbox=x=${x}:y=${y}:w=${w}:h=${h}:color=0x9aa0a6:t=fill`);
+            await exec('ffmpeg', ['-y', '-loglevel', 'error', '-framerate', '30', '-i', join(dir, '%06d.jpg'), '-i', join(tmp, `c${k}.png`), '-filter_complex', `[0]${[`scale=${W}:${H}:out_range=tv`, 'format=yuv420p', ...boxes, `pad=${W}:${H + BAND}`].join(',')}[v];[v][1]overlay=0:${H},format=yuv420p`, ...x264, join(tmp, `p${k}.mp4`)]);
+          };
+          const todo = segs.map((_, k) => k); await Promise.all([0, 1, 2].map(async () => { while (todo.length) await part(todo.shift()); }));
+          const parts = segs.map((_, k) => `p${k}.mp4`);
+          if (card) { await exec('ffmpeg', ['-y', '-loglevel', 'error', '-loop', '1', '-framerate', '30', '-t', String(card.seconds), '-i', join(tmp, 'card.png'), '-vf', 'scale=out_range=tv,format=yuv420p', ...x264, join(tmp, 'card.mp4')]); parts.push('card.mp4'); }
+          writeFileSync(join(tmp, 'list.txt'), parts.map(p => `file '${p}'`).join('\n'));
+          await exec('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', join(tmp, 'list.txt'), '-c', 'copy', '-movflags', '+faststart', mp4]);
+          if (cut.poster !== undefined) await exec('ffmpeg', ['-y', '-loglevel', 'error', '-ss', String(cut.poster), '-i', mp4, '-frames:v', '1', join(OUT, 'poster.png')]);
+        } finally { await remove(tmp); }
+        // What was kept, from the cut itself, for the notes.
+        const clock = slots => { const t = Math.round(slots / 3); return `${Math.floor(t / 600)}:${((t % 600) / 10).toFixed(1).padStart(4, '0')}`; };
+        let t = 0, far = 0; const kept = new Set(), whole = Math.round(end * 30);
+        const rows = segs.map(s => { const r = `| ${clock(t)}-${clock(t + s.b - s.a)} | ${s.from}-${s.to} | ${s.a < far ? 'yes' : ''} | ${s.hide?.length || ''} | ${(s.caption || '').replace(/\s+/g, ' ').replace(/\|/g, '/')} |`; t += s.b - s.a; far = Math.max(far, s.b); for (let j = s.a; j < Math.min(s.b, whole); j++) kept.add(j); return r; });
+        writeFileSync(join(OUT, 'cut-table.md'), `The take is ${(whole / 30).toFixed(1)} s. The film shows ${(kept.size / 30).toFixed(1)} s of it, at real speed; ${((whole - kept.size) / 30).toFixed(1)} s are cut.\n\n| Film | Take (s) | Out of order | Boxes | Caption |\n|---|---|---|---|---|\n${rows.join('\n')}\n`);
+        const { stdout } = await exec('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mp4]);
+        say(`demo.mp4, in the --out folder: ${(+stdout).toFixed(1)} s; what was kept is in cut-table.md`);
+      }
+
+      async function film() { // a sheet of the finished film
+        const mp4 = join(OUT, 'demo.mp4'), to = resolve(args[0]); const { stdout } = await exec('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mp4]);
+        await exec('ffmpeg', ['-y', '-loglevel', 'error', '-i', mp4, '-vf', `fps=${18 / +stdout},scale=960:540,tile=3x6`, '-frames:v', '1', to]); say(`${to}: 18 moments of ${(+stdout).toFixed(1)} s, one each ${(+stdout / 18).toFixed(1)} s`);
+      }
+
+      // Reads every text in the folder, and no picture.
+      function check() {
+        let bad = 0, read = 0; const no = why => { bad++; say(why); };
+        const walk = d => { for (const e of readdirSync(d, { withFileTypes: true })) {
+          const p = join(d, e.name), name = relative(OUT, p);
+          if (e.name === '.browser') no('the browser was not closed: run take.mjs close');
+          else if (e.isDirectory()) { if (p !== FRAMES) walk(p); } else if (!e.isFile()) no(`${name} is a link and was not read`);
+          else if (!/\.(jpg|png|mp4)$/.test(name)) { read++; const t = readFileSync(p, 'utf8'); if (hide(t) !== t) no(`${name} holds something that must be hidden, first on line ${t.split('\n').findIndex(l => hide(l) !== l) + 1}`); }
+        } };
+        walk(OUT); say(`${bad ? 'NOT CLEAN' : 'clean'}: ${read} text files read, for secrets and ${words.length} words of hide.txt`); if (bad) process.exitCode = 1;
+      }
+
+      const commands = { sheet, build, film, check };
+      try {
+        const { values, positionals } = parseArgs({ allowPositionals: true, options: { out: { type: 'string' } } }); const cmd = positionals[0];
+        args = positionals.slice(1); OUT = resolve(values.out || 'demo'); FRAMES = join(OUT, 'frames');
+        const needs = { sheet: 1, build: 1, film: 1 }[cmd]; if (args.length < needs || (cmd === 'sheet' && args.slice(1).some(t => !(t >= 0)))) throw new Error('see node cut.mjs for what it takes');
+        if (commands[cmd]) await commands[cmd]();
+        else say(`node cut.mjs sheet TO.png [seconds ...]   pictures of the take at those seconds (none: 24 across it)
+      node cut.mjs build CUT.json               makes the film, poster.png and cut-table.md
+      node cut.mjs film TO.png                  pictures of the finished film
+      node cut.mjs check                        reads every text for what must be hidden
+      each takes --out FOLDER (default demo)`);
+      } catch (e) { say('ERROR ' + (e.stderr || e.message)); process.exitCode = 1; }

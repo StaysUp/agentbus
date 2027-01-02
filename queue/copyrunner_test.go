@@ -125,7 +125,7 @@ func TestANewSignInTakesItsMachinesSessions(t *testing.T) {
 			var again Runner
 			switch how {
 			case "approved":
-				again = approvedSignIn(t, q, caps)
+				again = joinAs(t, q, caps)
 			case "enrolled":
 				clk.add(RunnerFresh + time.Second)
 				var err error
@@ -170,7 +170,7 @@ func TestRemovingTheMachineEndsTheSessionOfAnOlderSignIn(t *testing.T) {
 	old := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
 	runJob(t, q, old, Result{})
-	approvedSignIn(t, q, &Capabilities{Wall: testWall(), Machine: conA})
+	joinAs(t, q, &Capabilities{Wall: testWall(), Machine: conA})
 	next := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(first.Session)})
 	clk.add(RunnerFresh + time.Second)
 	if err := q.RemoveRunner(DefaultTeam, conA); err != nil {

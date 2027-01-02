@@ -18,9 +18,9 @@ import (
 const tagPoll = 50 * time.Millisecond
 
 // listWait is how long after the deadline the listings of an end may still
-// take, all of them together (finish). One that does not answer, as when the
-// parent that reads for a runner in a namespace is paused, is waited for until
-// then: it may answer in time to stop what is left.
+// take, all of them together (finish). One that does not answer, as a read of
+// a process stuck in the kernel may not, is waited for until then: it may
+// answer in time to stop what is left.
 const listWait = 5 * time.Second
 
 // listTries is how often a listing that fails at once is made before the end

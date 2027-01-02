@@ -22,9 +22,11 @@ import (
 	"io"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
 )
@@ -68,15 +70,24 @@ func (c config) modeName() string {
 	return c.mode
 }
 
-const usage = `usage: agentbus up     [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-replay=false] [-open]
-       agentbus server [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-replay=false]
+// nameRule is what up and join say of a -name jobs.RunnerNameOK refuses.
+var nameRule = "-name must be 1 to " + strconv.Itoa(jobs.MaxRunnerName) + " bytes of UTF-8 with no ASCII control characters"
+
+// nameOK says a -name is left out (the host name) or passes
+// jobs.RunnerNameOK.
+func nameOK(name string) bool {
+	return name == "" || jobs.RunnerNameOK(name)
+}
+
+const usage = `usage: agentbus up     [-listen 127.0.0.1:8787] [-url https://control.example] [-origin http://localhost:5173] [-name NAME] [-replay=false] [-open]
+       agentbus server [-listen 127.0.0.1:8787] [-url https://control.example] [-origin http://localhost:5173] [-replay=false]
        agentbus runner -server URL [-name NAME] [-folder DIR]... [-hide DIR]... [-labels a,b] [-listen 127.0.0.1:0] [-replay=false]
-       agentbus open   [-listen 127.0.0.1:8787] [-print]   (a new one-time sign-in link for the running up or server; opens it here)
-       agentbus join URL [runner's flags]    (on a machine, once: it joins the control at URL; approve it on the Runners page. agentbus login URL does the same)
+       agentbus open   [-print]   (a new one-time sign-in link for the running up or server; opens it here)
+       agentbus join URL [-add-only] [runner's flags]    (on a machine, once, with a join code from the cockpit's Machines page: it joins the control at URL and runs its runner. agentbus login URL does the same)
        agentbus packages check FILE...   (checks package files, such as agents/founder.yaml, as the registry's CI does)
        agentbus record compact|swap [-runner]   (with the service stopped: write a smaller copy of the record, check it, then swap it in)
        agentbus version
-Control keeps its data in AGENTBUS_HOME (default ~/.local/share/agentbus); a runner, up's too, keeps everything in AGENTBUS_RUNNER_HOME (default ~/.local/share/agentbus-runner).`
+Control keeps its data in AGENTBUS_HOME (default ~/.local/share/agentbus); a runner, up's too, keeps everything in AGENTBUS_RUNNER_HOME (default ~/.local/share/agentbus-runner, and one beside it for each further control the machine joins).`
 
 // maxRunsRetired is what agentbus up says of -max-runs since 0.6.7.
 const maxRunsRetired = "-max-runs was retired in 0.6.7 and is ignored: turns you send start at once, and turns agents start are limited by each machine's turns at once, set on its row on control (PUT /api/v0/runners/{id}/turns-at-once; by default half its CPUs, 2 to 8; a change holds with no restart)"
@@ -123,11 +134,12 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 	}
 	listen := fl.String("listen", listenDefault, "address to listen on: an IP, with or without a port (8787 if none); 0.0.0.0 is reachable from the network, with the token guarding the API")
 	replayOn := fl.Bool("replay", true, "continue claude, codex and opencode sessions by own replay (the gateway sends the earlier turn's history); false uses the vendor's resume")
-	var origin *string
+	var origin, publicURL *string
 	var hostList folderFlags
 	if c.mode != modeRunner {
 		origin = fl.String("origin", "", "lock the API to this one browser origin, such as http://localhost:5173; without it any origin may call the API, and the token still guards every call")
-		fl.Var(&hostList, "host", "another name the API answers to on loopback, such as host.lima.internal, the name a Lima VM reaches this machine's loopback by; repeat it for each one")
+		fl.Var(&hostList, "host", "another name of this machine's loopback the API answers to, with control's own port, such as host.lima.internal, the name a Lima VM reaches this machine's loopback by; repeat it for each one. Behind a proxy use -url")
+		publicURL = fl.String("url", "", "the address people and other machines open control by, such as https://control.example when a proxy or tunnel on this machine serves it: control stays on loopback, answers to that name, takes a sign-in from that origin, and starts every link and command it prints with it")
 	}
 	capacity := new(int)
 	retiredMaxRuns := new(int)
@@ -143,13 +155,18 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 	var finishWithin *time.Duration
 	var folderList, hideList folderFlags
 	if c.mode == modeRunner {
-		fl.Var(&hideList, "hide", "a folder on this machine no walled turn may read or write, whole, by its absolute path, such as control's data folder when agentbus server runs on this machine too; repeat it for each one. The runner's own state folder is always hidden; agentbus up hides its data folder from its runner on its own")
+		fl.Var(&hideList, "hide", "the data folder of a control on this machine, by its absolute path, such as when agentbus server runs on this machine too: a turn in a folder that holds it keeps its tool's own limits, which are no boundary; repeat it for each one. agentbus up names its data folder to its runner on its own")
 		fl.Var(&folderList, "folder", "a folder on this machine that sessions may run in, by its absolute path; repeat it for each one. The server knows it only by its reference (GET /api/v0/folders). A folder a person types for this machine is added when its session starts, so none is required")
 		labels = fl.String("labels", "", "words a job can ask for in spec.labels, comma-separated, such as gpu,docker or claude@2.1.358; default agentbus. Each beat replaces these on control; labels set through the API (PUT /api/v0/runners/{id}/labels/{label}) stay")
 		server = fl.String("server", "", "the server's URL, such as http://192.168.1.10:8787 (required)")
 		runnerName = fl.String("name", "", "the runner's name; default the host name")
 		finishWithin = fl.Duration("finish-within", 0, "on SIGTERM, take no more jobs and let the running ones finish for at most this long, such as 3h, then stop them; a runner with none stops at once, and a second SIGTERM or Ctrl-C stops them now. 0, the default, stops them at once on SIGTERM, as docker stop expects")
 		gatewayMode = fl.String("gateway", gatewayServer, "kept for commands from before 0.5.10; server is the only value. A runner gets its agents' credentials from control, never from this machine")
+	}
+	if c.mode == modeUp {
+		// The built-in runner's name, handed on to it (spawnRunner) as a
+		// runner's own -name is.
+		runnerName = fl.String("name", "", "this machine's name on the Machines page; default the host name. It counts when the machine registers: one that is registered keeps its name")
 	}
 	if c.mode == modeRunner {
 		for _, a := range args[1:] {
@@ -166,6 +183,17 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", name, fl.Arg(0))
 		return c, false
 	}
+	if c.mode == modeUp {
+		// Checked as join checks its own (login.go), before anything
+		// starts, so a -name follows one rule whether up or join sends
+		// it. Left out, it is the host name, as before. A runner's own
+		// -name is not checked: only up's built-in runner sends it.
+		if !nameOK(*runnerName) {
+			fmt.Fprintf(stderr, "%s: %s\n", name, nameRule)
+			return c, false
+		}
+		c.runnerName = *runnerName
+	}
 	// compat 0.6.7: drop -max-runs; compat 0.6.11: drop -capacity. A command
 	// from before either keeps starting, told where the limit is now.
 	fl.Visit(func(f *flag.Flag) {
@@ -181,6 +209,7 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 	if origin != nil {
 		c.origin = *origin
 		c.hosts = hostList
+		c.url = *publicURL
 	}
 	if c.mode == modeRunner {
 		u, err := url.Parse(*server)
@@ -232,8 +261,8 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 
 // enrollFileRemoved is what agentbus runner says to -enroll-token-file
 // since 0.5.1: control writes no enrollment token, and a machine joins only
-// by agentbus login, which the person approves.
-const enrollFileRemoved = "agentbus runner: -enroll-token-file was removed in 0.5.1: join this machine with agentbus join URL, and approve it on control's Runners page"
+// by agentbus join, with a code made for it.
+const enrollFileRemoved = "agentbus runner: -enroll-token-file was removed in 0.5.1: join this machine with agentbus join URL and a join code, which control's Machines page makes"
 
 // gatewayLocalRemoved is what agentbus runner -gateway local says since 0.5.10.
 // Every runner takes the same path: a key turn's key comes from control, and

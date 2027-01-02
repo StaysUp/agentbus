@@ -218,6 +218,31 @@ func TestPolicyInputNeverInExcept(t *testing.T) {
 		"spec.forbid[0].except[0]", "an input fills a line's on only")
 }
 
+// An input may be a key's tree: it is checked once it is filled, and then as any line is. A
+// tree the package itself names is checked as it is read, an agent's lines too.
+func TestPolicyInputOfATree(t *testing.T) {
+	t.Parallel()
+	const id = "Tree::key_0123456789abcdef"
+	poster := posterPolicy(t)
+	if spec, r := FillPolicy(poster, raw(map[string]string{"integration": id})); r != nil || spec.Allow[2].On != id {
+		t.Errorf("filled: %+v %v", spec, r)
+	}
+	if _, r := FillPolicy(poster, raw(map[string]string{"integration": "Tree::Team A"})); r == nil || r.Field != "with.integration" || !strings.Contains(r.Why, "takes a key's id") {
+		t.Errorf("filled with a name: %v", r)
+	}
+	input := `agent: {type: string, default: "Agent::Agy Reviewer"}`
+	if _, err := Parse([]byte(swapIn(t, goodPolicy, input, `agent: {type: string, default: "`+id+`"}`))); err != nil {
+		t.Errorf("an id as a default: %v", err)
+	}
+	refusedAt(t, "a name as a default", swapIn(t, goodPolicy, input, `agent: {type: string, default: "Tree::Team A"}`), "inputs.properties.agent.default", "takes a key's id")
+	refusedAt(t, "a name in except", swapIn(t, goodPolicy, "except: [createAgent]", "except: [Tree::Team A]"), "spec.forbid[0].except[0]", "takes a key's id")
+	lines := "needs: {policy: {forbid: [{action: read, on: 'Tree::%s'}]}}\n"
+	refusedAt(t, "an agent's", withNeeds(strings.Replace(lines, "%s", "Team A", 1)), "needs.policy.forbid[0].on", "takes a key's id")
+	if _, err := Parse([]byte(withNeeds(strings.Replace(lines, "%s", "key_0123456789abcdef", 1)))); err != nil {
+		t.Errorf("an agent's, by id: %v", err)
+	}
+}
+
 // No field is a decimal: an integration's spec refuses
 // one, as an agent's does.
 func TestNoFieldIsADecimal(t *testing.T) {

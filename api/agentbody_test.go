@@ -43,11 +43,11 @@ func TestOpenAPIAgentBodiesMatchTheService(t *testing.T) {
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":null}`, http.StatusOK, "direct"},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":"admin"}`, http.StatusBadRequest, ""},
 		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","mode":"copy","extra":1}`, http.StatusBadRequest, ""},
-		{"POST", `{"name":"Seven","harness":"claude","access":"subscription","mode":"direct","box":"none"}`, http.StatusCreated, "direct"},
-		{"POST", `{"name":"Eight","harness":"claude","access":"subscription","mode":"direct","box":"open"}`, http.StatusBadRequest, ""},
-		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","box":"none"}`, http.StatusOK, "direct"},
-		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","box":null}`, http.StatusOK, "direct"},
-		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","box":""}`, http.StatusOK, "direct"},
+		{"POST", `{"name":"Seven","harness":"claude","access":"subscription","mode":"direct"}`, http.StatusCreated, "direct"},
+		{"POST", `{"name":"Eight","harness":"claude","access":"subscription","mode":"direct","box":"none"}`, http.StatusBadRequest, ""},
+		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription"}`, http.StatusOK, "direct"},
+		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","box":null}`, http.StatusBadRequest, ""},
+		{"PUT", `{"name":"Lead","harness":"claude","access":"subscription","box":"none"}`, http.StatusBadRequest, ""},
 		{"PUT", `null`, http.StatusBadRequest, ""},
 	} {
 		path, url := agent, agent
@@ -107,7 +107,7 @@ func TestOpenAPIAgentBodiesMatchTheService(t *testing.T) {
 		t.Errorf("malformed POST: %d %s, want 400 naming the package as required", resp.StatusCode, raw)
 	}
 	resp, raw = do(t, e.req(t, "PUT", agent+"/"+string(saved.ID), strings.NewReader(`not json`)))
-	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, "description, mode and box") {
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(raw, "and optionally model, key_env, description, mode") {
 		t.Errorf("malformed PUT: %d %s, want 400 keeping mode optional", resp.StatusCode, raw)
 	}
 }

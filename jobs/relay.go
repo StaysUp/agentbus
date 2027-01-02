@@ -282,7 +282,7 @@ func (s *Server) sendWith(j queue.Job, key ModelKey, host string, via *credentia
 // keyMissing says that key is not set, and where to set it.
 func keyMissing(key ModelKey) string {
 	return "no " + key.Label + " is set on control: set it as the secret " + key.Secret.String() +
-		" (PUT /api/v0/secrets/" + key.Secret.String() + ` with {"value": "..."}, or the cockpit's secrets page)`
+		" (PUT /api/v0/secrets/" + key.Secret.String() + ` with {"value": "..."}, or in the cockpit under Keys, Models)`
 }
 
 func refusal(status int, why string) *gateway.Refusal {

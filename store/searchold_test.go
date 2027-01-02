@@ -130,14 +130,15 @@ func (s *Store) searchCandidates(session string, hi int64, q string) ([]candidat
 		m        *model
 	}
 	var list []stored
-	rows, err = s.r.Query(`SELECT c.exchange, c.pieces, COALESCE(r.hash, '') FROM calls c
+	ls := newLists(s.r)
+	rows, err = s.r.Query(`SELECT c.exchange, c.list, COALESCE(r.hash, '') FROM calls c
 		LEFT JOIN replies r ON r.exchange = c.exchange WHERE c.session = ?`, session)
 	if err != nil {
 		return nil, fmt.Errorf("store: search: %w", err)
 	}
 	for rows.Next() {
 		var st stored
-		var refs string
+		var refs []byte
 		if err := rows.Scan(&st.exchange, &refs, &st.reply); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("store: search: %w", err)
@@ -145,7 +146,7 @@ func (s *Store) searchCandidates(session string, hi int64, q string) ([]candidat
 		if st.m = calls[st.exchange]; st.m == nil || st.m.requested == 0 {
 			continue // no model.requested: no seq, no turn
 		}
-		if err := json.Unmarshal([]byte(refs), &st.refs); err != nil {
+		if st.refs, err = ls.pieces(refs); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("store: search: %w", err)
 		}
@@ -291,8 +292,8 @@ func (s *Store) oldCandidateText(c *candidate, reply *searchReply) ([]byte, erro
 	if s.pieceRead != nil {
 		s.pieceRead(c.hash)
 	}
-	var data []byte
-	if err := s.r.QueryRow(`SELECT bytes FROM pieces WHERE hash = ?`, c.hash).Scan(&data); err != nil {
+	data, err := pieceBytes(s.r, c.hash)
+	if err != nil {
 		return nil, fmt.Errorf("store: search: %w", err)
 	}
 	return data, nil
@@ -301,8 +302,8 @@ func (s *Store) oldCandidateText(c *candidate, reply *searchReply) ([]byte, erro
 // replyItems reads a kept reply and returns its items when it is a list (a
 // codex reply's output items), else nil (an Anthropic message).
 func (s *Store) replyItems(hash string) ([]json.RawMessage, error) {
-	var data []byte
-	if err := s.r.QueryRow(`SELECT bytes FROM pieces WHERE hash = ?`, hash).Scan(&data); err != nil {
+	data, err := pieceBytes(s.r, hash)
+	if err != nil {
 		return nil, fmt.Errorf("store: search: %w", err)
 	}
 	items, ok := body.Elements(data)

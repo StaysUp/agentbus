@@ -71,7 +71,7 @@ var (
 )
 
 var settingsRoutes = []route{
-	{method: "GET", path: "/api/v0/settings", op: "getSettings", level: policy.Read, in: inNone,
+	{method: "GET", path: "/api/v0/settings", op: "getSettings", level: policy.Read, in: inNone, open: openShared,
 		tag:     "Settings",
 		summary: "Read the settings' state",
 		doc: "The settings database's state: the settings version, when the settings last changed, " +

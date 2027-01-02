@@ -7,8 +7,8 @@ import (
 )
 
 // An agent's cache is one folder on each runner, under the runner's work
-// folder: every boxed turn of the agent keeps its build and
-// package caches there (run's cacheEnv), whatever session and folder it works
+// folder: before 0.8 every boxed turn of the agent kept its build and
+// package caches there, whatever session and folder it worked
 // in. It is named by the key those turns act with (queue.Spec.AgentKey), which
 // is its agent's own, one to one, and which a command an agent hands over
 // carries too. It outlives every session, and the runner's disk

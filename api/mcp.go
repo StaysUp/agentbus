@@ -64,6 +64,18 @@ type mcpTool struct {
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
 	Annotations map[string]any `json:"annotations,omitempty"`
+	Meta        map[string]any `json:"_meta,omitempty"`
+}
+
+// toolMeta is a listed tool's _meta. Claude Code leaves an MCP server's tools
+// out of its list until the model searches for them, but for one marked
+// anthropic/alwaysLoad. A tool a refusal can name is marked, so the agent can
+// call it at once (seen with 2.1.358, 2026-12-30).
+func toolMeta(name string) map[string]any {
+	if !harness.Named(name) {
+		return nil
+	}
+	return map[string]any{"anthropic/alwaysLoad": true}
 }
 
 // textContent is a tool result's one piece of text.
@@ -240,7 +252,7 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 			}
 		}
 		out = append(out, mcpTool{Name: st.def.Name, Title: title, Description: st.def.Description,
-			InputSchema: st.def.Inputs, Annotations: st.annot})
+			InputSchema: st.def.Inputs, Annotations: st.annot, Meta: toolMeta(st.def.Name)})
 	}
 	return out
 }

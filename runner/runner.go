@@ -33,10 +33,8 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/runner/owndirs"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
-	"github.com/staysup/agentbus/wall"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -67,9 +65,9 @@ type Config struct {
 	// named after the session (scratch.go), beside Workdir in the runner's
 	// work folder. Empty: the runner takes no such session's turn.
 	Scratch string
-	// Caches holds each agent's build and package cache, named by the key its
-	// turns act with (cache.go), beside Workdir. Empty: a turn in the box gets
-	// none, and its tools' own places are refused.
+	// Caches holds the agents' build and package caches that turns in the
+	// box filled before 0.8, named by the key they acted with (cache.go),
+	// beside Workdir. No turn uses one now; the runner clears them.
 	Caches string
 	// Settings are the policy a turn runs under. Nil: the defaults.
 	Settings settings.Store
@@ -90,10 +88,6 @@ type Config struct {
 	// report (caps.go). Nil LookPath probes nothing.
 	LookPath func(string) (string, error)
 	Environ  func() []string
-	// Wall probes the wall this runner can put around a turn (package wall),
-	// after each harness probe; its report goes with the capabilities. Nil
-	// reports no wall, so control sends this runner no walled job.
-	Wall func(context.Context) wall.Result
 
 	// Forward sends each turn's record to the control plane while the turn
 	// runs (POST /api/v0/runner/attempts/{id}/record and /calls): a runner of a
@@ -160,7 +154,7 @@ type Config struct {
 	// ProbeHold, for tests only, holds each CLI probe's beat, after its rows
 	// are the runner's own and before the probe loop beats, until something
 	// is at this path, or the runner stops (AGENTBUS_TEST_PROBE_HOLD). The
-	// wall loop and the folder jobs beat in that moment as they would in a
+	// other loops and the folder jobs beat in that moment as they would in a
 	// real race with the probe's beat.
 	ProbeHold string
 	// StopWait bounds how long a runner waits for a stopped turn to end
@@ -196,6 +190,7 @@ type Runner struct {
 	// after a newer removal leaves that removal's sweep due.
 	removals, swept atomic.Int64
 	id, token       string
+	control         string // control's id (jobs.ControlID)
 	name            string // its name on control
 	heartbeat       time.Duration
 	lease           time.Duration
@@ -203,19 +198,20 @@ type Runner struct {
 	// first (holdCopy), under copiesMu.
 	copiesMu sync.Mutex
 	copies   map[workspace.CopyKey][]*copyHolder
-	// cacheUse is the turns running with each agent's cache, by the key they
-	// act with (cache.go).
-	cacheUse uses[string]
 	// agentUse is the turns running in each agent's own home, and homesMu is
 	// held for reading while the homes are probed and for writing while one
 	// is removed (removals.go).
 	agentUse uses[ids.AgentID]
 	homesMu  sync.RWMutex
+	// goneAgents are the agents whose removal ran here, under homesMu: none
+	// gets a home again (makeHomes).
+	goneAgents map[ids.AgentID]bool
 	// durable writes the runner's own state files whole (durable.go).
 	durable durable
 	down    retry   // the take loops' wait while control does not answer
 	old     saidOld // whether control is older than this runner (oldcontrol.go)
 	started bool    // past its start: Enroll answered it
+	sweeps  single  // the sweep of ended turns' processes (sweepEnded)
 	// entries are the outbox entries' locks and paces, by attempt
 	// (entryOf).
 	entriesMu sync.Mutex
@@ -239,17 +235,24 @@ type Runner struct {
 	probeMu sync.Mutex
 	probed  []harness.Report
 	probes  int64
-	// walled is the last wall probe, under probeMu: nil before the first.
-	walled *wall.Result
 	// homeLogins is the last probe of agents' homes, under probeMu
 	// (homelogins.go): nil before the first. homeProbes counts those probes,
 	// so a beat knows whether control has had the latest (sentHomeProbe).
 	homeLogins []queue.HomeLogin
 	homeProbes int64
+	// wanted are the homes control last said to make ahead, and agentsMark its
+	// mark of them (wantHomes), under probeMu.
+	wanted     []queue.WantedHome
+	agentsMark int64
 	// storage is the last walk of the runner's folder, under probeMu: nil
 	// before the first (storage.go). meter is that walk's state.
 	storage *queue.StorageReport
 	meter   meter
+	// load is the machine's load as the last probe measured it, under probeMu
+	// (load.go): nil before the first, and where none can be read.
+	// lastReading is what that was measured from; only the probe loop uses it.
+	load        *queue.LoadReport
+	lastReading machineReading
 	// disk is what the storage loop keeps of the disk across walks: what it
 	// cleared and the state it logged last (disk.go). Only that loop uses it.
 	disk diskBook
@@ -393,16 +396,16 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 		r.down.answered()
 		if status == http.StatusOK {
 			r.id, r.token, r.name = st.Runner, st.Token, rn.Name
+			r.control = rn.Control
 			r.ctlProto.Store(int32(rn.Protocol))
 			r.heartbeat, r.lease = time.Duration(st.HeartbeatMS)*time.Millisecond, time.Duration(st.LeaseMS)*time.Millisecond
 			r.gen = rn.Generation
 			r.setInterval(rn.ProbeMS)
 			// What control holds is the last process's report. This one has
 			// probed nothing yet, so before it takes any work it replaces it
-			// with what it knows now: no wall, so control hands it no walled
-			// turn before its own wall probe, as a fresh enroll does (found in
-			// review 2026-12-02: a restart kept the old wall report, and a
-			// Copy turn taken at once failed with no probe yet). It also
+			// with what it knows now: no wall, though the last process (one of
+			// 0.7.8) may have reported one (found in review 2026-12-02: a
+			// restart kept the old wall report). It also
 			// ends the last process's finishing (Capabilities.Finishing),
 			// with which control would hand this one no job.
 			// A report control did not answer, or answered 5xx, is sent again,
@@ -451,7 +454,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	var no refusal
 	status, err := callErr(ctx, r.client(), cfg.Queue+"/api/v0/runner/register", cfg.EnrollToken,
 		jobs.EnrollRequest{Name: cfg.Name, Labels: cfg.Labels, Protocol: jobs.ProtocolVersion,
-			Capabilities: r.caps(nil, nil)}, &e, &no)
+			Capabilities: r.caps(nil)}, &e, &no)
 	if err != nil {
 		return nil, err
 	}
@@ -468,6 +471,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 		return nil, fmt.Errorf("runner: enroll answered %d", status)
 	}
 	r.id, r.token, r.name, r.started = e.Runner.ID, e.Token, e.Runner.Name, true
+	r.control = e.Control
 	r.ctlProto.Store(int32(e.Protocol))
 	r.heartbeat, r.lease = time.Duration(e.Heartbeat)*time.Millisecond, time.Duration(e.Lease)*time.Millisecond
 	r.setInterval(e.ProbeMS)
@@ -532,9 +536,9 @@ func parseRelease(v string) ([3]int, bool) {
 var ErrIdentityThere = errors.New("runner: a runner's identity is already saved there")
 
 // SaveIdentity keeps a runner's identity in path, the runner's StateFile, as
-// Enroll reads it: what agentbus login does once the person approved the
-// machine. It never replaces one already there (ErrIdentityThere), so of two
-// logins on one data folder the first to be approved keeps it. Whole or not
+// Enroll reads it: what agentbus join does once control let the machine in. It
+// never replaces one already there (ErrIdentityThere), so of two joins on one
+// data folder the first to be let in keeps it. Whole or not
 // at all: written aside and flushed, then linked into place (durable).
 func SaveIdentity(path string, rn queue.Runner, token string, heartbeatMS, leaseMS int64) error {
 	return saveIdentity(durable{}, path, rn, token, heartbeatMS, leaseMS)
@@ -628,6 +632,10 @@ func saveState(d durable, path string, st state) error {
 // ID is the runner's id.
 func (r *Runner) ID() string { return r.id }
 
+// Control is the id of the control the runner enrolled with (jobs.ControlID),
+// "" from a control before 0.8.1.
+func (r *Runner) Control() string { return r.control }
+
 // Name is the runner's name on control, as it was enrolled or joined.
 func (r *Runner) Name() string { return r.name }
 
@@ -646,7 +654,8 @@ func (r *Runner) Token() string { return r.token }
 func (r *Runner) Run(ctx context.Context) {
 	r.runCtx = ctx
 	// The reports go on while any job runs, and stop with the take loops:
-	// when ctx ends, or once a retiring runner's last job ended.
+	// when ctx ends, or once a retiring runner's last job ended. Only the
+	// report that the runner retires outlasts them (below).
 	reportCtx, stopReports := context.WithCancel(ctx)
 	var reports sync.WaitGroup
 	reports.Add(1)
@@ -669,15 +678,20 @@ func (r *Runner) Run(ctx context.Context) {
 	defer stopReports()
 	// A runner told to retire says so in its report at once (caps,
 	// Capabilities.Finishing): control then hands it no job and answers its
-	// takes under way, so it leaves at once when none runs.
+	// takes under way, so it leaves at once when none runs. It goes under ctx,
+	// not reportCtx: the take loops can end by themselves before it is sent,
+	// and the other reports' end must not cut it, since control would never
+	// hear of it (#1046). Run waits for it (reports), for as long as beat's
+	// calls may take (CallLimit), and ctx's end cuts it. The take loops end
+	// only once the runner retires or ctx ends, so this always ends too.
 	if r.cfg.Retire != nil {
 		reports.Add(1)
 		go func() {
 			defer reports.Done()
 			select {
 			case <-r.cfg.Retire:
-				r.beat(reportCtx)
-			case <-reportCtx.Done():
+				r.beat(ctx)
+			case <-ctx.Done():
 			}
 		}()
 	}
@@ -781,9 +795,12 @@ func (r *Runner) loop(ctx context.Context, lane queue.Lane, do func(queue.Job, q
 		if failed {
 			wait = 0
 		}
+		// A refused take is read for control's reason: control says in words why
+		// it hands out no work, as it does for a runner of another protocol, and
+		// that line is the one the person needs.
 		var no refusal
 		status, err := callErr(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/take", r.token,
-			jobs.TakeRequest{WaitMS: wait, Protocol: jobs.ProtocolVersion, Lane: lane}, &t, &no)
+			jobs.TakeRequest{WaitMS: wait, Protocol: jobs.ProtocolVersion, Lane: lane, Agents: r.homesMark()}, &t, &no)
 		failed = ctx.Err() == nil && (err != nil || (status != http.StatusOK && status != http.StatusNoContent))
 		switch {
 		case ctx.Err() != nil:
@@ -794,7 +811,7 @@ func (r *Runner) loop(ctx context.Context, lane queue.Lane, do func(queue.Job, q
 			older := err == nil && status/100 != 2 && r.olderControl(ctx, status, "", no.Error) != nil
 			wait, grew := r.down.failed(clock.Now())
 			if grew && !older {
-				r.cfg.Logf("%s", retryLine(r.cfg.Queue, "a take", status, wait))
+				r.cfg.Logf("%s", retryLine(r.cfg.Queue, "a take", status, wait, refusalLine(no.Error)))
 			}
 			sleep(takeCtx, wait)
 			continue
@@ -817,6 +834,9 @@ func (r *Runner) loop(ctx context.Context, lane queue.Lane, do func(queue.Job, q
 		}
 		switch {
 		case status == http.StatusNoContent:
+			continue
+		case t.Agents != nil:
+			r.wantHomes(*t.Agents, t.Homes)
 			continue
 		case t.Job == nil || t.Attempt == nil:
 			continue
@@ -845,10 +865,6 @@ type attempt struct {
 	mu      sync.Mutex
 	next    int64 // the next event's sequence number
 	pending []queue.AttemptEvent
-
-	// wallNoSockets is the shape of the turn's wall, from the one reading
-	// of the probe that allowed the turn (wallReading).
-	wallNoSockets bool
 
 	cancel, stale chan struct{} // closed when a heartbeat hears it
 	// signin is control's word that the turn's agent can get no
@@ -926,7 +942,7 @@ func (at *attempt) path(op string) string {
 }
 
 // ReasonChangesNotKept: a turn ran in a copy as its runner was updated to one that
-// reads none (keptOfCopy), so what it changed there was not kept. It goes in 0.7.9,
+// reads none (keptOfCopy), so what it changed there was not kept. It goes in 0.8,
 // with keptOfCopy.
 const ReasonChangesNotKept = "changes_not_kept"
 
@@ -1518,41 +1534,22 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		}
 		defer r.agentUse.leave(ag)
 	}
-	// Its use of its agent's cache, which nothing clears until it ends.
-	started := false
-	if key := job.Spec.AgentKey; key != "" {
-		if !r.cacheUse.use(ctx, at.stale, key) {
-			return // as above
-		}
-		defer r.cacheUse.leave(key)
-		// A start that was refused is no use of it: a cache that stops its
-		// agent's turns then goes by itself, as an idle one does.
-		defer func() {
-			if started {
-				r.markCacheUsed(key)
-			}
-		}()
-	}
-	// A turn control stamped for a wall this runner cannot build is refused
-	// before its place is made. This only refuses: whether the turn runs in a
-	// wall, and in which shape, is read once its workspace is known (below).
-	if w := wallOf(job); w != "" {
-		if msg, _ := r.wallReading(w); msg != "" {
-			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
-				Result: mustJSON(queue.Result{Refused: msg, Status: http.StatusServiceUnavailable})})
-			return
-		}
-	}
-	if r.cfg.SetupHold != "" {
-		// Test only (AGENTBUS_TEST_SETUP_HOLD): the moment between a turn's
-		// start on control and its setup, held open until the test lets it
-		// go, so it can stop control in it.
-		r.cfg.Logf("test.setup_hold job=%s", job.ID)
-		HoldUntil(ctx, r.cfg.SetupHold)
-	}
 	// A cancel, a stale attempt or the runner stopping ends the setup, as it
 	// ends a running turn in follow (#95).
-	refused := r.prepare(at)
+	var refused *queue.Result
+	if r.sweepBefore(ctx, at) {
+		if r.cfg.SetupHold != "" {
+			// Test only (AGENTBUS_TEST_SETUP_HOLD): the moment between a turn's
+			// start on control and its setup, held open until the test lets it
+			// go, so it can stop control in it. It is after the sweep, which
+			// asks control only on a machine where some turn's process runs.
+			r.cfg.Logf("test.setup_hold job=%s", job.ID)
+			HoldUntil(ctx, r.cfg.SetupHold)
+		}
+		refused = r.prepare(at)
+	} else {
+		refused = &queue.Result{Refused: ErrControlRead.Error(), Status: http.StatusServiceUnavailable}
+	}
 	if refused != nil && r.setupStopped(ctx, at) {
 		return
 	}
@@ -1561,23 +1558,6 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		at.ws = nil
 		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(refused)})
 		return
-	}
-	// One owner for "this turn runs in the box" (boxed), which the request is
-	// built from too: the job, and the workspace's own answer (copyTurn). A continuation
-	// queued by an older build can name a Copy workspace with no isolate in
-	// its spec, so control never stamped it, and its wall was built in the
-	// open shape on a runner that needs Unix sockets closed (found in review
-	// 2026-11-29, t_d30bb016c76d34ec). The one reading of the probe allows
-	// the turn and names its wall's shape.
-	if r.boxed(at) {
-		msg, noSockets := r.wallReading(queue.WallCopy)
-		if msg != "" {
-			at.ws = nil
-			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
-				Result: mustJSON(queue.Result{Refused: msg, Status: http.StatusServiceUnavailable})})
-			return
-		}
-		at.wallNoSockets = noSockets
 	}
 	// The session's earlier turns are read from control's record
 	// (history.go): what this runner still holds of them goes there first,
@@ -1637,7 +1617,6 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(res)})
 		return
 	}
-	started = true
 	at.session = turn.Session
 	at.event("turn.created", map[string]any{"session": turn.Session, "turn": turn.ID})
 	at.flush(ctx)
@@ -1685,17 +1664,6 @@ func (r *Runner) setupStopped(ctx context.Context, at *attempt) bool {
 // errStartNotSent: a turn's start could not be sent to control's record.
 var errStartNotSent = errors.New("runner: the turn's start could not be sent")
 
-// wallOf is the wall control's job says its turn runs in (queue.WallOf):
-// queue.WallCopy, or "" for none, which only a job that asks for no box says.
-// The runner decides nothing of it: whether the turn may
-// have none is control's, settled as the attempt started (queue/box.go). It
-// is never read from the job's stamp (Spec.Wall), which an older control may
-// leave out.
-func wallOf(job queue.Job) string { return queue.WallOf(job.Kind, job.Spec) }
-
-// boxed says the attempt's turn runs in the box: its job says a wall.
-func (r *Runner) boxed(at *attempt) bool { return wallOf(at.job) != "" }
-
 // request is the turn the attempt runs. Its id is the job's turn. A turn
 // job's first turn opens the session the queue named for it; a review opens
 // one of its own, in the reviewed job's folder, as a normal turn (B12).
@@ -1706,19 +1674,9 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		// Who asked goes to the turn as a note of the runner's own, after
 		// the history (run.Request.Note).
 		Note: at.localNote}
-	req.WallNoSockets, req.Scratch = at.wallNoSockets, string(sp.Scratch)
-	// Git works in a boxed scratch as in any folder (queue's scratchBoxed):
-	// the wall keeps no guard of git's names there. The folder of scratches says where the scratch is plain.
-	if sp.ScratchBoxed {
-		req.BoxedScratch = r.cfg.Scratch
-	}
-	// In the box, unless control's job says none.
-	req.Boxed = r.boxed(at)
-	// In the box its commands keep their caches in its agent's cache on this
-	// runner, wherever the turn works, never in the person's cache folders.
-	if r.boxed(at) {
-		req.Cache = owndirs.AgentCacheDir(r.cfg.Caches, sp.AgentKey)
-	}
+	req.Scratch = string(sp.Scratch)
+	// No turn runs in the box (#915), whatever its job says of one. So the engine
+	// builds no wall, and the turn uses the account's own caches.
 	// The agent's token for the API is control's, always: the engine makes
 	// none of its own (0.6.15). Its model calls carry the stand-in, not the
 	// token.
@@ -1729,7 +1687,9 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		req.Settings, req.RulesError = at.settings, at.rulesErr
 	}
 	if at.agent != nil {
-		req.AgentName, req.AgentDescription, req.Install, req.Memory = at.agent.Name, at.agent.Description, at.agent.Install, at.agent.Memory
+		req.AgentName, req.AgentDescription, req.Install = at.agent.Name, at.agent.Description, at.agent.Install
+		req.Files, req.File = at.agent.Files, func(hash string) ([]byte, error) { return at.file(ctx, hash) }
+		req.Rules = jobs.RulesTold(at.agent.Rules)
 	}
 	// The turn's start is in control's record before its child starts: the
 	// child may ask control at once for what control decides by that start (a
@@ -1894,9 +1854,6 @@ func (r *Runner) useFolder(at *attempt) *queue.Result {
 	if at.folder == "" {
 		return nil // no folder: the engine still runs the turn, or refuses it
 	}
-	if !r.boxed(at) && r.inScratch(at.folder) {
-		return &queue.Result{Refused: scratchAsFolder, Status: http.StatusForbidden}
-	}
 	return nil
 }
 
@@ -2044,7 +2001,7 @@ func (r *Runner) waitDown(ctx context.Context, status int) bool {
 	}
 	wait, grew := r.down.failed(clock.Now())
 	if grew {
-		r.cfg.Logf("%s", retryLine(r.cfg.Queue, "a heartbeat", status, wait))
+		r.cfg.Logf("%s", retryLine(r.cfg.Queue, "a heartbeat", status, wait, ""))
 	}
 	return r.pause(ctx, wait)
 }
@@ -2099,6 +2056,16 @@ func callErr(ctx context.Context, c *http.Client, u, token string, body, out, er
 // control gives it.
 const bodyRate = jobs.BodyRate
 
+// longer is c with the time n bytes need at bodyRate added to its limit, if it has one.
+func longer(c *http.Client, n int64) *http.Client {
+	if c.Timeout <= 0 {
+		return c
+	}
+	l := *c
+	l.Timeout += time.Duration(n) * time.Second / bodyRate
+	return &l
+}
+
 // callLimit is callErr reading at most limit bytes of the reply. A body adds
 // the time it needs at bodyRate to c's limit: cut at a small call's, a large
 // one would be sent again from its start, and cut again, for good.
@@ -2117,11 +2084,7 @@ func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, 
 		// nothing in it (a finish's result holds a command's output).
 		b, _ = redact.Known.HideJSON(b, wireJSON)
 		method, rd = http.MethodPost, bytes.NewReader(b)
-		if c.Timeout > 0 {
-			longer := *c
-			longer.Timeout += time.Duration(len(b)) * time.Second / bodyRate
-			c = &longer
-		}
+		c = longer(c, int64(len(b)))
 	} else if out == nil {
 		method = http.MethodPost // a POST with no body, such as a stop
 	}
@@ -2181,7 +2144,9 @@ func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, 
 		return resp.StatusCode, errReplyUnread
 	}
 	if resp.StatusCode/100 == 2 {
-		if out != nil && len(b) > 0 {
+		if raw, ok := out.(*[]byte); ok {
+			*raw = b // a file's bytes (files.go), whatever they are
+		} else if out != nil && len(b) > 0 {
 			if err := json.Unmarshal(b, out); err != nil {
 				return resp.StatusCode, errReplyNotJSON
 			}

@@ -36,6 +36,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/testchild"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -53,14 +54,12 @@ var (
 	xbinErr  error
 )
 
-// removeRunFolders removes the folders made once per test run and shared by
-// its tests: the built binary's and the wall stand-in's. TestMain calls it
-// after the tests, when nothing can start from them any more.
+// removeRunFolders removes the folder made once per test run and shared by
+// its tests: the built binary's. TestMain calls it after the tests, when
+// nothing can start from it any more.
 func removeRunFolders() {
-	for _, d := range []string{xbinDir, wallStandInDir} {
-		if d != "" {
-			os.RemoveAll(d)
-		}
+	if xbinDir != "" {
+		os.RemoveAll(xbinDir)
 	}
 }
 
@@ -77,7 +76,7 @@ func agentbusBinary(t *testing.T) string {
 		var errb bytes.Buffer
 		// The test build refuses the machine's real root of turns' temp
 		// folders (engine.TurnTempRootVar): a runner a test starts with no
-		// root of the test's own (ownEnv) starts no walled turn.
+		// root of the test's own (ownEnv) gives its turns no temp folder.
 		cmd := exec.Command("go", "build", "-tags", "agentbustest", "-o", out, "github.com/staysup/agentbus/cmd/agentbus")
 		cmd.Stderr = &errb
 		if err := cmd.Run(); err != nil {
@@ -97,29 +96,12 @@ func agentbusBinary(t *testing.T) string {
 // fake agent (ABTEST_FAKE_AGENT). It goes on the runner's PATH, so the runner's
 // own exec.LookPath finds it, as it would find a real install. A harness left
 // out runs whatever install the machine's PATH has (a real opencode, seen
-// 2026-11-28).
+// 2026-11-28). agy is always in it, whatever harnesses names, so a runner's
+// probe never runs a real agy found on PATH further on: agy usage, its status
+// command, asks Google with the person's own sign-in. The fake answers it with
+// no clear exit unless a test sets ABTEST_FAKE_USAGE_EXIT, so agy reads
+// unknown.
 func fakeAgentDir(t *testing.T, harnesses ...string) string {
-	t.Helper()
-	dir := fakeAgentOnlyDir(t, harnesses...)
-	// The wall's stand-in (wall_standin_test.go), so the runner's probe
-	// passes and its Copy turns run.
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeStandIn(dir, self); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
-// fakeAgentOnlyDir is fakeAgentDir without the wall's stand-in: a runner
-// with it on PATH finds no srt. agy is always in it, whatever harnesses
-// names, so a runner's probe never runs a real agy found on PATH further on:
-// agy usage, its status command, asks Google with the person's own sign-in.
-// The fake answers it with no clear exit unless a test sets
-// ABTEST_FAKE_USAGE_EXIT, so agy reads unknown.
-func fakeAgentOnlyDir(t *testing.T, harnesses ...string) string {
 	t.Helper()
 	if len(harnesses) == 0 {
 		harnesses = []string{"claude", "codex", "opencode"}
@@ -149,6 +131,9 @@ type xproc struct {
 	serverHome string
 	base       string // http://127.0.0.1:PORT
 	tok        string // control's first API key
+	// client sends the test's own calls (do); nil is http.DefaultClient. A
+	// test that reaches control through a TLS proxy sets one that trusts it.
+	client *http.Client
 	// agentEnv is added to every runner's environment, for the fake agent:
 	// ABTEST_FAKE_* knobs a test sets before it adds a runner.
 	agentEnv []string
@@ -217,6 +202,29 @@ func startServerEnv(t *testing.T, extra []string, harnesses ...string) *xproc {
 	x.base = "http://" + addr
 	x.tok = readToken(t, x.serverHome)
 	return x
+}
+
+// sharesAll has the first key share all it makes with every key below it: for a test
+// whose agents or keys use what the first key made. With no such line they see none of
+// it (TestXProcAKeySeesOnlyItsOwn).
+func (x *xproc) sharesAll() {
+	x.t.Helper()
+	var me struct {
+		ID      string
+		Version int
+	}
+	if code, raw := x.get("/api/v0/keys/me"); code != 200 || json.Unmarshal(raw, &me) != nil {
+		x.t.Fatalf("the first key: %d %s", code, raw)
+	}
+	lines := policy.Root()
+	for _, l := range policy.Levels() {
+		for _, typ := range []string{policy.Agent, policy.Session, policy.Automation} {
+			lines.Allow = append(lines.Allow, policy.Rule{Action: l.String(), On: typ + "::**"})
+		}
+	}
+	if code, raw := x.do("PATCH", "/api/v0/keys/"+me.ID, map[string]any{"version": me.Version, "policy": lines}); code != 200 {
+		x.t.Fatalf("share: %d %s", code, raw)
+	}
 }
 
 // whileStopped stops control, runs fn, and starts control again on the same
@@ -507,7 +515,11 @@ func (x *xproc) do(method, path string, body any) (int, []byte) {
 	if method == "PUT" {
 		req.Header.Set("If-Match", "*") // a settings PUT replaces whatever is there
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := http.DefaultClient
+	if x.client != nil {
+		client = x.client
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		x.t.Fatalf("%s %s: %v", method, path, err)
 	}

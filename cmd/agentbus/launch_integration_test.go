@@ -26,6 +26,8 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/racetest"
 	engine "github.com/staysup/agentbus/run"
@@ -50,7 +52,7 @@ func fakeLaunch(dir string) {
 	}
 	cwd, _ := os.Getwd()
 	in, _ := io.ReadAll(os.Stdin)
-	b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd, Stdin: string(in), Files: argFiles(os.Args[1:])})
+	b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd, Stdin: string(in), Files: argFiles(os.Args[1:]), Got: fakeConversation(dir, n, os.Args[1:], string(in))})
 	p := filepath.Join(dir, strconv.Itoa(n)+".json")
 	os.WriteFile(p+".tmp", b, 0o600)
 	os.Rename(p+".tmp", p)
@@ -59,6 +61,48 @@ func fakeLaunch(dir string) {
 	fmt.Printf(`{"conversation_id":"cid-%d","status":"SUCCESS"}`+"\n", n)
 	fmt.Printf(`{"type":"step_start","sessionID":"ses_%012xLaunchFake%04d"}`+"\n", n, n)
 	os.Exit(0)
+}
+
+// fakeModelCall is what a model call of a turn holds of what it was told: the
+// instructions, and the conversation's messages, the turn's own last.
+type fakeModelCall struct {
+	Instructions string
+	Messages     []string
+}
+
+// fakeConversation is the model call of turn n, and keeps it for a later turn that
+// resumes it. As the real tools do, a resumed conversation keeps the instructions it
+// began with, whatever the flag says now (Claude Code 2.1.330 to 2.1.358 and codex-cli
+// 0.164.0, 2027-01-01).
+func fakeConversation(dir string, n int, args []string, stdin string) (c fakeModelCall) {
+	file := func(id string) string { return filepath.Join(dir, "conversation-"+id) }
+	message, resumed := stdin, ""
+	for i, a := range args {
+		if id := regexp.MustCompile(`^(?:[st]id-|cid-|ses_[0-9a-f]{12}LaunchFake0*)([0-9]+)$`).FindStringSubmatch(a); id != nil {
+			resumed = id[1]
+		}
+		if v, ok := strings.CutPrefix(a, "developer_instructions="); ok {
+			c.Instructions, _ = strconv.Unquote(v)
+		}
+		if i > 0 && args[i-1] == "--append-system-prompt-file" {
+			b, _ := os.ReadFile(a)
+			c.Instructions = string(b)
+		}
+		if v, ok := strings.CutPrefix(a, "--print="); ok {
+			message = v
+		}
+	}
+	if resumed != "" {
+		c = fakeModelCall{}
+		b, err := os.ReadFile(file(resumed))
+		if err != nil || json.Unmarshal(b, &c) != nil {
+			panic("no conversation " + resumed)
+		}
+	}
+	c.Messages = append(c.Messages, message)
+	b, _ := json.Marshal(c)
+	os.WriteFile(file(strconv.Itoa(n)), b, 0o600)
+	return c
 }
 
 type launchCase struct {
@@ -108,10 +152,16 @@ func TestLaunchGolden(t *testing.T) {
 	apiKey := func(r *engine.Request) { relayed(r); r.Access = "api" }
 	// An agent whose home is its own (agents' home agent), made from 0.7.8
 	// on when login is set: its home is built from its own fields, with its
-	// memory files, and holds nothing of the person's.
-	agentHome := func(login string, memory map[string]string) func(*engine.Request) {
+	// files, and holds nothing of the person's.
+	agentHome := func(login string, texts map[string]string) func(*engine.Request) {
+		files, bytes := map[string]homefiles.File{}, map[string]string{}
+		for p, text := range texts {
+			files[p] = homefiles.FileOf([]byte(text))
+			bytes[files[p].Hash] = text
+		}
 		return func(r *engine.Request) {
-			r.AgentID, r.AgentName, r.AgentHome, r.AgentLogin, r.Memory = "a_0123456789abcdef", "Builder", true, login, memory
+			r.AgentID, r.AgentName, r.AgentHome, r.AgentLogin, r.Files = "a_0123456789abcdef", "Builder", true, login, files
+			r.File = func(hash string) ([]byte, error) { return []byte(bytes[hash]), nil }
 		}
 	}
 	both := func(fs ...func(*engine.Request)) func(*engine.Request) {
@@ -121,7 +171,7 @@ func TestLaunchGolden(t *testing.T) {
 			}
 		}
 	}
-	memory := map[string]string{"CLAUDE.md": "Package rules.\n", "memory/MEMORY.md": "- notes\n"}
+	files := map[string]string{"CLAUDE.md": "Package rules.\n", "memory/MEMORY.md": "- notes\n"}
 	var cases []launchCase
 	for _, h := range []string{"claude", "codex"} {
 		cases = append(cases,
@@ -159,13 +209,6 @@ func TestLaunchGolden(t *testing.T) {
 		)
 	}
 	cases = append(cases,
-		// In the box, AgentBus's wall (a stand-in here, which runs the command
-		// line as it is): each harness with its own sandbox and checks off. Codex cannot
-		// keep a file unedited there, so it does not start over one of AgentBus's.
-		launchCase{name: "claude in the box, in the folder", turns: []engine.Request{with(first("claude"), func(r *engine.Request) { r.Boxed = true })}},
-		launchCase{name: "codex in the box", turns: []engine.Request{with(first("codex"), func(r *engine.Request) { r.Boxed = true })}},
-		launchCase{name: "agy in the box", turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Boxed = true })}},
-		launchCase{name: "codex in the box, folder holds the data folder", dataInside: true, turns: []engine.Request{with(first("codex"), func(r *engine.Request) { r.Boxed = true })}},
 		launchCase{name: "agy subscription, then resume", turns: []engine.Request{first("agy"), next("t_2")}},
 		launchCase{name: "agy model",
 			turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Model = "gemini-3.8-flash-medium" })}},
@@ -203,8 +246,6 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "opencode api key, relayed", turns: []engine.Request{with(first("opencode"), apiKey)}},
 		launchCase{name: "opencode openrouter, then resume", env: orKey,
 			turns: []engine.Request{with(first("opencode"), ocOR), next("t_2")}},
-		launchCase{name: "opencode in the box", env: orKey,
-			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); r.Boxed = true })}},
 		launchCase{name: "opencode openrouter replay", replay: true, env: orKey,
 			turns: []engine.Request{with(first("opencode"), ocOR), next("t_2")}},
 		launchCase{name: "opencode openrouter, key not set", turns: []engine.Request{with(first("opencode"), ocOR)}},
@@ -230,6 +271,11 @@ func TestLaunchGolden(t *testing.T) {
 	saved := func(desc string) func(*engine.Request) {
 		return func(r *engine.Request) { r.AgentName, r.AgentDescription = "Reviewer", desc }
 	}
+	ruled := func(r *engine.Request) {
+		r.Rules = []engine.Rules{{Key: "key_0000000000000001", Text: "The root's rules."}, {Key: "key_0000000000000002", Text: "The next key's rules."}}
+		r.AgentDescription = "Reviews Go changes."
+	}
+	lastRule := func(r *engine.Request) { r.Rules = r.Rules[1:] }
 	cases = append(cases,
 		launchCase{name: "claude saved agent, then its description edited", turns: []engine.Request{
 			with(first("claude"), saved("Reviews Go changes.")), with(next("t_2"), saved("Reviews Go and SQL changes."))}},
@@ -242,7 +288,7 @@ func TestLaunchGolden(t *testing.T) {
 			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); saved("Reviews Go changes.")(r) })}},
 		launchCase{name: "claude agent made from 0.7.8, its home on the machine's login, then resume", agentHomes: true, claudeMD: "own",
 			env:   []string{"CLAUDE_SECURESTORAGE_CONFIG_DIR=/elsewhere", "CLAUDE_CODE_OAUTH_TOKEN=machine-token"},
-			turns: []engine.Request{with(first("claude"), both(ownLogin, agentHome("machine", memory))), with(next("t_2"), both(ownLogin, agentHome("machine", memory)))}},
+			turns: []engine.Request{with(first("claude"), both(ownLogin, agentHome("machine", files))), with(next("t_2"), both(ownLogin, agentHome("machine", files)))}},
 		launchCase{name: "claude agent made from 0.7.8, its home on a key", agentHomes: true,
 			env:   []string{"CLAUDE_SECURESTORAGE_CONFIG_DIR=", "CLAUDE_CODE_OAUTH_TOKEN=machine-token"},
 			turns: []engine.Request{with(first("claude"), both(apiKey, agentHome("none", nil)))}},
@@ -268,6 +314,17 @@ func TestLaunchGolden(t *testing.T) {
 			turns: []engine.Request{with(first("opencode"), both(relayed, ocOR, agentHome("none", nil)))}},
 		launchCase{name: "agy agent made from 0.7.8, no box, folder holds the data folder", agentHomes: true, dataInside: true,
 			turns: []engine.Request{with(first("agy"), both(apiKey, agentHome("none", nil)))}},
+		// Under rules, with a role, and a file of the tool's own. The next turn
+		// is told those that hold then.
+		launchCase{name: "claude agent made from 0.7.8, under rules", agentHomes: true,
+			turns: []engine.Request{with(first("claude"), both(apiKey, agentHome("none", nil), ruled)), with(next("t_2"), both(apiKey, agentHome("none", nil), ruled, lastRule))}},
+		launchCase{name: "codex agent made from 0.7.8, under rules", agentHomes: true,
+			turns: []engine.Request{with(first("codex"), both(apiKey, agentHome("none", nil), ruled)), with(next("t_2"), both(apiKey, agentHome("none", nil), ruled, lastRule))}},
+		launchCase{name: "opencode agent made from 0.7.8, under rules", agentHomes: true,
+			turns: []engine.Request{with(first("opencode"), both(relayed, ocOR, agentHome("none", map[string]string{"AGENTS.md": "Package rules.\n"}), ruled))}},
+		launchCase{name: "agy agent made from 0.7.8, under rules", agentHomes: true,
+			turns: []engine.Request{with(first("agy"), both(apiKey, agentHome("none", map[string]string{"GEMINI.md": "Package rules.\n"}), ruled)),
+				with(next("t_2"), both(apiKey, agentHome("none", map[string]string{"GEMINI.md": "Package rules.\n"}), ruled))}},
 	)
 
 	var out strings.Builder
@@ -472,13 +529,8 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	var logs, replayAsked []string
 	lastTurn := map[string]string{}
 	cfg := engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", Wire: runWire(getenv, func() []string { return environ }, lookPath, func(string) string { return "2.0.0" }),
-		Settings: settings.NewFiles(data), WallFiles: filepath.Join(data, "walls"), ToolsFiles: filepath.Join(data, "tools"), TurnTempRoot: turnTempRoot, TurnTempOwner: data,
+		Settings: settings.NewFiles(data), ToolsFiles: filepath.Join(data, "tools"), TurnTempRoot: turnTempRoot, TurnTempOwner: data,
 		Protect: []string{permPath, filepath.Join(data, "agents.json")},
-		// The wall's stand-in runs the command line as it is, so the golden
-		// shows what the harness is started with inside the wall.
-		Wall: func(w engine.Wall, argv []string) ([]string, string, error) {
-			return argv, "golden", os.Mkdir(w.Dir, 0o700)
-		},
 		Logf: func(f string, a ...any) {
 			l := fmt.Sprintf(f, a...)
 			if strings.HasPrefix(l, "run.edit") || strings.HasPrefix(l, "run.hint") || strings.HasPrefix(l, "run.refused") || strings.HasPrefix(l, "run.doc") {
@@ -496,8 +548,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		cfg.Homes = homes
 	} else {
 		// agentbus up: the personal runner, whose ordinary turns run in the
-		// person's home, with homes for the sessions that need one (agy in
-		// a wall).
+		// person's home, with homes for the sessions that need one.
 		cfg.Personal, cfg.Homes = true, homes
 	}
 	if c.replay {
@@ -532,11 +583,6 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	for _, req := range c.turns {
 		if req.Session == "" {
 			req.Folder = folder
-		}
-		// The agent's cache, as the runner hands it to every turn in the
-		// box.
-		if req.Boxed {
-			req.Cache = filepath.Join(data, "caches", "key_1")
 		}
 		fmt.Fprintf(&b, "--- turn %s harness=%q access=%q model=%q\n", req.Turn, req.Harness, req.Access, req.Model)
 		// Every turn names its agent: a next turn that names none here runs
@@ -621,7 +667,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 				switch ev.Kind {
 				case event.TurnStarted:
 					fmt.Fprintf(&b, "turn.started agent=%q continuity=%q replay_from=%q model=%q context=%s\n",
-						ev.Harness, ev.Continuity, mask(ev.ReplayFrom), ev.Model, strconv.Quote(ev.Context))
+						ev.Harness, ev.Continuity, mask(ev.ReplayFrom), ev.Model, mask(strconv.Quote(ev.Context)))
 					// What the agent cannot turn off of what every turn has off
 					// (harness.Info.AlwaysOff), on its own line.
 					for _, u := range ev.Unkept {
@@ -631,7 +677,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 					// Only the cases of agents' homes print it: the lines of every
 					// other case stay as they were.
 					if c.agentHomes {
-						fmt.Fprintf(&b, "run.started agent_home=%q own_login=%v login=%q home_written=%q\n", ev.AgentHome, ev.OwnLogin, ev.Login, ev.HomeWritten)
+						fmt.Fprintf(&b, "run.started agent_home=%q own_login=%v login=%q home_written=%q home_kept=%q\n", ev.AgentHome, ev.OwnLogin, ev.Login, ev.HomeWritten, ev.HomeKept)
 					}
 				case event.RunEnded:
 					fmt.Fprintf(&b, "run.ended resume_id=%q\n", ev.ResumeID)
@@ -643,7 +689,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 						fmt.Fprintf(&b, " %s=%d", p.Kind, len(mask(p.Text)))
 					}
 					b.WriteString("\n")
-					checkAdded(t, c.name, ev.Added, rep.Args, rep.Files)
+					checkAdded(t, c.name, ev.Added, rep.Got)
 				}
 			}
 		}
@@ -657,7 +703,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		mu.Unlock()
 	}
 	// What the runner left in the agents' homes and its records of them: each
-	// file's path, and a memory file's or record's text.
+	// file's path, and the text of an .md file or a record.
 	if c.agentHomes {
 		var files []string
 		filepath.WalkDir(agentHomes, func(p string, d os.DirEntry, err error) error {
@@ -679,34 +725,26 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	return b.String()
 }
 
-// checkAdded fails unless context.added says what the harness got: the
-// pieces of its instruction flag, joined as the engine joins them, are in
-// its arguments as one text, and each piece's bytes is its text's size.
-func checkAdded(t *testing.T, name string, added []event.Added, args []string, files map[string]string) {
+// checkAdded fails unless context.added says what the model got: what the turn's
+// message told it is at the head of its message, its other pieces, joined as the engine
+// joins them, are the instructions, and each piece's bytes is its text's size.
+func checkAdded(t *testing.T, name string, added []event.Added, got fakeModelCall) {
 	t.Helper()
 	var hint []string
 	for _, p := range added {
 		if p.Bytes != len(p.Text) || p.Text == "" {
 			t.Errorf("%s: context.added %s: bytes %d for %d bytes of text", name, p.Kind, p.Bytes, len(p.Text))
 		}
-		if p.Kind != event.AddedMCPInstructions {
+		switch {
+		case strings.HasSuffix(p.Text, notice.Told("")):
+			if m := got.Messages[len(got.Messages)-1]; !strings.HasPrefix(m, p.Text) {
+				t.Errorf("%s: the message does not start with what context.added says it was told: %q", name, m)
+			}
+		case p.Kind != event.AddedMCPInstructions:
 			hint = append(hint, p.Text)
 		}
 	}
-	if len(hint) == 0 {
-		return
+	if want := strings.Join(hint, "\n\n"); want != "" && got.Instructions != want {
+		t.Errorf("%s: context.added's pieces are not the instructions the model got: %q, want %q", name, got.Instructions, want)
 	}
-	want := strings.Join(hint, "\n\n")
-	for _, a := range args {
-		if a == want || files[a] == want {
-			return
-		}
-		// codex: -c developer_instructions="<text>", quoted.
-		if k, v, ok := strings.Cut(a, "="); ok && k != "" {
-			if u, err := strconv.Unquote(v); err == nil && u == want {
-				return
-			}
-		}
-	}
-	t.Errorf("%s: context.added's pieces are not the instruction the harness got: %q", name, want)
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/integration"
+	"github.com/staysup/agentbus/redact"
 )
 
 // A local server is asked nothing at the add and by no API key: only the runner of
@@ -40,6 +41,7 @@ func TestALocalServerNeedsATurn(t *testing.T) {
 		}
 		return integration.LocalAnswer{Status: 200, Text: "me " + intMarked}, "far", nil
 	}
+	redact.Known.Remember(intMarked) // one control handles
 	var limits []time.Duration
 	e.api.limit = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 		limits = append(limits, d)

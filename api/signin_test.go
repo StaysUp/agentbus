@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
@@ -157,7 +158,7 @@ func TestSignInCodesBounded(t *testing.T) {
 	t.Parallel()
 	srv, a, clock := signInEnv(t)
 	first := a.NewSignInCode()
-	for range maxCodes {
+	for range jobs.MaxCodes {
 		clock.Add(int64(time.Millisecond))
 		a.NewSignInCode()
 	}

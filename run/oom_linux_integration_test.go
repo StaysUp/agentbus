@@ -84,8 +84,10 @@ func TestCommandProcessesRaisedForOOM(t *testing.T) {
 	want := turnOOMScore(own)
 	script, pidFile, fifo, out := oomScript(t)
 	done := make(chan CommandEnd, 1)
+	// Its own id: a command's end stops every process on the machine that carries it.
+	id := "c_" + randomHex(8)
 	go func() {
-		done <- RunCommand(t.Context(), Command{Line: script, Dir: t.TempDir(), OutputMax: 1 << 10, Turn: "c_00000000000000aa"}, nil)
+		done <- RunCommand(t.Context(), Command{Line: script, Dir: t.TempDir(), OutputMax: 1 << 10, Turn: id}, nil)
 	}()
 	releaseOnceRaised(t, pidFile, fifo, want)
 	if end := testwait.Recv(t, "the command's end", done); end.ExitCode != 0 {

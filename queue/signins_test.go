@@ -54,7 +54,7 @@ func TestASignInIsOfTheKeyThatMadeItsCode(t *testing.T) {
 	if after, _ := q.Keys(DefaultTeam); len(after) != len(before) {
 		t.Errorf("%d keys after two sign-ins, want %d: a sign-in is no key", len(after), len(before))
 	}
-	if _, err := q.UpdateKey(DefaultTeam, narrow.ID, byRef(root.ID), 1, policy.Spec{Forbid: lines("startTurn")}, nil, now); err != nil {
+	if _, err := q.UpdateKey(DefaultTeam, narrow.ID, byRef(root.ID), 1, policyChange(policy.Spec{Forbid: lines("startTurn")}), nil, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, k, _ := q.SignInByHash("h-code"); policy.Decide(k.Chain, policy.Ask{Action: "startTurn", On: "Agent::x"}).Allow {
@@ -83,7 +83,7 @@ func TestEndingASignInLeavesItsKeyAndAllItMade(t *testing.T) {
 	if err != nil || made.MadeBy != held.ID {
 		t.Fatalf("a key made through the sign-in: %+v %v, want made by %s", made, err, held.ID)
 	}
-	agentKey, err := q.AddAgent("a_browser", json.RawMessage(`{"id":"a_browser"}`), policy.Spec{}, agentrow.Change{Asker: through(s), Keys: []string{"a_browser"}}, nil)
+	agentKey, err := q.AddAgent("a_browser", json.RawMessage(`{"id":"a_browser"}`), policy.Spec{}, agentrow.Change{Asker: through(s), Keys: []string{"a_browser"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestAnOldSignInRowGivesNoAccess(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.UpdateKey(DefaultTeam, old, byRef(root.ID), 1, policy.Spec{}, nil, now); !errors.Is(err, ErrNotFound) {
+	if _, err := q.UpdateKey(DefaultTeam, old, byRef(root.ID), 1, policyChange(policy.Spec{}), nil, now); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a policy for the old sign-in: %v, want ErrNotFound", err)
 	}
 	if err := q.Live(DefaultTeam, turn.Turn); err != nil {
@@ -337,7 +337,7 @@ func TestWhoMayEndASignIn(t *testing.T) {
 	below := madeKey(t, q, "below", person.ID, policy.Spec{})
 	turnOf := func(agent, maker string) string {
 		t.Helper()
-		if _, err := q.AddAgent(agent, json.RawMessage(`{"id":"`+agent+`"}`), policy.Spec{}, agentrow.Change{Asker: byRef(maker), Keys: []string{agent}}, nil); err != nil {
+		if _, err := q.AddAgent(agent, json.RawMessage(`{"id":"`+agent+`"}`), policy.Spec{}, agentrow.Change{Asker: byRef(maker), Keys: []string{agent}}); err != nil {
 			t.Fatal(err)
 		}
 		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: ids.AgentID(agent), AgentBox: "asker", Folder: "/x", Prompt: "hi"}, Links{})

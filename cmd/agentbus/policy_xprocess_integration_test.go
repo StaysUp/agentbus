@@ -26,35 +26,18 @@ import (
 )
 
 // saveAgentOf saves an agent on control and answers its id: as how says, "direct"
-// with no box, as the upgrade leaves a Direct agent, or "boxed", in the box and
-// on a key that forbids permissions and applies.
+// on a key that narrows nothing, or "narrow" on one that forbids permissions and
+// applies.
 func saveAgentOf(t *testing.T, x *xproc, name, how string) string {
 	t.Helper()
 	body := map[string]any{"home": "person", "mode": "direct", "name": name, "harness": "claude", "access": "subscription"}
-	if how == "boxed" {
+	if how == "narrow" {
 		body["policy"] = map[string]any{"forbid": []map[string]string{{"action": "permissions"}, {"action": "applyWorkspace"}}}
-	} else {
-		body["box"] = "none"
 	}
 	code, raw := x.post("/api/v0/agents", packagestest.Fields(body))
 	var a struct{ ID string }
 	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
 		t.Fatalf("save agent %s: %d %s", name, code, raw)
-	}
-	return a.ID
-}
-
-// boxedAgent saves body as an agent that works in the box, and answers its id.
-func boxedAgent(t *testing.T, x *xproc, body map[string]any) string {
-	t.Helper()
-	body["mode"], body["box"] = "direct", ""
-	if _, ok := body["home"]; !ok {
-		body["home"] = "person"
-	}
-	code, raw := x.post("/api/v0/agents", packagestest.Fields(body))
-	var a struct{ ID string }
-	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
-		t.Fatalf("save agent %v: %d %s", body, code, raw)
 	}
 	return a.ID
 }
@@ -170,17 +153,16 @@ func readOut(t *testing.T, path string) (string, []byte) {
 	return status, []byte(body)
 }
 
-// A Direct agent as the upgrade leaves it (box: none), and a Copy one. The Direct
-// turn acts with its agent's key, which narrows nothing: it saves an agent and
-// makes a key below its own, and runs with no wall. The boxed turn may do
-// neither, since its key takes permissions away, and runs in the wall the runner, a process of
-// its own, built.
-func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
+// Two agents, across control and a runner of its own. The Direct turn acts with
+// its agent's key, which narrows nothing: it saves an agent and makes a key below
+// its own. The narrow one may do neither, since its key takes permissions away.
+// Both run with no wall.
+func TestXProcPolicyGivesTheGrant(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	out := func(n string) string { return filepath.Join(dir, n) }
 	steps := map[string]any{}
-	for _, m := range []string{"direct", "boxed"} {
+	for _, m := range []string{"direct", "narrow"} {
 		steps[m] = []map[string]any{
 			{"post": "/api/v0/agents " + packagestest.Agent(`{"name":"made by `+m+`","harness":"claude","access":"subscription","mode":"direct"}`), "out": out(m + ".agent")},
 			{"post": `/api/v0/keys {"name":"made by ` + m + `"}`, "out": out(m + ".key")},
@@ -191,15 +173,15 @@ func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
 	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(raw), `ABTEST_FAKE_STDOUT={"type":"result","session_id":"policy","result":"done"}`)
 	x.addRunner("far", t.TempDir())
 	f := x.folders()[0]
-	agents := map[string]string{"direct": saveAgentOf(t, x, "Lead", "direct"), "boxed": saveAgentOf(t, x, "Builder", "boxed")}
+	agents := map[string]string{"direct": saveAgentOf(t, x, "Lead", "direct"), "narrow": saveAgentOf(t, x, "Builder", "narrow")}
 	turns := map[string]string{}
-	for _, mode := range []string{"direct", "boxed"} {
+	for _, mode := range []string{"direct", "narrow"} {
 		session, _ := sessionIn(t, x, f)
 		st := startAs(t, x, x.tok, session, agents[mode], mode)
 		turns[mode] = st.Turn
 		waitFor(t, "the "+mode+" turn ended", func() bool { return x.turnState(st.Turn) == queue.TurnCompleted })
 		want := "201"
-		if mode == "boxed" {
+		if mode == "narrow" {
 			want = "403"
 		}
 		for _, what := range []string{"agent", "key"} {
@@ -208,10 +190,7 @@ func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
 			}
 		}
 		code, ev := x.get("/api/v0/sessions/" + session + "/events")
-		wall := `"wall":{"level":"direct"}`
-		if mode == "boxed" {
-			wall = `"wall":{"level":"copy","engine":"srt"`
-		}
+		const wall = `"wall":{"level":"direct"}`
 		if code != 200 || !strings.Contains(string(ev), wall) {
 			t.Errorf("the %s turn's start does not record %s: %d %s", mode, wall, code, ev)
 		}
@@ -234,14 +213,14 @@ func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
 			if k.Policy == nil || k.ByTurn != turns["direct"] || !agentKeys[k.MadeBy] {
 				t.Errorf("the Direct turn's key: %+v, want a policy, made by its agent's key for %s", k, turns["direct"])
 			}
-		case "made by boxed":
-			t.Errorf("the boxed turn made a key: %+v", k)
+		case "made by narrow":
+			t.Errorf("the narrow turn made a key: %+v", k)
 		}
 	}
 	if !found {
 		t.Errorf("no key made by the Direct turn: %s", kb)
 	}
-	if _, ab := x.get("/api/v0/agents"); !strings.Contains(string(ab), `"made by direct"`) || strings.Contains(string(ab), `"made by boxed"`) {
+	if _, ab := x.get("/api/v0/agents"); !strings.Contains(string(ab), `"made by direct"`) || strings.Contains(string(ab), `"made by narrow"`) {
 		t.Errorf("the saved agents: %s, want the Direct turn's alone", ab)
 	}
 }
@@ -278,6 +257,7 @@ func TestXProcRevokedKeysTurnsFinish(t *testing.T) {
 	gate, gate2 := out("gate"), out("gate2")
 	a, b := realTemp(t), realTemp(t)
 	x := startServerEnv(t, nil, "claude")
+	x.sharesAll()
 	lead, second := saveAgentOf(t, x, "Lead", "direct"), saveAgentOf(t, x, "Second", "direct")
 	ask, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": "ask_agent", "arguments": map[string]any{"agent": second, "prompt": "asked", "report": "none"}}})
@@ -457,12 +437,13 @@ func TestXProcAskAgentContinuesASession(t *testing.T) {
 		"second": []map[string]any{{"files": files}},
 	})
 	x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
+	x.sharesAll()
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+gate, "ABTEST_FAKE_WAIT_PROMPT=root",
 		c.firstVar+"="+c.first, c.afterVar+"=["+c.step1+","+c.step2+"]",
 		"ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_PROMPT=one", "ABTEST_FAKE_STEPS="+string(steps))
 	x.addRunner("far", t.TempDir())
 	f := x.folders()[0]
-	lead, builder := saveAgentOf(t, x, "Lead", "direct"), saveAgentOf(t, x, "Builder", "boxed")
+	lead, builder := saveAgentOf(t, x, "Lead", "direct"), saveAgentOf(t, x, "Builder", "narrow")
 	rootSession, rootWorkspace := sessionIn(t, x, f)
 	startAs(t, x, x.tok, rootSession, lead, "root")
 	var rep fakeReport

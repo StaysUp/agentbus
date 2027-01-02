@@ -62,7 +62,7 @@ func TestAgentFromPackageGetsItsLines(t *testing.T) {
 	if got := linesOf(t, e, role); got != `{"allow":[{"action":"read"},{"action":"startTurn","on":"Agent::Nobody"}]} v1` {
 		t.Errorf("the package's lines: %s", got)
 	}
-	if len(role.Warnings) != 2 || !strings.Contains(role.Warnings[0], `no agent is named "Nobody" yet`) || !strings.HasPrefix(role.Warnings[1], "box: ") {
+	if len(role.Warnings) != 1 || !strings.Contains(role.Warnings[0], `no agent is named "Nobody" yet`) {
 		t.Errorf("warnings %q", role.Warnings)
 	}
 	turn := startTurnOf(t, e, e.newSession(t, t.TempDir(), false), role.ID)
@@ -173,5 +173,22 @@ func TestPackagesShowTheirLines(t *testing.T) {
 	}
 	if c := check(`{"harness":"claude"}`); c.Valid || c.Field != "needs.harness" {
 		t.Errorf("a dependency: %+v, want it refused", c)
+	}
+}
+
+// The description of the package check says what an agent package may have: a
+// list of what its machine needs is taken, so it does not say policy is all.
+func TestThePackageCheckSaysAnAgentMayNeedARunnersThings(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	code, raw := with(t, e, token, "POST", "/api/v0/packages/check", `{"package":"x","kind":"agent","version":1,"title":"X","description":"X.",`+
+		`"needs":{"runner":[{"name":"codex","version":">=0.1","how":"Install it."},{"os":"linux","how":"Use Linux."}]},"spec":{"name":"X","harness":"codex","access":"subscription","mode":"direct"}}`)
+	var got PackageChecked
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &got) != nil || !got.Valid {
+		t.Fatalf("an agent package with needs.runner: %d %s", code, raw)
+	}
+	doc := e.api.byOp["checkPackage"].doc
+	if strings.Contains(doc, "policy only") || !strings.Contains(doc, "needs, with runner and policy") {
+		t.Errorf("the check's description does not say an agent package may have needs.runner:\n%s", doc)
 	}
 }

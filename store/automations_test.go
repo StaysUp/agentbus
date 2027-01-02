@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 )
 
 // The open runs are what the events say: a run is open from its start to its
@@ -136,7 +137,7 @@ func TestOpenRunsBelowAreTheEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	put := func(kind event.Kind, run, of string, above ...string) {
+	put := func(kind event.Kind, run string, of ids.AutomationID, above ...string) {
 		t.Helper()
 		if _, err := s.AppendOnce(event.Event{ID: string(kind) + run, Kind: kind, Time: time.Now(), Automation: &event.Automation{ID: of, Run: run, Runs: above, Turn: "t_1"}}); err != nil {
 			t.Fatal(err)

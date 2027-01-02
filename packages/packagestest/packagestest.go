@@ -14,7 +14,7 @@ import (
 
 // inFile are the fields the package file gives. The rest of the body goes over
 // it, as a caller's does.
-var inFile = []string{"harness", "access", "model"}
+var inFile = []string{"harness", "access", "model", "files"}
 
 // Agent is the body of a create for the agent body describes, a JSON object of an
 // agent's fields with its harness and access.

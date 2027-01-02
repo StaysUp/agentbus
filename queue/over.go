@@ -18,25 +18,29 @@ type placeState struct {
 	known   bool   // the queue has a row of it
 	kind    string // that row's
 	closed  bool
-	removed bool   // its machine was removed
+	removed bool   // its machine (workMachine) was removed
 	machine string // the machine's name
+	id      string // its id
 	ended   bool   // no row, and the session ended with its first turn (sessionEnded)
 }
 
-// placeStateSQL reads placeState of each [session, workspace] in ?2, in one read.
-var placeStateSQL = `SELECT json_extract(p.value, '$[0]'), c.id IS NOT NULL, COALESCE(c.kind, ''), c.closed IS NOT NULL,
-	` + copyMachineGone("c") + `, ` + copyMachineName("c") + `,
-	CASE WHEN c.id IS NULL THEN ` + sessionEnded("json_extract(p.value, '$[0]')") + ` ELSE 0 END
-	FROM json_each(?2) p LEFT JOIN copies c ON c.id = json_extract(p.value, '$[1]') AND c.team = ?1`
+// placeStateSQL reads placeState of each [session, workspace, machine] in ?2, in one
+// read: machine is the one a turn of the session names.
+var placeStateSQL = `SELECT p.session, c.id IS NOT NULL, COALESCE(c.kind, ''), c.closed IS NOT NULL,
+	COALESCE(` + machineGone("?1", "p.machine") + `, 0), ` + machineName("?1", "p.machine") + `, COALESCE(p.machine, ''),
+	CASE WHEN c.id IS NULL THEN ` + sessionEnded("p.session") + ` ELSE 0 END
+	FROM (SELECT json_extract(value, '$[0]') AS session, json_extract(value, '$[1]') AS copy,
+		` + workMachine("?1", "json_extract(value, '$[1]')", "json_extract(value, '$[2]')") + ` AS machine FROM json_each(?2)) p
+	LEFT JOIN copies c ON c.id = p.copy AND c.team = ?1`
 
-// placeStates is the placeState of each session in places, which names its
-// workspace (CopyKey).
+// placeStates is the placeState of each session in turns, which holds the spec of a
+// turn of it: its workspace (CopyKey) and the machine it names.
 func placeStates(db interface {
 	Query(string, ...any) (*sql.Rows, error)
-}, team string, places map[ids.SessionID]ids.WorkspaceID) (map[ids.SessionID]placeState, error) {
-	list := make([][2]string, 0, len(places))
-	for session, ws := range places {
-		list = append(list, [2]string{string(session), string(ws)})
+}, team string, turns map[ids.SessionID]Spec) (map[ids.SessionID]placeState, error) {
+	list := make([][3]string, 0, len(turns))
+	for session, spec := range turns {
+		list = append(list, [3]string{string(session), string(CopyKey(spec.Workspace, string(session))), spec.Machine})
 	}
 	arg, err := json.Marshal(list)
 	if err != nil {
@@ -47,11 +51,11 @@ func placeStates(db interface {
 		return nil, fmt.Errorf("queue: read session: %w", err)
 	}
 	defer rows.Close()
-	out := make(map[ids.SessionID]placeState, len(places))
+	out := make(map[ids.SessionID]placeState, len(turns))
 	for rows.Next() {
 		var session string
 		var s placeState
-		if err := rows.Scan(&session, &s.known, &s.kind, &s.closed, &s.removed, &s.machine, &s.ended); err != nil {
+		if err := rows.Scan(&session, &s.known, &s.kind, &s.closed, &s.removed, &s.machine, &s.id, &s.ended); err != nil {
 			return nil, fmt.Errorf("queue: read session: %w", err)
 		}
 		out[ids.SessionID(session)] = s
@@ -68,7 +72,7 @@ func (s placeState) refusal(kind string) error {
 	case s.closed:
 		return ErrSessionClosed
 	case s.removed && !folderKind(kind):
-		return &RunnerRemovedError{Machine: s.machine}
+		return &RunnerRemovedError{Machine: s.machine, ID: s.id}
 	case s.ended && kind == KindTurn:
 		return ErrSessionEnded
 	}
@@ -82,11 +86,7 @@ func (q *Queue) SessionsOver(team string, turns map[ids.SessionID]Spec) (map[ids
 	if len(turns) == 0 {
 		return nil, nil
 	}
-	places := make(map[ids.SessionID]ids.WorkspaceID, len(turns))
-	for session, spec := range turns {
-		places[session] = CopyKey(spec.Workspace, string(session))
-	}
-	states, err := placeStates(q.rd, team, places)
+	states, err := placeStates(q.rd, team, turns)
 	if err != nil {
 		return nil, err
 	}

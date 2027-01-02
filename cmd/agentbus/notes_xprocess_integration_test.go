@@ -89,6 +89,9 @@ func noteXCases() []noteXCase {
 	codexStep := func(id string) string {
 		return `,{"type":"function_call","call_id":"` + id + `","name":"exec","arguments":"{}"},{"type":"function_call_output","call_id":"` + id + `","output":"a.go"}`
 	}
+	// What opencode was given in turn 1, as a JSON string's inside.
+	chatOne := quoteJSON(toldGLM("one"))
+	chatOne = chatOne[1 : len(chatOne)-1]
 	chatHead := func(p string) string {
 		return `{"model":"z-ai/glm-5.3-flash","messages":[{"role":"system","content":"You are opencode."},{"role":"user","content":"` + p + `"}`
 	}
@@ -129,8 +132,8 @@ func noteXCases() []noteXCase {
 			}},
 		{name: "chat-completions", harness: "opencode", upstreamVar: "AGENTBUS_TEST_OPENROUTER_UPSTREAM",
 			firstVar: "ABTEST_FAKE_OPENCODE_BODY", afterVar: "ABTEST_FAKE_OPENCODE_AFTER",
-			first: chatHead("@PROMPT@") + chatTail, step1: chatHead("one") + chatStep("k1") + chatTail,
-			step2: chatHead("one") + chatStep("k1") + chatStep("k2") + chatTail,
+			first: chatHead("@PROMPT@") + chatTail, step1: chatHead(chatOne) + chatStep("k1") + chatTail,
+			step2: chatHead(chatOne) + chatStep("k1") + chatStep("k2") + chatTail,
 			compacted: `{"model":"z-ai/glm-5.3-flash","messages":[{"role":"system","content":"You are opencode."},{"role":"user","content":"Summary: listed files."}` +
 				chatStep("k3") + chatTail,
 			afterSummary: 2, reply: opencodeStreamedReply, conversation: "messages",
@@ -140,7 +143,7 @@ func noteXCases() []noteXCase {
 			againSummary: 2,
 			note:         func(s string) string { return `{"role":"user","content":` + quoteJSON(notice.Of(notice.Note, s)) + `}` },
 			agent: func(x *xproc) string {
-				code, b := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
+				code, b := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": "GLM", "harness": "opencode",
 					"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}))
 				var ag struct {
 					ID string `json:"id"`

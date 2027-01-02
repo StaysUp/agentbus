@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -39,12 +40,12 @@ type Turn struct {
 	// NotBefore is the job's, while it is queued and no runner has taken it.
 	NotBefore *time.Time `json:"not_before,omitempty" doc:"For a queued turn with a start time, such as one that continues a turn whose vendor could not be reached: the turn starts no earlier than this. Past it and still queued, it waits as any turn does. Absent when it has no start time, and once a runner took it or it ended."`
 	// Machine is filled by withMachines alone, for the list and the single turn.
-	Machine string `json:"machine,omitempty" doc:"The machine the turn ran on (con_ and 16 hex digits), as id in GET /api/v0/runners names it: the runner on its turn.taken, the latest one if there are several. For a turn that still waits, the machine that will run it, when only one may: the one its folder or its session's earlier work is on. A machine removed since is still named. Absent means not known: any machine may still take the turn, it ended before a runner started on it, or the record does not say, as for a turn from before 0.7.2, the first to record turn.taken."`
+	Machine string `json:"machine,omitempty" names:"machine,leave" doc:"The machine the turn ran on (con_ and 16 hex digits), as id in GET /api/v0/runners names it: the runner on its turn.taken, the latest one if there are several. For a turn that still waits, the machine that will run it, when only one may: the one its folder or its session's earlier work is on. A machine removed since is still named. Absent otherwise means not known: any machine may still take the turn, it ended before a runner started on it, or the record does not say, as for a turn from before 0.7.2, the first to record turn.taken."`
 	// WaitReason and WaitWhy are filled by withMachines alone, for a turn
 	// that waits for its agent's needs, or for a machine whose runner is
-	// finishing.
-	WaitReason string `json:"wait_reason,omitempty" doc:"For a queued turn: why it waits, besides jobs ahead of it, when that is known. runner_finishing: the runner of the machine it will run on (machine) was asked to stop and finishes its running turns first, taking no new ones, as at an upgrade (finishing in GET /api/v0/runners): the runner is being replaced, and the turn starts on the next one once those turns have ended. needs_unmet: no connected machine it may run on has all that its agent's package needs (from.needs on the agent), or none has said yet; it starts on the first that has. Needs never end a turn. Absent when nothing is known of it, as for a turn that waits for a free runner."`
-	WaitWhy    string `json:"wait_why,omitempty" doc:"wait_reason in words for the person, such as: The runner of build-box is being replaced: new turns start when its running turns end (1 still running). For needs_unmet it says what is missing and how to get it, in at most 300 bytes, and names a machine and what is on it only to a key that may list machines (listRunners). What an agent made from a package file needs is told only to a key that may read the agent (getAgent or listAgents). A step of an automation, whose answer the record keeps, is told neither. Absent with wait_reason."`
+	// finishing or does not run.
+	WaitReason string `json:"wait_reason,omitempty" doc:"For a queued turn: why it waits, besides jobs ahead of it, when that is known. runner_finishing: the runner of the machine it will run on (machine) was asked to stop and finishes its running turns first, taking no new ones, as at an upgrade (finishing in GET /api/v0/runners): the runner is being replaced, and the turn starts on the next one once those turns have ended. needs_unmet: no connected machine it may run on has all that its agent needs (from.needs and needs on the agent), or none has said yet; it starts on the first that has. Needs never end a turn. machine_offline: only one machine may run it (machine), and that one is not connected, for a turn of an agent and a command alike: it joined and its runner has not run yet, or it ran and went away; the turn starts once its runner runs. A removed machine is none of these. More reasons may come: read one you do not know by wait_why. Absent when nothing is known of it, as for a turn that waits for a free runner."`
+	WaitWhy    string `json:"wait_why,omitempty" doc:"wait_reason in words for the person, such as: The runner of build-box is being replaced: new turns start when its running turns end (1 still running). For needs_unmet it says what is missing and how to get it, in at most 300 bytes, and names a machine and what is on it only to a key that may list machines (listRunners). For machine_offline it says what to run on the machine, as not_running in GET /api/v0/runners does, and with no name or address to a key that may not list machines. What an agent made from a package file needs, or one with needs of its own, is told only to a key that may read the agent (getAgent or listAgents). A step of an automation, whose answer the record keeps, is told neither. Absent with wait_reason."`
 }
 
 // TurnList is a page of turns.
@@ -192,6 +193,34 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		}
 		tq.Limit = n
 	}
+	// Each turn is asked of the caller's policy in its session, before the page is cut,
+	// so a page is full of what the caller may read. The door asked the session query's,
+	// when sent.
+	c := callerOf(r)
+	may := func(session string) bool { return c.keepsIn("listTurns", session) }
+	if tq.Session == "" && !(policy.SeesAll(c.Chain) && policy.Everything(c.Chain)) {
+		reads, kept := 0, make(map[string]bool)
+		tq.Keep = func(sessions []string) (map[string]bool, error) {
+			// A first read tells most callers all they need. One of few turns goes on, over
+			// others', and who made every session is kept with the session list.
+			var err error
+			if reads++; reads == 2 {
+				_, err = a.cfg.Store.Sessions(-1, 0, 1, func(all []store.Session) ([]store.Session, error) { return nil, c.knowRows(all) })
+			}
+			if err == nil {
+				err = c.know(sessions)
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, s := range sessions {
+				if _, asked := kept[s]; !asked {
+					kept[s] = may(s)
+				}
+			}
+			return kept, c.failed()
+		}
+	}
 	list, err := a.cfg.Store.Turns(tq)
 	if err != nil {
 		a.internal(w)
@@ -246,17 +275,23 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 	for _, j := range never {
 		out.Turns = append(out.Turns, a.waiting(j))
 	}
-	// Each turn is asked of the caller's policy in its session: one it may
-	// not read is left out (the door asked the session query's, when sent).
-	c := callerOf(r)
+	// Those that did not start are the queue's, and asked here.
+	in := make([]string, len(out.Turns))
+	for i, t := range out.Turns {
+		in[i] = t.Session
+	}
+	if err := c.know(in); err != nil {
+		a.internal(w)
+		return
+	}
 	kept := out.Turns[:0]
 	for _, t := range out.Turns {
-		if c.keepsIn("listTurns", t.Session) {
+		if may(t.Session) {
 			kept = append(kept, t)
 		}
 	}
 	out.Turns = kept
-	if err := errors.Join(a.withMachines(c, out.Turns), a.withTitles(c, originsOf(out.Turns))); err != nil {
+	if err := errors.Join(a.withMachines(c, out.Turns), a.withOrigins(c, originsOf(out.Turns))); err != nil {
 		a.internal(w)
 		return
 	}
@@ -275,9 +310,11 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 	if err != nil {
 		return err
 	}
+	see := a.seenBy(c)
 	var waits []string
 	for i := range turns {
 		t := &turns[i]
+		t.Error = see.removedTold(t.Error, t.ErrorOf, t.ID)
 		// Only a machine's id is answered, never a sign-in's (run_...).
 		if queue.ConnectorShape.MatchString(taken[i]) {
 			t.Machine = taken[i]
@@ -296,13 +333,17 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 	if err != nil {
 		return err
 	}
+	view, err := a.machinesFor(c, "listRunners")
+	if err != nil {
+		return err
+	}
 	bound := false // some waiting turn waits for one machine
 	for i := range turns {
 		if t := &turns[i]; t.Machine == "" && t.StartedSeq == 0 && t.Ended == nil {
 			t.Machine = fixed[t.ID]
 			bound = bound || t.Machine != ""
 			if p, ok := placed[t.ID]; ok {
-				if why := p.WaitWhy(seesMachines(c), !p.File || a.seesAgent(c, p.Agent)); why != "" {
+				if why := p.For(view.has, view.names).WaitWhy(listsMachines(c), !p.Private || a.seesAgent(c, p.Agent)); why != "" {
 					t.WaitReason, t.WaitWhy = waitNeedsUnmet, why
 				}
 			}
@@ -312,8 +353,10 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 		return nil
 	}
 	// A turn that waits for a machine whose runner is finishing says so
-	// (queue.Runner.FinishingNow): the runner reports it, this only reads it. Not
-	// one whose needs the machine lacks: the next runner there cannot start it.
+	// (queue.Runner.FinishingNow): the runner reports it, this only reads it. So does
+	// one whose machine is not connected (queue.Runner.OfflineWhy). Not one whose
+	// needs the machine lacks: the next runner there cannot start it. A removed
+	// machine has no row here.
 	rows, err := a.cfg.Queue.MachineRows(queue.DefaultTeam)
 	if err != nil {
 		return err
@@ -323,16 +366,23 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 	for _, id := range waits {
 		waiting[id] = true
 	}
-	why := map[string]string{}
+	type wait struct{ reason, why string }
+	why := map[string]wait{}
 	for _, rn := range rows {
+		named, name := view.names(rn.MachineID()), rn.Name
+		if !named {
+			name = "its machine"
+		}
 		if f := rn.FinishingNow(now); f != nil {
-			why[rn.MachineID()] = runnerFinishingWhy(rn.Name, f.Turns)
+			why[rn.MachineID()] = wait{waitRunnerFinishing, runnerFinishingWhy(name, f.Turns)}
+		} else if off := rn.OfflineWhy(now, named); off != "" {
+			why[rn.MachineID()] = wait{waitMachineOffline, off}
 		}
 	}
 	for i := range turns {
 		t := &turns[i]
 		if w, ok := why[t.Machine]; ok && waiting[t.ID] && t.WaitReason == "" {
-			t.WaitReason, t.WaitWhy = waitRunnerFinishing, w
+			t.WaitReason, t.WaitWhy = w.reason, w.why
 		}
 	}
 	return nil
@@ -341,6 +391,10 @@ func (a *API) withMachines(c *caller, turns []Turn) error {
 // waitNeedsUnmet is a turn's wait_reason while no connected machine it may run on
 // has what its agent's package needs (queue.Placement.WaitWhy).
 const waitNeedsUnmet = "needs_unmet"
+
+// waitMachineOffline is a turn's wait_reason while the one machine that may run it is
+// not connected.
+const waitMachineOffline = "machine_offline"
 
 // waitRunnerFinishing is a turn's wait_reason while the runner of its
 // machine finishes its running turns before it stops.
@@ -354,35 +408,6 @@ func runnerFinishingWhy(name string, turns int) string {
 		return why + " (" + strconv.Itoa(turns) + " still running)."
 	}
 	return why + "."
-}
-
-// withTitles fills the title of the automation each origin names, by its run, in one
-// read, as c may read it. Each is copied first: what was read may be kept.
-func (a *API) withTitles(c *caller, origins []**event.Origin) error {
-	var runs []string
-	origins = slices.DeleteFunc(origins, func(o **event.Origin) bool { return *o == nil || (*o).Run == "" })
-	for _, o := range origins {
-		runs = append(runs, (*o).Run)
-	}
-	titles, err := a.cfg.Store.RunTitles(runs)
-	if err != nil {
-		return err
-	}
-	see := a.seenBy(c)
-	for _, o := range origins {
-		told := **o
-		told.Title = titles[told.Run]
-		see.shows(&told, "getTurn")
-		*o = &told
-	}
-	return nil
-}
-
-func originsOf(turns []Turn) (out []**event.Origin) {
-	for i := range turns {
-		out = append(out, &turns[i].Origin)
-	}
-	return out
 }
 
 // neverStarted is the jobs whose turn ended before it started, such as a
@@ -432,7 +457,7 @@ func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	one := []Turn{t}
-	if err := errors.Join(a.withMachines(callerOf(r), one), a.withTitles(callerOf(r), originsOf(one))); err != nil {
+	if err := errors.Join(a.withMachines(callerOf(r), one), a.withOrigins(callerOf(r), originsOf(one))); err != nil {
 		a.internal(w)
 		return
 	}
@@ -645,11 +670,15 @@ func (a *API) getSession(w http.ResponseWriter, r *http.Request, id string) {
 		a.internal(w)
 		return
 	}
+	if err := a.withAgentNames(callerOf(r), []*Session{&out.Session}); err != nil {
+		a.internal(w)
+		return
+	}
 	if err := a.withMine(callerOf(r), []*Session{&out.Session}); err != nil {
 		a.internal(w)
 		return
 	}
-	if err := a.withTitles(callerOf(r), []**event.Origin{&out.Session.Origin}); err != nil {
+	if err := a.withOrigins(callerOf(r), originsOfSessions([]*Session{&out.Session})); err != nil {
 		a.internal(w)
 		return
 	}

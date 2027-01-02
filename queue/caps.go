@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/harness"
-	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/needs"
 )
 
 // Capabilities is what one runner reports of itself. Runners hold no
@@ -20,6 +20,9 @@ import (
 type Capabilities struct {
 	OS   string `json:"os,omitempty"`
 	Arch string `json:"arch,omitempty"`
+	// Version is the runner's AgentBus release, or dev for a source build. ""
+	// from a runner of 0.7.8 or before, which reports none. It routes nothing.
+	Version string `json:"version,omitempty"`
 	// Isolation was the names of the isolation backends the build knew,
 	// retired in 0.6.11 for what the runner found it can do (Copies, and
 	// each folder's Method). A runner of an earlier 0.6.11 build still
@@ -33,6 +36,11 @@ type Capabilities struct {
 	// space on its disk (storage.go). Nil from a runner before protocol 16,
 	// and until its first walk of the folder ends.
 	Storage *StorageReport `json:"storage,omitempty"`
+	// Load is the machine's memory and CPU, as its runner last measured them
+	// (load.go). Nil from a runner before protocol 29, which sends it only to a
+	// control of 29 or more, before its first probe has ended, and from a
+	// system it cannot read.
+	Load *LoadReport `json:"load,omitempty"`
 	// CLIs: one row per registry CLI (and, from 0.7.1, per custom agent,
 	// named CUSTOM_ and its name): installed, its version, and whether it is
 	// logged in. Nil until the runner's first probe has ended. Protocol 9
@@ -64,8 +72,8 @@ type Capabilities struct {
 	Scratch bool `json:"scratch,omitempty"`
 	// Wall is the runner's last probe of the wall it can put around a turn's
 	// processes (package wall, plans/DESIGN_one_wall.md). Nil until its
-	// first wall probe ends, and from a runner of a build before 0.6.9, which
-	// never takes a walled job (wallTake).
+	// first wall probe ends, from a runner of a build before 0.6.9, and from one
+	// of 0.8 on, which probes for none. It routes nothing.
 	Wall *WallReport `json:"wall,omitempty"`
 	// Role was RoleConnector for a connector of a build before 0.5. A
 	// runner stored with it is listed as such; none may report it now.
@@ -117,12 +125,12 @@ type WallReport struct {
 	// InPlace says the runner's build puts a wall around a turn in the folder
 	// as it is, too (protocol 20), whether or not it can build one now. A
 	// runner of an older build says nothing of it: it runs every such turn
-	// with no wall, so it is never handed one that has the box (wallTake).
+	// with no wall.
 	InPlace bool `json:"in_place,omitempty"`
 }
 
-// Retired is a key a runner of an older build still sends: a strict decode
-// accepts it, nothing of it is read or kept, and it is never sent.
+// Retired is a key a runner of an older build still sends, or a job an older
+// release stored still holds (readSpec): a strict decode accepts it, nothing of it is read or kept, and it is never sent.
 type Retired struct{}
 
 // UnmarshalJSON reads nothing.
@@ -166,7 +174,7 @@ const MaxFolders = 1000
 var (
 	ConnectorShape = regexp.MustCompile(`^con_[0-9a-f]{16}$`)
 	FolderRefShape = regexp.MustCompile(`^fld_[0-9a-f]{16}$`)
-	labelShape     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}(@[A-Za-z0-9][A-Za-z0-9.+-]{0,63})?$`)
+	labelShape     = regexp.MustCompile(`^` + needs.LabelName + `(@[A-Za-z0-9][A-Za-z0-9.+-]{0,63})?$`)
 )
 
 // LabelOK says a label is a name, 1 to 64 of A-Z, a-z, 0-9 and . _ : -,
@@ -184,7 +192,7 @@ func (c Capabilities) Check() string {
 	if c.Role != "" {
 		return "agentbus connector was retired in 0.5: run agentbus runner on the folder's machine, with the same data folder"
 	}
-	if len(c.Folders) > MaxFolders || len(c.CLIs) > 64 || len(c.OS) > 32 || len(c.Arch) > 32 {
+	if len(c.Folders) > MaxFolders || len(c.CLIs) > 64 || len(c.OS) > 32 || len(c.Arch) > 32 || len(c.Version) > 128 {
 		return "capabilities lists too much"
 	}
 	if len(c.Folders) > 0 && mid == "" {
@@ -208,6 +216,9 @@ func (c Capabilities) Check() string {
 		return "capabilities.copies.overlay_why is at most 1024 bytes"
 	}
 	if msg := c.Storage.check(); msg != "" {
+		return msg
+	}
+	if msg := c.Load.check(); msg != "" {
 		return msg
 	}
 	if f := c.Finishing; f != nil && (f.Turns < 0 || f.Turns > 1<<16) {
@@ -247,18 +258,13 @@ var harnessTake = `(j.session IS NOT NULL AND EXISTS (SELECT 1 FROM copies s WHE
 		WHERE json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.installed'))
 	OR NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.clis') h WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL
 		AND json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.installed')
-		AND (COALESCE(json_extract(j.spec, '$.machine'), '') = '' OR json_extract(j.spec, '$.machine') = json_extract(o.caps, '$.machine'))
+		AND (` + jobMachine("j") + ` IS NULL OR ` + jobMachine("j") + ` = ` + machineColOf("o") + `)
 		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l WHERE NOT ` + hasLabel("o", "l.value") + `))`
 
-// machineTake: a job that names a machine (spec.machine) goes to the runner
-// on that machine and no other. A session runs on the machine that holds its
-// folder. One exception keeps a session made before 0.5 going: a next job of
-// a session whose copy another machine holds (its first turn was built there
-// from a snapshot) stays with that machine (copyHeldBy). Folder jobs never take it:
-// one is always the folder's own machine's.
-var machineTake = `COALESCE(json_extract(j.spec, '$.machine'), '') = ''
-	OR json_extract(j.spec, '$.machine') = json_extract(r.caps, '$.machine')
-	OR (j.kind NOT IN ` + folderKinds + ` AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team AND ` + copyHeldBy("s", "r") + `))`
+// machineTake: a job goes to a runner on its machine (jobMachine) and no other,
+// and one with no machine yet to any. A session runs on the machine that holds its
+// folder.
+var machineTake = jobMachine("j") + ` IS NULL OR (` + machineColOf("r") + ` != '' AND ` + jobMachine("j") + ` = ` + machineColOf("r") + `)`
 
 // folderKinds are the jobs a runner does to its machine's folders, not in a
 // session's copy: they take a runner's folder places (Take), not its turn
@@ -274,40 +280,6 @@ const FolderCapacity = 4
 
 // SpaceShape is an old copy's id on its runner: a job id.
 var SpaceShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
-
-// boxInPlace says a turn job runs in the box: it does not ask for no box (NoBox).
-// A job that says nothing of the box is one.
-// A turn in a boxed scratch is one whatever it asks (NoBox).
-var boxInPlace = `(j.kind = 'turn' AND (COALESCE(json_extract(j.spec, '$.agent_box'), '') != '` + policy.BoxNone + `' OR ` + scratchBoxed("j") + `))`
-
-// wallOf is the wall a job's turn runs in, from the job itself: the one wall for
-// every turn in the box: the rule create stamps as spec.wall (WallOf). It is read
-// from the job's own fields, never the stamp, so a job queued before the stamp
-// existed (by a build before 0.6.9, then taken again after a lapsed attempt,
-// or found again by an idempotent retry) needs the wall all the same (found
-// in review 2026-11-28).
-var wallOf = `(CASE WHEN ` + boxInPlace + ` THEN '` + WallCopy + `' ELSE '' END)`
-
-// wallTake: a job whose turn runs in a wall (wallOf) goes to a runner whose
-// last wall probe lists that level. When no runner that could take the job
-// (seen within RunnerFresh, on the job's machine, with every label it asks
-// for) lists it, a runner that reported a wall probe at all may take it, and
-// refuses it with the probe's reason, so the turn ends failed with it. A
-// runner that reported no probe (one of a build before 0.6.9, which does not
-// know the field, or one whose first probe has not ended) never takes a
-// walled job: it would run the turn without the wall. A turn in the box in the
-// folder as it is (boxInPlace) goes, by both rules, only to a runner whose
-// build walls such a turn (WallReport.InPlace), so on a machine whose runner
-// is older it waits until the runner is updated. Its parameter is the
-// freshness cut, as harnessTake's.
-var wallTake = wallOf + ` = ''
-	OR (NOT ` + boxInPlace + ` OR COALESCE(json_extract(r.caps, '$.wall.in_place'), 0) != 0) AND (
-	EXISTS (SELECT 1 FROM json_each(r.caps, '$.wall.levels') l WHERE l.value = ` + wallOf + `)
-	OR (json_extract(r.caps, '$.wall') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.wall.levels') l
-		WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL AND l.value = ` + wallOf + `
-		AND (NOT ` + boxInPlace + ` OR COALESCE(json_extract(o.caps, '$.wall.in_place'), 0) != 0)
-		AND (COALESCE(json_extract(j.spec, '$.machine'), '') = '' OR json_extract(j.spec, '$.machine') = json_extract(o.caps, '$.machine'))
-		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') x WHERE NOT ` + hasLabel("o", "x.value") + `))))`
 
 // labelsTake: a job with labels goes only to a runner with every one.
 var labelsTake = `NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l WHERE NOT ` + hasLabel("r", "l.value") + `)`
@@ -388,8 +360,8 @@ func (r Runner) FolderRows(now time.Time) []RunnerFolder {
 type RunnerFolder struct {
 	Ref     string `json:"ref" doc:"The folder's reference: name it as folder_ref."`
 	Name    string `json:"name" doc:"The last part of the folder's path, for a screen. The path stays on the folder's machine."`
-	Machine string `json:"machine" doc:"The machine that holds the folder (con_ and 16 hex digits): a session in it names it as machine, and runs there."`
-	Runner  string `json:"runner" doc:"The machine whose runner reported it, by its id: the same as machine, as GET /api/v0/runners names it."`
+	Machine string `json:"machine" names:"machine,leave" doc:"The machine that holds the folder (con_ and 16 hex digits): a session in it names it as machine, and runs there."`
+	Runner  string `json:"runner" names:"machine,leave" doc:"The machine whose runner reported it, by its id: the same as machine, as GET /api/v0/runners names it."`
 	// Method and Fallback are the machine's own choice (FolderInfo).
 	Method   string     `json:"method,omitempty" doc:"Retired in 0.7.7 with Copy: no runner reports it."`
 	Fallback string     `json:"fallback,omitempty" doc:"Retired in 0.7.7 with Copy: no runner reports it."`
@@ -497,6 +469,9 @@ func addColumns(db *sql.DB) error {
 		{"notes", "claimed", "TEXT"},
 		// 0.7.3: an attempt keeps the lines its turn started with (live.go).
 		{"attempts", "lines", "TEXT"},
+		// 0.8.3: its agent's files, path to hash and size, as its start took
+		// them (PinFiles).
+		{"attempts", "files", "TEXT"},
 		// 0.7.2: what the record does not hold yet, and why an on ended
 		// (due.go).
 		{"jobs", "asked_due", "INTEGER"},
@@ -510,27 +485,34 @@ func addColumns(db *sql.DB) error {
 		{"ons", "skipped", "TEXT"},
 		{"ons", "skip_due", "INTEGER"},
 		// 0.7.2: the machines' facts the record does not hold yet (due.go,
-		// gone.go): a request to join and its end, and a runner gone, when
-		// control found it so (gone, cleared when it asks again; went keeps
-		// it), and back, when it asked again. A runner quiet at the upgrade
+		// gone.go): a runner gone, when control found it so (gone, cleared when
+		// it asks again; went keeps it), and back, when it asked again. A runner quiet at the upgrade
 		// is told gone once.
-		{"logins", "asked_due", "INTEGER"},
-		{"logins", "over_due", "INTEGER"},
-		// 1 once its runner.asked was marked: only such a request's end
-		// is told (due.go).
-		{"logins", "asked", "INTEGER"},
 		{"runners", "gone", "INTEGER"},
 		{"runners", "went", "INTEGER"},
 		{"runners", "back", "INTEGER"},
 		{"runners", "gone_due", "INTEGER"},
 		{"runners", "back_due", "INTEGER"},
-		// When a sign-in that named no machine first named one, and its
-		// mark (runner.enrolled).
+		// When the machine joined, or a runner that named none first named
+		// one, and its mark (runner.enrolled).
 		{"runners", "named", "INTEGER"},
 		{"runners", "named_due", "INTEGER"},
-		// 0.7.7: a scratch's mark, written once as it is made (scratch.go,
-		// scratchBoxed). A scratch made before it is unmarked, as it was.
+		// 0.8.1: the address the machine joined at (Runner.Server).
+		{"runners", "server", "TEXT NOT NULL DEFAULT ''"},
+		// The key the runner was born with (Runner.Key). "" for one from before.
+		{"runners", "key", "TEXT NOT NULL DEFAULT ''"},
+		// 0.8.1: who made the code the machine joined with, as the record's by
+		// (Join).
+		{"runners", "actor", "TEXT NOT NULL DEFAULT ''"},
+		// 0.8.3: a key's rules for the keys below it (RulesAbove), and each change's.
+		{"api_keys", "rules", "TEXT NOT NULL DEFAULT ''"},
+		{"key_changes", "rules", "TEXT NOT NULL DEFAULT ''"},
+		// 0.7.7 and 0.7.8 marked a scratch boxed here. Nothing reads or writes
+		// it since (scratch.go).
 		{"copies", "boxed", "INTEGER NOT NULL DEFAULT 0"},
+		// How often the agent was changed (agentChangedTx). An agent saved
+		// before the column is at 0 until its next one.
+		{"agents", "version", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {

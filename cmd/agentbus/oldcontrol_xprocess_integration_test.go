@@ -53,7 +53,10 @@ func newOldDoor(t *testing.T, control string) *oldDoor {
 		switch r.URL.Path {
 		case "/docs/llms.txt":
 			io.WriteString(w, "# AgentBus 0.7.7: the guide\n\nThis guide is for an agent")
-		case "/api/v0/runner/login", "/api/v0/runner/heartbeat", "/api/v0/runner/take":
+		case "/api/v0/runner/join": // no route of it: it asks for a token first
+			w.WriteHeader(http.StatusUnauthorized)
+			json.NewEncoder(w).Encode(map[string]string{"error": "a valid bearer token is required"})
+		case "/api/v0/runner/heartbeat", "/api/v0/runner/take":
 			d.refused.Add(1)
 			w.Header().Set(jobs.ReplyHeader, jobs.ReplyControl)
 			w.WriteHeader(http.StatusBadRequest)
@@ -82,7 +85,7 @@ func TestXProcANewerMachineIsToldThatControlIsOlder(t *testing.T) {
 	// agentbus join.
 	home, folder := t.TempDir(), t.TempDir()
 	join := exec.Command(x.bin, "join", door.URL, "-name", "box")
-	join.Env = append(ownEnv(t).Environ(), runnerFolderEnv(home))
+	join.Env = append(ownEnv(t).Environ(), runnerFolderEnv(home), joinCodeEnv+"="+joinCodeOf(t, x, ""))
 	out, err := join.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "agentbus join: "+line+". Then run agentbus join again\n") {
 		t.Fatalf("agentbus join: %v\n%s", err, out)

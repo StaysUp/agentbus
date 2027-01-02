@@ -23,6 +23,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/packages/packagestest"
@@ -414,7 +415,7 @@ func TestRevokedKeyIsRefusedFromItsNextUse(t *testing.T) {
 	if resp, body := trade(t, e.srv, made.Code, e.srv.URL, nil); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("a code the revoked key made still trades: %d %s", resp.StatusCode, body)
 	}
-	if _, ok := e.api.take(free); !ok {
+	if _, ok := e.api.signin.Take(free, time.Now()); !ok {
 		t.Error("a code no key made was dropped by the revoke")
 	}
 }
@@ -657,7 +658,11 @@ func TestNothingEndsAKeyAboveIt(t *testing.T) {
 	mid := makeKeyAs(t, e, token, "mid")
 	low := makeKeyAs(t, e, mid.Key, "low")
 	beside := makeKeyAs(t, e, token, "beside")
-	for name, id := range map[string]string{"the root": root.Keys[0].ID, "the one above": mid.ID, "one beside": beside.ID} {
+	// The first key shares what it made; the root itself nobody shares.
+	if code, raw := with(t, e, low.Key, "DELETE", "/api/v0/keys/"+root.Keys[0].ID, ""); code != http.StatusNotFound {
+		t.Errorf("low revoking the root: %d %s, want 404", code, raw)
+	}
+	for name, id := range map[string]string{"the one above": mid.ID, "one beside": beside.ID} {
 		if code, raw := with(t, e, low.Key, "DELETE", "/api/v0/keys/"+id, ""); code != http.StatusForbidden || !strings.Contains(raw, "its own or below it") {
 			t.Errorf("low revoking %s: %d %s, want 403", name, code, raw)
 		}
@@ -742,7 +747,7 @@ func TestARunningTurnOutlivesItsKeys(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	ag := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Worker","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Worker","harness":"claude","access":"subscription","mode":"direct"}`))
 	k := makeKeyAs(t, e, token, "asks")
 	sid := e.newSession(t, t.TempDir(), false)
 	j, err := e.q.JobByTurn(queue.DefaultTeam, startTurnAs(t, e, k.Key, sid, ag.ID))
@@ -817,12 +822,12 @@ func TestAnAgentHasAKeyOfItsOwn(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	maker := makeKeyAs(t, e, token, "maker")
-	code, raw := with(t, e, maker.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Made","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	code, raw := with(t, e, maker.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Made","harness":"claude","access":"subscription","mode":"direct"}`))
 	var made SavedAgent
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &made) != nil || made.KeyID == "" {
 		t.Fatalf("make an agent: %d %s, want 201 with key_id", code, raw)
 	}
-	own := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Own","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	own := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Own","harness":"claude","access":"subscription","mode":"direct"}`))
 	l, raw := listKeysAs(t, e, token)
 	found := false
 	for _, k := range l.Keys {
@@ -1369,6 +1374,9 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 				return
 			}
 			gone := makeKeyAs(t, e, token, "rev-"+rt.op)
+			if rt.res == policy.Machine { // its own, so the door passes it
+				giveMachine(t, e, strings.Split(tc.path, "/")[4], gone.ID)
+			}
 			var before string
 			rec := serveHooked(t, e, gone.Key, rt.method, tc.path, tc.body, tc.hdrs, func() {
 				if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+gone.ID, ""); code != http.StatusNoContent {
@@ -1389,7 +1397,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 				}
 				live := makeKeyAs(t, e, token, "live-"+rt.op)
 				switch rt.op {
-				case "updateAgent", "removeAgent", "removeAutomation", "removeOn", "endSignIn": // the first key made what they name, or holds it
+				case "updateAgent", "removeAgent", "putAgentFile", "removeAgentFile", "removeAutomation", "removeOn", "endSignIn": // the first key made what they name, or holds it
 					live.Key = token
 				}
 				mcpBefore := e.store.Last()
@@ -1419,8 +1427,11 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 			// Now run the exact same request with a live key to prove it reaches
 			// the real write and the revoked attempt did not mutate the target.
 			live := makeKeyAs(t, e, token, "live-"+rt.op)
+			if rt.res == policy.Machine {
+				giveMachine(t, e, strings.Split(tc.path, "/")[4], live.ID)
+			}
 			switch rt.op {
-			case "updateAgent", "removeAgent", "removeAutomation", "removeOn", "endSignIn": // the first key made what they name, or holds it
+			case "updateAgent", "removeAgent", "putAgentFile", "removeAgentFile", "removeAutomation", "removeOn", "endSignIn": // the first key made what they name, or holds it
 				live.Key = token
 			}
 			var rd io.Reader
@@ -1543,14 +1554,6 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 		for _, k := range keys {
 			fmt.Fprintf(&b, "%s,", k.ID)
 		}
-		logins, err := e.q.PendingLogins(queue.DefaultTeam)
-		if err != nil {
-			t.Fatal(err)
-		}
-		fmt.Fprintf(&b, "|logins=%d:", len(logins))
-		for _, l := range logins {
-			fmt.Fprintf(&b, "%s,", l.ID)
-		}
 		runners, err := e.q.Runners(queue.DefaultTeam)
 		if err != nil {
 			t.Fatal(err)
@@ -1586,9 +1589,7 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 		for _, s := range kept {
 			fmt.Fprintf(&b, "%s=%s,", s.Name, s.Version)
 		}
-		e.api.signin.mu.Lock()
-		fmt.Fprintf(&b, "|codes=%d", len(e.api.signin.codes))
-		e.api.signin.mu.Unlock()
+		fmt.Fprintf(&b, "|codes=%d+%d", e.api.signin.Len(), e.api.cfg.Jobs.JoinCodes.Len())
 		return b.String()
 	}
 
@@ -1614,16 +1615,6 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 		t.Fatal(err)
 	}
 
-	// Seed pending logins for approve & refuse.
-	loginApprove, err := e.q.StartLogin(queue.DefaultTeam, "new-a", nil, queue.HashToken("tok-lgn-a"), "BCDFGHJK", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loginRefuse, err := e.q.StartLogin(queue.DefaultTeam, "new-b", nil, queue.HashToken("tok-lgn-b"), "JKLMNPQR", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	// Seed saved agents for update & remove, plus one for turns/sessions.
 	agRun, err := agStore.Create(agents.Fields{Name: "Run Agent", Harness: "claude", Access: agents.Subscription, Mode: settings.ModeDirect})
 	if err != nil {
@@ -1633,6 +1624,12 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 	if err != nil {
 		t.Fatal(err)
 	}
+	agFiles, err := agStore.Create(agents.Fields{Name: "Files Agent", Harness: "claude", Access: agents.Subscription, Mode: settings.ModeDirect,
+		Files: map[string]homefiles.File{"CLAUDE.md": homefiles.FileOf([]byte("rules"))}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.Files = fileStoreIn(t, filepath.Join(t.TempDir(), "files"))
 	agDel, err := agStore.Create(agents.Fields{Name: "Del Agent", Harness: "claude", Access: agents.Subscription, Mode: settings.ModeDirect})
 	if err != nil {
 		t.Fatal(err)
@@ -1706,7 +1703,8 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 	}
 	mkSess := func(name string) string {
 		t.Helper()
-		if _, err := e.store.AppendOnce(event.Event{ID: "sc_" + name, Kind: event.SessionCreated, Time: time.Now().UTC(), Session: name, Workspace: wsBase}); err != nil {
+		if _, err := e.store.AppendOnce(event.Event{ID: "sc_" + name, Kind: event.SessionCreated, Time: time.Now().UTC(), Session: name, Workspace: wsBase,
+			Owners: []string{e.api.cfg.Keys.(queueKeys).first}}); err != nil {
 			t.Fatal(err)
 		}
 		return name
@@ -1766,7 +1764,8 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 
 	// Seed a spare key to revoke, and a sign-in to end.
 	spareKey := makeKeyAs(t, e, token, "spare-target")
-	signIn, _, err := e.q.CreateSignIn(queue.DefaultTeam, "cockpit", nil, "h-route-signin", nil, time.Now())
+	holder := makeKeyAs(t, e, token, "holds a sign-in") // one the first key shares: its own is not there for another
+	signIn, _, err := e.q.CreateSignIn(queue.DefaultTeam, "cockpit", queue.PersonBy(queue.Cause{}, holder.ID, holder.Name, ""), "h-route-signin", nil, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1799,6 +1798,8 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 		"PATCH /api/v0/sessions/{id}":                     {path: "/api/v0/sessions/" + sMain, body: `{"title":"renamed"}`},
 		"POST /api/v0/agents":                             {path: "/api/v0/agents", body: packagestest.Agent(`{"name":"Created Agent","harness":"claude","access":"subscription","mode":"direct"}`)},
 		"PUT /api/v0/agents/{id}":                         {path: "/api/v0/agents/" + string(agEdit.ID), body: `{"name":"Edited Agent","harness":"claude","access":"subscription","mode":"direct"}`},
+		"PUT /api/v0/agents/{id}/files/{path}":            {path: "/api/v0/agents/" + string(agFiles.ID) + "/files/skills/a/new.sh", body: "echo hi"},
+		"DELETE /api/v0/agents/{id}/files/{path}":         {path: "/api/v0/agents/" + string(agFiles.ID) + "/files/CLAUDE.md"},
 		"DELETE /api/v0/agents/{id}":                      {path: "/api/v0/agents/" + string(agDel.ID)},
 		"POST /api/v0/tools":                              {path: "/api/v0/tools", body: `{"name":"all_routes_tool","description":"list turns","inputs":{"type":"object","properties":{}},"where":"control","run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`},
 		"POST /api/v0/automations":                        {path: "/api/v0/automations", body: auto("created_live")},
@@ -1811,8 +1812,7 @@ func newWriteRoutes(t *testing.T) writeRoutes {
 		"POST /api/v0/integrations/{id}/tools":            {path: "/api/v0/integrations/tooled/tools"},
 		"POST /api/v0/integrations/{id}/http/{path}":      {path: "/api/v0/integrations/routes/http/repos/o/r/labels", body: `{}`},
 		"POST /api/v0/integrations/{id}/git/{path}":       {path: "/api/v0/integrations/routes/git/o/r.git/git-upload-pack", body: `0000`, hdrs: map[string]string{"Content-Type": "application/x-git-upload-pack-request"}},
-		"POST /api/v0/runners/pending/{id}/approve":       {path: "/api/v0/runners/pending/" + loginApprove.ID + "/approve", body: `{"code":"BCDF-GHJK"}`},
-		"POST /api/v0/runners/pending/{id}/refuse":        {path: "/api/v0/runners/pending/" + loginRefuse.ID + "/refuse"},
+		"POST /api/v0/runners/codes":                      {path: "/api/v0/runners/codes"},
 		"POST /api/v0/runners/{id}/remove":                {path: "/api/v0/runners/" + offlineRunner.MachineID() + "/remove"},
 		"PUT /api/v0/runners/{id}/turns-at-once": {
 			path: "/api/v0/runners/" + onlineRunner.MachineID() + "/turns-at-once",
@@ -1894,6 +1894,8 @@ func TestATurnRevokesItsOwnKeyAlone(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	e.api.cfg.Ping = time.Hour
+	// Both turns are made before the stream opens: it reads the grants as it runs.
+	grants := map[string]run.Grant{}
 	mk := func(name, tok string) (MadeKey, queue.Job) {
 		t.Helper()
 		k := makeKeyAs(t, e, token, name)
@@ -1904,12 +1906,12 @@ func TestATurnRevokesItsOwnKeyAlone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
-			tok: {Session: sid, Turn: j.Turn, Root: sid, InFolder: true},
-		})
+		grants[tok] = run.Grant{Session: sid, Turn: j.Turn, Root: sid, InFolder: true}
 		return k, j
 	}
 	one, _ := mk("own-1", "tok_http")
+	_, j := mk("own-2", "tok_mcp")
+	e.api.cfg.RunnerTokens = fakeTurns(e.store, grants)
 	req := e.req(t, "GET", "/api/v0/events", nil)
 	req.Header.Set("Authorization", "Bearer tok_http")
 	resp, err := http.DefaultClient.Do(req)
@@ -1931,7 +1933,6 @@ func TestATurnRevokesItsOwnKeyAlone(t *testing.T) {
 			break
 		}
 	}
-	_, j := mk("own-2", "tok_mcp")
 	turn := j.Turn
 	v := callAPI(t, e, "tok_mcp", "DELETE", "/api/v0/keys/"+j.Spec.AgentKey, "")
 	if dig(v, "result", "isError") == true || resultText(v) != "HTTP 204 No Content" {
@@ -2095,7 +2096,7 @@ func TestAnEndedTurnAddsNoIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.api.cfg.Integrations = ints
-	ag := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Worker","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Worker","harness":"claude","access":"subscription","mode":"direct"}`))
 	k := makeKeyAs(t, e, token, "asks")
 	sid := e.newSession(t, t.TempDir(), false)
 	j := turnJob(t, e, startTurnAs(t, e, k.Key, sid, ag.ID))

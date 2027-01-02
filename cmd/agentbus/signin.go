@@ -1,7 +1,8 @@
 package main
 
 // The cockpit's sign-in link, like Jupyter's: agentbus up prints
-// http://127.0.0.1:<port>/?t=<code> and opens it on a desktop; the cockpit
+// http://127.0.0.1:<port>/?t=<code>, or <-url>/?t=<code>, and opens it on a
+// desktop; the cockpit
 // trades the code once for the token (api/signin.go). agentbus open
 // (open.go) gets a new code from the running service and makes its link with
 // the same signInLink. The token itself is never printed.
@@ -22,18 +23,59 @@ import (
 	"github.com/staysup/agentbus/brand"
 )
 
-// signInLink is the link that signs the cockpit in, on the address the
-// service listens on: loopback for a wildcard listener (0.0.0.0, ::), since
-// the browser is on this machine, and the address itself otherwise, so a
-// service on [::1] gets an [::1] link.
-func signInLink(listen, code string) string {
-	return "http://" + linkHost(listen) + "/?t=" + url.QueryEscape(code)
+// signInLink is the link that signs the cockpit in, at base, the address the
+// person opens control by (linkBase).
+func signInLink(base, code string) string {
+	return base + "/?t=" + url.QueryEscape(code)
 }
 
-// signInLines is what agentbus up and agentbus open print around link.
-func signInLines(link string) string {
-	return fmt.Sprintf("\nOpen the cockpit (the link works once, for %d minutes; run agentbus open for a new one):\n  %s\n\n",
+// linkBase is the start of every link and command control prints for the
+// person or another machine: public, the address given with -url, when there
+// is one; else the address the service listens on, with loopback for a
+// wildcard listener (0.0.0.0, ::), since the browser is on this machine, and
+// the address itself otherwise, so a service on [::1] gets an [::1] link. For
+// a wildcard listener with no -url the person is told to change its start
+// (everyAddressLine).
+func linkBase(listen, public string) string {
+	if public != "" {
+		return public
+	}
+	return "http://" + linkHost(listen)
+}
+
+// everyAddress says a service listening on listen, with public as its -url,
+// prints links whose start names loopback though other machines reach it:
+// it listens on every address and was given no -url.
+func everyAddress(listen, public string) bool {
+	if public != "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return host == "" || ip != nil && ip.IsUnspecified()
+}
+
+// everyAddressLine is what follows a link whose start names loopback while
+// the service listens on every address.
+func everyAddressLine(base string) string {
+	return "Control listens on every address: from another machine, change the start of the link, " + base +
+		", to the address that machine opens control by, or start control with -url set to it, such as -url https://control.example.\n\n"
+}
+
+// signInLines is what agentbus up and agentbus open print around link; every
+// adds everyAddressLine.
+func signInLines(link string, every bool) string {
+	out := fmt.Sprintf("\nOpen the cockpit (the link works once, for %d minutes; run agentbus open for a new one):\n  %s\n\n",
 		int(api.SignInTTL.Minutes()), link)
+	if every {
+		if u, err := url.Parse(link); err == nil {
+			out += everyAddressLine(u.Scheme + "://" + u.Host)
+		}
+	}
+	return out
 }
 
 // linkHost is the host and port a browser on this machine reaches a

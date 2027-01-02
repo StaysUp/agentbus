@@ -37,7 +37,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + upstream.URL})
 	x.setModelKey("openrouter", testORKey)
-	code, raw := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
+	code, raw := x.post("/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}))
 	var ag struct {
 		ID string `json:"id"`
@@ -73,7 +73,6 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 				State string `json:"state"`
 			} `json:"turn"`
 		}
-		// A Copy turn waits for the runner's first wall probe.
 		waitFor(t, "turn "+id+" to end", func() bool {
 			code, raw := x.get("/api/v0/turns/" + id)
 			v.Turn.State = ""

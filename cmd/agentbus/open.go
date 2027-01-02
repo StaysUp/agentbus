@@ -71,9 +71,14 @@ func runOpen(args []string, home string, getenv func(string) string, stdout, std
 			return 1
 		}
 		fmt.Fprint(stdout, lines)
+		if got.EveryAddress {
+			if u, err := url.Parse(got.Link); err == nil {
+				fmt.Fprint(stdout, everyAddressLine(u.Scheme+"://"+u.Host))
+			}
+		}
 		return 0
 	}
-	fmt.Fprint(stdout, signInLines(got.Link))
+	fmt.Fprint(stdout, signInLines(got.Link, got.EveryAddress))
 	if !*printOnly {
 		openBrowser(home, got.Link, getenv)
 	}
@@ -89,12 +94,12 @@ func apiSignInLines(link string) (lines string, ok bool) {
 	if err == nil {
 		code = u.Query().Get("t")
 	}
-	if code == "" || u.Host == "" {
+	if code == "" || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", false
 	}
 	// The code goes to curl on stdin, from a here-document, not in its
 	// arguments, where another user on this machine could read it while curl
-	// runs. --noproxy keeps the request on this machine when a proxy is set.
-	return fmt.Sprintf("\nThe cockpit is not packed in this build, so there is no page to open. Sign in with the API instead (the code works once, for %d minutes; run agentbus open for a new one):\n\ncurl --noproxy '*' -X POST http://%s%s -H 'Content-Type: application/json' --data-binary @- <<'EOF'\n{\"code\":\"%s\"}\nEOF\n\nTo add the cockpit, install the release: %s\n\n",
-		int(api.SignInTTL.Minutes()), u.Host, api.SignInPath, code, installCommand), true
+	// runs. --noproxy keeps a proxy set in the environment from seeing it.
+	return fmt.Sprintf("\nThe cockpit is not packed in this build, so there is no page to open. Sign in with the API instead (the code works once, for %d minutes; run agentbus open for a new one):\n\ncurl --noproxy '*' -X POST %s -H 'Content-Type: application/json' --data-binary @- <<'EOF'\n{\"code\":\"%s\"}\nEOF\n\nTo add the cockpit, install the release: %s\n\n",
+		int(api.SignInTTL.Minutes()), shellQuote(u.Scheme+"://"+u.Host+api.SignInPath), code, installCommand), true
 }

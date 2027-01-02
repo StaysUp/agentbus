@@ -13,7 +13,7 @@ import (
 // RunnerNeed is one thing a runner's machine must have: a thing by its name, or
 // an operating system.
 type RunnerNeed struct {
-	Name      string              `json:"name,omitempty" doc:"What it is: a harness, as a runner reports it, such as codex, or another name, such as browseros, which a machine has once a label on it says so (PUT /api/v0/runners/{id}/labels/{label}). Absent on a need for an operating system."`
+	Name      string              `json:"name,omitempty" doc:"What it is: a harness, as a runner reports it, such as codex, or another name, such as browseros or always-on, a label's name, which a machine has once a label on it says so (PUT /api/v0/runners/{id}/labels/{label}). Absent on a need for an operating system."`
 	Version   string              `json:"version,omitempty" doc:"The versions of name that will do: one or more of >=, >, <=, < and =, each with a version, joined by spaces, such as >=2.1.300 <3; all of them must hold, in SemVer's order. A machine has it when the version its runner found, or the version of any label of that name on it (name@version), is in the range. Absent: any version, or none known."`
 	OS        string              `json:"os,omitempty" doc:"An operating system the machine must run, as Go names it: linux, darwin (macOS) or windows. Its runner reports it; no label says it. Absent on a need for a thing by name."`
 	How       string              `json:"how" doc:"How a person gets it. Plain text, at most 1024 bytes."`
@@ -143,4 +143,26 @@ func Unmet(list []RunnerNeed, m Machine) (missing, unknown []RunnerNeed) {
 		}
 	}
 	return missing, unknown
+}
+
+// Join is the one list a turn is placed by, of its agent's package's needs
+// (from) and the agent's own (own): all of from, then each of own that from
+// does not list as it is. Unmet reads it as any other list, so both are held
+// to the one rule. Either may be empty.
+func Join(from, own []RunnerNeed) []RunnerNeed {
+	if len(own) == 0 {
+		return from
+	}
+	out := slices.Clip(from)
+	for _, n := range own {
+		if !slices.ContainsFunc(from, n.Same) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// Same says n and o ask for the same thing of a machine, whatever their texts.
+func (n RunnerNeed) Same(o RunnerNeed) bool {
+	return n.Name == o.Name && n.OS == o.OS && n.Version == o.Version
 }

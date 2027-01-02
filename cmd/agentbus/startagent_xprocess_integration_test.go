@@ -21,6 +21,7 @@ func startAgentEnv(t *testing.T, workerMode string) (x *xproc, st turnStart, wor
 	t.Helper()
 	folder = t.TempDir()
 	x = startServer(t, "claude")
+	x.sharesAll()
 	save := func(name, mode string) string {
 		t.Helper()
 		agentBody := map[string]any{"home": "person", "name": name, "harness": "claude", "access": "subscription", "mode": mode}
@@ -43,7 +44,6 @@ func startAgentEnv(t *testing.T, workerMode string) (x *xproc, st turnStart, wor
 	x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=ask someone", "ABTEST_FAKE_MCP="+string(call), "ABTEST_FAKE_MCP_OUT="+out,
 		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"start-agent"}`)
 	x.addRunner("far", folder)
-	waitWallReport(t, x, "far")
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": lead, "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": "ask someone"})
 	if code/100 != 2 {

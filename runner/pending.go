@@ -113,7 +113,7 @@ func (r *Runner) sendKept(ctx context.Context, wg *sync.WaitGroup) {
 const copyNotRead = "Copy is retired, so AgentBus did not read what this turn changed in its copy, and changed nothing there. Your folder is unchanged."
 
 // The lines from copyNotRead to keptOfCopy, kept.Space and ReasonChangesNotKept go in
-// 0.7.9. Only a runner of 0.7.6 kept such an end, for the runner that starts next.
+// 0.8. Only a runner of 0.7.6 kept such an end, for the runner that starts next.
 // Without them such a turn reads finished, and the person's folder is safe either way.
 
 // keptOfCopy makes a turn's kept end f say its changes were not kept, when it ran

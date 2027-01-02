@@ -47,7 +47,7 @@ type ModelSources struct {
 	KeyListed func(ctx context.Context, harness string) ([]byte, error)
 }
 
-var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op: "listModels", level: policy.Read, in: inNone, res: policy.Model,
+var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op: "listModels", level: policy.Read, in: inNone, open: openShared, res: policy.Model,
 	idDoc:   "A harness, such as claude. Another shape gets 404.",
 	tag:     "Agents",
 	summary: "List a harness's models",
@@ -105,7 +105,7 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
 	// recorded as action.refused.
 	c := callerOf(r)
 	f := fetchAs{refresh: q.Get("refresh") == "true"}
-	ask := policy.Ask{Action: refreshModels, On: policy.Every(policy.Model)}
+	ask := question{do: refreshModels, of: every(policy.Model)}
 	if d := c.Decide(ask); !d.Allow {
 		f.never = true
 		if f.refresh {
@@ -114,7 +114,7 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	ctx, cancel := a.outside(r.Context(), outsideLimit)
 	defer cancel()
-	writeJSON(w, http.StatusOK, ModelList{Harness: id, Access: access, List: a.modelList(ctx, h, access, f)})
+	writeJSON(w, http.StatusOK, ModelList{Harness: id, Access: access, List: a.modelList(ctx, c, h, access, f)})
 }
 
 // refreshModels is the action of the vendor call of a models list, at
@@ -134,7 +134,7 @@ func (f fetchAs) get(c *models.Cache, key, source string, fetch func() ([]models
 }
 
 // modelList is h's list on access.
-func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f fetchAs) models.List {
+func (a *API) modelList(ctx context.Context, c *caller, h harness.Harness, access string, f fetchAs) models.List {
 	info := h.Info()
 	src := a.cfg.Models
 	none := func(source, why string) models.List {
@@ -177,7 +177,7 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f
 	// own models cache (Info.ModelsCache), else the entry's fixed
 	// list. Control runs no CLI for it since 0.6.11.
 	if info.ModelsCache != "" {
-		ids, at := a.reportedModels(ctx, info.Name)
+		ids, at := a.reportedModels(ctx, c, info.Name)
 		return models.Reported(ids, at, "no runner has reported "+info.Label+"'s models yet: leave the model empty to use "+info.Label+"'s own default")
 	}
 	for _, ac := range info.Access {
@@ -189,16 +189,20 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, f
 }
 
 // reportedModels are the model names the newest report of harness's models
-// cache holds, from the runners seen within queue.RunnerFresh, and when it
-// was read.
-func (a *API) reportedModels(ctx context.Context, name string) ([]string, time.Time) {
+// cache holds, from the runners there for c seen within queue.RunnerFresh, and
+// when it was read.
+func (a *API) reportedModels(ctx context.Context, c *caller, name string) ([]string, time.Time) {
 	runners, err := a.reportedRunners(ctx)
+	if err != nil {
+		return nil, time.Time{}
+	}
+	view, err := a.machinesFor(c, "listRunners")
 	if err != nil {
 		return nil, time.Time{}
 	}
 	var ids []string
 	var at time.Time
-	for _, rn := range runners {
+	for _, rn := range view.rows(runners) {
 		for _, rep := range rn.Caps.CLIs {
 			if rep.Name == name && rep.ModelsAt != nil && rep.ModelsAt.After(at) && len(rep.Models) > 0 {
 				ids, at = rep.Models, *rep.ModelsAt

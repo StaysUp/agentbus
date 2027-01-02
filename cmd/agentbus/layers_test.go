@@ -107,20 +107,9 @@ func TestPackageLayers(t *testing.T) {
 		// models, the lists of models control reads, uses nothing of the
 		// module.
 		{[]string{"models"}, anything},
-		// netjail, which closes an agent off from the network, uses
-		// nothing of the module.
-		{[]string{"netjail"}, anything},
 		// homefiles, which copies the policy's home_files into a session's
 		// home, uses nothing of the module.
 		{[]string{"homefiles"}, anything},
-		// wall, the wall around a turn's processes, uses nothing of the
-		// module but proctag (a turn's tag passes the wall), and only the
-		// runner side uses it: control knows a wall by its level and the
-		// runner's report, never builds one.
-		{[]string{"wall"}, append([]string{"harness", "run", "agents", "workspace", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "credentials", "netjail",
-			"homefiles", "models", "ids"}, jobSide...)},
-		{controlSide, []string{"wall"}},
 		// testwait, the one way a test waits, proctest, how a test reads a
 		// process's state, racetest, the race setting of a test's
 		// children, and testchild, the stacks of a test's children, use
@@ -142,6 +131,9 @@ func TestPackageLayers(t *testing.T) {
 		// whether one has it, uses nothing of the module: event's types, the
 		// packages and the queue all use it.
 		{[]string{"needs"}, anything},
+		// filestore, control's files by their hash, uses nothing of the
+		// module, so control may use it.
+		{[]string{"filestore"}, anything},
 	} {
 		for _, top := range c.pkgs {
 			pkgs := packagesUnder(t, top)
@@ -173,7 +165,7 @@ func TestPackageLayers(t *testing.T) {
 var anything = []string{"*"}
 
 // controlPackages are the control side: they never touch a person's folder.
-var controlPackages = []string{"api", "jobs", "queue", "agents", "packages", "store", "gateway", "replay", "settings", "credentials", "models", "integration"}
+var controlPackages = []string{"api", "jobs", "queue", "agents", "packages", "store", "gateway", "replay", "settings", "credentials", "models", "integration", "filestore"}
 
 // The calls that touch files or start programs. A control package makes
 // none of them, but where an entry of controlAllowed names it: its own data
@@ -220,6 +212,8 @@ var controlAllowed = []string{
 	"settings/files.go readFile os.Lstat",
 	"settings/files.go readFile os.ReadFile",
 	"store/store.go Open os.OpenFile",
+	// The record's own file: whether there is one, before its shape is read.
+	"store/shape.go checkShape os.Stat",
 	// The record's size: its file and write-ahead log.
 	"store/size.go Store.Size os.Stat",
 	// None for the stores (stores, below): each works only through the
@@ -298,12 +292,11 @@ func TestNoPackageImportsAGitLibrary(t *testing.T) {
 // Only tests use racetest: no product package imports it, directly or
 // through another, and no product file names GORACE, so the race setting a
 // test gives its children never reaches a real agent's environment.
-// walltest, which only tests import, starts a test binary with it.
 func TestOnlyTestsUseRacetest(t *testing.T) {
 	t.Parallel()
 	const racetest = module + "/racetest"
 	for _, pkg := range packagesUnder(t, ".") {
-		if pkg == racetest || pkg == module+"/wall/walltest" {
+		if pkg == racetest {
 			continue
 		}
 		if slices.Contains(deps(t, pkg), racetest) {
@@ -844,11 +837,10 @@ func TestB(t *testing.T) {
 // The folder is named here by the command's own constant, so it is named
 // once, in the command.
 //
-// None today. The integrations were the first, and are rows of jobs.db since
-// 0.7.3 (queue/integrations.go), so package integration touches no file at all
-// and is held to that as every control package is. A store added here is held
-// to the rule above.
-var stores []struct{ pkg, dir string }
+// The integrations were the first, and are rows of jobs.db since 0.7.3
+// (queue/integrations.go), so package integration touches no file at all and is
+// held to that as every control package is. The one today is the agents' files'.
+var stores = []struct{ pkg, dir string }{{"filestore", filesDir}}
 
 // storeOf is the folder of the store that is package pkg, or "".
 func storeOf(pkg string) string {

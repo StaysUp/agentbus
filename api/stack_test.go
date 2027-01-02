@@ -21,7 +21,6 @@ import (
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
-	"github.com/staysup/agentbus/wall"
 )
 
 // stack is what a turn needs behind the API, as agentbus up has it: the job
@@ -49,12 +48,6 @@ type stack struct {
 	// holdsReport says wrap holds the runner's first report back, so
 	// stackEnv returns without it.
 	holdsReport bool
-}
-
-// passWall is a stand-in for the wall that runs the harness as it is. Like the
-// wall, it makes the folder it was given, where a turn in a boxed scratch starts.
-func passWall(w run.Wall, argv []string) ([]string, string, error) {
-	return argv, "stand-in", os.MkdirAll(w.Dir, 0o700)
 }
 
 // stackEnv is an API on loopback with a whole stack behind it.
@@ -94,13 +87,10 @@ func stackEnv(t *testing.T, s stack) *env {
 	if s.settings != nil {
 		cfgStore = s.settings
 	}
-	// A boxed turn runs in a wall. These tests are not about the wall, so the
-	// stand-in runs the harness as it is (run/wall_integration_test.go and
-	// package wall test the wall itself).
 	// As every real runner, it keeps agents' homes: a new agent has one.
 	homes := t.TempDir()
 	runCfg := run.Config{AgentHomes: filepath.Join(homes, "agents"), HomesMade: filepath.Join(homes, "made"), Store: st, BaseURL: base, ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", Wire: s.wire, Settings: cfgStore,
-		RunGrace: s.grace, OutputGrace: s.outputGrace, Wall: passWall,
+		RunGrace: s.grace, OutputGrace: s.outputGrace,
 		// Its turns' scripts print a result line first and then hold, which
 		// no harness does: the done grace would end every held turn.
 		DoneGrace: time.Hour, UserHome: s.userHome}
@@ -162,8 +152,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	ctx, cancel := context.WithCancel(context.Background())
 	// As in agentbus up: one runner holds the folders.
 	rn, err := runner.Enroll(ctx, runner.Config{Queue: base, EnrollToken: enrollTok, Name: "test",
-		Engine: eng, Store: st, Workdir: filepath.Join(dir, "sessions"), Scratch: filepath.Join(dir, "scratch"), Settings: cfgStore, Logf: t.Logf, Folders: fr,
-		Wall: func(context.Context) wall.Result { return wall.Result{Version: wall.Version, Levels: wall.Levels} }})
+		Engine: eng, Store: st, Workdir: filepath.Join(dir, "sessions"), Scratch: filepath.Join(dir, "scratch"), Settings: cfgStore, Logf: t.Logf, Folders: fr})
 	if err != nil {
 		t.Fatal(err)
 	}

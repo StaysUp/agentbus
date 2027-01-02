@@ -203,11 +203,10 @@ func TestNeedsOfAnIntegration(t *testing.T) {
 		{"needs: {secret: {}}\n", "", "needs.secret.how"},
 		{"needs:\n  secret:\n    how: |\n      Make a token.\n      Then more.\n", "", "needs.secret.how"},
 		{"needs: {secret: {how: \"x\\e[2J\"}}\n", "", "needs.secret.how"},
-		{"needs: {secret: {\n  how: 'ghp_" + strings.Repeat("a1B2", 9) + "'}}\n", "", "needs.secret.how"},
+		{"needs: {secret: {\n  how: 'abp_" + strings.Repeat("a1B2", 9) + "'}}\n", "", "needs.secret.how"},
 		{"needs: {secret: {how: x, name: integration/other}}\n", "", "needs.secret.name"},
-		{"needs: {secret: {how: 'ghp_" + strings.Repeat("a1B2", 9) + "'}}\n", "", "needs.secret.how"},
-		{"needs: {secret: {how: x}} # token: hunter2hunter2\n", "", ""},
-		{"needs: {secret: {how: x}} # secret: hunter2hunter2\n", "", ""},
+		{"needs: {secret: {how: 'abp_" + strings.Repeat("a1B2", 9) + "'}}\n", "", "needs.secret.how"},
+		{"needs: {secret: {how: x}} # abp_0123456789abcdef0123456789abcdef\n", "", ""},
 		{"needs: {secret: {how: x}, policy: {forbid: [{action: send}]}}\n", "", "needs.policy"},
 	} {
 		_, err := Parse([]byte(doc(c.needs, c.auth)))
