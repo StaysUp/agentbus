@@ -5,7 +5,6 @@ package replay
 // message says for a summary, and where the summary goes.
 
 import (
-	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -176,69 +175,6 @@ func (claude) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) {
 		return nil, m
 	}
 	return blocks[:n], rest
-}
-
-// standing is Claude Code's standing context in m, a person's message: its
-// reminder blocks (context) without the environment.
-func standing(m json.RawMessage) []json.RawMessage {
-	ctx, _ := claude{}.context(m)
-	var out []json.RawMessage
-	for _, b := range ctx {
-		if !strings.Contains(textOf(field(b, "text")), envHeader) {
-			out = append(out, b)
-		}
-	}
-	return out
-}
-
-// withStanding: a history whose first message (the person's) has none of
-// Claude Code's context gets the fresh request's, as the environment does in
-// build; a first turn that never reached the model has none either. The
-// record keeps it there from then on.
-//
-// A person's message can be more than one user message: every user message
-// before the first system message (personsMessage), which Claude Code sends
-// when the prompt names a file (2.1.333, 2026-12-01). Both the history's and
-// the fresh request's are read whole (joinUser), so context the history's
-// first turn has in its second user message is found and not put in again.
-// A file read in front of the fresh prompt is a context block too, and goes
-// in with the rest, with no cache_control, so it takes none of the request's
-// breakpoints. Only a history with none of the context gets it, as after a
-// first turn that never reached the model.
-func (claude) withStanding(h *history, req request) *history {
-	sys := req.person
-	if len(h.messages) == 0 || sys < 1 {
-		return h
-	}
-	// The environment in the reminder layout stays with the new prompt
-	// (build), never in the history's first message; nor does it count as
-	// standing context the history already has: a history whose first
-	// message holds only the environment, as a reminder-layout first turn's
-	// does, still lacks the person's context (CodeRabbit, 2026-12-14).
-	fresh := standing(joinUser(req.msgs[:sys]))
-	if len(fresh) == 0 {
-		return h
-	}
-	if have := standing(joinUser(h.messages[:leadingUser(h.messages)])); len(have) > 0 {
-		return h
-	}
-	plain := make([]json.RawMessage, 0, len(fresh))
-	for _, b := range fresh {
-		c, err := stripBlock(b)
-		if err != nil {
-			return h
-		}
-		plain = append(plain, c)
-	}
-	m := withContext(h.messages[0], plain)
-	if bytes.Equal(m, h.messages[0]) {
-		return h
-	}
-	out := *h
-	out.messages = append([]json.RawMessage{m}, h.messages[1:]...)
-	// The first message changed, so no thinking after it is still valid.
-	out.messages = staleThinking(claude{}, h.messages, out.messages)
-	return &out
 }
 
 // leadingUser is how many of msgs, from the first, are user messages; at
@@ -425,9 +361,6 @@ func (codex) summaryIn(m json.RawMessage) (string, json.RawMessage, bool) {
 // context: codex's context items are messages of their own, in the head.
 func (codex) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) { return nil, m }
 
-// withStanding: codex's context items come with each fresh request (build).
-func (codex) withStanding(h *history, _ request) *history { return h }
-
 // withoutRefused: codex's tools come with each request; its history announces none.
 func (codex) withoutRefused(msgs []json.RawMessage, _ gateway.Betas) ([]json.RawMessage, error) {
 	return msgs, nil
@@ -513,9 +446,6 @@ func (chatCompletions) summaryIn(m json.RawMessage) (string, json.RawMessage, bo
 	}
 	return "", nil, false
 }
-
-// withStanding: OpenCode's system message comes with a fresh request (build).
-func (chatCompletions) withStanding(h *history, _ request) *history { return h }
 
 // withoutRefused: OpenCode's tools come with each request; its history announces none.
 func (chatCompletions) withoutRefused(msgs []json.RawMessage, _ gateway.Betas) ([]json.RawMessage, error) {

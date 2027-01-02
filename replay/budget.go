@@ -158,6 +158,11 @@ type segment struct {
 	start               int
 }
 
+// budgetTokens is the history budget on model, in tokens.
+func budgetTokens(model string, share float64) int {
+	return int(share * float64(settings.ModelWindow(model)))
+}
+
 // fit is h within the budget for a turn on model, share of its window, and
 // the step it took, if any. h is never changed.
 //
@@ -180,7 +185,7 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 		model = h.model
 	}
 	window := settings.ModelWindow(model)
-	budget := int(share * float64(window))
+	budget := budgetTokens(model, share)
 	msgs := append([]json.RawMessage{}, h.messages...)
 	est := make([]int, len(msgs))
 	total := 0
@@ -309,7 +314,7 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 	}
 	out := *h
 	out.messages = msgs
-	out.src = nil
+	out.src, out.cut = nil, 0
 	return &out, step, nil
 }
 

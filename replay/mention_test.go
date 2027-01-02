@@ -1,7 +1,6 @@
 package replay
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -107,24 +106,18 @@ func TestFirstTurnThatNamesAFileIsNotCompacted(t *testing.T) {
 	}
 }
 
-// A history with none of Claude Code's context gets the fresh request's from
-// the whole person's message, both its user messages, and with no
-// cache_control: the Read call's own breakpoint would take one of the
-// request's four, and put an ephemeral one in front of the 1h ones.
+// What instructs the agent is found in the whole person's message, both its
+// user messages, and goes in with no cache_control: the Read call's own
+// breakpoint would take one of the request's four. The file's read is not
+// among it: it belongs to what the person said (standing.go).
 func TestStandingContextFromAPersonsMessageInTwo(t *testing.T) {
 	in, ok := claude{}.split([]byte(namedFile("which word?", `{"role":"system","content":"`+sys2+`"}`)))
-	req := claude{}.parts(in, "which word?")
 	if !ok {
 		t.Fatal("the request does not parse")
 	}
-	h := &history{messages: []json.RawMessage{json.RawMessage(`{"role":"user","content":"hi"}`),
-		json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":"hello"}]}`)}}
-	got := claude{}.withStanding(h, req)
-	ctx, _ := claude{}.context(got.messages[0])
-	if len(ctx) != 3 {
-		t.Fatalf("the history's first message got %d context blocks, want 3: %s", len(ctx), got.messages[0])
-	}
-	if strings.Contains(string(got.messages[0]), "cache_control") {
-		t.Errorf("the context went into the history with a breakpoint: %s", got.messages[0])
+	req := claude{}.parts(in, "which word?")
+	got, err := claudeStanding(req.msgs[:req.person])
+	if want := `[{"type":"text","text":"<system-reminder>ctx</system-reminder>"}]`; err != nil || string(joinArray(got)) != want {
+		t.Fatalf("got %s (%v)\nwant %s", joinArray(got), err, want)
 	}
 }

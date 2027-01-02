@@ -58,16 +58,16 @@ func TestTheTurnsOwnThinkingIsCounted(t *testing.T) {
 	wantLeftOut(t, "without", r.Rewrite("s", "t2", own(t2Loop), noBetas), event.ReplayChanged{AnnouncementsDropped: 2, ThinkingDropped: 3})
 }
 
-// The standing context put back into a history that lacks it changes its first
-// message, so all its thinking goes: every request of the turn says so.
-func TestThinkingLeftOutForTheStandingContextIsCounted(t *testing.T) {
-	bare := strings.Replace(earlierWith, reminder+`,`, "", 1)
-	if bare == earlierWith {
+// A changed CLAUDE.md changes the history's first message, so all its thinking
+// goes: every request of the turn says so.
+func TestThinkingLeftOutForAChangedInstructionIsCounted(t *testing.T) {
+	old := strings.Replace(earlierWith, reminder, recordedReminders[0], 1)
+	if old == earlierWith {
 		t.Fatal("the fixture has no standing context")
 	}
 	src := newSource()
 	src.addTurn("t1", "remember the word kiwi", "")
-	src.addCall(t, "t1", "x-1", `{"model":"claude-x","messages":[`+bare+`],`+top+`,"stream":true}`, t1Reply, "end_turn")
+	src.addCall(t, "t1", "x-1", `{"model":"claude-x","messages":[`+old+`],`+top+`,"stream":true}`, t1Reply, "end_turn")
 	src.addTurn("t2", "which word?", "t1")
 	r := New(src)
 	for _, what := range []string{"the first request", "the next"} {
@@ -75,13 +75,18 @@ func TestThinkingLeftOutForTheStandingContextIsCounted(t *testing.T) {
 	}
 }
 
-// When the budget's step comes in the same turn as the standing context, the
+// When the budget's step comes in the same turn as a changed instruction, the
 // thinking of the turns it summarised is not counted: history.shortened tells
 // of those. What is left is the thinking of the turns it kept.
 func TestTheStandingContextAndTheBudgetInOneTurn(t *testing.T) {
-	const last = 6 // the first turn with the standing context
+	const last = 6 // the first turn with the changed instruction
 	play := func(budget int) (dropped, summarised int) {
-		s := claudeStandingSession(nil)
+		s := claudeStandingSession(func(n int) string {
+			if n < last {
+				return recordedReminders[0]
+			}
+			return freshReminder
+		})
 		s.model = fable
 		s.add = thinkingSession(plainShape, sameModel(fable)).add
 		share := 0.9
@@ -89,12 +94,10 @@ func TestTheStandingContextAndTheBudgetInOneTurn(t *testing.T) {
 		for _, f := range []*func(int, string) string{&s.first, &s.loop} {
 			g := *f
 			*f = func(n int, p string) string {
-				req := strings.ReplaceAll(g(n, p), "claude-x", fable)
-				if n < last {
-					return strings.Replace(req, freshReminder+",", "", 1)
+				if n == last {
+					share = float64(budget) / float64(settings.ModelWindow(fable))
 				}
-				share = float64(budget) / float64(settings.ModelWindow(fable))
-				return req
+				return strings.ReplaceAll(g(n, p), "claude-x", fable)
 			}
 		}
 		loop := s.loop
@@ -103,7 +106,7 @@ func TestTheStandingContextAndTheBudgetInOneTurn(t *testing.T) {
 		}
 		ps := s.run(t, last, budget)
 		if !strings.Contains(string(joinArray(ps[last].first)), "A later process's copy.") {
-			t.Fatal("the standing context was not put back")
+			t.Fatal("the changed instruction is not there")
 		}
 		for i := 2; i < last; i++ {
 			if ps[i].changed != nil || stepOf(ps[i]) != nil {

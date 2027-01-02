@@ -203,22 +203,26 @@ func TestContinuingReadsControlAFewTimes(t *testing.T) {
 			return turn
 		}
 	}
-	session := func(n int) func(st *store.Store) string {
+	session := func(n int, first string) func(st *store.Store) string {
 		return func(st *store.Store) string {
 			from := seedMany(st, n)
 			seedTurn(t, st, "s1", "t_last", from, "the last turn", []storedCall{{
-				msgs:  []string{userText("the last turn"), historyEnv},
+				msgs:  []string{first, historyEnv},
 				reply: `{"role":"assistant","content":[{"type":"text","text":"` + long + `"}]}`, stop: "end_turn"}})
 			return "t_last"
 		}
 	}
+	plain := userText("the last turn")
+	// Its CLAUDE.md, which the next turn has no more.
+	instructed := strings.Replace(plain, `[`, `[{"type":"text","text":"<system-reminder>\nContents of CLAUDE.md: be brief.\n</system-reminder>"},`, 1)
 	for _, tc := range []struct {
 		name         string
 		small, big   func(st *store.Store) string
 		budget       float64
 		smallN, bigN int
 	}{
-		{"a long session", session(10), session(4000), 0.01, 10, 4000},
+		{"a long session", session(10, plain), session(4000, plain), 0.01, 10, 4000},
+		{"a long session whose instructions changed", session(10, instructed), session(4000, instructed), 0.01, 10, 4000},
 		{"a long last turn", last(10), last(120), 0.01, 10, 120},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

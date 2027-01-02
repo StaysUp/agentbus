@@ -1,6 +1,7 @@
 package replay
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"go/ast"
@@ -115,8 +116,8 @@ func TestLiveAndStoredRequestsReadTheSame(t *testing.T) {
 
 // The environment, a reminder in the person's message in Claude Code's
 // reminder layout, is no standing context: a history whose first message
-// holds only it still lacks the person's context (CLAUDE.md, memory), and
-// gets the fresh request's (CodeRabbit, 2026-12-14, on the steer fix).
+// holds only it still lacks the person's context (CLAUDE.md, memory), so the
+// fresh request's goes in with its prompt (CodeRabbit, 2026-12-14, on the steer fix).
 func TestEnvironmentIsNoStandingContext(t *testing.T) {
 	env := `{"type":"text","text":"<system-reminder>\n# Environment\nenv one\n</system-reminder>"}`
 	h := &history{messages: []json.RawMessage{
@@ -127,12 +128,19 @@ func TestEnvironmentIsNoStandingContext(t *testing.T) {
 	if !ok || !req.fresh {
 		t.Fatalf("the reminder layout does not read fresh: %+v", req)
 	}
-	got := claude{}.withStanding(h, req)
-	if !strings.Contains(string(got.messages[0]), "<system-reminder>ctx</system-reminder>") {
-		t.Fatalf("the history's first message did not get the person's context: %s", got.messages[0])
+	if claudeStands(h.messages) {
+		t.Fatal("the environment reads as what instructs the agent")
 	}
-	if strings.Count(string(got.messages[0]), "# Environment") != 1 {
-		t.Fatalf("the environment went in again: %s", got.messages[0])
+	out, _, err := claude{}.build(req, &history{messages: h.messages, sent: new(sentHistory)}, "which word?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := mustElements(t, field(out, "messages"))
+	if !bytes.Equal(msgs[0], h.messages[0]) {
+		t.Errorf("the history's first message changed: %s", msgs[0])
+	}
+	if last := string(msgs[len(msgs)-1]); strings.Count(string(out), "<system-reminder>ctx</system-reminder>") != 1 || !strings.Contains(last, "<system-reminder>ctx</system-reminder>") {
+		t.Errorf("the person's context is not with the new prompt, once: %s", last)
 	}
 }
 

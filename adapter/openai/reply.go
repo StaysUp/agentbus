@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"mime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -230,6 +231,112 @@ func ContextKey(raw json.RawMessage) (key string, content json.RawMessage, ok bo
 		return "", nil, false
 	}
 	return it.Type + "|" + it.Role + "|" + strings.Join(kinds, ","), it.Content, true
+}
+
+// ContextPart is one part of a context item (ContextKey), with the kind codex
+// gave it: a message mixes them, as its developer message does a rule, the
+// skills and the permissions (codex-cli 0.164.0, 2027-01-02).
+type ContextPart struct {
+	// Kind is the item's role and the part's content kind, or
+	// "additional_tools" for the tools item.
+	Kind    string
+	Content json.RawMessage
+}
+
+// ContextParts is a context item's parts; ok is false for any other item. An
+// item whose kinds do not match its parts one for one is one part.
+func ContextParts(raw json.RawMessage) (parts []ContextPart, ok bool) {
+	key, content, ok := ContextKey(raw)
+	if !ok {
+		return nil, false
+	}
+	els, listed := body.Elements(content)
+	kinds := Kinds(raw)
+	if !listed || len(els) != len(kinds) {
+		if kinds != nil {
+			key = body.Label(raw, "role") + "|" + strings.Join(kinds, ",")
+		}
+		return []ContextPart{{Kind: key, Content: content}}, true
+	}
+	for i, e := range els {
+		parts = append(parts, ContextPart{Kind: body.Label(raw, "role") + "|" + kinds[i], Content: e})
+	}
+	return parts, true
+}
+
+// KeepParts is a context item with only the parts keep says, one for each of
+// ContextParts, and their kinds: nil when none is left, and the item byte for
+// byte when all are.
+func KeepParts(raw json.RawMessage, keep []bool) json.RawMessage {
+	n := 0
+	for _, k := range keep {
+		if k {
+			n++
+		}
+	}
+	switch n {
+	case 0:
+		return nil
+	case len(keep):
+		return raw
+	}
+	cut := func(all json.RawMessage) json.RawMessage {
+		els, ok := body.Elements(all)
+		if !ok || len(els) != len(keep) {
+			return all
+		}
+		var out []json.RawMessage
+		for i, e := range els {
+			if keep[i] {
+				out = append(out, e)
+			}
+		}
+		return list(out)
+	}
+	fields, err := body.Fields(raw)
+	if err != nil {
+		return raw
+	}
+	for i, f := range fields {
+		switch f.Key {
+		case "content":
+			fields[i].Value = cut(f.Value)
+		case "internal_chat_message_metadata_passthrough":
+			inner, err := body.Fields(f.Value)
+			if err != nil {
+				continue
+			}
+			for j, g := range inner {
+				if strings.HasPrefix(g.Key, "content_item_") {
+					inner[j].Value = cut(g.Value)
+				}
+			}
+			fields[i].Value = body.Object(inner)
+		}
+	}
+	return body.Object(fields)
+}
+
+// facts are the kinds of context codex gives as facts of the moment: what the
+// agent may do and where it runs, with the date. Every other kind in front of
+// a prompt instructs the agent: the base instructions, the developer
+// instructions (AgentBus's rules and role), the skills, AGENTS.md.
+var facts = []string{"additional_tools", "permissions.", "environments.", "time.", "rollout_budget.", "token_budget."}
+
+// Instructs says the part instructs the agent, so each request carries its
+// own turn's alone; false for a fact of the moment (facts). A part of several
+// kinds instructs when one of them does.
+func (p ContextPart) Instructs() bool {
+	_, kinds, ok := strings.Cut(p.Kind, "|")
+	if !ok {
+		kinds = p.Kind
+	}
+	for _, k := range strings.Split(kinds, ",") {
+		if !slices.ContainsFunc(facts, func(f string) bool { return strings.HasPrefix(k, f) }) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsModelItem reports whether an input item is something the model produced
