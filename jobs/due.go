@@ -71,13 +71,19 @@ func RecordDue(q Settler, rec Appender, logf Logf) (int, error) {
 }
 
 // RecordDueAndEnds is a tick's pass: what is due, then the turn ends
-// (RecordTurnEnds). When the first cannot be written no end is, so a
-// turn.ended is never in the record before its turn's turn.asked.
-func RecordDueAndEnds(q *queue.Queue, rec Appender, logf Logf, after *queue.Job, atOrBefore time.Time, limit int) (int, *queue.Job, error) {
-	if _, err := RecordDue(q, rec, logf); err != nil {
-		return 0, after, err
+// (TurnEnds.Record). When the first cannot be written no end is, so a
+// turn.ended is never in the record before its turn's turn.asked. The ends are
+// those there before the first began: the ask of a turn that ends while it
+// writes may not be in it, and that end waits for the next tick.
+func RecordDueAndEnds(q *queue.Queue, rec Appender, logf Logf, ends *TurnEnds, limit int) (int, error) {
+	seq, now, at, err := ends.look(q)
+	if err != nil {
+		return 0, err
 	}
-	return RecordTurnEnds(q, rec, after, atOrBefore, limit)
+	if _, err := RecordDue(q, rec, logf); err != nil {
+		return 0, err
+	}
+	return ends.record(q, rec, seq, now, at, limit)
 }
 
 // RunDue is RecordDue at its start, for what a stop left, and each time the
