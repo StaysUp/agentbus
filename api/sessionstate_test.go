@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -299,6 +300,82 @@ func TestSessionHidesAFolderTheReportDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantSession(t, e, id, "Fix the cart bug", "", "submitted")
+}
+
+// A key that cannot list a machine's folders does not get that folder on
+// the session. GET /api/v0/folders already leaves it out.
+func TestSessionHidesAFolderTheKeyCannotList(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	ref, machine := e.folderRef(t, t.TempDir())
+	id := e.makeSession(t, e.makeWorkspace(t, ref, machine, false))
+	code, _, raw := postTurnBody(t, e, `{"session":"`+id+`","agent":"claude","prompt":"Fix the cart bug"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("post turn: %d %s", code, raw)
+	}
+	owner := keyWith(t, e, token, "folder owner", "")
+	giveMachine(t, e, machine, owner.ID)
+	reader := keyWith(t, e, token, "no folders of owner", `"policy":{"forbid":[{"action":"listFolders","on":"Tree::`+owner.ID+`"}]}`)
+	code, folders := with(t, e, reader.Key, "GET", "/api/v0/folders", "")
+	if code != 200 || strings.Contains(folders, ref) {
+		t.Fatalf("folders: %d %s", code, folders)
+	}
+	code, sessions := with(t, e, reader.Key, "GET", "/api/v0/sessions", "")
+	if code != 200 || !strings.Contains(sessions, id) || strings.Contains(sessions, ref) {
+		t.Errorf("sessions: %d %s", code, sessions)
+	}
+	code, one := with(t, e, reader.Key, "GET", "/api/v0/sessions/"+id, "")
+	if code != 200 || strings.Contains(one, ref) {
+		t.Errorf("session: %d %s", code, one)
+	}
+}
+
+// A pinned page keeps the title the snapshot had. If the first turn starts
+// after the pin, the raw prompt must not fill that empty title.
+func TestPinnedSessionLeavesTitleEmptyAfterTheFirstTurnStarts(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	ref, machine := e.folderRef(t, t.TempDir())
+	r := e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine})
+	id := e.makeSession(t, e.makeWorkspace(t, ref, machine, false))
+	code, first, raw := postTurnBody(t, e, `{"session":"`+id+`","agent":"claude","prompt":"use key SECRETVALUE"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("first turn: %d %s", code, raw)
+	}
+	var pin Snapshot
+	if getJSON(t, e, "/api/v0/sessions", &pin) != 200 {
+		t.Fatal("pin")
+	}
+	j, a, ok, err := e.q.Take(r.ID, time.Minute, queue.LaneInteractive)
+	if err != nil || !ok || j.Turn != first.Turn {
+		t.Fatalf("take: ok=%v turn=%s err=%v", ok, j.Turn, err)
+	}
+	if _, _, err := e.q.Start(r.ID, a.ID, a.Number, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.q.AddEvents(r.ID, a.ID, a.Number, 1, []queue.AttemptEvent{{
+		Seq: 1, Time: time.Now().UTC(), Kind: "turn.created",
+		Data: json.RawMessage(`{"session":"` + j.Session + `","turn":"` + j.Turn + `"}`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.store.Append(event.Event{ID: "ts_hidden", Kind: event.TurnStarted, Time: time.Now().UTC(), Session: id, Turn: first.Turn, Text: "use key [hidden]", Harness: "claude", FolderRef: ref, Machine: machine}); err != nil {
+		t.Fatal(err)
+	}
+	var pinned Snapshot
+	path := "/api/v0/sessions?store=" + pin.Store + "&after=" + strconv.FormatInt(pin.Seq, 10)
+	if getJSON(t, e, path, &pinned) != 200 || len(pinned.Sessions) != 1 {
+		t.Fatalf("pinned: %+v", pinned.Sessions)
+	}
+	if pinned.Sessions[0].Title != "" || strings.Contains(pinned.Sessions[0].Title, "SECRETVALUE") {
+		t.Errorf("pinned title %q, want empty", pinned.Sessions[0].Title)
+	}
+	list, one := sessionViews(t, e, id)
+	for _, s := range []Session{list, one} {
+		if s.Title != "use key [hidden]" || strings.Contains(s.Title, "SECRETVALUE") {
+			t.Errorf("title %q, want the recorded text", s.Title)
+		}
+	}
 }
 
 func reportMissing(t *testing.T, e *env) {

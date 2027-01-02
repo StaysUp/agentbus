@@ -794,19 +794,19 @@ func (a *API) withLatestTurns(c *caller, rows []*Session) error {
 	if err != nil {
 		return err
 	}
-	ids := make([]string, 0, len(firsts))
+	firstIDs := make([]string, 0, len(firsts))
 	titleTurns := make([]string, 0, len(rows))
 	for _, s := range rows {
 		first, ok := firsts[s.ID]
 		if !ok {
 			continue
 		}
-		ids = append(ids, first.ID)
+		firstIDs = append(firstIDs, first.ID)
 		if s.TitleFromTurn && s.TitleTurn != "" && s.TitleTurn != first.Turn {
 			titleTurns = append(titleTurns, s.TitleTurn)
 		}
 	}
-	started, err := a.cfg.Queue.TurnsStarted(queue.DefaultTeam, ids)
+	started, err := a.cfg.Queue.TurnsStarted(queue.DefaultTeam, firstIDs)
 	if err != nil {
 		return err
 	}
@@ -836,6 +836,13 @@ func (a *API) withLatestTurns(c *caller, rows []*Session) error {
 		if !listFolders || s.Turns != 0 || ref == "" {
 			continue
 		}
+		machineOK := c.keeps("listFolders", c.readMachine(ids.MachineID(first.Spec.Machine)))
+		if err := c.failed(); err != nil {
+			return err
+		}
+		if !machineOK {
+			continue
+		}
 		reach, err := machines()
 		if err != nil {
 			return err
@@ -859,7 +866,7 @@ func (a *API) withLatestTurns(c *caller, rows []*Session) error {
 // came from a turn the queue does not hold, as a terminal session's does.
 func showFirstPrompt(s *Session, first queue.Job, started map[string]bool, later map[string]queue.Job) bool {
 	if s.Title == "" {
-		return true
+		return !started[first.ID]
 	}
 	if !s.TitleFromTurn || started[first.ID] {
 		return false
