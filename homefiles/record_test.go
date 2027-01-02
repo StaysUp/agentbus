@@ -212,6 +212,22 @@ func TestCopyGrantsKilledKeepsRecord(t *testing.T) {
 	}
 }
 
+// The file the servers were merged into has a later time than the session's had, so
+// the next call can tell the two apart when they have one size.
+func TestCopyGrantsMergedTime(t *testing.T) {
+	p := newCopyHome(t)
+	write(t, filepath.Join(p.user, ".claude.json"), grantedServers)
+	age(t, filepath.Join(p.user, ".claude.json"), time.Hour)
+	at := filepath.Join(p.home, ".claude.json")
+	write(t, at, ownServers)
+	was, err := os.Stat(at)
+	must(t, err)
+	must(t, p.copy(ClaudeJSON))
+	if fi, err := os.Stat(at); err != nil || !fi.ModTime().After(was.ModTime()) {
+		t.Errorf("the merged file's time is %v, %v; want it after %v", fi.ModTime(), err, was.ModTime())
+	}
+}
+
 // A copy needs no write in the home's own folder, only in its file's.
 func TestCopyGrantsReadOnlyHome(t *testing.T) {
 	p := newCopyHome(t)

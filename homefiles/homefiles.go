@@ -20,8 +20,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/staysup/agentbus/clock"
 )
 
 // Error is why the home_files could not be copied. Its text is fixed
@@ -172,6 +170,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 	seen := map[string]bool{}
 	var total int64
 	var servers json.RawMessage // ClaudeJSON's mcpServers, when granted
+	var serversMod time.Time
 	mcp := false
 	for _, g := range grants {
 		rel, ok := strings.CutPrefix(g, "~/")
@@ -200,7 +199,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 			if servers, err = readMCP(src); err != nil {
 				return err
 			}
-			mcp = true
+			mcp, serversMod = true, info.ModTime()
 			continue
 		}
 		add := func(src, rel string, info fs.FileInfo) error {
@@ -336,7 +335,13 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 			}
 			continue
 		}
-		todo = append(todo, change{rel: to, line: to + partMark, out: servers == nil, mod: clock.Now(), size: int64(len(b)), why: why,
+		// Later than the session's file, so never taken for it (comingLine), nor
+		// older than a granted folder's.
+		mod := serversMod
+		if have, err := root.Lstat(to); err == nil {
+			mod = have.ModTime().Add(1)
+		}
+		todo = append(todo, change{rel: to, line: to + partMark, out: servers == nil, mod: mod, size: int64(len(b)), why: why,
 			write: func(stage string) error { return root.WriteFile(stage, b, 0o600) }})
 	}
 	for _, f := range files {
