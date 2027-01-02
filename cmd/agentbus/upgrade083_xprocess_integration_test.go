@@ -108,13 +108,16 @@ type agentRow083 struct{ ID, Name string }
 // A folder whose only texts are a removed agent's, or that has none, needs no step.
 func TestAFolderWithNoTextsNeedsNoStep(t *testing.T) {
 	t.Parallel()
-	home := t.TempDir()
+	home := filepath.Join(t.TempDir(), "agent$cash")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := agentTextsMoved(home); err != nil {
 		t.Fatalf("a new folder: %v", err)
 	}
 	unpack082(t, home)
-	if err := agentTextsMoved(home); err == nil {
-		t.Fatal("a folder with texts is taken")
+	if err := agentTextsMoved(home); err == nil || !strings.Contains(err.Error(), "(upgrade083 '"+home+"')") {
+		t.Fatalf("a folder with texts: %v, want the command that upgrades it", err)
 	}
 	db, err := queue.OpenFile(filepath.Join(home, "jobs.db"), false)
 	if err != nil {

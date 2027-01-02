@@ -27,6 +27,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Access kinds: how a harness reaches its model.
@@ -49,18 +52,58 @@ const (
 
 // TakesFile says an agent of this harness may be given a file at p, a relative
 // path below ConfigDir with no part that is empty or starts with a dot
-// (homefiles.CheckFiles): any .md file, as its instructions and its memory are,
-// and any file in a skill's own folder.
+// (homefiles.CheckFiles): any file in a skill's own folder, and any .md file, as
+// its instructions are, whose folders are no files of the tool's. The runner makes
+// each folder on the way, and moves what is there, so one named as the tool's login
+// or settings would take it away.
+//
+// Such a file has an ending (auth.json, config.toml) or is one this entry names
+// (ownFiles), as agy's login with no ending is. So a folder outside a skill has no
+// dot in its name, unless it ends in .md, and none is an own file.
 func (i Info) TakesFile(p string) bool {
 	if i.Instructions == "" {
 		return false
 	}
-	if strings.HasSuffix(p, ".md") {
-		return true
+	for _, own := range i.ownFiles() {
+		if at := place(p) + "/"; strings.HasPrefix(at, place(own)+"/") {
+			return false
+		}
 	}
-	rest, ok := strings.CutPrefix(p, i.Skills+"/")
-	skill, file, in := strings.Cut(rest, "/")
-	return ok && in && skill != "" && file != ""
+	if rest, ok := strings.CutPrefix(p, i.Skills+"/"); ok {
+		if skill, file, in := strings.Cut(rest, "/"); in && skill != "" && file != "" {
+			return true
+		}
+	}
+	folders := strings.Split(p, "/")
+	name := folders[len(folders)-1]
+	return strings.HasSuffix(name, ".md") && !slices.ContainsFunc(folders[:len(folders)-1], func(f string) bool {
+		return strings.Contains(strings.TrimSuffix(f, ".md"), ".")
+	})
+}
+
+// ownFiles are the files this entry says the tool keeps below ConfigDir, its
+// logins and its record of models, relative to it.
+func (i Info) ownFiles() []string {
+	homes := slices.Clone(i.HomeLinks)
+	if i.HomeLogin != nil {
+		homes = append(homes, i.HomeLogin.Files...)
+	}
+	var out []string
+	for _, f := range homes {
+		if p, ok := strings.CutPrefix(f, i.ConfigDir+"/"); ok {
+			out = append(out, p)
+		}
+	}
+	if i.ModelsCache != "" {
+		out = append(out, i.ModelsCache)
+	}
+	return out
+}
+
+// place is what paths that one disk may take for one file have in common, as
+// homefiles.place, which this package may not import, has it.
+func place(p string) string {
+	return norm.NFC.String(cases.Fold().String(norm.NFD.String(p)))
 }
 
 // FilesTaken says in words which files TakesFile takes.
@@ -68,7 +111,7 @@ func (i Info) FilesTaken() string {
 	if i.Instructions == "" {
 		return i.Label + " takes no files"
 	}
-	return i.Label + " takes " + i.Instructions + ", other .md files, and any file in " + i.Skills + "/<name>/"
+	return i.Label + " takes " + i.Instructions + ", any file in " + i.Skills + "/<name>/, and other .md files, in folders with no dot in their names that are no file of the tool's own"
 }
 
 // InstallHint is what to install and how, for a reply: Product, then the

@@ -4,12 +4,14 @@ package runner
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/jobs"
@@ -18,10 +20,13 @@ import (
 	"github.com/staysup/agentbus/testwait"
 )
 
+// sweptOnce begins the turn id TestOneSweepAtATime gives its process.
+const sweptOnce = "t_sweptonce_"
+
 // TestHoldsItsInput is no test: TestOneSweepAtATime starts it as a process with
 // a turn's tags. It ends with its input.
 func TestHoldsItsInput(t *testing.T) {
-	if os.Getenv(proctag.Turn) != "t_sweptonce" {
+	if !strings.HasPrefix(os.Getenv(proctag.Turn), sweptOnce) {
 		t.Skip("started by TestOneSweepAtATime only")
 	}
 	_, _ = os.Stdout.WriteString("up\n")
@@ -36,8 +41,10 @@ func TestOneSweepAtATime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	own := rand.Text() // this run's, so no other run's process is taken for it
+	turn := sweptOnce + own
 	c := exec.Command(self, "-test.run=^TestHoldsItsInput$")
-	c.Env = append(os.Environ(), proctag.Env("t_sweptonce", "ws_sweptonce")...)
+	c.Env = append(os.Environ(), proctag.Env(turn, "ws_"+own)...)
 	in, err := c.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +85,7 @@ func TestOneSweepAtATime(t *testing.T) {
 
 	first := make(chan verdict, 1)
 	go func() { first <- r.sweepEnded(context.Background()) }()
-	if turns := testwait.Recv(t, "the first sweep's question", asked); !slices.Contains(turns, "t_sweptonce") {
+	if turns := testwait.Recv(t, "the first sweep's question", asked); !slices.Contains(turns, turn) {
 		t.Fatalf("the first sweep asked for %v", turns)
 	}
 	// It is inside now, and stays there until control answers.

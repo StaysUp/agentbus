@@ -2060,6 +2060,16 @@ func callErr(ctx context.Context, c *http.Client, u, token string, body, out, er
 // control gives it.
 const bodyRate = jobs.BodyRate
 
+// longer is c with the time n bytes need at bodyRate added to its limit, if it has one.
+func longer(c *http.Client, n int64) *http.Client {
+	if c.Timeout <= 0 {
+		return c
+	}
+	l := *c
+	l.Timeout += bodyTime(int(n))
+	return &l
+}
+
 // callLimit is callErr reading at most limit bytes of the reply. A body adds
 // the time it needs at bodyRate to c's limit: cut at a small call's, a large
 // one would be sent again from its start, and cut again, for good.
@@ -2100,10 +2110,8 @@ func send(ctx context.Context, c *http.Client, u, token string, body any, noOut 
 	if err != nil {
 		return nil, 0, err
 	}
-	if rd != nil && c.Timeout > 0 {
-		longer := *c
-		longer.Timeout += bodyTime(rd.Len())
-		c = &longer
+	if rd != nil {
+		c = longer(c, int64(rd.Len()))
 	}
 	return sendOn(ctx, c, u, token, method, rd, errOut)
 }

@@ -648,3 +648,27 @@ func TestWriteFilesKeepsAllOfOneStart(t *testing.T) {
 		}
 	}
 }
+
+// TestWriteFilesChangedWhileItFetches: a turn that runs changes a file the home held
+// as control has it while another is fetched. Nothing is asked of control once the
+// home has begun to change, so a control that is gone by then stops no start halfway.
+func TestWriteFilesChangedWhileItFetches(t *testing.T) {
+	h := newFileHome(t)
+	h.write(map[string]string{"a.md": "v1", "gone.md": "v1"})
+	now := map[string]string{"a.md": "v1", "z.md": "new"}
+	p, err := WriteFiles(h.home, ".claude", h.record, named(now), func(hash string) ([]byte, error) {
+		b, err := of(now)(hash)
+		if string(b) != "new" {
+			return nil, errors.New("control is gone")
+		}
+		h.put("a.md", "the agent's")
+		return b, err
+	}, removeAll)
+	if err != nil {
+		t.Fatalf("%v; gone.md is %q, so the home had changed", err, h.read("gone.md"))
+	}
+	h.kept(p, [2]string{".claude/a.md", "the agent's"})
+	if h.read("a.md") != "v1" || h.read("z.md") != "new" || h.read("gone.md") != "<none>" {
+		t.Errorf("the home has %q %q %q", h.read("a.md"), h.read("z.md"), h.read("gone.md"))
+	}
+}

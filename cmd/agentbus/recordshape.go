@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/staysup/agentbus/queue"
@@ -22,7 +21,7 @@ func recordsUpgraded(folders ...string) error {
 	for _, f := range folders {
 		switch err := store.CheckShape(filepath.Join(f, "events.db")); {
 		case errors.Is(err, store.ErrOldShape):
-			old = append(old, strconv.Quote(f))
+			old = append(old, shellQuote(f))
 		case errors.Is(err, store.ErrOtherShape):
 			return fmt.Errorf("the record in %s is of a release this one does not know, such as a later one: start the release that wrote it", f)
 		case err != nil:
@@ -49,16 +48,16 @@ func agentTextsMoved(home string) error {
 		return err
 	}
 	return fmt.Errorf("the data folder %s has agents whose memory files are kept as before agentbus 0.8.3: stop agentbus, run upgrade083, which comes with this release (%s %s), then start again",
-		home, upgradeProgram("upgrade083", self()), strconv.Quote(home))
+		home, upgradeProgram("upgrade083", self()), shellQuote(home))
 }
 
 // upgradeProgram is the upgrade program name as the person can run it: by its path
 // when it is beside the program bin, as every install puts it, since that folder is
-// often not on PATH.
+// often not on PATH. It is quoted for a shell, as every folder in the command is.
 func upgradeProgram(name, bin string) string {
 	path := filepath.Join(filepath.Dir(bin), name)
 	if info, err := os.Stat(path); bin == "" || err != nil || !info.Mode().IsRegular() {
 		return name
 	}
-	return strconv.Quote(path)
+	return shellQuote(path)
 }

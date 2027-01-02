@@ -38,10 +38,16 @@ func TestXProcRunnerLoad(t *testing.T) {
 		}
 		return v
 	}
-	first := read()
+	// The first report may have no CPU share: macOS moves its counter about once a
+	// second, and two readings with no tick between them give none.
+	var first loaded
+	waitFor(t, "a report with a CPU share", func() bool {
+		first = read()
+		return first.Load != nil && first.Load.CPUUtilization != nil
+	})
 	l := first.Load
-	if l == nil || l.Scope == "" || l.MemoryLimit == nil || l.MemoryAvailable == nil || *l.MemoryAvailable > *l.MemoryLimit || l.CPUUtilization == nil {
-		t.Fatalf("the machine's load: %+v, want its memory and its CPU", l)
+	if l == nil || l.Scope == "" || l.MemoryLimit == nil || l.MemoryAvailable == nil || *l.MemoryAvailable > *l.MemoryLimit {
+		t.Fatalf("the machine's load: %+v, want its memory", l)
 	}
 	// Two later reports, each with another load.
 	last := first
