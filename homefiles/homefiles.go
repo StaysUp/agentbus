@@ -7,16 +7,21 @@
 package homefiles
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/staysup/agentbus/clock"
 )
 
 // Error is why the home_files could not be copied. Its text is fixed
@@ -79,6 +84,10 @@ const partMark = "\t" + mcpServers
 // a folder, that nothing but a file is at a file's place in the home,
 // MaxGrant and MaxGrantFiles in all. An Error then leaves the home as it was.
 //
+// Each file is written whole beside its place, then renamed to it, so a copy that
+// stops part way leaves what was there. What the call copied is the runner's for
+// the next one however it ended, a killed runner too (comingLine).
+//
 // signIn says what a path under the home, written x, is when it is a vendor
 // sign-in (settings.SignInFile), else "". A sign-in never goes, by its place
 // in the session's home or by the file it is in userHome through a link:
@@ -99,21 +108,29 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 		return &Error{Why: "the record of the session's earlier home_files could not be read"}
 	}
 	old, oldParts := map[string]bool{}, map[string]bool{}
+	coming := map[string]string{} // comingLine's, a record line to its stamp
 	for _, line := range strings.Split(string(b), "\n") {
 		if line == "" {
 			continue
+		}
+		stamp := ""
+		if l, ok := strings.CutPrefix(line, "/"); ok {
+			stamp, line, _ = strings.Cut(l, "/")
 		}
 		rel, part := strings.CutSuffix(line, partMark)
 		if !underHome(rel) || filepath.Clean(rel) != rel {
 			return &Error{Why: "the record of the session's earlier home_files is not one this runner wrote"}
 		}
-		if part {
+		switch {
+		case stamp != "":
+			coming[line] = stamp
+		case part:
 			oldParts[rel] = true
-		} else {
+		default:
 			old[rel] = true
 		}
 	}
-	if len(old) == 0 && len(oldParts) == 0 && len(grants) == 0 {
+	if len(old) == 0 && len(oldParts) == 0 && len(coming) == 0 && len(grants) == 0 {
 		return nil
 	}
 	if userHome == "" && len(grants) > 0 {
@@ -124,6 +141,20 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 		return &Error{Why: "the session has no home of its own on this runner"}
 	}
 	defer root.Close()
+	for line, stamp := range coming {
+		rel, part := strings.CutSuffix(line, partMark)
+		have, err := root.Lstat(rel)
+		switch {
+		case absent(err):
+		case err != nil:
+			return &Error{Why: "an earlier home_files entry could not be looked at in the session's home"}
+		case !have.Mode().IsRegular() || stampOf(have.ModTime(), have.Size()) != stamp:
+		case part:
+			oldParts[rel] = true
+		default:
+			old[rel] = true
+		}
+	}
 	realUser := userHome
 	if r, err := filepath.EvalSymlinks(userHome); err == nil {
 		realUser = r
@@ -134,7 +165,8 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 		src, rel string
 		size     int64
 		mod      time.Time
-		copy     bool // the session has none, or an older one
+		mode     fs.FileMode // the session's file's, when it has one
+		copy     bool        // the session has none, or an older one
 	}
 	var files []file
 	seen := map[string]bool{}
@@ -193,12 +225,16 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 			if len(files) >= MaxGrantFiles {
 				return &Error{Why: "the home_files hold more than 10000 files in all; list fewer, or smaller folders"}
 			}
-			f := file{src: src, rel: rel, size: info.Size(), mod: info.ModTime(), copy: true}
+			f := file{src: src, rel: rel, size: info.Size(), mod: info.ModTime(), mode: 0o600, copy: true}
 			if have, err := root.Lstat(rel); err == nil {
 				if !have.Mode().IsRegular() {
 					return &Error{Why: "a home_files entry would replace something in the session's home that is not a file: ~/" + rel}
 				}
-				f.copy = f.mod.After(have.ModTime())
+				f.mode, f.copy = have.Mode().Perm(), f.mod.After(have.ModTime())
+			} else if !absent(err) {
+				return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + rel}
+			} else {
+				delete(old, rel) // the runner's is gone: one that is there later is the session's
 			}
 			seen[rel] = true
 			files = append(files, f)
@@ -233,60 +269,147 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 		for _, to := range mcpTo {
 			if have, err := root.Lstat(to); err == nil && !have.Mode().IsRegular() {
 				return &Error{Why: "a home_files entry would replace something in the session's home that is not a file: ~/" + to}
+			} else if absent(err) {
+				delete(oldParts, to)
+			} else if err != nil {
+				return &Error{Why: "the MCP servers could not be copied into the session's home: ~/" + to}
 			}
 		}
 	}
 
-	// The runner's earlier files that no grant names any more go.
-	for rel := range old {
-		if !seen[rel] {
-			if err := root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return &Error{Why: "an earlier home_files entry could not be removed from the session's home"}
-			}
-		}
+	// lines are the record's: the earlier ones first, then kept as the home
+	// changes. One goes once what it names is gone, and comes once the runner
+	// wrote it. They are written however this call ends, so one that stops part way
+	// leaves the next all that is the runner's, and nothing of the session's (#1083).
+	lines := maps.Clone(old)
+	for to := range oldParts {
+		lines[to+partMark] = true
 	}
-	var wrote []string
-	// The record is written whatever happens below: what is the runner's,
-	// so the next call removes it.
+	save := func() error {
+		b := strings.Join(slices.Sorted(maps.Keys(lines)), "\n")
+		if err := writeRecord(record, []byte(b)); err != nil {
+			return &Error{Why: "the record of the session's home_files could not be written"}
+		}
+		return nil
+	}
 	defer func() {
-		if err := writeRecord(record, []byte(strings.Join(wrote, "\n"))); err != nil && ret == nil {
-			ret = &Error{Why: "the record of the session's home_files could not be written"}
+		if err := save(); err != nil && ret == nil {
+			ret = err
 		}
 	}()
-	// The mcpServers part, merged in or, its grant taken away, taken out.
-	for _, to := range mcpTo {
-		switch {
-		case mcp:
-			wrote = append(wrote, to+partMark)
-			if err := mergeMCP(root, to, servers); err != nil {
-				return err
-			}
-		case oldParts[to]:
-			if err := mergeMCP(root, to, nil); err != nil {
-				return err
-			}
+	// The runner's earlier files that no grant names any more go.
+	for _, rel := range slices.Sorted(maps.Keys(old)) {
+		if seen[rel] {
+			continue
 		}
+		if err := root.Remove(rel); err != nil && !absent(err) {
+			return &Error{Why: "an earlier home_files entry could not be removed from the session's home"}
+		}
+		delete(lines, rel)
 	}
-	for _, f := range files {
-		// A file the runner wrote stays the runner's, copied now or not.
-		if !f.copy {
-			if old[f.rel] {
-				wrote = append(wrote, f.rel)
+
+	// What is to be written: the mcpServers part, merged in or, its grant taken
+	// away or empty, taken out, and the files to copy.
+	type change struct {
+		rel, line string // its place, and the record's line for it
+		out       bool   // the line goes, not comes
+		mod       time.Time
+		size      int64
+		write     func(stage string) error
+		why       string
+	}
+	var todo []change
+	var failed error // one place of the servers, which does not keep the other from its change
+	for _, to := range mcpTo {
+		if servers == nil && !oldParts[to] {
+			continue
+		}
+		why := "the MCP servers could not be copied into the session's home: ~/" + to
+		b, err := mergeMCP(root, to, servers)
+		if err != nil {
+			failed = &Error{Why: why}
+			continue
+		}
+		if b == nil {
+			if servers == nil {
+				delete(lines, to+partMark)
 			}
 			continue
 		}
-		if err := root.MkdirAll(filepath.Dir(f.rel), 0o700); err != nil {
-			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
-		}
-		wrote = append(wrote, f.rel)
-		if err := copyFile(root, f.src, f.rel, f.size); err != nil {
-			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
-		}
-		if err := root.Chtimes(f.rel, f.mod, f.mod); err != nil {
-			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
+		todo = append(todo, change{rel: to, line: to + partMark, out: servers == nil, mod: clock.Now(), size: int64(len(b)), why: why,
+			write: func(stage string) error { return root.WriteFile(stage, b, 0o600) }})
+	}
+	for _, f := range files {
+		// One not copied now has its line, when the runner wrote it.
+		if f.copy {
+			todo = append(todo, change{rel: f.rel, line: f.rel, mod: f.mod, size: f.size,
+				why:   "a home_files entry could not be copied into the session's home: ~/" + f.rel,
+				write: func(stage string) error { return copyFile(root, f.src, stage, f.size, f.mode) }})
 		}
 	}
-	return nil
+	if len(todo) == 0 {
+		return failed
+	}
+
+	// The record first names what is to come, for a call that does not live to
+	// write its last one.
+	tmp := ".agentbus-tmp-" + rand.Text()
+	stageOf := func(rel string) string { return filepath.Join(filepath.Dir(rel), tmp) }
+	sure := maps.Clone(lines)
+	for _, c := range todo {
+		lines[stageOf(c.rel)] = true
+		if !c.out && !sure[c.line] {
+			lines[comingLine(c.line, c.mod, c.size)] = true
+		}
+	}
+	err = save()
+	lines = sure
+	if err != nil {
+		return err
+	}
+	for _, c := range todo {
+		if err := root.MkdirAll(filepath.Dir(c.rel), 0o700); err != nil {
+			return &Error{Why: c.why}
+		}
+		stage := stageOf(c.rel)
+		err := c.write(stage)
+		if err == nil {
+			err = root.Chtimes(stage, c.mod, c.mod)
+		}
+		if err == nil {
+			err = root.Rename(stage, c.rel)
+		}
+		if err != nil {
+			if err := root.Remove(stage); err != nil && !absent(err) {
+				lines[stage] = true
+			}
+			return &Error{Why: c.why}
+		}
+		if c.out {
+			delete(lines, c.line)
+		} else {
+			lines[c.line] = true
+		}
+	}
+	return failed
+}
+
+// absent says err is that nothing is at a path: no such name, or a file where
+// one of its folders would be.
+func absent(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+// comingLine is the record's line, written before the copy, for what line names
+// once it is copied. A call that does not live to write its last record leaves
+// it, and the next one takes the file for the runner's only when it has the time
+// and the size the copy was to have. No other line starts with a slash.
+func comingLine(line string, mod time.Time, size int64) string {
+	return "/" + stampOf(mod, size) + "/" + line
+}
+
+func stampOf(mod time.Time, size int64) string {
+	return strconv.FormatInt(mod.UnixNano(), 10) + "-" + strconv.FormatInt(size, 10)
 }
 
 // readRecord reads the record at p: nothing when there is none, an error
@@ -307,8 +430,9 @@ func readRecord(p string) ([]byte, error) {
 }
 
 // maxRecord bounds a record: a line for each of MaxGrantFiles, at a path's
-// length, and the parts.
-const maxRecord = (MaxGrantFiles + 8) * 4096
+// length, one for each of their folders while they are copied, and the parts, each
+// with room for a stamp or a stage's name.
+const maxRecord = (2*MaxGrantFiles + 8) * (4096 + 64)
 
 // writeRecord writes b as the record at p, whole: to a new file beside it,
 // made without following a link, then renamed over p, which replaces
@@ -392,51 +516,35 @@ func readMCP(src string) (json.RawMessage, error) {
 	return s, nil
 }
 
-// mergeMCP sets the mcpServers of the JSON file to in root to servers, or
-// removes it when servers is nil, and keeps every other key the file has
-// (the session's own state). A file that is not there is made, holding
-// servers alone. A file that is not a JSON object is left as it is: the
-// session's agent wrote it, and owns it. It is written whole, by rename.
-func mergeMCP(root *os.Root, to string, servers json.RawMessage) error {
-	fail := &Error{Why: "the MCP servers could not be copied into the session's home: ~/" + to}
+// mergeMCP is the JSON file to in root with its mcpServers set to servers, or
+// without them when servers is nil, and every other key as the file has it
+// (the session's own state). A file that is not there is servers alone. Nil is
+// nothing to write: there is nothing to take out, or the file is not a JSON
+// object, which the session's agent wrote, and owns.
+func mergeMCP(root *os.Root, to string, servers json.RawMessage) ([]byte, error) {
 	top := map[string]json.RawMessage{}
 	b, err := root.ReadFile(to)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case absent(err):
 		if servers == nil {
-			return nil
+			return nil, nil
 		}
 	case err != nil:
-		return fail
+		return nil, err
 	default:
 		if json.Unmarshal(b, &top) != nil || top == nil {
-			return nil
+			return nil, nil
 		}
 	}
 	if servers == nil {
 		if _, ok := top[mcpServers]; !ok {
-			return nil
+			return nil, nil
 		}
 		delete(top, mcpServers)
 	} else {
 		top[mcpServers] = servers
 	}
-	out, err := json.MarshalIndent(top, "", "  ")
-	if err != nil {
-		return fail
-	}
-	if err := root.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-		return fail
-	}
-	tmp := to + ".agentbus-tmp"
-	if err := root.WriteFile(tmp, out, 0o600); err != nil {
-		return fail
-	}
-	if err := root.Rename(tmp, to); err != nil {
-		_ = root.Remove(tmp)
-		return fail
-	}
-	return nil
+	return json.MarshalIndent(top, "", "  ")
 }
 
 // underHome says rel, a cleaned path, names something below a home: not
@@ -445,10 +553,10 @@ func underHome(rel string) bool {
 	return rel != "." && rel != ".." && !strings.HasPrefix(rel, "../") && !filepath.IsAbs(rel)
 }
 
-// copyFile copies size bytes of src, a regular file when checked, to to in
-// root, readable by its owner only. A file that is no longer regular is
-// refused before it is read: never a wait on a pipe.
-func copyFile(root *os.Root, src, to string, size int64) error {
+// copyFile copies size bytes of src, a regular file when checked, to a new file
+// at stage in root, with mode. One that has fewer by now is an error, and one that
+// is no longer regular is refused before it is read: never a wait on a pipe.
+func copyFile(root *os.Root, src, stage string, size int64, mode fs.FileMode) error {
 	if info, err := os.Lstat(src); err != nil || !info.Mode().IsRegular() {
 		return errors.New("not a file")
 	}
@@ -457,13 +565,16 @@ func copyFile(root *os.Root, src, to string, size int64) error {
 		return err
 	}
 	defer in.Close()
-	out, err := root.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	out, err := root.OpenFile(stage, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, io.LimitReader(in, size)); err != nil {
-		out.Close()
-		return err
+	_, err = io.CopyN(out, in, size)
+	if err == nil {
+		err = out.Chmod(mode)
 	}
-	return out.Close()
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
