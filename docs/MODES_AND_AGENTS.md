@@ -551,6 +551,11 @@ curl -X PATCH -H "Authorization: Bearer $KEY" "$AGENTBUS/api/v0/keys/{id}" \
   reads the whole conversation once without the vendor's prompt cache, since its start has changed.
   Where the tool itself would resume the conversation (`-replay=false`), that turn gets the earlier turns
   as text instead, once.
+- **Known limit: the old text can stay in an open session.** AgentBus puts the earlier turns in front of
+  each turn. In a Codex session they still hold a rule, a role or an `AGENTS.md` as it was told before, so
+  the agent may go on following one you changed or removed. Likewise, an open Claude Code session is not
+  given a changed `CLAUDE.md` or memory index, nor an open OpenCode session a changed `AGENTS.md` or
+  skill. A new session gets everything as it is now. After a change that matters, start a new one.
 - A key holds at most 16 KiB. One turn is told at most 64 KiB, its role included. Over that the turn
   ends failed and says so. Nothing is cut.
 - OpenCode and Antigravity turns hold the rules in each message, so a long session with long rules
