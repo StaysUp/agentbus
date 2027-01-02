@@ -19,7 +19,7 @@ func (s *stored) AppendOnce(e event.Event) (bool, error) {
 }
 
 // A turn whose setup failed carries on its turn.ended the steps its runner
-// reported in its finish, copied as they are (#1040). A finish of an older
+// reported in its finish, copied as they are (#1033). A finish of an older
 // runner has none, and neither does the turn.ended; nor does that of a turn
 // that ran, whatever its result holds.
 func TestATurnEndedCarriesTheStepsOfAFailedSetup(t *testing.T) {

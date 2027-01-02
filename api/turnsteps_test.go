@@ -12,7 +12,7 @@ import (
 )
 
 // A turn shows when a runner took it, beside asked and started, and the
-// single turn the steps of its start and of its first call (#1040), read
+// single turn the steps of its start and of its first call (#1033), read
 // from the events that carry them: an event without steps shows none.
 func TestATurnShowsTakenAndItsSteps(t *testing.T) {
 	t.Parallel()

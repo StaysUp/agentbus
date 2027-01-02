@@ -38,7 +38,7 @@ func (c *finishTaker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // A turn whose setup failed sends the steps it went through with its finish
-// (#1040), for its turn.ended, and says each in the service log. The finish
+// (#1033), for its turn.ended, and says each in the service log. The finish
 // is read as a control of 0.8.2 reads it: its body strictly, as the
 // FinishCall that release has (unchanged since), and its result, where the
 // steps are, with fields that control does not know left unread.

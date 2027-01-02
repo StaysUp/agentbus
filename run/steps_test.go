@@ -12,7 +12,7 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
-// The waits of a turn's start are steps on its run.started (#1040), timed by
+// The waits of a turn's start are steps on its run.started (#1033), timed by
 // the engine's clock, which a test hands it: no test waits for one.
 
 // testClock is a clock a test moves by hand.
