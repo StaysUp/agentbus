@@ -78,21 +78,18 @@ type noteCall struct {
 // withNotes lays out the turn's notes in data, the agent's request, when it is
 // the turn's main thread's: those its record holds, each at its place, then
 // the waiting ones, at the end.
-func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
+func (r *Replayer) withNotes(session string, ti turnInfo, hd *held, data []byte) noteCall {
 	nc := noteCall{data: data}
 	if r.notes == nil {
 		return nc
 	}
-	ti, err := r.turn(session, turn)
-	if err != nil || !ti.found {
-		return nc
-	}
+	turn := ti.turn
 	req, ok := r.parse(data, ti.prompt)
 	if !ok || req.side() {
 		return nc
 	}
 	fresh := req.fresh
-	main, known, err := r.mainIdentity(session, ti, req.id, fresh)
+	main, known, err := r.mainIdentity(session, ti, hd, req.id, fresh)
 	if err != nil || !isMain(req, main, known) {
 		return nc
 	}
@@ -101,7 +98,7 @@ func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
 	// The notes the turn was given still go in, after its first message as
 	// in a compacted one, so a history built from it keeps them.
 	placeable := fresh || req.summarised
-	given, err := r.given(session, turn)
+	given, err := r.given(session, turn, hd)
 	if err != nil {
 		// Sent on, the request would lack notes the turn was given.
 		nc.unread = true
@@ -168,14 +165,13 @@ func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
 // given are the notes the turn was given, oldest first: those its record
 // holds, then those a 2xx gave whose context.added the store does not hold
 // yet.
-func (r *Replayer) given(session, turn string) ([]event.Added, error) {
+func (r *Replayer) given(session, turn string, hd *held) ([]event.Added, error) {
 	stored, err := r.src.TurnNotes(session, turn)
 	if err != nil {
 		return nil, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	hd := r.hold(session, turn)
 	var out []event.Added
 	seen := map[int64]bool{}
 	for _, n := range stored {
@@ -219,7 +215,7 @@ func (r *Replayer) notesAfter(session, turn string, mains []call, base *call) ([
 
 // replied is the call's Replied: a 2xx gives the notes it took, recorded with
 // their place; any other answer gives them back to the runner.
-func (r *Replayer) replied(session, turn string, nc noteCall) func(int) []event.Event {
+func (r *Replayer) replied(session, turn string, hd *held, nc noteCall) func(int) []event.Event {
 	if len(nc.taken) == 0 {
 		return nil
 	}
@@ -234,7 +230,7 @@ func (r *Replayer) replied(session, turn string, nc noteCall) func(int) []event.
 			given[i] = n
 		}
 		r.mu.Lock()
-		if hd := r.hold(session, turn); !hd.ended {
+		if !hd.ended {
 			hd.placed = append(hd.placed, given...)
 		}
 		r.mu.Unlock()

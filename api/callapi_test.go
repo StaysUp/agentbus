@@ -407,8 +407,8 @@ func TestCallAPIKeepsWhatACallDid(t *testing.T) {
 		name, reply, want string
 		code              int
 	}{
-		{"text of another encoding", "caf\xe9 opened", "caf[bytes that are not text] opened", http.StatusCreated},
-		{"no text at all", "\xff\xfe\x80", "[bytes that are not text]", http.StatusOK},
+		{"text of another encoding", "caf\xe9 opened", "caf� opened", http.StatusCreated},
+		{"no text at all", "\xff\xfe\x80", "�", http.StatusOK},
 		{"text", "café opened", "café opened", http.StatusOK},
 	} {
 		form := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -427,3 +427,23 @@ func TestTwoRequestsLackingDifferentBetasBothTakeOut(t *testing.T) {
 		})
 	}
 }
+
+// Requests with and without the betas at once, once the history is fitted: each
+// reads it under the lock another changes it under (-race), and all end on the
+// history without the blocks.
+func TestRequestsAtOnceReadTheHistoryUnderItsLock(t *testing.T) {
+	for range 20 {
+		r := New(earlierToolsSource(t))
+		wantHistory(t, "the first request", historyOf(t, r, t2Announcing, true), historyWith)
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Go(func() {
+				if got := historyOf(t, r, t2Loop, i%2 == 0); got != historyWithout && (i%2 != 0 || got != historyWith) {
+					t.Errorf("request %d sent %s", i, got)
+				}
+			})
+		}
+		wg.Wait()
+		wantHistory(t, "a request after them", historyOf(t, r, t2Announcing, true), historyWithout)
+	}
+}

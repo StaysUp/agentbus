@@ -71,19 +71,24 @@ type Agent struct {
 	// whoever opens one. It decides no action.
 	Mode string `json:"mode" doc:"Where the agent's edits land: direct (in your folder as it is when pointed there), or copy, which only an agent saved before 0.7.7 has. Set when the agent is created, and fixed after. What the agent may do is its key's to say. In a session with no folder it changes nothing. A copy agent is refused on a folder with 409."`
 	// Home is whose config the agent's harness reads: HomePerson or
-	// HomeAgent. Set when the agent is created, never changed after (design
-	// 16.11).
-	Home string `json:"home,omitempty" doc:"Whose setup the agent's harness reads: person (the person's own config folder on the machine, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions, which holds a login of its own: GET /api/v0/runners lists each home's sign-in line under logins: run it on that machine to sign the home in; until then the agent's turns there on access subscription end failed with that line, and never use your own login)."`
+	// HomeAgent. Set when the agent is created, and changed by an edit that
+	// sends the other (UpdateIf). A turn runs in the home its spec was given
+	// when it was asked (queue.Spec.AgentHome), so an edit reaches the next one.
+	Home string `json:"home,omitempty" doc:"Whose setup the agent's harness reads: person (the person's own config folder on the machine, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions, which holds a login of its own: GET /api/v0/runners lists each home's sign-in line under logins: run it on that machine to sign the home in; until then the agent's turns there on access subscription end failed with that line, and never use your own login). An edit may change it either way; the agent's own home stays on each machine, and is used again when it goes back."`
 	// Login is which login the agent's turns use from its own home, for an
 	// agent made from 0.7.8 on with home agent (harness.AgentLoginOf):
 	// machine, home or none. Set at create, and again by an update that
-	// changes its harness or access; never sent. An agent saved before has
-	// none and never gains one: its turns run as before (queue.Spec.AgentLogin).
+	// changes its harness or access, or its home as a create does: none for
+	// home person; never sent. An agent saved before has none and gains one
+	// only by going to home person and back: its turns run as before until
+	// then (queue.Spec.AgentLogin).
 	Login string `json:"login,omitempty"`
 	// Files are the agent's files, each a path below its tool's config folder to
 	// the hash and size of its bytes, which control's file store keeps
 	// (filestore). Each machine's home gets them as they are here, at each turn's
-	// start (homefiles.WriteFiles). Only an agent with a Login has them.
+	// start (homefiles.WriteFiles). Only an agent with a Login is given one;
+	// one moved to home person keeps what it had, unused, for its way back
+	// (UpdateIf).
 	Files map[string]homefiles.File `json:"files,omitempty"`
 	// KeyID is the id of the agent's own key, from its row (Backend), never
 	// from this JSON: the row is the one owner of it.
@@ -122,9 +127,6 @@ const FilesNeedHome = "files are only for an agent with a home of its own made f
 // BadHome is why a home is refused: a word that names none.
 const BadHome = "home must be person or agent"
 
-// HomeFixed is why an update that changes an agent's home is refused.
-const HomeFixed = "home is set when the agent is created and cannot be changed: create a new agent with the home you want"
-
 // Fields are what a person sets on an agent: everything but its id and times.
 type Fields struct {
 	Name string `json:"name" doc:"1 to 100 bytes, unique among the agents, ignoring case. Not of the shape of an agent's id (a_ and 16 hex digits)."`
@@ -141,7 +143,7 @@ type Fields struct {
 	// carries them: a file is written by itself (Editor.SetFile), and an update
 	// keeps the agent's.
 	Files map[string]homefiles.File `json:"-"`
-	Home  string                    `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person is the person's own config folder (rules, MCP servers, plugins, skills). agent, the default since 0.7.8, is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which holds nothing of yours: its files (PUT /api/v0/agents/{id}/files/{path}), and what the agent writes there itself. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. On access subscription Claude Code uses the login already on the machine that runs the turn (login machine); Codex and agy use a login kept in the agent's home there, which you log in with the line GET /api/v0/runners lists under logins, and until then their turns there end failed, naming the machine and the line (login home). On a key no login is used (login none). Set on a create only: an update that sends another value than the agent's is refused with 400, and absent keeps it."`
+	Home  string                    `json:"home,omitempty" doc:"person or agent: whose setup the agent's harness reads. person is the person's own config folder (rules, MCP servers, plugins, skills). agent, the default since 0.7.8, is a config folder of the agent's own on each machine that runs it, empty at first and kept across its sessions, which holds nothing of yours: its files (PUT /api/v0/agents/{id}/files/{path}), and what the agent writes there itself. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. On access subscription Claude Code uses the login already on the machine that runs the turn (login machine); Codex and agy use a login kept in the agent's home there, which you log in with the line GET /api/v0/runners lists under logins, and until then their turns there end failed, naming the machine and the line (login home). On a key no login is used (login none). On an update, absent keeps it, and the other value moves the agent: its id, key, sessions and record stay, login is set as a create sets it, and its next turns run in the new home, their conversation taken from the record. A turn already asked runs in the home it was asked in. Its own home stays on each machine, with its login and what it wrote there, and is used again when it goes back. An agent with files keeps them on home person, unused: no turn writes them in your home, no file can be written, one can be removed, and they are in its home again when it goes back."`
 }
 
 // BadMode is why a mode is refused: absent on a create, or a word that names
@@ -556,49 +558,60 @@ func (s *Store) Update(id ids.AgentID, f Fields) (Agent, error) {
 
 // Update is Store.Update, its change made by e's caller.
 func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
-	return e.UpdateIf(id, f, agentrow.Any)
+	_, a, err := e.UpdateIf(id, f, agentrow.Any)
+	return a, err
 }
 
 // UpdateIf is Update of an agent still at the version match (Agent.Tag), which
 // its database compares in the write itself. At another one nothing changes, and
-// the error is agentrow.ErrChanged.
-func (e Editor) UpdateIf(id ids.AgentID, f Fields, match agentrow.Version) (Agent, error) {
+// the error is agentrow.ErrChanged. was is the agent this write replaced, which
+// with match Any can be a later one than its caller read: what the write changed
+// is the difference of the two.
+func (e Editor) UpdateIf(id ids.AgentID, f Fields, match agentrow.Version) (was, now Agent, err error) {
 	s := e.s
 	if why := Check(&f); why != "" {
-		return Agent{}, &Invalid{why}
+		return Agent{}, Agent{}, &Invalid{why}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := s.index(id)
 	if i < 0 {
-		return Agent{}, ErrNotFound
+		return Agent{}, Agent{}, ErrNotFound
 	}
 	if why := idName(f.Name); why != "" && !strings.EqualFold(f.Name, s.list[i].Name) {
-		return Agent{}, &Invalid{why}
+		return Agent{}, Agent{}, &Invalid{why}
 	}
 	if why := s.nameTaken(f.Name, id); why != "" {
-		return Agent{}, &Invalid{why}
+		return Agent{}, Agent{}, &Invalid{why}
 	}
 	if why := commandName(f.Name); why != "" && !strings.EqualFold(f.Name, s.list[i].Name) {
-		return Agent{}, &Invalid{why}
-	}
-	if f.Home != "" && f.Home != s.list[i].Home {
-		return Agent{}, &Invalid{HomeFixed}
+		return Agent{}, Agent{}, &Invalid{why}
 	}
 	if f.Mode != "" && f.Mode != s.list[i].Mode {
-		return Agent{}, &Invalid{ModeFixed}
+		return Agent{}, Agent{}, &Invalid{ModeFixed}
 	}
 	if f.Harness != s.list[i].Harness && FilesWhy(f.Harness, s.list[i].Files) != "" {
-		return Agent{}, &Invalid{FilesOfAnother}
+		return Agent{}, Agent{}, &Invalid{FilesOfAnother}
 	}
 	a := s.list[i]
 	a.set(f)
-	// Only an agent that has a login is given one again: one saved before
-	// 0.7.8 never gains one, whatever its harness or access becomes.
-	if a.Login != "" {
+	switch {
+	case f.Home != "" && f.Home != a.Home:
+		// A move of home sets the login as a create does (made). The files stay,
+		// unused in the person's home, which is never written: the way back is
+		// the same edit, and finds them as they were.
+		a.Home, a.Login = f.Home, ""
+		if a.Home == HomeAgent {
+			a.Login = loginOf(a)
+		}
+	case a.Login != "":
+		// Only an agent that has a login is given one again: one saved before
+		// 0.7.8 gains none by an edit of its harness or access.
 		a.Login = loginOf(a)
 	}
-	return e.put(i, a, match)
+	was = s.list[i]
+	now, err = e.put(i, a, match)
+	return was, now, err
 }
 
 // put saves a as the agent at i, still at the version match, as one change made
@@ -649,11 +662,12 @@ func (s *Store) withFile(id ids.AgentID, path string, f *homefiles.File, match a
 	if match != agentrow.Any && match != a.Tag() {
 		return 0, Agent{}, agentrow.ErrChanged
 	}
-	if a.Login == "" {
+	// A file that is there can be taken out, whatever its tool takes now, and
+	// whatever the agent's home is now: one moved to home person keeps its files.
+	_, there := a.Files[path]
+	if a.Login == "" && (f != nil || !there) {
 		return 0, Agent{}, &Invalid{FilesNeedHome}
 	}
-	// A file that is there can be taken out, whatever its tool takes now.
-	_, there := a.Files[path]
 	if f != nil || !there {
 		if why := FilesWhy(a.Harness, map[string]homefiles.File{path: homefiles.FileOf(nil)}); why != "" {
 			return 0, Agent{}, &Invalid{why}
@@ -869,7 +883,7 @@ func changedFields(old, now Agent) []string {
 		a, b string
 	}{{"name", old.Name, now.Name}, {"harness", old.Harness, now.Harness}, {"access", old.Access, now.Access},
 		{"model", old.Model, now.Model}, {"key_env", old.KeyEnv, now.KeyEnv}, {"description", old.Description, now.Description},
-		{"mode", old.Mode, now.Mode}, {"login", old.Login, now.Login},
+		{"mode", old.Mode, now.Mode}, {"home", old.Home, now.Home}, {"login", old.Login, now.Login},
 		{"files", fmt.Sprint(old.Files), fmt.Sprint(now.Files)}, {"needs", needsText(old.Needs), needsText(now.Needs)}} {
 		if f.a != f.b {
 			out = append(out, string(now.ID)+"."+f.name)

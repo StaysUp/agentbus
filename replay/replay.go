@@ -1178,9 +1178,8 @@ func toolUseIDs(m json.RawMessage) ([]string, error) {
 // (its identity was evicted, or the service restarted) gets it back from its
 // oldest stored main-layout call, never from this request; if it cannot be
 // recovered, the request is refused.
-func (r *Replayer) mainIdentity(session string, ti turnInfo, id string, fresh bool) (string, bool, error) {
+func (r *Replayer) mainIdentity(session string, ti turnInfo, hd *held, id string, fresh bool) (string, bool, error) {
 	r.mu.Lock()
-	hd := r.hold(session, ti.turn)
 	main, known := hd.main, hd.mainKnown
 	r.mu.Unlock()
 	if known || !fresh {
@@ -1272,11 +1271,24 @@ func quote(s string) string { b, _ := json.Marshal(s); return string(b) }
 //
 // betas says which betas the request carries (sameModel).
 func (r *Replayer) Rewrite(session, turn string, data []byte, betas gateway.Betas) gateway.Rewrite {
-	nc := r.withNotes(session, turn, data)
+	ti, err := r.turn(session, turn)
+	if err != nil {
+		return r.unread()
+	}
+	if !ti.found {
+		return gateway.Rewrite{}
+	}
+	// The call holds the turn's value from here to its answer (replied), and
+	// nothing below looks it up again: after a Forget meanwhile, whatever the
+	// call writes goes to the ended value, and is kept nowhere.
+	r.mu.Lock()
+	hd := r.hold(session, turn)
+	r.mu.Unlock()
+	nc := r.withNotes(session, ti, hd, data)
 	if nc.unread {
 		return r.unread()
 	}
-	rw := r.rewrite(session, turn, nc.data, betas)
+	rw := r.rewrite(session, ti, hd, nc.data, betas)
 	if nc.held != "" && rw.Refuse == nil {
 		rw.Events = append(rw.Events, event.Event{Kind: event.NoteHeld,
 			Error: "AgentBus sent this request without the turn's notes: with them it would break the vendor's order rules (" + nc.held + "). They wait for the next call."})
@@ -1296,24 +1308,17 @@ func (r *Replayer) Rewrite(session, turn string, data []byte, betas gateway.Beta
 	if rw.Replayed > 0 {
 		rw.Edited = append(rw.Edited, gateway.EditedHistory)
 	}
-	rw.Replied = r.replied(session, turn, nc)
+	rw.Replied = r.replied(session, turn, hd, nc)
 	return rw
 }
 
-func (r *Replayer) rewrite(session, turn string, data []byte, betas gateway.Betas) gateway.Rewrite {
-	ti, err := r.turn(session, turn)
-	if err != nil {
-		return r.unread()
-	}
-	if !ti.found {
-		return gateway.Rewrite{}
-	}
+func (r *Replayer) rewrite(session string, ti turnInfo, hd *held, data []byte, betas gateway.Betas) gateway.Rewrite {
 	if ti.from == "" {
 		// A turn that carries no history goes on as sent; its main requests
 		// are still judged, so a compaction in it is in the record too.
-		return gateway.Rewrite{Events: r.judge(session, ti, data)}
+		return gateway.Rewrite{Events: r.judge(session, ti, hd, data)}
 	}
-	rw, err := r.splice(session, ti, data, betas)
+	rw, err := r.splice(session, ti, hd, data, betas)
 	if errors.Is(err, errUnread) {
 		return r.unread()
 	}
@@ -1326,13 +1331,13 @@ func (r *Replayer) rewrite(session, turn string, data []byte, betas gateway.Beta
 // judge records a compaction in a turn that carries no history: a request of
 // the turn's main thread not in the fresh layout, by the same test splice
 // forwards by. Nothing else is decided here and nothing is refused.
-func (r *Replayer) judge(session string, ti turnInfo, data []byte) []event.Event {
+func (r *Replayer) judge(session string, ti turnInfo, hd *held, data []byte) []event.Event {
 	req, ok := r.parse(data, ti.prompt)
 	if !ok || req.side() {
 		return nil
 	}
 	fresh := req.fresh
-	main, known, err := r.mainIdentity(session, ti, req.id, fresh)
+	main, known, err := r.mainIdentity(session, ti, hd, req.id, fresh)
 	if err != nil || !known || !isMain(req, main, known) || fresh || !req.summarised {
 		return nil
 	}
@@ -1553,7 +1558,7 @@ const maxBreakpoints = 4
 // that goes with it, how many history messages went in, and what was left out.
 // No Body means the request is not the turn's main thread and goes on
 // unchanged.
-func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gateway.Betas) (rw gateway.Rewrite, err error) {
+func (r *Replayer) splice(session string, ti turnInfo, hd *held, data []byte, betas gateway.Betas) (rw gateway.Rewrite, err error) {
 	req, ok := r.parse(data, ti.prompt)
 	if !ok || req.side() {
 		// Not this format's, or a side call: it goes on as the harness sent
@@ -1564,11 +1569,11 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gatewa
 	// The one rule (isMain). The main thread's identity is fixed by the
 	// turn's first request in the fresh layout, which always comes first, and
 	// is never changed after.
-	main, known, err := r.mainIdentity(session, ti, req.id, fresh)
+	main, known, err := r.mainIdentity(session, ti, hd, req.id, fresh)
 	if err != nil {
 		return gateway.Rewrite{}, err
 	}
-	carried := r.spliced(session, ti.turn)
+	carried := r.spliced(hd)
 	switch {
 	case known && !isMain(req, main, known):
 		// Another system prompt (codex: another thread): a subagent, never
@@ -1600,7 +1605,7 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gatewa
 		// layout the gateway does not know.
 		return gateway.Rewrite{}, errors.New("a request came before the turn's main thread's first one, in a layout the gateway does not know, so the replayed history cannot be placed")
 	}
-	hd, h, evs, err := r.fitted(session, ti, req)
+	h, evs, err := r.fitted(session, ti, hd, req)
 	if err != nil {
 		var miss *missing
 		if errors.As(err, &miss) {
@@ -1654,14 +1659,18 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gatewa
 // the second waits for the first's (fly), and gets it even when the first
 // call's agent left meanwhile. The build stops once every call waiting for
 // it has left (#1036).
-func (r *Replayer) fitted(session string, ti turnInfo, req request) (*held, *history, []event.Event, error) {
+func (r *Replayer) fitted(session string, ti turnInfo, hd *held, req request) (*history, []event.Event, error) {
 	r.mu.Lock()
-	hd := r.hold(session, ti.turn)
+	if hd.ended {
+		r.mu.Unlock()
+		return nil, nil, errTurnOver
+	}
 	if hd.fit != nil {
-		evs := hd.steps
+		// Read under the lock: another call may take something out (sameModel).
+		h, evs := hd.fit, hd.steps
 		hd.steps = nil
 		r.mu.Unlock()
-		return hd, hd.fit, evs, nil
+		return h, evs, nil
 	}
 	f := hd.flight
 	if f == nil {
@@ -1670,7 +1679,7 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*held, *his
 	f.waiters++
 	r.mu.Unlock()
 	if err := f.wait(r, hd); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	if r.waited != nil {
 		r.waited()
@@ -1681,11 +1690,11 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*held, *his
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if hd.ended || hd.fit == nil {
-		return nil, nil, nil, errTurnOver
+		return nil, nil, errTurnOver
 	}
 	evs := hd.steps
 	hd.steps = nil
-	return hd, hd.fit, evs, nil
+	return hd.fit, evs, nil
 }
 
 // errTurnOver: the turn's attempt ended (Forget) while its history was
@@ -1810,12 +1819,12 @@ func (r *Replayer) sameModel(hd *held, h *history, betas gateway.Betas) (*histor
 		out := *h
 		out.messages = staleThinking(r.f, h.messages, msgs)
 		r.mu.Lock()
-		now := hd.fit
-		if now == h && !hd.ended {
+		now, ended := hd.fit, hd.ended
+		if now == h && !ended {
 			hd.fit = &out
 		}
 		r.mu.Unlock()
-		if now == h || hd.ended { // ended: the turn is over (Forget)
+		if now == h || ended { // ended: the turn is over (Forget)
 			return &out, nil
 		}
 		h = now
@@ -1824,10 +1833,9 @@ func (r *Replayer) sameModel(hd *held, h *history, betas gateway.Betas) (*histor
 
 // spliced is the history a request of the turn already went on with, in
 // this process, or nil when none has.
-func (r *Replayer) spliced(session, turn string) *history {
+func (r *Replayer) spliced(hd *held) *history {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	hd := r.hold(session, turn)
 	if !hd.carried {
 		return nil
 	}
