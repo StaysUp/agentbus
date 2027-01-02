@@ -472,3 +472,22 @@ func TestHidesAnAgentBusKeyGluedToOtherText(t *testing.T) {
 		}
 	}
 }
+
+// A name in code that starts as an AgentBus key does is no key, and stays, and so
+// does a turn's token that was cut before its attempt: a runner's id is no secret.
+// Any other key that was cut is still hidden. Made up.
+func TestANameInCodeIsNoAgentBusKey(t *testing.T) {
+	var s Set
+	sum := strings.Repeat("0123456789abcdef", 4)
+	for _, text := range []string{"rel = abs_path.relative_to(root)", "abs_path.parent.mkdir(parents=True)",
+		"if not abs_target.startswith(abs_directory):", "abs_position_embedding_type", "abr_run_" + sum[:16]} {
+		if got := s.Hide(text); got != text {
+			t.Errorf("Hide(%q) = %q", text, got)
+		}
+	}
+	for _, key := range []string{"abp_" + sum, "abp_" + sum[:16], "abs_abcdef" + sum[:12], "abr_run_" + sum[:16] + ".t_"} {
+		if got := s.Hide("key " + key + " here"); got != "key "+Marker+" here" {
+			t.Errorf("Hide(%q) = %q, want it hidden", key, got)
+		}
+	}
+}
