@@ -44,7 +44,7 @@ func TestClaudeClearStartsFreshInOwnReplay(t *testing.T) {
 }
 
 // A /clear that failed, carried text ahead of it, or ran on a non-slash format
-// (codex) does not clear the session's history.
+// (codex, opencode) does not clear the session's history.
 func TestNonClearingClearDoesNotDropHistory(t *testing.T) {
 	t.Parallel()
 	t.Run("failed /clear keeps t1", func(t *testing.T) {
@@ -86,6 +86,18 @@ func TestNonClearingClearDoesNotDropHistory(t *testing.T) {
 		_, err := NewCodex(src).Base("s")
 		if !errors.Is(err, ErrUnusable) {
 			t.Fatalf("codex /clear: err %v, want ErrUnusable", err)
+		}
+	})
+	t.Run("opencode /clear is not treated as clear", func(t *testing.T) {
+		src, _ := chatTwoTurns(t)
+		delete(src.turns, "t2")
+		src.order = src.order[1:]
+		src.addTurn("t2", "/clear", "t1")
+		src.setEnd("t2", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+
+		_, err := NewChatCompletions(src).Base("s")
+		if !errors.Is(err, ErrUnusable) {
+			t.Fatalf("opencode /clear: err %v, want ErrUnusable", err)
 		}
 	})
 }

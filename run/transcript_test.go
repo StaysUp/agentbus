@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,7 +29,7 @@ func transcriptEngine(t *testing.T, names map[string]string) (*Engine, *store.St
 
 func turnWith(t *testing.T, st *store.Store, n int, agentID, agent, model, prompt, reply string) {
 	t.Helper()
-	id := "t" + string(rune('0'+n))
+	id := "t" + strconv.Itoa(n)
 	evs := []event.Event{{ID: id + "a", Kind: event.TurnStarted, Session: "s", Turn: id, Text: prompt, Harness: agent, AgentID: ids.AgentID(agentID)}}
 	if model != "" {
 		evs = append(evs, event.Event{ID: id + "b", Kind: event.ModelRequested, Session: "s", Turn: id, Exchange: "x-" + id, Model: model},
@@ -230,6 +231,47 @@ func TestTranscriptStartsAfterClear(t *testing.T) {
 					t.Errorf("%s: continuity %q err %v context %q, want PINEAPPLE kept", name, cont, err, ctx)
 				}
 			})
+		}
+	})
+	t.Run("pre-clear shell turn stays dropped past TranscriptTurns model turns", func(t *testing.T) {
+		addShell := func(t *testing.T, st *store.Store, id, line, out string) {
+			t.Helper()
+			zero := 0
+			appendEv(t, st, event.Event{ID: id + "a", Kind: event.TurnStarted, Session: "s", Turn: id, Text: line, Harness: "shell", Continuity: ByNone})
+			appendEv(t, st, event.Event{ID: id + "r", Kind: event.RunStarted, Session: "s", Turn: id, Harness: "shell", Continuity: ByNone})
+			appendEv(t, st, event.Event{ID: id + "e", Kind: event.RunEnded, Session: "s", Turn: id, ExitCode: &zero, Output: out, OutputBytes: int64(len(out))})
+		}
+		// Claude /clear before TranscriptTurns model turns drops the earlier shell turn
+		// and keeps a shell turn that ran after /clear.
+		e, st := transcriptEngine(t, nil)
+		addShell(t, st, "sh0", "echo PRE_CLEAR_SHELL", "PRE_CLEAR_SHELL_OUT\n")
+		turnWith(t, st, 1, "", "claude", "", "/clear", "")
+		endClean(t, st, "t1")
+		addShell(t, st, "sh1", "echo POST_CLEAR_SHELL", "POST_CLEAR_SHELL_OUT\n")
+		for i := 0; i < store.TranscriptTurns; i++ {
+			turnWith(t, st, 10+i, "", "claude", "claude-haiku", "p"+strconv.Itoa(i), "r"+strconv.Itoa(i))
+		}
+		cont, ctx, err := e.asText("s", 10, transcriptRanHead, false)
+		if err != nil || cont != ByTranscript {
+			t.Fatalf("continuity %q err %v, want %q", cont, err, ByTranscript)
+		}
+		if strings.Contains(ctx, "PRE_CLEAR_SHELL") {
+			t.Errorf("transcript leaked pre-clear shell turn past %d model turns:\n%s", store.TranscriptTurns, ctx)
+		}
+		if !strings.Contains(ctx, "POST_CLEAR_SHELL_OUT") || !strings.Contains(ctx, "p"+strconv.Itoa(store.TranscriptTurns-1)) {
+			t.Errorf("transcript missed post-clear turns:\n%s", ctx)
+		}
+		// Codex /clear before TranscriptTurns model turns does not drop the earlier shell turn.
+		e2, st2 := transcriptEngine(t, nil)
+		addShell(t, st2, "sh0", "echo KEEP_SHELL", "KEEP_SHELL_OUT\n")
+		turnWith(t, st2, 1, "", "codex", "", "/clear", "")
+		endClean(t, st2, "t1")
+		for i := 0; i < store.TranscriptTurns; i++ {
+			turnWith(t, st2, 10+i, "", "codex", "gpt-x", "p"+strconv.Itoa(i), "r"+strconv.Itoa(i))
+		}
+		cont2, ctx2, err := e2.asText("s", 10, transcriptRanHead, false)
+		if err != nil || cont2 != ByTranscript || !strings.Contains(ctx2, "KEEP_SHELL_OUT") {
+			t.Errorf("codex /clear dropped pre-clear shell turn: continuity %q err %v", cont2, err)
 		}
 	})
 }
