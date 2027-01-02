@@ -131,6 +131,9 @@ func TestPackageLayers(t *testing.T) {
 		// whether one has it, uses nothing of the module: event's types, the
 		// packages and the queue all use it.
 		{[]string{"needs"}, anything},
+		// filestore, control's files by their hash, uses nothing of the
+		// module, so control may use it.
+		{[]string{"filestore"}, anything},
 	} {
 		for _, top := range c.pkgs {
 			pkgs := packagesUnder(t, top)
