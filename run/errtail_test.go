@@ -224,3 +224,32 @@ func TestTailWithKeepsTheLineWithinItsBounds(t *testing.T) {
 		t.Errorf("a long tail: %d bytes", len(got))
 	}
 }
+
+// Credentials stay completely hidden when terminal formatting is removed.
+func TestErrorTailRedactsWholeFormattedCredential(t *testing.T) {
+	own := "abq_" + strings.Repeat("ab", 32)
+
+	raw := "synthetic\x1b[2Kprivatevalue"
+	for _, tc := range []struct {
+		name string
+		in   string
+		hide []string
+		want string
+	}{
+		{"formatted own", "bad " + own[:24] + "\x1b[0m" + own[24:], nil, "bad [hidden]"},
+		{"isolated escape", "bad " + own[:24] + "\x1b" + own[24:], nil, "bad [hidden]"},
+		{"explicit exact value", "bad " + own[:24] + "\x1b[0m" + own[24:], []string{own}, "bad [hidden]"},
+		{"raw exact value", "bad " + raw, []string{raw}, "bad [hidden]"},
+		{"adjacent formatting", "bad\x1b[1m" + own + "\x1b[0m here", nil, "bad[hidden] here"},
+		{"literal brackets", "bad [0m, 5m]", nil, "bad [0m, 5m]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := errorTail([]byte(tc.in), false, tc.hide...); got != tc.want {
+				t.Error("sanitised stderr did not match the expected output")
+			}
+			if got := line(errorReason([]byte(tc.in), false, 1, tc.hide...)); got != tc.want {
+				t.Error("sanitised failure reason did not match the expected output")
+			}
+		})
+	}
+}

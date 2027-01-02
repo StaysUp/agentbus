@@ -84,10 +84,9 @@ func resultReason(text string, hide ...string) (line, whole string) {
 	return event.ErrorLine(whole), whole
 }
 
-// colourCode is a colour code, or another terminal control sequence that
-// starts with ESC [, such as the one that clears a line. An agent may write
-// them when its stderr is no terminal too.
-var colourCode = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+// terminalFormat matches terminal control sequences that start with ESC [
+// and stray ESC bytes.
+var terminalFormat = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~])?`)
 
 // errorLines are the non-empty lines of b, a child's stderr, as UTF-8 with
 // no colour codes and no control characters but tabs, with each of hide and
@@ -112,12 +111,8 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 		}
 		return r
 	}, s)
-	// Before any cut, on the whole text, so none cuts a value. Once with the
-	// colour codes in, since a key may start or end at one, and once without,
-	// since one may stand inside a key.
-	s = redact.String(s, hide...)
-	s = strings.ReplaceAll(colourCode.ReplaceAllString(s, ""), "\x1b", "")
-	s = redact.String(s, hide...)
+	// Hide credentials in the whole buffer before choosing or truncating a line.
+	s = redact.StringWithout(s, terminalFormat, hide...)
 	var lines []string
 	for _, l := range strings.Split(s, "\n") {
 		if l = strings.TrimRight(l, " \t"); l != "" {

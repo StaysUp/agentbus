@@ -152,6 +152,48 @@ func readings(s string) (texts [2]string, n int) {
 // caller knows are secret; one shorter than 6 bytes is not looked for, as it
 // would hide ordinary words. String of its own result is that result.
 func String(s string, known ...string) string {
+	return stringSpans(s, known).apply(s)
+}
+
+// StringWithout removes matches for omit and hides credentials found both
+// before and after those matches are removed. The spans are combined before
+// substitution so a partial match in one reading cannot mask a whole match
+// in the other.
+func StringWithout(s string, omit *regexp.Regexp, known ...string) string {
+	cuts := omit.FindAllStringIndex(s, -1)
+	if len(cuts) == 0 {
+		return String(s, known...)
+	}
+
+	var clean strings.Builder
+	clean.Grow(len(s))
+	offsets := make([]int, len(s)+1)
+	last, removed := 0, 0
+	for _, cut := range cuts {
+		clean.WriteString(s[last:cut[0]])
+		for i := last; i < cut[0]; i++ {
+			offsets[i] = i - removed
+		}
+		for i := cut[0]; i < cut[1]; i++ {
+			offsets[i] = clean.Len()
+		}
+		last = cut[1]
+		removed += cut[1] - cut[0]
+	}
+	clean.WriteString(s[last:])
+	for i := last; i <= len(s); i++ {
+		offsets[i] = i - removed
+	}
+
+	text := clean.String()
+	sp := stringSpans(text, known)
+	for _, match := range stringSpans(s, known) {
+		sp.add(offsets[match[0]], offsets[match[1]])
+	}
+	return sp.apply(text)
+}
+
+func stringSpans(s string, known []string) spans {
 	var sp spans
 	Known.replacer().find(s, sp.add)
 	if len(known) > 0 {
@@ -173,7 +215,7 @@ func String(s string, known ...string) string {
 			}
 		}, sp.add)
 	}
-	return sp.apply(s)
+	return sp
 }
 
 // Cut is s cut to at most n bytes, then " (cut)", when it is longer; else s.
