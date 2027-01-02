@@ -702,3 +702,59 @@ func TestLocalShellCallAwaitsHarness(t *testing.T) {
 		t.Fatalf("want model response and pending tool request, got %+v", events)
 	}
 }
+
+// A terminal response that lists no items does not blank the record: the
+// answer, the tool requests and how the turn ended come from the items the
+// stream finished.
+func TestStreamedItemsWhenOutputListsNone(t *testing.T) {
+	done := func(i int, item string) string {
+		return fmt.Sprintf(`{"type":"response.output_item.done","output_index":%d,"item":%s}`, i, item)
+	}
+	call := `{"type":"function_call","call_id":"c1","name":"shell","arguments":"{\"cmd\":\"ls\"}"}`
+	for name, output := range noOutput {
+		t.Run(name, func(t *testing.T) {
+			completed := terminalEvent("response.completed", "completed", output)
+			evs := reply(t, 200, "text/event-stream", []byte(replySSE(done(1, rMessage), done(0, rReasoning), completed)))
+			wantKinds(t, evs, event.ModelResponded, event.TurnCompleted)
+			if evs[0].Text != "kiwi" || evs[0].Usage == nil || evs[0].Usage.OutputTokens != 2 {
+				t.Errorf("answer: %+v", evs[0])
+			}
+
+			evs = reply(t, 200, "text/event-stream", []byte(replySSE(done(0, rReasoning), done(1, call), completed)))
+			wantKinds(t, evs, event.ModelResponded, event.ToolRequested)
+			if evs[1].ToolID != "c1" || evs[1].ToolName != "shell" || string(evs[1].ToolInput) != `{"cmd":"ls"}` {
+				t.Errorf("tool request: %+v", evs[1])
+			}
+
+			evs = reply(t, 200, "text/event-stream", []byte(replySSE(done(0, rMessage),
+				terminalEvent("response.incomplete", "incomplete", output+`"incomplete_details":{"reason":"max_output_tokens"},`))))
+			wantKinds(t, evs, event.ModelResponded, event.TurnCompleted)
+			if evs[0].Text != "kiwi" || evs[1].Outcome != event.Partial {
+				t.Errorf("cut reply: %+v", evs)
+			}
+		})
+	}
+}
+
+// Output the terminal response does list is the reply, whatever the stream
+// gave before it.
+func TestTerminalOutputWinsOverStreamedItems(t *testing.T) {
+	other := strings.Replace(rMessage, "kiwi", "draft", 1)
+	evs := reply(t, 200, "text/event-stream", []byte(replySSE(
+		`{"type":"response.output_item.done","output_index":0,"item":`+other+`}`, completedEvent(`[`+rMessage+`]`))))
+	wantKinds(t, evs, event.ModelResponded, event.TurnCompleted)
+	if evs[0].Text != "kiwi" {
+		t.Errorf("text %q", evs[0].Text)
+	}
+}
+
+// A streamed item that cannot be read fails the reply in fixed words, never
+// with Go's own message.
+func TestUnreadableStreamedItemFailsInFixedWords(t *testing.T) {
+	stream := replySSE(`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","name":{}}}`,
+		completedEvent(`null`))
+	_, err := Adapter{}.ResponseEvents(200, "text/event-stream", []byte(stream))
+	if err == nil || err.Error() != "openai stream: an output item could not be read" {
+		t.Errorf("error %v", err)
+	}
+}

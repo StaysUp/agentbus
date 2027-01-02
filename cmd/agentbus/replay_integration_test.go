@@ -456,3 +456,65 @@ func TestReplayedCodexTurn(t *testing.T) {
 		t.Errorf("turn 2 sent %d items: %s", len(sent.Input), bodies[1])
 	}
 }
+
+// A codex reply whose response.completed has a null output is recorded and
+// replayed from the items its stream finished: the answer is on the record,
+// and the next turn goes by replay with it.
+func TestReplayedCodexTurnWithNullOutput(t *testing.T) {
+	t.Parallel()
+	const th1, th2 = "019a0000-0000-7000-8000-0000000000d1", "019a0000-0000-7000-8000-0000000000d2"
+	const item = `{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"kiwi"}]}`
+	var mu sync.Mutex
+	var bodies []string
+	chatgpt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, `data: {"type":"response.output_item.done","output_index":0,"item":`+item+"}\n\n"+
+			`data: {"type":"response.completed","response":{"model":"gpt-x","status":"completed","output":null,`+
+			`"usage":{"input_tokens":5,"output_tokens":1}}}`+"\n\n")
+	}))
+	t.Cleanup(chatgpt.Close)
+	home := t.TempDir()
+	svc := runServiceVendors(t, home, nil, 0, "http://127.0.0.1:1", chatgpt.URL, false)
+	tok := readToken(t, home)
+
+	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", freshCodexBody(th1, "one"))
+	ownEnv(t).Setenv("ABTEST_FAKE_THREAD", th1)
+	id, _ := startRun(t, svc, tok, "codex", codexEventsA)
+	recs, err := svc.store.After(0, store.Filter{Session: id, Only: true}, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answers []string
+	for _, r := range recs {
+		var e event.Event
+		if err := json.Unmarshal(r.Data, &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.Kind == event.ModelResponded {
+			answers = append(answers, e.Text)
+		}
+	}
+	if len(answers) != 1 || answers[0] != "kiwi" {
+		t.Errorf("recorded answers %q, want kiwi", answers)
+	}
+
+	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", freshCodexBody(th2, "next"))
+	ownEnv(t).Setenv("ABTEST_FAKE_THREAD", th2)
+	code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "next"})
+	if code != http.StatusAccepted {
+		t.Fatalf("next: %d %s", code, raw)
+	}
+	waitClosedN(t, svc, id, 2)
+	if c, _ := continuityOf(t, svc, id, out["turn"].(string)); c != "replay" {
+		t.Errorf("continuity %q, want replay", c)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 || !strings.Contains(bodies[1], item) {
+		t.Errorf("the next turn did not carry the answer: %q", bodies)
+	}
+}

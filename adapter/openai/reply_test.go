@@ -41,24 +41,40 @@ func TestBuildKeepsItemsByteForByte(t *testing.T) {
 	}
 }
 
-func TestBuildFromDoneItemsWhenOutputIsEmpty(t *testing.T) {
-	stream := replySSE(`{"type":"response.output_item.done","output_index":1,"item":`+rMessage+`}`,
-		`{"type":"response.output_item.done","output_index":0,"item":`+rReasoning+`}`,
-		completedEvent(`[]`))
-	msg, _, err := Adapter{}.Build(200, "text/event-stream", []byte(stream))
-	if err != nil || string(msg) != `[`+rReasoning+`,`+rMessage+`]` {
-		t.Fatalf("Build: %v %s", err, msg)
+// noOutput are the ways a terminal response lists none of the items its
+// stream gave: an empty list, null, and no output field. The chatgpt.com
+// Codex backend was reported to send null (openai-python issue 3325,
+// 2026-05-27); not captured here, no codex-cli version recorded.
+var noOutput = map[string]string{"empty": `"output":[],`, "null": `"output":null,`, "missing": ``}
+
+func terminalEvent(typ, status, output string) string {
+	return `{"type":"` + typ + `","response":{"model":"m","status":"` + status + `",` + output +
+		`"usage":{"input_tokens":3,"output_tokens":2}}}`
+}
+
+func TestBuildFromDoneItemsWhenOutputListsNone(t *testing.T) {
+	for name, output := range noOutput {
+		stream := replySSE(`{"type":"response.output_item.done","output_index":1,"item":`+rMessage+`}`,
+			`{"type":"response.output_item.done","output_index":0,"item":`+rReasoning+`}`,
+			terminalEvent("response.completed", "completed", output))
+		msg, stop, err := Adapter{}.Build(200, "text/event-stream", []byte(stream))
+		if err != nil || stop != "completed" || string(msg) != `[`+rReasoning+`,`+rMessage+`]` {
+			t.Errorf("%s: Build: %v %q %s", name, err, stop, msg)
+		}
 	}
 }
 
 func TestBuildRefusesPartReplies(t *testing.T) {
 	for name, data := range map[string]string{
-		"no terminal event": replySSE(`{"type":"response.output_item.done","output_index":0,"item":` + rMessage + `}`),
-		"incomplete":        replySSE(`{"type":"response.incomplete","response":{"status":"incomplete","output":[` + rMessage + `]}}`),
-		"failed":            replySSE(`{"type":"response.failed","response":{"status":"failed","output":[]}}`),
-		"stream error":      replySSE(`{"type":"error","message":"overloaded"}`, completedEvent(`[`+rMessage+`]`)),
-		"no items":          replySSE(completedEvent(`[]`)),
-		"not json":          "data: {nope\n\n",
+		"no terminal event":  replySSE(`{"type":"response.output_item.done","output_index":0,"item":` + rMessage + `}`),
+		"incomplete":         replySSE(`{"type":"response.incomplete","response":{"status":"incomplete","output":[` + rMessage + `]}}`),
+		"failed":             replySSE(`{"type":"response.failed","response":{"status":"failed","output":[]}}`),
+		"stream error":       replySSE(`{"type":"error","message":"overloaded"}`, completedEvent(`[`+rMessage+`]`)),
+		"no items":           replySSE(completedEvent(`[]`)),
+		"null, no items":     replySSE(completedEvent(`null`)),
+		"not a list":         replySSE(`{"type":"response.output_item.done","output_index":0,"item":`+rMessage+`}`, completedEvent(`{}`)),
+		"an item is missing": replySSE(`{"type":"response.output_item.done","output_index":1,"item":`+rMessage+`}`, completedEvent(`null`)),
+		"not json":           "data: {nope\n\n",
 	} {
 		if _, _, err := (Adapter{}).Build(200, "text/event-stream", []byte(data)); err == nil {
 			t.Errorf("%s: kept", name)
