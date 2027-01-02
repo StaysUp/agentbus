@@ -239,7 +239,7 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 		asked, restarted   bool
 		resumes            string // the conversation the turn goes on with, "" for a fresh one
 		compacts           bool   // the tool compacts the conversation itself as the turn ends
-		turn               string // the turn's id, when two runs have one
+		twice              bool   // one of the two runs that have one turn id
 		file               string // the path of the agent's one file, or ""
 		doc                string // the folder's AGENTS.md, which AgentBus gives Claude Code beside a CLAUDE.md
 	}
@@ -273,7 +273,7 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 		"two ids, back and forth": {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", prompt: "/clear", resumes: "conv-1"}, {rule: "Rule one.", prompt: "/go to conv-1", resumes: "conv-2"},
 			{rule: "Rule one.", resumes: "conv-1"}, {rule: "Rule one.", prompt: "/go to conv-2", resumes: "conv-1"}, {rule: "Rule one.", resumes: "conv-2"},
 			{rule: "Rule one.", prompt: "/go to conv-1", resumes: "conv-2"}, {rule: "Rule two."}}},
-		"one turn id, two runs":               {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", turn: "t_twice", resumes: "conv-1"}, {rule: "Rule two.", turn: "t_twice"}, {rule: "Rule one."}, {rule: "Rule one.", resumes: "conv-3"}}},
+		"one turn id, two runs":               {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", twice: true, resumes: "conv-1"}, {rule: "Rule two.", twice: true}, {rule: "Rule one."}, {rule: "Rule one.", resumes: "conv-3"}}},
 		"begun in a terminal":                 {begun: "terminal", steps: []step{{rule: "Rule one.", resumes: "conv-1"}, {rule: "Rule two.", resumes: "conv-1"}, {resumes: "conv-1"}}},
 		"begun in a terminal, then compacted": {begun: "terminal", steps: []step{{rule: "Rule one.", compacts: true, resumes: "conv-1"}, {rule: "Rule one.", resumes: "conv-1"}, {rule: "Rule two.", resumes: "conv-1"}}},
 		"begun in a terminal, then cleared": {begun: "terminal", only: "claude", steps: []step{{rule: "Rule one.", resumes: "conv-1"},
@@ -350,6 +350,10 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 						}
 					}
 				}
+				// A run's end stops every process on the machine that carries its turn's id
+				// (ending.finish), so no other test's child may have this one: not the
+				// other harness's beside it, nor one of another run of the tests.
+				twice := "t_" + randomHex(8)
 				for i, s := range c.steps {
 					if i > 0 || c.begun != "" {
 						r.NewSession, r.Session, r.Folder = "", "s1", ""
@@ -362,7 +366,10 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 						}
 						t.Cleanup(e.StopAll)
 					}
-					r.AgentDescription, r.Prompt, r.Rules, r.Origin, r.Turn, r.Files = "Builds.", "work "+strconv.Itoa(i), nil, nil, s.turn, nil
+					r.AgentDescription, r.Prompt, r.Rules, r.Origin, r.Turn, r.Files = "Builds.", "work "+strconv.Itoa(i), nil, nil, "", nil
+					if s.twice {
+						r.Turn = twice
+					}
 					if s.file != "" {
 						ht := withFiles(homeTurn{}, map[string]string{s.file: "x"})
 						r.Files, r.File = ht.files, ht.file
@@ -395,10 +402,12 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					turn.Ended()
+					if end := turn.Ended(); end.ExitCode != 0 {
+						t.Fatalf("turn %d: the tool ended with %d: %s", i+1, end.ExitCode, turnRecord(t, st, turn.ID))
+					}
 					_, began, added := record(t, st, turn.ID)
 					message, call := read("message"), read("call")
-					if s.turn != "" && began.Text != r.Prompt { // its second run: the record keeps the first one's turn.started
+					if s.twice && began.Text != r.Prompt { // its second run: the record keeps the first one's turn.started
 						began.Continuity, began.Text, began.Context = "", r.Prompt, strings.TrimSuffix(message, r.Prompt)
 						if s.resumes == "" {
 							began.Continuity = ByTranscript
