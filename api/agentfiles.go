@@ -159,7 +159,7 @@ func (a *API) putAgentFile(w http.ResponseWriter, r *http.Request, id string) {
 	path := r.PathValue("path")
 	// Asked before the body is read, of a file with no bytes: a caller who may not
 	// write, and a write no bytes could put right, send and keep nothing.
-	if a.fileRefused(w, r, id, path, homefiles.FileOf(nil), match) {
+	if a.fileRefused(w, r, ids.AgentID(id), path, homefiles.FileOf(nil), match) {
 		return
 	}
 	data, err := io.ReadAll(r.Body)
@@ -175,7 +175,7 @@ func (a *API) putAgentFile(w http.ResponseWriter, r *http.Request, id string) {
 	f := homefiles.FileOf(data)
 	// Asked again now that the file is known, and much may have changed while the
 	// body came. The write asks it all once more.
-	if a.fileRefused(w, r, id, path, f, match) {
+	if a.fileRefused(w, r, ids.AgentID(id), path, f, match) {
 		return
 	}
 	if !a.keepFile(w, r.Context(), f, data) {
@@ -194,8 +194,8 @@ func (a *API) putAgentFile(w http.ResponseWriter, r *http.Request, id string) {
 // it may not, and says whether it did. Who may is asked first, as the write asks it
 // (queue.Rules), so another learns nothing of the agent's version or files. It
 // changes nothing.
-func (a *API) fileRefused(w http.ResponseWriter, r *http.Request, id, path string, f homefiles.File, match agentrow.Version) bool {
-	ag, err := a.cfg.Agents.Get(ids.AgentID(id))
+func (a *API) fileRefused(w http.ResponseWriter, r *http.Request, id ids.AgentID, path string, f homefiles.File, match agentrow.Version) bool {
+	ag, err := a.cfg.Agents.Get(id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, noAgent)
 		return true

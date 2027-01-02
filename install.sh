@@ -341,11 +341,11 @@ if old_release; then
 fi
 # The one-time upgrades of older data, which agentbus names when it needs one.
 # Before agentbus, so they are there. An older release has none by these names.
-for up in upgrade080 upgrade083; do
-  [ -f "$tmp/$up" ] || continue
-  cp "$tmp/$up" "$dir/.$up.new"
-  chmod 755 "$dir/.$up.new"
-  mv -f "$dir/.$up.new" "$dir/$up"
+for upgrade in upgrade080 upgrade083; do
+  [ -f "$tmp/$upgrade" ] || continue
+  cp "$tmp/$upgrade" "$dir/.$upgrade.new"
+  chmod 755 "$dir/.$upgrade.new"
+  mv -f "$dir/.$upgrade.new" "$dir/$upgrade"
 done
 # Copy then rename, so a running agentbus is never half overwritten.
 cp "$tmp/agentbus" "$dir/.agentbus.new"
