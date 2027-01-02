@@ -84,6 +84,13 @@ func Of(kind, body string) string {
 	return Notice{From: AgentBus, Kind: kind, Body: body}.Text()
 }
 
+// toldEnd ends what Told puts before a message.
+const toldEnd = "\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
+
+// Told is body as a notice of AgentBus's own at the head of a turn's message: what
+// the turn is told as it starts, where its tool has no other place for it.
+func Told(body string) string { return Of(Context, body) + toldEnd }
+
 // Read reads a text back as the notice it is. ok is false for any other text:
 // the first line must be whole, with a kind of kinds. It reads the two
 // openings of before 0.7.5 too (readOld).

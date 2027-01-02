@@ -43,7 +43,7 @@ func (a *API) sessionWhys(c *caller, rows []*Session) error {
 		return nil
 	}
 	over := func(s *Session, why string) { s.Why, s.Resumable = why, false }
-	unplaced, err := a.unplaced(rows)
+	places, err := a.placesOf(rows)
 	if err != nil {
 		return err
 	}
@@ -56,8 +56,11 @@ func (a *API) sessionWhys(c *caller, rows []*Session) error {
 		} else {
 			spec.NotUsable = notUsable(s.Mode)
 		}
+		// The machine a turn names (placeOn): the one the session belongs to before
+		// its first turn has run.
+		at := places[spec.Workspace]
+		spec.Machine = at.spec.Machine
 		if !s.Placed {
-			at := unplaced[ids.WorkspaceID(s.Workspace)]
 			switch {
 			case at.unread:
 				continue // its row stays as the record has it, with no why
@@ -86,7 +89,7 @@ func (a *API) sessionWhys(c *caller, rows []*Session) error {
 		if !ok {
 			continue
 		}
-		if why, _ := queue.Refused(stopped[id]); why != "" {
+		if why, _ := a.whyRefused(c, stopped[id]); why != "" {
 			over(s, why)
 			continue
 		}
@@ -107,9 +110,8 @@ func (a *API) sessionWhys(c *caller, rows []*Session) error {
 	return nil
 }
 
-// unplacedAt is where the turns of a session run whose place the snapshot did not
-// hold (store.Session.Placed).
-type unplacedAt struct {
+// placeAt is where the turns of a session run.
+type placeAt struct {
 	found   bool
 	spec    queue.Spec // a turn's there: its place alone
 	refused string     // why its folder check made no workspace (queue.FolderRefused)
@@ -118,21 +120,21 @@ type unplacedAt struct {
 	unread bool
 }
 
-// unplaced is place for each workspace of rows that the snapshot holds no place of:
-// one whose folder is still checked, or was refused; one made since the snapshot; and
-// one of a session from before every session had a workspace. Of those last there may
-// be thousands, for ever, so all are read in one read of the queue and one of the
-// record.
-func (a *API) unplaced(rows []*Session) (map[ids.WorkspaceID]unplacedAt, error) {
+// placesOf is the place of each of rows, by its workspace or scratch. The snapshot
+// holds no place (store.Session.Placed) of one whose folder is still checked, or was
+// refused; of one made since the snapshot; and of a session from before every session
+// had a workspace. Of those last there may be thousands, for ever, so all are read in
+// one read of the queue and one of the record.
+func (a *API) placesOf(rows []*Session) (map[ids.WorkspaceID]placeAt, error) {
 	var list []ids.WorkspaceID
 	var checks []string
 	for _, s := range rows {
-		if s.Placed {
-			continue
-		}
 		ws := ids.WorkspaceID(s.Workspace)
+		if s.Scratch != "" {
+			ws = ids.WorkspaceID(s.Scratch)
+		}
 		list = append(list, ws)
-		if check, ok := checkOf(ws); ok {
+		if check, ok := checkOf(ws); ok && !s.Placed {
 			checks = append(checks, check)
 		}
 	}
@@ -149,10 +151,10 @@ func (a *API) unplaced(rows []*Session) (map[ids.WorkspaceID]unplacedAt, error) 
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[ids.WorkspaceID]unplacedAt, len(list))
+	out := make(map[ids.WorkspaceID]placeAt, len(list))
 	for _, ws := range list {
 		if p, ok := places[ws]; ok {
-			at := unplacedAt{found: true, spec: queue.Spec{Workspace: ws}}
+			at := placeAt{found: true, spec: queue.Spec{Workspace: ws, Machine: p.Machine}}
 			if p.Scratch {
 				at.spec.Scratch = ids.SessionID(ws)
 			} else {
@@ -168,10 +170,10 @@ func (a *API) unplaced(rows []*Session) (map[ids.WorkspaceID]unplacedAt, error) 
 		}
 		w, err := toMake(j, ws)
 		if err != nil {
-			out[ws] = unplacedAt{unread: true}
+			out[ws] = placeAt{unread: true}
 			continue
 		}
-		at := unplacedAt{found: true}
+		at := placeAt{found: true}
 		placeOn(&at.spec, w, "")
 		if j.Ended != nil {
 			res, _ := queue.ReadResult(j.Result)

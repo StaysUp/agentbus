@@ -150,7 +150,7 @@ func TestHomeLoginLineIsTheProbesCommand(t *testing.T) {
 		probeInfo := info
 		probeInfo.Program = tool
 		ProbeHome(context.Background(), probeInfo, nil, func() []string { return base }, home)
-		line := HomeLoginLine(info, home)
+		line := HomeLoginLine(info, home, nil, "")
 		cmd := exec.Command("/bin/sh", "-c", line)
 		cmd.Env = base
 		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "Please sign in") {
@@ -180,5 +180,27 @@ func TestHomeLoginLineIsTheProbesCommand(t *testing.T) {
 		if !slices.Equal(pa, la) {
 			t.Errorf("%s: the probe ran %q before its subcommand, the line %q", info.Name, pa, la)
 		}
+	}
+}
+
+// codex from npm is a script that starts node (#!/usr/bin/env node), and node may be
+// in a folder only the runner's PATH has, as nvm's is: the login line works in a
+// shell that finds neither.
+func TestTheLoginLineFindsWhatTheToolStarts(t *testing.T) {
+	bin, nodes := t.TempDir(), t.TempDir()
+	for at, script := range map[string]string{
+		filepath.Join(bin, "codex"):           "#!/usr/bin/env stand-in-node\n",
+		filepath.Join(nodes, "stand-in-node"): "#!/bin/sh\necho started for $1\n",
+	} {
+		if err := os.WriteFile(at, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, _ := Get("codex")
+	line := HomeLoginLine(h.Info(), t.TempDir(), func(name string) (string, error) { return filepath.Join(bin, name), nil }, bin+":"+nodes+":/usr/bin:/bin")
+	cmd := exec.Command("/bin/sh", "-c", line)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/person"}
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.HasPrefix(string(out), "started for "+filepath.Join(bin, "codex")) {
+		t.Fatalf("%s: %v %s", line, err, out)
 	}
 }

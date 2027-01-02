@@ -8,12 +8,8 @@ package store
 //
 // Compact builds the new file in one pass, with only what is kept: the same
 // schema and page size, every table copied as is, except
-//   - calls: a row whose top is whole (top_pieces NULL) goes through
-//     body.SplitTop, as KeepCall keeps a call today, and the pieces it makes
-//     are added to pieces;
-//   - pieces: only those a call, a call's top, a reply or an alias names.
-//     The rest are transport copies (runner manifests, protocol-13 whole
-//     tops) that ad1d959 stopped keeping;
+//   - pieces: only those a call, a call's top, a reply or an alias names;
+//   - call_runs: only those a call names;
 //   - the search index and its places: left out. The feeder finds no table
 //     and fills them again (ensureSearchIndex, ensureSearchPlaces);
 //   - a runner's file, given a Confirmer: the turns control holds whole are
@@ -49,8 +45,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/staysup/agentbus/body"
 )
 
 // Confirmer says whether control holds a runner's turn whole, as the
@@ -70,9 +64,6 @@ type CompactResult struct {
 	Kept             map[string]int
 	// Removed counts what the confirmed turns held.
 	Removed CompactRemoved
-	// Split is how many calls had a whole top that was split, and
-	// TopPieces how many pieces that made which the old file did not hold.
-	Split, TopPieces int64
 	// PiecesBefore and PiecesAfter count pieces; LeftOut names the tables
 	// not copied (the search index).
 	PiecesBefore, PiecesAfter int64
@@ -104,6 +95,10 @@ func openFrozen(path string) (*sql.DB, error) {
 	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'store'`).Scan(&id); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("store: %s is not a record: %w", path, err)
+	}
+	if err := shapeOf(db); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 	return db, nil
 }
@@ -235,17 +230,14 @@ func (l *leafPacker) bytes(pageSize int64) int64 {
 
 // CompactEstimate is what EstimateCompact found, in bytes.
 type CompactEstimate struct {
-	// Bytes is the guess: Used, less the search index, every piece's bytes
-	// and the top bytes a split moves out of the calls, plus Rows and
-	// References.
-	Bytes                          int64
-	Used, Index, PieceBytes, Moved int64
-	// KeptBytes and SplitBytes are the bytes of the pieces the copy keeps
-	// and of those a split makes (one per value a top moves out); Rows is
-	// what their rows take, in the order Compact writes them (leafPacker).
-	KeptBytes, SplitBytes, Rows int64
-	KeptPieces, SplitPieces     int64
-	References                  int64
+	// Bytes is the guess: Used, less the search index and every piece's
+	// bytes, plus Rows.
+	Bytes                   int64
+	Used, Index, PieceBytes int64
+	// KeptBytes are the bytes of the pieces the copy keeps; Rows is what
+	// their rows take, in the order Compact writes them (leafPacker).
+	KeptBytes, Rows int64
+	KeptPieces      int64
 }
 
 // EstimateCompact guesses the new file's size, a hint printed before a run
@@ -255,11 +247,10 @@ type CompactEstimate struct {
 // writes: every
 // page of the old file in use but the search index's and the pieces' bytes,
 // which Compact does not copy as they are, plus the pieces it keeps (those a
-// call, a call's top, a reply or an alias names) and the pieces and
-// references splitting whole tops makes, with each piece row's own cost.
-// Transport copies count for nothing. It reads the calls and the pieces'
-// lengths, not their bytes, and walks only the search index's pages. A
-// runner's confirmed turns are not taken off.
+// call, a call's top, a reply or an alias names), with each piece row's own
+// cost. It reads the calls and the pieces' lengths, not their bytes, and
+// walks only the search index's pages. Runs no call names, and a runner's
+// confirmed turns, are not taken off.
 func EstimateCompact(oldPath string) (CompactEstimate, error) {
 	var e CompactEstimate
 	db, err := openFrozen(oldPath)
@@ -293,47 +284,13 @@ func EstimateCompact(oldPath string) (CompactEstimate, error) {
 		}
 		e.Index += size
 	}
-	// named: every piece the copy keeps, by hash; split: the bytes of each
-	// piece a split makes, until the old file is found to hold it.
-	named := map[string]bool{}
-	split := map[string]int64{}
-	var splitOrder []string // the split pieces in the order Compact writes them
-	if err := eachRow(db, func(r *sql.Rows) error {
-		var x, top, list string
-		var tops []byte
-		if err := r.Scan(&x, &top, &list, &tops); err != nil {
-			return err
-		}
-		var refs []pieceRef
-		if err := json.Unmarshal([]byte(list), &refs); err != nil {
-			return fmt.Errorf("the pieces of call %s cannot be read", x)
-		}
-		for _, p := range refs {
-			named[p.Hash] = true
-		}
-		if len(tops) > 0 {
-			ts, err := decodeTopPieces(tops)
-			if err != nil {
-				return fmt.Errorf("the top of call %s cannot be read", x)
-			}
-			for _, p := range ts {
-				named[p.hash] = true
-			}
-			return nil
-		}
-		skeleton, ps := body.SplitTop([]byte(top))
-		e.Moved += int64(len(top) - len(skeleton))
-		e.References += int64(len(encodeTopPieces(ps)))
-		for _, p := range ps {
-			h := p.Hash()
+	named := map[string]bool{} // every piece the copy keeps, by hash
+	if err := namedByCalls(db, func(kind namedKind, h string) error {
+		if kind == namedPiece {
 			named[h] = true
-			if _, ok := split[h]; !ok {
-				split[h] = int64(len(p.JSON))
-				splitOrder = append(splitOrder, h)
-			}
 		}
 		return nil
-	}, `SELECT exchange, top, pieces, top_pieces FROM calls ORDER BY rowid`); err != nil {
+	}); err != nil {
 		return e, fmt.Errorf("store: measure the record: %w", err)
 	}
 	for _, q := range []string{`SELECT hash FROM replies`, `SELECT kept FROM piece_aliases`} {
@@ -348,11 +305,8 @@ func EstimateCompact(oldPath string) (CompactEstimate, error) {
 			return e, fmt.Errorf("store: measure the record: %w", err)
 		}
 	}
-	// Compact writes the kept pieces in the old file's order, then the
-	// pieces a split makes that the old file lacks, call by call. length()
-	// of a blob reads its header, not its bytes.
+	// length() of a blob reads its header, not its bytes.
 	leaves := newLeafPacker(pageSize)
-	inOld := map[string]bool{}
 	if err := eachRow(db, func(r *sql.Rows) error {
 		var h string
 		var n int64
@@ -364,25 +318,13 @@ func EstimateCompact(oldPath string) (CompactEstimate, error) {
 			e.KeptBytes += n
 			e.KeptPieces++
 			leaves.add(n, pageSize)
-			if _, ok := split[h]; ok {
-				inOld[h] = true
-			}
 		}
 		return nil
 	}, `SELECT hash, length(bytes) FROM pieces NOT INDEXED ORDER BY rowid`); err != nil {
 		return e, fmt.Errorf("store: measure the record: %w", err)
 	}
-	for _, h := range splitOrder {
-		if inOld[h] {
-			continue
-		}
-		n := split[h]
-		e.SplitBytes += n
-		e.SplitPieces++
-		leaves.add(n, pageSize)
-	}
 	e.Rows = leaves.bytes(pageSize)
-	e.Bytes = e.Used - e.Index - e.PieceBytes - e.Moved + e.Rows + e.References
+	e.Bytes = e.Used - e.Index - e.PieceBytes + e.Rows
 	return e, nil
 }
 
@@ -551,7 +493,7 @@ func eachRow(db interface {
 //
 // It copies one chunk, the rows after rowid ?1 up to and with ?2, so the
 // room is measured between chunks (Room).
-const copyPieces = `INSERT INTO main.pieces SELECT hash, bytes, size, created FROM old.pieces NOT INDEXED
+const copyPieces = `INSERT INTO main.pieces SELECT * FROM old.pieces NOT INDEXED
 	WHERE rowid > ?1 AND rowid <= ?2 AND hash IN (SELECT hash FROM temp.named) ORDER BY rowid`
 
 // Room keeps the disk the new file is written to above a floor, measured
@@ -820,7 +762,8 @@ func compactWith(oldPath, newPath string, c Confirmer, g *guard) (CompactResult,
 	}
 	if _, err := tx.Exec(`CREATE TEMP TABLE rm_seq (seq INTEGER PRIMARY KEY);
 		CREATE TEMP TABLE rm_x (exchange TEXT PRIMARY KEY);
-		CREATE TEMP TABLE named (hash TEXT PRIMARY KEY)`); err != nil {
+		CREATE TEMP TABLE named (hash TEXT PRIMARY KEY);
+		CREATE TEMP TABLE named_runs (hash BLOB PRIMARY KEY)`); err != nil {
 		return res, fmt.Errorf("store: write the new record: %w", err)
 	}
 	if err := insertEach(tx, `INSERT INTO temp.rm_seq(seq) VALUES(?)`, keysOf(rmSeq)); err != nil {
@@ -835,8 +778,14 @@ func compactWith(oldPath, newPath string, c Confirmer, g *guard) (CompactResult,
 		}
 		var copyQ string
 		switch o.name {
-		case "pieces", "calls":
-			continue // below
+		case "pieces", "call_runs":
+			continue // below, once the calls are there to name them
+		case "calls":
+			if err := chunks(tx, *g, `SELECT rowid FROM old.calls NOT INDEXED ORDER BY rowid`,
+				`INSERT INTO main.calls SELECT * FROM old.calls NOT INDEXED WHERE rowid > ?1 AND rowid <= ?2 AND exchange NOT IN (SELECT exchange FROM temp.rm_x) ORDER BY rowid`); err != nil {
+				return res, fmt.Errorf("store: copy table calls: %w", err)
+			}
+			continue
 		case "events":
 			// In chunks of seqs, the room read before each.
 			if err := chunks(tx, *g, `SELECT seq FROM old.events ORDER BY seq`,
@@ -865,67 +814,39 @@ func compactWith(oldPath, newPath string, c Confirmer, g *guard) (CompactResult,
 		return res, fmt.Errorf("store: count the confirmed turns: %w", err)
 	}
 
-	// Pieces keep their order, the order they were kept in, which is time
-	// order: the search index bounds a session's read by its pieces' rowids
-	// (searchFilter). So it goes in two passes over the calls. The first
-	// names every piece a kept call, its top (split here when whole), a
-	// reply or an alias names; the old file's named pieces are then copied in
-	// rowid order. The second writes the calls, and adds after them the
-	// pieces a split made that the old file did not hold.
-	const callsQ = `SELECT exchange, session, vendor, time, size, top, pieces, top_pieces FROM calls ORDER BY rowid`
-	type oldCall struct {
-		x, session, vendor, top, list string
-		t, size                       int64
-		tops                          []byte
+	// The runs the kept calls name, then the pieces those runs, the replies
+	// and the aliases name. Both keep their order, the order they were kept
+	// in, which is time order: the search index bounds a session's read by its
+	// pieces' rowids (searchFilter).
+	runs, _, err := runsOfCalls(tx)
+	if err != nil {
+		return res, fmt.Errorf("store: read the calls: %w", err)
 	}
-	// eachCall calls f with each kept call, its piece list read, and its
-	// skeleton and top pieces as the new file keeps them.
-	eachCall := func(f func(c oldCall, refs []pieceRef, skeleton []byte, split []body.TopPiece, tops []topRef) error) error {
-		return eachRow(old, func(r *sql.Rows) error {
-			var c oldCall
-			if err := r.Scan(&c.x, &c.session, &c.vendor, &c.t, &c.size, &c.top, &c.list, &c.tops); err != nil {
-				return err
-			}
-			if rmX[c.x] {
-				return nil
-			}
-			var refs []pieceRef
-			if err := json.Unmarshal([]byte(c.list), &refs); err != nil {
-				return fmt.Errorf("the pieces of call %s cannot be read", c.x)
-			}
-			if len(c.tops) == 0 {
-				skeleton, split := body.SplitTop([]byte(c.top))
-				return f(c, refs, skeleton, split, nil)
-			}
-			ts, err := decodeTopPieces(c.tops)
-			if err != nil {
-				return fmt.Errorf("the top of call %s cannot be read", c.x)
-			}
-			return f(c, refs, []byte(c.top), nil, ts)
-		}, callsQ)
+	insRun, err := tx.Prepare(`INSERT INTO temp.named_runs(hash) VALUES(?)`)
+	if err != nil {
+		return res, fmt.Errorf("store: write the new record: %w", err)
+	}
+	defer insRun.Close()
+	for _, h := range runs {
+		if _, err := insRun.Exec([]byte(h)); err != nil {
+			return res, fmt.Errorf("store: write the new record: %w", err)
+		}
+	}
+	if err := chunks(tx, *g, `SELECT rowid FROM old.call_runs NOT INDEXED ORDER BY rowid`,
+		`INSERT INTO main.call_runs SELECT * FROM old.call_runs NOT INDEXED WHERE rowid > ?1 AND rowid <= ?2 AND hash IN (SELECT hash FROM temp.named_runs) ORDER BY rowid`); err != nil {
+		return res, fmt.Errorf("store: copy the calls' lists: %w", err)
 	}
 	insNamed, err := tx.Prepare(`INSERT OR IGNORE INTO temp.named(hash) VALUES(?)`)
 	if err != nil {
 		return res, fmt.Errorf("store: write the new record: %w", err)
 	}
 	defer insNamed.Close()
-	if err := eachCall(func(_ oldCall, refs []pieceRef, _ []byte, split []body.TopPiece, tops []topRef) error {
-		for _, p := range refs {
-			if _, err := insNamed.Exec(p.Hash); err != nil {
-				return err
-			}
+	if err := namedByCalls(tx, func(kind namedKind, h string) error {
+		if kind != namedPiece {
+			return nil
 		}
-		for _, p := range split {
-			if _, err := insNamed.Exec(p.Hash()); err != nil {
-				return err
-			}
-		}
-		for _, p := range tops {
-			if _, err := insNamed.Exec(p.hash); err != nil {
-				return err
-			}
-		}
-		return nil
+		_, err := insNamed.Exec(h)
+		return err
 	}); err != nil {
 		return res, fmt.Errorf("store: read the calls: %w", err)
 	}
@@ -940,43 +861,8 @@ func compactWith(oldPath, newPath string, c Confirmer, g *guard) (CompactResult,
 	if err := chunks(tx, *g, `SELECT rowid FROM old.pieces NOT INDEXED ORDER BY rowid`, copyPieces); err != nil {
 		return res, fmt.Errorf("store: copy the pieces: %w", err)
 	}
-	insPiece, err := tx.Prepare(`INSERT INTO main.pieces(hash, bytes, size, created) VALUES(?, ?, ?, ?) ON CONFLICT(hash) DO NOTHING`)
-	if err != nil {
-		return res, fmt.Errorf("store: write the new record: %w", err)
-	}
-	defer insPiece.Close()
-	insCall, err := tx.Prepare(`INSERT INTO main.calls(exchange, session, vendor, time, size, top, pieces, top_pieces) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return res, fmt.Errorf("store: write the new record: %w", err)
-	}
-	defer insCall.Close()
-	calls := 0
-	if err := eachCall(func(c oldCall, _ []pieceRef, skeleton []byte, split []body.TopPiece, _ []topRef) error {
-		if calls++; calls%roomChunk == 0 {
-			if err := g.check(tx); err != nil {
-				return err
-			}
-		}
-		tops := c.tops
-		if len(tops) == 0 {
-			if len(split) > 0 {
-				res.Split++
-			}
-			for _, p := range split {
-				if _, err := insPiece.Exec(p.Hash(), p.JSON, len(p.JSON), c.t); err != nil {
-					return err
-				}
-			}
-			tops = encodeTopPieces(split)
-		}
-		_, err := insCall.Exec(c.x, c.session, c.vendor, c.t, c.size, string(skeleton), c.list, tops)
-		return err
-	}); err != nil {
-		return res, fmt.Errorf("store: copy the calls: %w", err)
-	}
-	if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM old.pieces), (SELECT COUNT(*) FROM main.pieces),
-		(SELECT COUNT(*) FROM main.pieces WHERE hash NOT IN (SELECT hash FROM old.pieces))`).
-		Scan(&res.PiecesBefore, &res.PiecesAfter, &res.TopPieces); err != nil {
+	if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM old.pieces), (SELECT COUNT(*) FROM main.pieces)`).
+		Scan(&res.PiecesBefore, &res.PiecesAfter); err != nil {
 		return res, fmt.Errorf("store: count the pieces: %w", err)
 	}
 	// AUTOINCREMENT's counters, when the old file keeps any.
@@ -1019,7 +905,7 @@ func compactWith(oldPath, newPath string, c Confirmer, g *guard) (CompactResult,
 			}
 		}
 	}
-	if _, err := tx.Exec(`DROP TABLE temp.rm_seq; DROP TABLE temp.rm_x; DROP TABLE temp.named`); err != nil {
+	if _, err := tx.Exec(`DROP TABLE temp.rm_seq; DROP TABLE temp.rm_x; DROP TABLE temp.named; DROP TABLE temp.named_runs`); err != nil {
 		return res, fmt.Errorf("store: write the new record: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -1223,13 +1109,13 @@ func VerifyCompact(oldPath, newPath string, c Confirmer) (VerifyReport, error) {
 		return rep, err
 	}
 	rep.Removed.Calls = cs.removed
-	rep.add("calls", cs.ok(), "%d kept (%d with a top in pieces), %d removed, %d with a top the old file cannot read either%s",
-		cs.kept, cs.split, cs.removed, cs.oldFlaws, cs.problem)
+	rep.add("calls", cs.ok(), "%d kept, %d removed, %d with a top or list the old file cannot read either%s",
+		cs.kept, cs.removed, cs.oldFlaws, cs.problem)
 
 	// 5. Every other table, row by row; replies and call_turns but the
 	// confirmed turns' calls.
 	for _, o := range oldObjs {
-		if o.kind != "table" || o.name == "events" || o.name == "calls" || o.name == "pieces" {
+		if o.kind != "table" || o.name == "events" || o.name == "calls" || o.name == "pieces" || o.name == "call_runs" {
 			continue
 		}
 		var skip map[string]bool
@@ -1323,7 +1209,7 @@ func sameSchema(a, b []schemaObject) bool {
 
 // diff is what one comparison found.
 type diff struct {
-	kept, removed, split int64
+	kept, removed int64
 	// oldFlaws counts rows the old file cannot read either, copied as is.
 	oldFlaws         int64
 	oldHash, newHash []byte
@@ -1380,7 +1266,7 @@ func (w writerOf) Write(p []byte) (int, error) { return w.h.Write(p) }
 // of the events kept, in each file, must be equal.
 func compareEvents(old, nw *sql.DB, rm map[int64]bool) (diff, error) {
 	var d diff
-	const q = `SELECT seq, session, turn, kind, time, client, data FROM events ORDER BY seq`
+	const q = `SELECT seq, session, turn, kind, time, client, data, beside FROM events ORDER BY seq`
 	or, err := old.Query(q)
 	if err != nil {
 		return d, fmt.Errorf("store: read events: %w", err)
@@ -1400,8 +1286,16 @@ func compareEvents(old, nw *sql.DB, rm map[int64]bool) (diff, error) {
 		if !r.Next() {
 			return e, false, r.Err()
 		}
-		err := r.Scan(&e.seq, &e.session, &e.turn, &e.kind, &e.time, &e.client, &e.data)
-		return e, true, err
+		var form eventForm
+		if err := r.Scan(&e.seq, &e.session, &e.turn, &e.kind, &e.time, &e.client, &form.data, &form.beside); err != nil {
+			return e, true, err
+		}
+		data, err := form.whole()
+		if err != nil {
+			return e, true, fmt.Errorf("event %d: %w", e.seq, err)
+		}
+		e.data = string(data)
+		return e, true, nil
 	}
 	hash := func(h interface{ Write([]byte) (int, error) }, e ev) {
 		field(h, e.seq)
@@ -1466,11 +1360,11 @@ func compareEvents(old, nw *sql.DB, rm map[int64]bool) (diff, error) {
 }
 
 // compareCalls walks both files' calls by exchange: each kept call has the
-// same session, vendor, time, size and piece list, and its top, joined from
-// its pieces in each file, has the same SHA-256.
+// same session, vendor, time and size, and the same piece list and top, each
+// read whole from its own file.
 func compareCalls(old, nw *sql.DB, rm map[string]bool) (diff, error) {
 	var d diff
-	const q = `SELECT exchange, session, vendor, time, size, top, pieces, top_pieces FROM calls ORDER BY exchange`
+	const q = `SELECT exchange, session, vendor, time, size, top, top_list, list FROM calls ORDER BY exchange`
 	or, err := old.Query(q)
 	if err != nil {
 		return d, fmt.Errorf("store: read calls: %w", err)
@@ -1482,19 +1376,21 @@ func compareCalls(old, nw *sql.DB, rm map[string]bool) (diff, error) {
 	}
 	defer nr.Close()
 	type call struct {
-		exchange, session, vendor, top, list string
-		time, size                           int64
-		tops                                 []byte
+		exchange, session, vendor string
+		time, size                int64
+		top, topList, list        []byte
 	}
 	next := func(r *sql.Rows) (call, bool, error) {
 		var c call
 		if !r.Next() {
 			return c, false, r.Err()
 		}
-		err := r.Scan(&c.exchange, &c.session, &c.vendor, &c.time, &c.size, &c.top, &c.list, &c.tops)
+		err := r.Scan(&c.exchange, &c.session, &c.vendor, &c.time, &c.size, &c.top, &c.topList, &c.list)
 		return c, true, err
 	}
-	oldS, newS := frozenStore(old), frozenStore(nw)
+	oldL, newL := newLists(old), newLists(nw)
+	oldPiece := func(h string) ([]byte, error) { return pieceBytes(old, h) }
+	newPiece := func(h string) ([]byte, error) { return pieceBytes(nw, h) }
 	o, oOK, err := next(or)
 	if err != nil {
 		return d, fmt.Errorf("store: read calls: %w", err)
@@ -1524,25 +1420,27 @@ func compareCalls(old, nw *sql.DB, rm map[string]bool) (diff, error) {
 				d.fail("call %s of a confirmed turn is still in the new file", o.exchange)
 			}
 			d.kept++
-			if len(n.tops) > 0 {
-				d.split++
+			if o.session != n.session || o.vendor != n.vendor || o.time != n.time || o.size != n.size {
+				d.fail("call %s differs in its fields", o.exchange)
 			}
-			if o.session != n.session || o.vendor != n.vendor || o.time != n.time || o.size != n.size || o.list != n.list {
-				d.fail("call %s differs in its fields or pieces", o.exchange)
-			}
-			ot, oerr := oldS.joinTop([]byte(o.top), o.tops)
-			nt, nerr := newS.joinTop([]byte(n.top), n.tops)
+			ot, oerr := readTop(old, oldPiece, o.top, o.topList)
+			nt, nerr := readTop(nw, newPiece, n.top, n.topList)
+			ol, olerr := oldL.pieces(o.list)
+			nl, nlerr := newL.pieces(n.list)
+			oerr, nerr = errors.Join(oerr, olerr), errors.Join(nerr, nlerr)
 			switch {
-			case oerr != nil && nerr != nil && o.top == n.top && bytes.Equal(o.tops, n.tops):
-				// A piece of the top is missing in the old file too: the row
-				// is copied as is, and the piece check lists the flaw.
+			case oerr != nil && nerr != nil && bytes.Equal(o.top, n.top) && bytes.Equal(o.topList, n.topList) && bytes.Equal(o.list, n.list):
+				// A piece of the top, or a run, is missing in the old file too:
+				// the row is copied as is, and the piece check lists the flaw.
 				d.oldFlaws++
 			case oerr != nil:
-				d.fail("call %s: the old top cannot be read", o.exchange)
+				d.fail("call %s: the old top or list cannot be read", o.exchange)
 			case nerr != nil:
-				d.fail("call %s: the new top cannot be read", o.exchange)
-			case sha256.Sum256(ot) != sha256.Sum256(nt):
+				d.fail("call %s: the new top or list cannot be read", o.exchange)
+			case !bytes.Equal(ot, nt):
 				d.fail("call %s: the joined top differs", o.exchange)
+			case !slices.Equal(ol, nl):
+				d.fail("call %s: the piece list differs", o.exchange)
 			}
 			if o, oOK, err = next(or); err != nil {
 				return d, fmt.Errorf("store: read calls: %w", err)
@@ -1673,6 +1571,7 @@ type heldPiece struct {
 func flawsOf(db *sql.DB) (flaws []PieceFlaw, named, held int, err error) {
 	pieces := map[string]*heldPiece{}
 	for _, t := range []string{"pieces", "sent_pieces"} {
+		as := map[string]string{"pieces": "held", "sent_pieces": "0"}[t] // waiting pieces are plain
 		var exists int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, t).Scan(&exists); err != nil {
 			return nil, 0, 0, fmt.Errorf("store: read pieces: %w", err)
@@ -1683,8 +1582,9 @@ func flawsOf(db *sql.DB) (flaws []PieceFlaw, named, held int, err error) {
 		if err := eachRow(db, func(r *sql.Rows) error {
 			var h string
 			var b []byte
-			var size int
-			if err := r.Scan(&h, &b, &size); err != nil {
+			var f form
+			var size int64
+			if err := r.Scan(&h, &f, &size, &b); err != nil {
 				return err
 			}
 			hp := pieces[h]
@@ -1693,10 +1593,10 @@ func flawsOf(db *sql.DB) (flaws []PieceFlaw, named, held int, err error) {
 				pieces[h] = hp
 			}
 			var flaw string
-			if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != h {
+			if raw, err := unpack(f, size, b); err != nil {
+				flaw = fmt.Sprintf("its %d bytes cannot be read", size)
+			} else if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != h {
 				flaw = "its bytes hash to " + hex.EncodeToString(sum[:])
-			} else if size != len(b) {
-				flaw = fmt.Sprintf("it says %d bytes and holds %d", size, len(b))
 			}
 			if t == "pieces" {
 				hp.inPieces = true
@@ -1712,7 +1612,7 @@ func flawsOf(db *sql.DB) (flaws []PieceFlaw, named, held int, err error) {
 				flaws = append(flaws, PieceFlaw{Owner: "a row of " + t, Piece: h, Kind: flaw})
 			}
 			return nil
-		}, `SELECT hash, bytes, size FROM `+t); err != nil {
+		}, `SELECT hash, `+as+`, size, bytes FROM `+t); err != nil {
 			return nil, 0, 0, fmt.Errorf("store: read pieces: %w", err)
 		}
 	}
@@ -1729,30 +1629,54 @@ func flawsOf(db *sql.DB) (flaws []PieceFlaw, named, held int, err error) {
 			flaws = append(flaws, PieceFlaw{Owner: owner, Piece: h, Kind: hp.flaw})
 		}
 	}
+	// Every run held hashes to its name, and every run a call names is held
+	// and read: what it names, by the run, so one the calls share is read once.
+	runs := map[string]bool{}
 	if err := eachRow(db, func(r *sql.Rows) error {
-		var x, list string
-		var tops []byte
-		if err := r.Scan(&x, &list, &tops); err != nil {
+		var h, b []byte
+		var f form
+		var size int64
+		if err := r.Scan(&h, &f, &size, &b); err != nil {
 			return err
 		}
-		var refs []pieceRef
-		if err := json.Unmarshal([]byte(list), &refs); err != nil {
-			flaws = append(flaws, PieceFlaw{Owner: "call " + x, Kind: "its piece list cannot be read"})
+		raw, err := unpack(f, size, b)
+		if sum := sha256.Sum256(raw); err != nil || !bytes.Equal(sum[:], h) {
+			flaws = append(flaws, PieceFlaw{Owner: "a row of call_runs", Piece: hex.EncodeToString(h), Kind: "its bytes do not hash to it"})
 			return nil
+		}
+		runs[string(h)] = true
+		return nil
+	}, `SELECT hash, held, size, bytes FROM call_runs`); err != nil {
+		return nil, 0, 0, fmt.Errorf("store: read the calls' lists: %w", err)
+	}
+	ls := newLists(db)
+	if err := eachRow(db, func(r *sql.Rows) error {
+		var c struct {
+			x                  string
+			top, topList, list []byte
+		}
+		if err := r.Scan(&c.x, &c.top, &c.topList, &c.list); err != nil {
+			return err
+		}
+		if !runs[string(c.top)] {
+			flaws = append(flaws, PieceFlaw{Owner: "call " + c.x + "'s top", Kind: "it cannot be read"})
+		}
+		refs, err := ls.pieces(c.list)
+		if err != nil {
+			flaws = append(flaws, PieceFlaw{Owner: "call " + c.x, Kind: "its piece list cannot be read"})
 		}
 		for _, p := range refs {
-			need("call "+x, p.Hash, false)
+			need("call "+c.x, p.Hash, false)
 		}
-		ts, err := decodeTopPieces(tops)
+		ts, err := readTopList(db, c.topList)
 		if err != nil {
-			flaws = append(flaws, PieceFlaw{Owner: "call " + x + "'s top", Kind: "its top pieces cannot be read"})
-			return nil
+			flaws = append(flaws, PieceFlaw{Owner: "call " + c.x + "'s top", Kind: "its top pieces cannot be read"})
 		}
 		for _, p := range ts {
-			need("call "+x+"'s top", p.hash, false)
+			need("call "+c.x+"'s top", p.hash, false)
 		}
 		return nil
-	}, `SELECT exchange, pieces, top_pieces FROM calls`); err != nil {
+	}, `SELECT exchange, top, top_list, list FROM calls`); err != nil {
 		return nil, 0, 0, fmt.Errorf("store: read calls: %w", err)
 	}
 	if err := eachRow(db, func(r *sql.Rows) error {

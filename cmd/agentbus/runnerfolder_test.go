@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/staysup/agentbus/wall"
 )
 
 // The runner's folder is AGENTBUS_RUNNER_HOME, else XDG_DATA_HOME's
@@ -75,41 +73,6 @@ func TestMakeWork(t *testing.T) {
 	}
 	if _, err := makeWork(workOf(other)); err == nil {
 		t.Fatal("a file at homes/sessions was taken for the folder")
-	}
-}
-
-// A wall refused for a folder in one the wall hides says what to do, in
-// fixed words; any other refusal keeps its own.
-func TestWallErrorNamesAFolderInAHiddenOne(t *testing.T) {
-	t.Parallel()
-	if got := wallError(fmt.Errorf("built: %w", wall.ErrInData)).Error(); !strings.Contains(got, "set AGENTBUS_RUNNER_HOME to a folder outside AGENTBUS_HOME") {
-		t.Errorf("a folder in a hidden one: %q", got)
-	}
-	if got := wallError(wall.ErrFiles).Error(); got != "its settings could not be written" {
-		t.Errorf("a failed write: %q", got)
-	}
-}
-
-// Every other cause says what happened, never that the settings could not be
-// written, which it said of a wall the check refused (#506). An error with no
-// words of its own says only that the wall was not built: its text can name
-// a path.
-func TestWallErrorSaysWhatHappened(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		err  error
-		want string
-	}{
-		{wall.ErrUnprotected, "the check of its settings refused them: it could not show"},
-		{wall.ErrPattern, "the check of its settings refused them: a path in them"},
-		{wall.ErrOverOwn, "holds AgentBus's own folders"},
-		{wall.ErrWay, "a folder on the way"},
-		{errors.New("open /Users/someone/x: denied"), "it could not be built"},
-	} {
-		got := wallError(fmt.Errorf("built in /Users/someone: %w", c.err)).Error()
-		if !strings.Contains(got, c.want) || strings.Contains(got, "could not be written") || strings.Contains(got, "/Users") {
-			t.Errorf("%v: %q, want %q", c.err, got, c.want)
-		}
 	}
 }
 

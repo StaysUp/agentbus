@@ -22,8 +22,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/adapter"
+	"github.com/staysup/agentbus/adapter/anthropic"
+	"github.com/staysup/agentbus/adapter/chatcompletions"
+	"github.com/staysup/agentbus/adapter/gemini"
+	"github.com/staysup/agentbus/adapter/openai"
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/racetest"
 	"github.com/staysup/agentbus/testchild"
@@ -367,6 +374,12 @@ func fakeAgent() {
 		} else if tok := claudeGatewayEnv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
 			req.Header.Set("anthropic-beta", "oauth-2025-04-20")
+		} else if tok := os.Getenv("ABTEST_FAKE_MACHINE_LOGIN"); tok != "" && claudeGatewayEnv("CLAUDE_SECURESTORAGE_CONFIG_DIR") == "" {
+			// With ABTEST_FAKE_MACHINE_LOGIN, the machine's own login, which
+			// Claude Code reads from the machine's store when its store variable
+			// is set and empty, as a turn on login machine runs it.
+			req.Header.Set("Authorization", "Bearer "+tok)
+			req.Header.Set("anthropic-beta", "oauth-2025-04-20")
 		}
 		// With ABTEST_FAKE_BETA, a call whose own body holds "with the beta"
 		// carries it as its anthropic-beta.
@@ -378,6 +391,7 @@ func fakeAgent() {
 			lastBody = body
 			lastReply, _ = io.ReadAll(resp.Body)
 			resp.Body.Close()
+			fakeAct(anthropic.Adapter{}, resp, lastReply)
 		}
 		if err != nil || resp.StatusCode >= 500 {
 			callFailed = true
@@ -421,7 +435,8 @@ func fakeAgent() {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Goog-Api-Key", os.Getenv("GEMINI_API_KEY"))
 		if resp, err := http.DefaultClient.Do(req); err == nil {
-			io.Copy(io.Discard, resp.Body)
+			b, _ := io.ReadAll(resp.Body)
+			fakeAct(gemini.Adapter{}, resp, b)
 			resp.Body.Close()
 		}
 	} else if b != "" {
@@ -489,10 +504,10 @@ func fakeAgent() {
 	// With ABTEST_FAKE_ASK_ONE=1 it asks with one call: POST /api/v0/turns
 	// with ABTEST_FAKE_ASK as its body, naming no session.
 	if b := os.Getenv("ABTEST_FAKE_ASK"); b != "" && os.Getenv("ABTEST_FAKE_ASK_ONE") == "1" {
-		if os.Args[len(os.Args)-1] == "ask someone" {
+		if fakePromptIs("ask someone") {
 			fakePost("/api/v0/turns", b, os.Getenv("ABTEST_FAKE_ASKED"))
 		}
-	} else if b != "" && len(os.Args) > 1 && os.Args[len(os.Args)-1] == "ask someone" {
+	} else if b != "" && len(os.Args) > 1 && fakePromptIs("ask someone") {
 		url, tok := fakeAPI()
 		sreq, _ := http.NewRequest("POST", url+"/api/v0/sessions", strings.NewReader("{}"))
 		sreq.Header.Set("Content-Type", "application/json")
@@ -542,7 +557,7 @@ func fakeAgent() {
 	// A turn whose prompt is "follow up" starts a second turn, prompt "again",
 	// in the session an earlier ask opened (read from ABTEST_FAKE_ASKED),
 	// with its own token, as an agent follows up by hand through call_api.
-	if p := os.Getenv("ABTEST_FAKE_ASKED"); p != "" && len(os.Args) > 1 && os.Args[len(os.Args)-1] == "follow up" {
+	if p := os.Getenv("ABTEST_FAKE_ASKED"); p != "" && len(os.Args) > 1 && fakePromptIs("follow up") {
 		var first struct {
 			Session string `json:"session"`
 		}
@@ -1126,8 +1141,71 @@ func fakeCodexCall(b string) {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	if resp, err := http.DefaultClient.Do(req); err == nil {
-		io.Copy(io.Discard, resp.Body)
+		b, _ := io.ReadAll(resp.Body)
+		fakeAct(openai.Adapter{}, resp, b)
 		resp.Body.Close()
+	}
+}
+
+// fakeAct, with ABTEST_FAKE_ACT=1, does the file tools' calls of a reply as the
+// harness would, from the reply alone: a file written whole, one text put in
+// place of another, or a patch that adds files, which codex's script hands to
+// tools.apply_patch.
+func fakeAct(a adapter.Adapter, resp *http.Response, reply []byte) {
+	if os.Getenv("ABTEST_FAKE_ACT") != "1" {
+		return
+	}
+	evs, err := a.ResponseEvents(resp.StatusCode, resp.Header.Get("Content-Type"), reply)
+	if err != nil {
+		return
+	}
+	for _, e := range evs {
+		if e.Kind != event.ToolRequested {
+			continue
+		}
+		var patch string
+		if json.Unmarshal(e.ToolInput, &patch) == nil {
+			if _, arg, ok := strings.Cut(patch, "apply_patch("); ok {
+				json.NewDecoder(strings.NewReader(arg)).Decode(&patch)
+			}
+			fakePatch(patch)
+			continue
+		}
+		var in struct {
+			FilePath string `json:"file_path"`
+			Path     string `json:"path"` // Path too
+			Content  string `json:"content"`
+			Old      string `json:"old_string"`
+			New      string `json:"new_string"`
+			Patch    string `json:"patchText"`
+		}
+		json.Unmarshal(e.ToolInput, &in)
+		p := in.FilePath + in.Path
+		switch {
+		case in.Patch != "":
+			fakePatch(in.Patch)
+		case p != "" && in.Old != "":
+			b, _ := os.ReadFile(p)
+			os.WriteFile(p, []byte(strings.Replace(string(b), in.Old, in.New, 1)), 0o644)
+		case p != "":
+			os.WriteFile(p, []byte(in.Content), 0o644)
+		}
+	}
+}
+
+// fakePatch adds the files a patch adds.
+func fakePatch(patch string) {
+	path, text := "", ""
+	for line := range strings.Lines(patch) {
+		line = strings.TrimSuffix(line, "\n")
+		if p, ok := strings.CutPrefix(line, "*** Add File: "); ok {
+			path = p
+		} else if t, ok := strings.CutPrefix(line, "+"); ok {
+			text += t
+		} else if path != "" {
+			os.WriteFile(path, []byte(text), 0o644)
+			path, text = "", ""
+		}
 	}
 }
 
@@ -1153,7 +1231,8 @@ func fakeOpencodeCall(b string) {
 			req.Header.Set("Authorization", "Bearer "+os.Getenv(strings.TrimSuffix(name, "}")))
 		}
 		if resp, err := http.DefaultClient.Do(req); err == nil {
-			io.Copy(io.Discard, resp.Body)
+			b, _ := io.ReadAll(resp.Body)
+			fakeAct(chatcompletions.Adapter{}, resp, b)
 			resp.Body.Close()
 		}
 	}
@@ -1166,6 +1245,8 @@ type fakeReport struct {
 	// Stdin is what the agent read on its stdin (fakeLaunch): the prompt,
 	// for a harness that reads it there (harness.StdinPrompter).
 	Stdin string `json:"stdin,omitempty"`
+	// Got is what a model call of the turn holds (fakeConversation).
+	Got fakeModelCall `json:"got,omitzero"`
 	// Argv is the arguments as the agent was started with them, before it
 	// read its argument files and stdin into them (fakeReadArgs). Args is
 	// what it read, in the shape a check of the prompt or a setting expects.
@@ -1347,12 +1428,16 @@ func askStep(step string, resp *http.Response, err error) (body []byte, ok bool)
 const earlierTurnsEnd = "[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
 
 // fakePrompt is the message the person sent this turn: the last argument, less
-// the earlier turns above it when the turn was given them as text.
+// what AgentBus told the turn above it (notice.Told), and the earlier turns when it
+// was given them as text.
 func fakePrompt() string {
 	if len(os.Args) < 2 {
 		return ""
 	}
 	last := os.Args[len(os.Args)-1]
+	if end := notice.Told(""); strings.HasPrefix(last, "[AgentBus notice: context, from AgentBus]") {
+		last = last[strings.LastIndex(last, end)+len(end):]
+	}
 	if i := strings.LastIndex(last, earlierTurnsEnd); i >= 0 {
 		return last[i+len(earlierTurnsEnd):]
 	}

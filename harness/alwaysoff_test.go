@@ -37,7 +37,7 @@ func offSwitches(t *testing.T, h Harness, turn Turn) []string {
 	return out
 }
 
-// A turn of each harness carries the same deny list in the wall and out of it,
+// A turn of each harness carries the same deny list with its limits off and on,
 // its own subagents among it. A harness turns something off on
 // its command line exactly when its registry entry says it keeps it, and
 // one it cannot keep is what its turns record (Unkept).
@@ -48,8 +48,8 @@ func TestAlwaysOffEveryMode(t *testing.T) {
 		"opencode": {"task=deny"},
 	}
 	modes := map[string]Turn{
-		"no wall": {},
-		"wall":    {InWall: true},
+		"limits on":  {},
+		"limits off": {NoLimits: true, Writes: Writes{Edit: []string{"/f"}}},
 	}
 	for _, h := range All() {
 		info := h.Info()

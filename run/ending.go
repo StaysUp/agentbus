@@ -80,8 +80,7 @@ func (d *ending) deadline() (killAt time.Time, first bool) {
 // logged with the same deadline and changes nothing.
 //
 // The wait for the deadline is on its own: a listing of the tagged processes
-// can be slow, or come only when its time limit has passed, as when a runner
-// in a namespace reads them through its parent (proctag.Through).
+// can be slow, or come only when its time limit has passed.
 func (d *ending) begin(why string) {
 	killAt, first := d.deadline()
 	d.logf("run.%s %s kill_at=%s", why, d.who, logInstant(killAt))

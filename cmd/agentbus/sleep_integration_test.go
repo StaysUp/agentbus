@@ -3,9 +3,11 @@
 package main
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,4 +62,23 @@ func moveClockOn(t *testing.T, file string, span time.Duration) {
 	if err := os.Rename(file+".new", file); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// removeStopped removes machine, whose runner has stopped. A take that runner
+// left open may be marked as seen by control after the clock moved on, as a
+// busy machine finishes it late; so while control says the machine is online,
+// its clock, span on at first, goes on by span again. No other answer is
+// waited out.
+func (x *xproc) removeStopped(clock, machine string, span time.Duration) {
+	x.t.Helper()
+	at := time.Duration(0)
+	waitFor(x.t, "control to find "+machine+" gone", func() bool {
+		at += span
+		moveClockOn(x.t, clock, at)
+		code, b := x.do("POST", "/api/v0/runners/"+machine+"/remove", nil)
+		if code != http.StatusNoContent && !(code == http.StatusConflict && strings.Contains(string(b), "is online")) {
+			x.t.Fatalf("remove the machine: %d %s", code, b)
+		}
+		return code == http.StatusNoContent
+	})
 }

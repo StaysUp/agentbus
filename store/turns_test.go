@@ -676,3 +676,67 @@ func TestTurnResourcesFromRunEnded(t *testing.T) {
 		t.Errorf("the lost turn's resources: %+v, want none", r)
 	}
 }
+
+// #933: a turn whose login no longer works shows its runner's words (error_of
+// kind login) over the vendor's refusal of its last call, which names no tool,
+// no machine and no cure. Another reason of its runner's still gives way.
+func TestALoginThatEndedIsTheTurnsErrorOverTheRefusal(t *testing.T) {
+	s := newStore(t)
+	one := 1
+	const ours = "Claude Code's login on r no longer works. Claude Code said: expired"
+	for turn, of := range map[string]*event.ErrorOf{
+		"t_login": {Author: event.ErrorAgentBus, Kind: event.WhyLogin}, "t_other": {Author: event.ErrorAgentBus, Kind: event.WhyFailed}} {
+		req, resp := inTurn(event.ModelRequested, "s", turn), inTurn(event.ModelResponded, "s", turn)
+		req.Exchange, resp.Exchange, resp.Status, resp.Error = "x-"+turn, "x-"+turn, 401, "expired"
+		closed := runClosed("s", turn, "h-"+turn, &one)
+		closed.Error, closed.ErrorOf = ours, of
+		for _, e := range []event.Event{runOpened("s", turn, "h-"+turn), started("s", turn, "hi"), req, resp, closed} {
+			mustAppend(t, s, e)
+		}
+	}
+	m := byID(mustTurns(t, s, TurnQuery{Limit: 5}))
+	if got := m["t_login"]; got.State != TurnFailed || got.Error != ours {
+		t.Errorf("a login that ended: %s %q, want %q", got.State, got.Error, ours)
+	}
+	if got := m["t_other"]; got.Error != "expired" {
+		t.Errorf("another reason: %q, want the vendor's", got.Error)
+	}
+}
+
+// LastAnswer is of the last call tried, by the order of the requests, and only
+// what the vendor itself answered.
+func TestLastAnswer(t *testing.T) {
+	vendors := &event.ErrorOf{Author: event.ErrorService}
+	req := func(x string) event.Event { return event.Event{Kind: event.ModelRequested, Exchange: x} }
+	resp := func(x string, status int, why string, of *event.ErrorOf) event.Event {
+		return event.Event{Kind: event.ModelResponded, Exchange: x, Status: status, Error: why, ErrorOf: of}
+	}
+	s := newStore(t)
+	for name, c := range map[string]struct {
+		calls  []event.Event
+		status int
+		why    string
+	}{
+		"no call":                   {nil, 0, ""},
+		"refused":                   {[]event.Event{req("a"), resp("a", 401, "expired", vendors)}, 401, "expired"},
+		"refused with no words":     {[]event.Event{req("a"), resp("a", 401, "", nil)}, 401, ""},
+		"refused, then well":        {[]event.Event{req("a"), resp("a", 401, "expired", vendors), req("b"), resp("b", 200, "", nil)}, 200, ""},
+		"an earlier one lands last": {[]event.Event{req("a"), req("b"), resp("b", 200, "", nil), resp("a", 401, "expired", vendors)}, 200, ""},
+		"the last got no answer":    {[]event.Event{req("a"), resp("a", 401, "expired", vendors), req("b")}, 0, ""},
+		"AgentBus answered":         {[]event.Event{req("a"), resp("a", 401, "no turn", nil)}, 0, ""},
+		"another call refused":      {[]event.Event{{Kind: event.VendorCalled, Call: "loadCodeAssist", Status: 401}}, 401, ""},
+	} {
+		turn := "t_" + name
+		for _, e := range c.calls {
+			in := inTurn(e.Kind, "s", turn)
+			e.ID, e.Session, e.Turn, e.Time = in.ID, in.Session, in.Turn, in.Time
+			if e.Exchange != "" {
+				e.Exchange += turn // an exchange is of one turn
+			}
+			mustAppend(t, s, e)
+		}
+		if status, why, err := s.LastAnswer("s", turn); err != nil || status != c.status || why != c.why {
+			t.Errorf("%s: %d %q %v, want %d %q", name, status, why, err, c.status, c.why)
+		}
+	}
+}

@@ -532,9 +532,13 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// changes went (0.7.7). 105 with PUT and DELETE
 	// /api/v0/runners/{id}/labels/{label}, a machine's labels (0.7.8): neither
 	// starts a turn. 106 with POST /api/v0/keys/{id}/secret, a key's secret
-	// replaced (0.7.8), which starts no turn.
-	if len(ops) != 106 {
-		t.Errorf("%d endpoints, want 106: %v", len(ops), ops)
+	// replaced (0.7.8), which starts no turn. 107 with POST
+	// /api/v0/runners/codes, a code a machine joins with (0.8), which starts no
+	// turn. 105 without the approve and refuse of a machine that waits (0.8.1).
+	// 108 with GET, PUT and DELETE /api/v0/agents/{id}/files/{path} (0.8.3), one
+	// of an agent's files, which start no turn.
+	if len(ops) != 108 {
+		t.Errorf("%d endpoints, want 108: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/calls/{call}", "GET /api/v0/turns/{id}/calls/{call}/pieces/{n}", "GET /api/v0/sessions/{id}/events"} {
@@ -696,9 +700,30 @@ func TestOpenAPISchemasMatchTypes(t *testing.T) {
 	for i := range typ.NumField() {
 		f := typ.Field(i)
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if d := f.Tag.Get("doc"); d != "" && ef.Properties[name].Value.Description != d {
+		if d := docOf(f); d != "" && ef.Properties[name].Value.Description != d {
 			t.Errorf("EventFields.%s: description %q, want the doc tag %q", name, ef.Properties[name].Value.Description, d)
 		}
+	}
+	// Each field that names a machine says when it is left out, once, and no other does.
+	said := 0
+	for name, ref := range doc.Components.Schemas {
+		for field, p := range ref.Value.Properties {
+			if p.Value == nil || !strings.Contains(p.Value.Description, machineLeft) {
+				continue
+			}
+			if said++; strings.Count(p.Value.Description, machineLeft) != 1 || p.Value.Description == machineLeft {
+				t.Errorf("%s.%s: %q", name, field, p.Value.Description)
+			}
+		}
+	}
+	for _, at := range []string{"Workspace.machine", "Turn.machine", "Session.runner", "RunnerFolder.machine"} {
+		name, field, _ := strings.Cut(at, ".")
+		if ref := doc.Components.Schemas[name]; ref == nil || ref.Value.Properties[field] == nil || !strings.HasSuffix(ref.Value.Properties[field].Value.Description, machineLeft) {
+			t.Errorf("%s does not say when it is left out", at)
+		}
+	}
+	if said < 12 {
+		t.Errorf("%d fields say it", said)
 	}
 	// Every framework kind has its own schema, titled with the kind, and
 	// is in the enum on kind.
@@ -938,5 +963,15 @@ func TestOpenAPITellsARoutesOwn403(t *testing.T) {
 	}
 	if own == 0 {
 		t.Fatal("no route lists a 403 of its own")
+	}
+}
+
+// #935: the sentence a turn with no login ends with names no route, so the
+// description says where a caller finds the login line.
+func TestTheDescriptionSaysWhereTheLoginLineIs(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t).Paths.Value("/api/v0/runners").Get.Description
+	if want := "the line that logs the agent in there is line, on that agent's row of that machine's logins"; !strings.Contains(doc, want) {
+		t.Errorf("GET /api/v0/runners does not say %q", want)
 	}
 }

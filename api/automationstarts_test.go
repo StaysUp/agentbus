@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/policy"
@@ -747,7 +749,8 @@ func TestNoTurnOfARunStartsOnceItsKeyEnded(t *testing.T) {
 			case "the automation":
 				adds, starts = starts, adds
 			case "a key above both":
-				adds, starts = makeKeyAs(t, x.env, key.Key, "adds").Key, makeKeyAs(t, x.env, key.Key, "starts").Key
+				adds = makeKeyWith(t, x, key.Key, sharesAllJSON()).Key
+				starts = makeKeyWith(t, x, adds, `{}`).Key
 			}
 			x.added(t, adds, gapScan, nil)
 			x.finish(t, turnJob(t, x.env, x.session(t, "Writer").Turn), "ready", "") // the runner is there
@@ -1057,9 +1060,11 @@ func TestTheFirstKeyToEndIsTheCause(t *testing.T) {
 	t.Parallel()
 	for _, chain := range []bool{false, true} {
 		x := newAutoEnv(t)
-		first := makeKeyWith(t, x, token, `{}`)
-		later, adds := makeKeyWith(t, x, token, `{}`), first.Key
+		later := makeKeyWith(t, x, token, `{}`) // above first, so it sees what first adds
+		first := makeKeyWith(t, x, later.Key, `{}`)
+		adds := first.Key
 		if chain {
+			first = makeKeyWith(t, x, token, `{}`)
 			later, adds = makeKeyWith(t, x, first.Key, `{}`), token
 		}
 		x.added(t, adds, gapScan, nil)
@@ -1127,11 +1132,13 @@ func TestATakeNeedsNoRecord(t *testing.T) {
 func TestAnEndedKeyIsNamedToWhoMayReadIt(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
-	parent := makeKeyAs(t, x.env, token, "parent")
+	// Both are above the key that made the agent, so they see it.
+	reader := madeWith(t, x, `{"forbid":[{"action":"removeOn"}]}`)
+	blind := makeKeyWith(t, x, reader, `{"forbid":[{"action":"getKey"}]}`).Key
+	parent := makeKeyAs(t, x.env, blind, "parent")
 	if code, raw := with(t, x.env, parent.Key, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Below","harness":"claude","access":"subscription","mode":"direct"}`)); code != http.StatusCreated {
 		t.Fatalf("save an agent: %d %s", code, raw)
 	}
-	blind, reader := madeWith(t, x, `{"forbid":[{"action":"getKey"}]}`), madeWith(t, x, `{"forbid":[{"action":"removeOn"}]}`)
 	x.endsKey(t, parent.ID)
 	for bearer, sees := range map[string]bool{token: true, reader: true, blind: false} {
 		code, raw := with(t, x.env, bearer, "POST", "/api/v0/turns", `{"agent":"Below","prompt":"hi"}`)
@@ -1469,7 +1476,7 @@ func TestAnAgentFindsAndRunsAnAutomation(t *testing.T) {
 		var k KeyView
 		_ = json.Unmarshal([]byte(raw), &k)
 		k.Policy.Forbid = append(k.Policy.Forbid, policy.Rule{Action: "runAutomation", On: "Automation::hidden_*"})
-		b, _ := json.Marshal(KeyPatch{Version: k.Version, Policy: *k.Policy})
+		b, _ := json.Marshal(KeyPatch{Version: k.Version, Policy: k.Policy})
 		if code, raw := with(t, x.env, token, "PATCH", "/api/v0/keys/"+k.ID, string(b)); code != 200 {
 			t.Fatalf("%d %s", code, raw)
 		}
@@ -1725,7 +1732,21 @@ func TestWhatMayNotBeReadIsNotThere(t *testing.T) {
 func TestAnOnIsReadByAllItRefersTo(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
+	for _, name := range []string{"A", "B"} {
+		x.automationOf(t, ids.AutomationID(name), name)
+	}
 	w := x.session(t, "Writer")
+	// Whose each on is, as the queue keeps it: the timer's is the reader's own (readerOf).
+	db, err := sql.Open("sqlite", "file:"+x.jobsDB+"?_pragma=busy_timeout(60000)&_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for id, of := range map[string][2]any{"on_1": {nil, `{"key":"k"}`}, "on_2": {`{"automation":"A"}`, nil}, "on_3": {`{"automation":"B"}`, nil}, "on_4": {`{"automation":"B"}`, nil}, "on_5": {`{"automation":"B"}`, nil}} {
+		if _, err := db.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, created, off, action, timer) VALUES(?, ?, 'x', '', '', '{}', 1, 1, ?, ?)`, id, queue.DefaultTeam, of[0], of[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
 	on := func(id string, o event.On) event.Event {
 		return event.Event{ID: id, Kind: event.OnSkipped, On: &o}
 	}

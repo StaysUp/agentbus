@@ -91,6 +91,7 @@ func TestXProcHeldNoteOfAnEndedAgentsKey(t *testing.T) {
 		"one": []map[string]any{{"call": json.RawMessage(c.step1), "until": stop1}},
 	})
 	x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
+	x.sharesAll()
 	x.setModelKey("openrouter", testORKey)
 	x.setAgentEnv(c.firstVar+"="+c.first, "ABTEST_FAKE_WAIT="+gate, "ABTEST_FAKE_WAIT_PROMPT=one", "ABTEST_FAKE_STEPS="+string(steps))
 	x.addRunner("far", t.TempDir())

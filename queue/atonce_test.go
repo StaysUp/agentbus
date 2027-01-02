@@ -137,20 +137,12 @@ func TestTurnsAtOnceIsTheReportedDefault(t *testing.T) {
 	}
 }
 
-// A machine approved holds the default it reported.
-func TestMachineApprovedLaterHoldsItsDefault(t *testing.T) {
+// A machine that joins holds the default it reported.
+func TestAMachineThatJoinsHoldsItsDefault(t *testing.T) {
 	q, _ := open(t)
-	l, err := q.StartLogin(DefaultTeam, "laptop", nil, HashToken("abr_x"), "BCDFGHJK",
-		&Capabilities{Inventory: inventoryOf(32)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rn, err := q.ApproveLogin(DefaultTeam, l.ID, "BCDFGHJK")
-	if err != nil {
-		t.Fatal(err)
-	}
+	rn := joinAs(t, q, &Capabilities{Machine: conA, Inventory: inventoryOf(32)})
 	got, _ := q.GetRunner(DefaultTeam, rn.ID)
 	if rn.Capacity != 8 || got.Capacity != 8 || got.CapacitySet {
-		t.Fatalf("approved later: %d (read back %d, set %v), want its default 8", rn.Capacity, got.Capacity, got.CapacitySet)
+		t.Fatalf("joined: %d (read back %d, set %v), want its default 8", rn.Capacity, got.Capacity, got.CapacitySet)
 	}
 }

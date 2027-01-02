@@ -325,8 +325,8 @@ func TestAgentRemovalGoesToEachMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.catchUp()
-	if rm := l.removals(); len(rm) != 2 {
-		t.Fatalf("%d removals, want one for each of two machines", len(rm))
+	if rm := l.removals(); len(rm) != 3 {
+		t.Fatalf("%d removals, want one for each of three machines", len(rm))
 	}
 	for _, r := range []queue.Runner{a, b, c} {
 		if j, _ := l.take(r); j.ID != "" {
@@ -341,26 +341,47 @@ func TestAgentRemovalGoesToEachMachine(t *testing.T) {
 		}
 		l.end(r, j, at, queue.Result{Removed: &queue.RemovedFiles{Home: true, HomeBytes: 5}})
 	}
-	if j, _ := l.take(c); j.ID != "" {
-		t.Errorf("a machine the agent never ran on took %s", j.Kind)
+	// c never ran a turn of it, and may have made its home early all the same
+	// (queue.WantedHomes). It had none, and its record says that nothing went.
+	j, at := l.take(c)
+	if d := j.Spec.Remove; d == nil || d.Agent != ag.ID {
+		t.Fatalf("the machine the agent never ran on took %s %+v, want the agent's home", j.Kind, d)
 	}
+	l.end(c, j, at, queue.Result{Removed: &queue.RemovedFiles{}})
 	got := l.events(event.FilesRemoved)
-	if len(got) != 2 || got[0].Session != "" || got[0].Removed.Agent != ag.ID || got[0].Machine == got[1].Machine {
+	if len(got) != 3 || got[2].Machine != c.MachineID() || got[2].Removed.Home || got[0].Session != "" || got[0].Removed.Agent != ag.ID || got[0].Machine == got[1].Machine {
 		t.Errorf("files.removed: %+v", got)
 	}
 }
 
 // Removing an agent that works in the person's home takes its cache: a removal
-// that names its key goes to each machine a turn in the box acted with that
-// key on, a command the agent handed over too, and to no machine where it ran
-// with no box, which gave it no cache.
+// that names its key goes to each machine signed in: those a turn in the box acted
+// with that key on, a command the agent handed over too, and those that hold no
+// cache, which have nothing to remove.
 func TestAgentRemovalTakesItsCache(t *testing.T) {
 	l := newLifeRig(t)
 	ag, err := l.saved.Create(agents.Fields{Mode: settings.ModeDirect, Name: "Cached", Harness: "claude", Access: agents.Subscription})
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := func(sp *queue.Spec) { sp.AgentID, sp.AgentMode, sp.AgentBox = ag.ID, settings.ModeDirect, "" }
+	in := func(sp *queue.Spec) { sp.AgentID, sp.AgentMode = ag.ID, settings.ModeDirect }
+	// ranBoxed makes the row of job id one a release before 0.8 ran in the box. No newer
+	// one makes a cache.
+	ranBoxed := func(id string) {
+		t.Helper()
+		db, err := queue.OpenFile(l.jobs, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		res, err := db.Exec(`UPDATE jobs SET spec = json_set(json_remove(spec, '$.agent_box'), '$.wall', 'copy') WHERE id = ?`, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("%d rows of %s, want 1", n, id)
+		}
+	}
 	boxed, command, bare, never := l.machine(), l.machine(), l.machine(), l.machine()
 	ws := l.workspace(boxed)
 	asker := l.turn(boxed, ws, l.session(ws), in)
@@ -371,6 +392,7 @@ func TestAgentRemovalTakesItsCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ranBoxed(j.ID)
 	l.end(boxed, j, at, queue.Result{})
 	// A command an agent's turn handed over is delegated work, which takes a
 	// place of its machine's.
@@ -384,10 +406,11 @@ func TestAgentRemovalTakesItsCache(t *testing.T) {
 	if _, _, err := l.q.Start(command.ID, at.ID, at.Number, time.Minute); err != nil {
 		t.Fatal(err)
 	}
+	ranBoxed(j.ID)
 	l.end(command, j, at, queue.Result{})
 	bs := queue.NewID("s_")
 	l.append(event.Event{ID: "sc_" + bs, Kind: event.SessionCreated, Session: bs})
-	l.ran(bare, l.workspace(bare), bs, in, func(sp *queue.Spec) { sp.AgentBox = "none" })
+	l.ran(bare, l.workspace(bare), bs, in)
 	wn := l.workspace(never)
 	l.ran(never, wn, l.session(wn))
 	if err := l.saved.Remove(ag.ID); err != nil {
@@ -401,8 +424,8 @@ func TestAgentRemovalTakesItsCache(t *testing.T) {
 		}
 		got[j.Spec.Machine] = j.Spec.Remove.Key
 	}
-	if key := made.Spec.AgentKey; key == "" || len(got) != 2 || got[boxed.MachineID()] != key || got[command.MachineID()] != key {
-		t.Errorf("removals by machine %v, want %s and %s with the key %q", got, boxed.MachineID(), command.MachineID(), key)
+	if key := made.Spec.AgentKey; key == "" || len(got) != 4 || got[boxed.MachineID()] != key || got[command.MachineID()] != key || got[bare.MachineID()] != key || got[never.MachineID()] != key {
+		t.Errorf("removals by machine %v, want all four with the key %q", got, key)
 	}
 }
 

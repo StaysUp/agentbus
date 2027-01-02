@@ -3,7 +3,8 @@ package run
 // The agent's own home (DESIGN_packages 16.3 to 16.5, 16.12). A turn of an
 // agent whose home is "agent" (Request.AgentHome) runs its harness in a
 // config folder of that agent's own on this machine: <AgentHomes>/<agent id>,
-// made empty at the agent's first turn here and kept for every later turn of
+// made empty at the agent's first turn here, or before it for an agent that
+// needs a login there (MakeAgentHome), and kept for every later turn of
 // every session of it. Only the harness's switch moves (Info.ConfigEnv at
 // <home>/<ConfigDir>); a harness with no such variable gets HOME there. The
 // own login is the home's own or none: the person signs the home in
@@ -56,10 +57,9 @@ func (a AgentHomes) Record(agent ids.AgentID) string {
 
 // Own is agent's home in Dir, whether it is one this runner made and may
 // use (its record in Made is a regular file, and the home a folder, not a
-// link), and whether a name is there without being one (planted). A walled
-// turn cannot make a name in Dir (its writes are an allow-list,
-// wall.Spec.Writable), but a Direct turn runs with no wall and can, so a
-// folder there with no record is never used, and, unlike a session's, never
+// link), and whether a name is there without being one (planted). A turn
+// runs with no wall and can make a name in Dir, so a folder there with no
+// record is never used, and, unlike a session's, never
 // removed: what is in a folder there may be an agent's (his answer 6,
 // 2026-12-17).
 func (a AgentHomes) Own(agent ids.AgentID) (dir string, ok, planted bool) {
@@ -109,10 +109,10 @@ func (a AgentHomes) Make(agent ids.AgentID) (dir, why string) {
 		}
 		return "", agentHomeMade
 	}
-	// A new home was given no memory files, whatever an earlier one the person
-	// moved away was given. Before the home's own record, so a home the runner
-	// takes for made never has an earlier home's list.
-	if err := homefiles.StartRecord(a.memoryRecord(agent)); err != nil {
+	// The runner wrote no files in a new home, whatever it wrote in an
+	// earlier one the person moved away. Before the home's own record, so a home
+	// the runner takes for made never has an earlier home's list.
+	if err := homefiles.StartRecord(a.filesRecord(agent)); err != nil {
 		return "", agentHomeMade
 	}
 	// A new home's record lists no home_files yet (homefiles.CopyGrants).
@@ -122,11 +122,12 @@ func (a AgentHomes) Make(agent ids.AgentID) (dir, why string) {
 	return dir, ""
 }
 
-// memoryRecord is the record of the memory files the runner gave agent's
-// home (homefiles.WriteTexts): <Made>/agents/<agent id>.memory, outside the
-// home, beside its signed-in records. A "." is in no agent id. It belongs to
-// one home: Make starts it again with each home it makes.
-func (a AgentHomes) memoryRecord(agent ids.AgentID) string { return a.Record(agent) + ".memory" }
+// filesRecord is the record of the agent's files the runner wrote in agent's
+// home (homefiles.WriteFiles): <Made>/agents/<agent id>.memory, outside the
+// home, beside its signed-in records. It has the name it had when an agent's
+// files were memory files only, so what was written then is known. A "." is in no
+// agent id. It belongs to one home: Make starts it again with each home it makes.
+func (a AgentHomes) filesRecord(agent ids.AgentID) string { return a.Record(agent) + ".memory" }
 
 // signInRecord is the runner's record that its own probe once read agent's
 // home signed in to harness here: <Made>/agents/<agent id>.<harness>.signed-in.
@@ -179,7 +180,7 @@ func (a AgentHomes) HoldsOwnLogin(agent ids.AgentID, info harness.Info) bool {
 }
 
 // keychainsLink is the login Keychain's folder, relative to a home: on
-// macOS a session's own home links it (machineHomeLinks).
+// macOS a session's own home linked it up to 0.7.8.
 const keychainsLink = "Library/Keychains"
 
 // UnlinkPerson removes from agent's home every link at a place info's tool
@@ -257,14 +258,14 @@ func (e *Engine) homes() AgentHomes { return AgentHomes{Dir: e.cfg.AgentHomes, M
 // agentHomeRecord is the record of agent's home in HomesMade.
 func (e *Engine) agentHomeRecord(agent ids.AgentID) string { return e.homes().Record(agent) }
 
-// memoryWhy is why a turn did not start when its memory files could not
-// be written: the TextsError's fixed words, else fixed words of its own.
-func memoryWhy(err error) string {
-	var te *homefiles.TextsError
-	if errors.As(err, &te) {
-		return te.Error()
+// filesWhy is why a turn did not start when its agent's files could not be
+// written: the FilesError's fixed words, else fixed words of its own.
+func filesWhy(err error) string {
+	var fe *homefiles.FilesError
+	if errors.As(err, &fe) {
+		return fe.Error()
 	}
-	return "the agent's memory files could not be written"
+	return "the agent's files could not be written"
 }
 
 // ownAgentHome is AgentHomes.Own.
@@ -303,26 +304,48 @@ func (l *agentHomeLocks) lock(agent ids.AgentID) func() {
 // (setUpAgentHome).
 func (e *Engine) makeAgentHome(agent ids.AgentID) (dir, why string) { return e.homes().Make(agent) }
 
+// MakeAgentHome makes agent's home ahead of its first turn here, as that turn
+// would, with the config folder of info's tool, so the probe reports it with the
+// line that logs it in. why, when set, is why not (fixed wording).
+func (e *Engine) MakeAgentHome(agent ids.AgentID, info harness.Info) (why string) {
+	defer e.agentHomes.lock(agent)()
+	dir, why := e.makeAgentHome(agent)
+	if why != "" {
+		return why
+	}
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return agentHomeMade
+	}
+	defer r.Close()
+	if err := r.MkdirAll(info.ConfigDir, 0o700); err != nil {
+		return agentHomeMade
+	}
+	return ""
+}
+
 // agentHomeSet is what setUpAgentHome made: the home, the turn's env,
-// whether HOME moved there, and the memory files it wrote; or why the turn
+// whether HOME moved there, the files it wrote and where it put what it
+// kept (homefiles.Placed), those also when they stopped the turn; or why the turn
 // did not start: why for the home (fixed wording), signInWhy for its login
-// (NotSignedInHome), grantsWhy for its home_files, memoryWhy for its memory
-// files (homefiles.TextsError).
+// (NotSignedInHome), grantsWhy for its home_files, filesWhy for its files
+// (homefiles.FilesError).
 type agentHomeSet struct {
-	dir, why, grantsWhy, signInWhy, memoryWhy string
-	env                                       []string
-	moved                                     bool
-	written                                   []string
+	dir, why, grantsWhy, signInWhy, filesWhy string
+	env                                      []string
+	moved                                    bool
+	placed                                   homefiles.Placed
 }
 
 // homeTurn is what setUpAgentHome needs of the turn: whether it runs on
 // its tool's own login, the agent's login (Request.AgentLogin, "" for an
-// agent saved before 0.7.8), its memory files, and the variables its wire
+// agent saved before 0.7.8), its files and what gives their bytes, and the variables its wire
 // sets (wireVars), which a key home's pins leave as the wire has them.
 type homeTurn struct {
 	ownLogin bool
 	login    string
-	memory   map[string]string
+	files    map[string]homefiles.File
+	file     func(hash string) ([]byte, error)
 	wire     []string
 }
 
@@ -382,8 +405,8 @@ func wireVars(l Launch) []string { return slices.Clone(l.SetEnv) }
 // that signs it in (runner/homelogins.go).
 //
 // An agent made from 0.7.8 on (ht.login set) gets nothing of the person's:
-// no home_files, whatever HOME is. Its memory files are written under the
-// tool's config folder (homefiles.WriteTexts). On the machine's login
+// no home_files, whatever HOME is. Its files under the tool's config
+// folder are made what control's are (homefiles.WriteFiles). On the machine's login
 // (harness.AgentLoginMachine) the tool reads the machine's login with its
 // config in the home (harness.MachineLoginEnv), so the home needs no login
 // of its own. On a key, or any turn control did not pin on the tool's own
@@ -436,15 +459,24 @@ func (e *Engine) setUpAgentHome(agent ids.AgentID, h harness.Harness, env []stri
 		}
 		out = harness.HomeLoginEnv(i, dir, out)
 	}
-	var written []string
 	if built {
+		var placed homefiles.Placed
 		if i.ConfigDir != "" {
+			// Control held each path to the tool's registry entry. The runner
+			// does too, before it writes: it is what keeps a login untouched.
+			for p := range ht.files {
+				if !i.TakesFile(p) {
+					return agentHomeSet{filesWhy: filesWhy(&homefiles.FilesError{Why: "one is at a path " + i.Label + " takes no file at"})}
+				}
+			}
 			var err error
-			if written, err = homefiles.WriteTexts(dir, i.ConfigDir, e.homes().memoryRecord(agent), ht.memory); err != nil {
-				return agentHomeSet{memoryWhy: memoryWhy(err)}
+			placed, err = homefiles.WriteFiles(dir, i.ConfigDir, e.homes().filesRecord(agent), ht.files, ht.file,
+				func(r *os.Root, name string) error { return removeIn(r, name, nil) })
+			if err != nil {
+				return agentHomeSet{filesWhy: filesWhy(err), placed: placed}
 			}
 		}
-		return agentHomeSet{dir: dir, env: out, moved: moved, written: written}
+		return agentHomeSet{dir: dir, env: out, moved: moved, placed: placed}
 	}
 	if moved {
 		if err := homefiles.CopyGrantsOutside(dir, e.agentHomeRecord(agent), e.UserHome(), homeFiles, settings.SignInFile, harness.InConfig); err != nil {

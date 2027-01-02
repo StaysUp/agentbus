@@ -7,10 +7,14 @@ package queue
 // only reads it, and never touches a home.
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 )
@@ -52,7 +56,7 @@ func checkLogins(ls []HomeLogin) string {
 		if l.Login != harness.LoginYes && l.Login != harness.LoginNo && l.Login != harness.LoginUnknown {
 			return "a logins row's login is yes, no or unknown"
 		}
-		if (l.Home != "" && !strings.HasPrefix(l.Home, "/")) || len(l.Home) > 4096 || len(l.Line) > 8192 ||
+		if (l.Home != "" && !strings.HasPrefix(l.Home, "/")) || len(l.Home) > 4096 || len(l.Line) > harness.MaxLoginLine ||
 			strings.ContainsAny(l.Home+l.Line, "\x00\n\r") {
 			return "a logins row's home is a full path and its line one line"
 		}
@@ -103,4 +107,43 @@ func (r Runner) HomesState(now time.Time) (reason string, since time.Time) {
 		return ReasonStale, grace
 	}
 	return "", time.Time{}
+}
+
+// WantedHome is a saved agent whose turns use a login of its own in its home on
+// each machine (harness.AgentLoginHome). A runner makes the home before the
+// agent's first turn, so its report names the line that logs it in.
+type WantedHome struct {
+	Agent   ids.AgentID `json:"agent"`
+	Harness string      `json:"harness"`
+}
+
+// WantedHomes are the homes a runner makes ahead, those of the saved agents with
+// login home whose key is live, when the agents changed since the mark has, and
+// the mark now. The mark is read first, so a change between the two reads is told
+// again, never missed.
+func (q *Queue) WantedHomes(team string, has int64) (mark int64, out []WantedHome, err error) {
+	if err := q.rd.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM agent_changes`).Scan(&mark); err != nil {
+		return 0, nil, fmt.Errorf("queue: read agent changes: %w", err)
+	}
+	if mark == has {
+		return mark, nil, nil
+	}
+	rows, err := q.Agents()
+	if err != nil {
+		return 0, nil, err
+	}
+	for _, r := range rows {
+		var a struct{ Harness, Login string }
+		if r.State != agentrow.Saved || json.Unmarshal(r.Data, &a) != nil || a.Login != harness.AgentLoginHome {
+			continue
+		}
+		err := q.KeysLive(team, []string{r.Key})
+		if err != nil && !errors.Is(err, ErrTreeRevoked) {
+			return 0, nil, err
+		}
+		if err == nil {
+			out = append(out, WantedHome{Agent: ids.AgentID(r.ID), Harness: a.Harness})
+		}
+	}
+	return mark, out, nil
 }

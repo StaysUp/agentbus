@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -59,10 +58,10 @@ func TestTypedFolderOnServer(t *testing.T) {
 	if code, msg := post(filepath.Join(folder, "a.txt")); code != http.StatusBadRequest || msg != "the folder is a file, not a directory" {
 		t.Fatalf("a file: %d %q", code, msg)
 	}
-	// On Linux the runner runs in a user namespace of its own, where the
-	// folder's owner reads a folder of mode 000 as agentbus up does; only
-	// outside one is such a folder refused.
-	if os.Geteuid() != 0 && runtime.GOOS != "linux" {
+	// A folder of mode 000 is refused but where the runner is root. Up to
+	// 0.7.8 a runner on Linux ran in a user namespace of its own, whose
+	// capabilities read such a folder of its own user's, though no agent could.
+	if os.Geteuid() != 0 {
 		locked := t.TempDir()
 		os.Chmod(locked, 0o000)
 		t.Cleanup(func() { os.Chmod(locked, 0o700) })

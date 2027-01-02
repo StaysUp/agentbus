@@ -29,7 +29,7 @@ func newTimerEnv(t *testing.T) *timerEnv {
 	withAgents(t, x.env)
 	jobTurnTokens(x.env)
 	saveWorker(t, x.env, `{"name":"Writer","harness":"claude","access":"subscription","mode":"direct"}`)
-	saveAgent(t, x.env, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Open","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	saveAgent(t, x.env, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Open","harness":"claude","access":"subscription","mode":"direct"}`))
 	return x
 }
 
@@ -341,6 +341,62 @@ func TestATimerWhoseAgentIsGone(t *testing.T) {
 	}
 	if got := x.list(t); len(got) != 1 || got[0].ID != v.ID {
 		t.Errorf("listed %+v", got)
+	}
+}
+
+// A keyed timer sent again once its agent was deleted, or once the machine of its
+// folder was removed, gets the timer back, also when it has fired and is over: the key
+// is looked up before the agent and the folder are, as for a turn. The key with other
+// fields is still 409, and a new key is still refused.
+func TestATimerSentAgainGetsItsTimer(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, turn string
+		gone       func(t *testing.T, x *timerEnv)
+	}{
+		{"agent deleted", `{"agent":"Writer","prompt":"look"}`, func(t *testing.T, x *timerEnv) {
+			ag, ok := x.api.cfg.Agents.Named("Writer")
+			if !ok {
+				t.Fatal("no Writer")
+			}
+			if code, raw := with(t, x.env, token, "DELETE", "/api/v0/agents/"+string(ag.ID), ""); code >= 300 {
+				t.Fatalf("delete the agent: %d %s", code, raw)
+			}
+		}},
+		{"machine removed", `{"agent":"Writer","folder":"away","prompt":"look"}`, func(t *testing.T, x *timerEnv) {
+			x.at = x.at.Add(2 * queue.RunnerFresh)
+			if err := x.q.RemoveRunner(queue.DefaultTeam, "con_00000000000000a7"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		for _, fired := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, fired %v", c.name, fired), func(t *testing.T) {
+				t.Parallel()
+				x := newTimerEnv(t)
+				otherMachine(t, x.env, "attic", "con_00000000000000a7", queue.FolderInfo{Ref: "fld_00000000000000a7", Name: "away"})
+				body := func(key, at string) string {
+					return fmt.Sprintf(`{"at":%q,"key":"test","idempotency_key":%q,"turn":%s}`, at, key, c.turn)
+				}
+				const at = "2026-12-26T10:00:20Z"
+				v := x.made(t, token, body("k-timer", at))
+				if fired {
+					if n := x.after(t, 20*time.Second); n != 1 {
+						t.Fatalf("started %d, skipped %+v", n, x.skips(t))
+					}
+				}
+				c.gone(t, x)
+				if again := x.made(t, token, body("k-timer", at)); again.ID != v.ID {
+					t.Errorf("sent again: timer %s, want %s", again.ID, v.ID)
+				}
+				if code, _, raw := x.register(t, token, body("k-timer", "2027-01-04T10:00:00Z")); code != http.StatusConflict {
+					t.Errorf("the key with another time: %d %s, want 409", code, raw)
+				}
+				if code, _, raw := x.register(t, token, body("k-new", "2027-01-04T10:00:00Z")); code != http.StatusBadRequest {
+					t.Errorf("a new key: %d %s, want 400", code, raw)
+				}
+			})
+		}
 	}
 }
 

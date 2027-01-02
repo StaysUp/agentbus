@@ -95,6 +95,8 @@ var longest = map[string]string{
 	// The ids of turns, as queue.NewID makes them.
 	"queue.supersedeContinues.by": "t_0123456789abcdef",
 	"queue.stopContinue.turn":     "t_0123456789abcdef",
+	// A session's id, at its longest: one a tool made, begun in a terminal.
+	"queue.AgentRemovedWhy.session": "01234567-89ab-cdef-0123-456789abcdef",
 	// A folder check's id, the same.
 	"queue.FolderRefused.check": "job_0123456789abcdef",
 	// The shapes a refusal quotes.
@@ -105,8 +107,6 @@ var longest = map[string]string{
 	"folders.Registry.path": "folders.json",
 	// A model's key: the ones cmd/agentbus gives the relay (modelKey).
 	"credentials.Name.String": "model/" + longestOf([]string{"openrouter", "anthropic", "openai", "gemini", "xai"}),
-	// srt's version, by wall's versionShape.
-	"wall.Probe.v": "1000.1000.1000-" + strings.Repeat("a", 32),
 	// The names of harnesses and of what they reach their model by.
 	"queue.Spec.Harness":  longestOf(harnessNames()),
 	"run.Request.Harness": longestOf(harnessNames()),

@@ -13,6 +13,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,6 +24,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -36,6 +38,8 @@ import (
 	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/filestore"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 
 	"github.com/staysup/agentbus/integration"
@@ -67,6 +71,12 @@ type Config struct {
 	// loopback address whenever the service listens on one.
 	// A run's session has the base URL BaseURL/s/<id>.
 	BaseURL string
+	// URL, when set, is the address people and other machines reach the
+	// service by, as the person gave it (agentbus up or server -url), such
+	// as https://control.example behind a proxy: a clean origin (CheckURL).
+	// Its host passes the Host check, and the origin itself the sign-in's
+	// Origin check (address.go). Empty: none was given.
+	URL string
 	// Origin, when set, is the one cross-origin caller allowed, such as
 	// http://localhost:5173. Empty allows every origin. See ServeHTTP.
 	Origin string
@@ -109,6 +119,10 @@ type Config struct {
 	// Agents are the saved agents: /api/v0/agents, and the agent a turn
 	// names. Nil lists none, saves none, and lets a turn name a harness only.
 	Agents *agents.Store
+
+	// Files is control's file store, which keeps the bytes of the agents' files
+	// (agentfiles.go). Nil keeps none: a write of one is refused.
+	Files filestore.Store
 
 	// Jobs serves the runner protocol (api/jobs.go), and closes a session's
 	// copy: package jobs. Nil answers the runner protocol 404.
@@ -166,6 +180,10 @@ type API struct {
 	cfg   Config
 	token [32]byte
 	hosts []string
+	// own is Config.URL parsed, and publicOrigin the same as text; nil
+	// and empty when none was given (address.go).
+	own          *url.URL
+	publicOrigin string
 	// activityPage, when set, is the events a page of buildActivity reads
 	// in place of activityPageLimit. Only a test sets it.
 	activityPage int
@@ -200,7 +218,7 @@ type API struct {
 	byOp map[string]*route
 
 	// signin holds the one-time sign-in codes (signin.go).
-	signin signIns
+	signin jobs.Codes
 	// keyUse throttles keys' last_used writes (keys.go).
 	keyUse keyUses
 	// refused counts the refusals not recorded one by one (refusals.go).
@@ -246,6 +264,9 @@ func New(cfg Config) (*API, error) {
 		if h == "" || strings.ContainsAny(h, ":/ ") {
 			return nil, errors.New("api: a host is a name, without a port")
 		}
+	}
+	if cfg.URL != "" && !CheckURL(cfg.URL) {
+		return nil, errors.New("api: the URL " + URLRule)
 	}
 	if err := checkActions(routes, machineKinds); err != nil {
 		return nil, err
@@ -315,6 +336,10 @@ func New(cfg Config) (*API, error) {
 	for _, h := range cfg.Hosts {
 		a.hosts = append(a.hosts, h+":"+cfg.Port)
 	}
+	if cfg.URL != "" {
+		a.own, _ = url.Parse(cfg.URL)
+		a.publicOrigin = cfg.URL
+	}
 	return a, nil
 }
 
@@ -352,6 +377,8 @@ func bodyLimit(r *http.Request) int64 {
 		return MaxRunBody
 	case p == "/api/v0/events":
 		return MaxEventBody
+	case isAgentFile(p):
+		return homefiles.MaxFileBytes
 	case isIntegrationGit(p):
 		// git's own body, streamed to the integration's service and never
 		// held (integration.Edge.Git): the service bounds it.
@@ -430,6 +457,15 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if isIntegrationHTTP(r.URL.Path) {
 			wait = IntegrationTimeout
 		}
+		if isAgentFile(r.URL.Path) {
+			// The time a file of its size needs on a slow line, as a runner's
+			// call is given: the largest's for a body that does not say its size.
+			size := r.ContentLength
+			if size < 0 || size > homefiles.MaxFileBytes {
+				size = homefiles.MaxFileBytes
+			}
+			wait += time.Duration(size) * time.Second / jobs.BodyRate
+		}
 		setReadDeadline(w, wait)
 	}
 	// The Host check stops DNS rebinding: a web page whose name the attacker
@@ -437,8 +473,10 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// browser, and its requests carry the attacker's name in Host. It only
 	// helps while the service is on loopback. On 0.0.0.0 any machine that
 	// reaches the address can send any Host it likes, and behind a port
-	// publish or a proxy the Host names an address the service cannot know.
-	// There the token on every API request is the guard, and a rebound page
+	// publish the Host names an address the service cannot know. Behind a
+	// proxy on this machine the service stays on loopback and is told the
+	// proxy's address (Config.URL), whose host then passes too (hostOK).
+	// On 0.0.0.0 the token on every API request is the guard, and a rebound page
 	// does not have it. The docs and the description need no token either
 	// way; they hold nothing of the person's.
 	if strings.HasPrefix(r.URL.Path, "/api/v0/runner/") || r.URL.Path == run.ToolPath {
@@ -447,10 +485,10 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// the tool server too, for a turn's tool list (runner/toolnames.go).
 		w.Header().Set(jobs.ReplyHeader, jobs.ReplyControl)
 	}
-	if !a.cfg.AnyHost && !slices.Contains(a.hosts, r.Host) {
+	if !a.hostOK(r.Host) {
 		// Before anything else, and without Allow-Origin: a page reaching
 		// us through DNS rebinding learns nothing.
-		writeError(w, http.StatusForbidden, "the Host header must name this service on 127.0.0.1, localhost or [::1]")
+		writeError(w, http.StatusForbidden, hostRefused)
 		return
 	}
 	// The sign-in code's route takes no part in CORS: no page on another
@@ -461,8 +499,15 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// A machine's request to join takes no token, so it takes no part in
 	// CORS either: no page on another origin may make one or read its reply.
-	if r.URL.Path == RunnerLoginPath {
-		a.runnerLogin(w, r)
+	if r.URL.Path == RunnerJoinPath {
+		a.runnerJoin(w, r)
+		return
+	}
+	// Where a machine joined before 0.8.1. Its own agentbus join reads a 404 as
+	// another release, and says to run the same one on both. The 401 a path that
+	// is no route gets without a token reads there as a wrong join code.
+	if r.URL.Path == "/api/v0/runner/login" {
+		writeError(w, http.StatusNotFound, "no such API path")
 		return
 	}
 	// CORS mainly guards cookies, and this API has none: every request
@@ -580,19 +625,24 @@ func notAllowed(w http.ResponseWriter, allow string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	encodeJSON(w, status, v, false)
-}
-
-// answers sees each answer, and whether its reader was asked (writeShown). It is
-// the tests': they hold every view to that.
-var answers = func(v any, asked bool) {}
-
-func encodeJSON(w http.ResponseWriter, status int, v any, asked bool) {
-	answers(v, asked)
+	if name := unasked(reflect.ValueOf(v)); name != "" {
+		unaskedView(name)
+		status, v = http.StatusInternalServerError, Error{Error: "this answer was not checked for who reads it, so it is not sent"}
+	}
+	if t, ok := w.(telling); ok {
+		v = t.r.tell(v)
+		if t.r.c.failed() != nil {
+			status, v = http.StatusInternalServerError, Error{Error: "internal"}
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
+
+// unaskedView hears of a view that was not sent as nothing asked for its reader (viewed).
+// It is a fault of the code: the tests' fails the package.
+var unaskedView = func(view string) {}
 
 // writeError answers with fixed wording. The text never quotes the request.
 func writeError(w http.ResponseWriter, status int, msg string) {
@@ -605,7 +655,7 @@ type Error struct {
 	// The rest is a policy's refusal alone (refuse).
 	Action string   `json:"action,omitempty" doc:"On a 403 a policy gave: the action refused, such as startTurn."`
 	On     string   `json:"on,omitempty" doc:"On a 403 a policy gave: the object it was asked on, Type::name. Absent for an action on no typed object."`
-	Rule   string   `json:"rule,omitempty" doc:"On a 403 a policy gave: the line that refused, with the key that holds it, such as key_ab12 forbid send."`
+	Rule   string   `json:"rule,omitempty" doc:"On a 403 a policy gave: the line that refused, with the key that holds it, such as key_ab12 forbid send. When the caller may not read that key, its id alone: key_ab12 forbids it."`
 	Side   string   `json:"side,omitempty" doc:"On a 403 a policy gave: asker, a key acting for itself or a turn asking for a turn; agent, a turn's own action."`
 	Chain  []string `json:"chain,omitempty" doc:"On a 403 a policy gave: the acting key, then each key above it."`
 }
@@ -666,7 +716,10 @@ type Snapshot struct {
 // Session is one session: the record's, and when it was closed.
 type Session struct {
 	store.Session
-	Closed *time.Time `json:"closed,omitempty" doc:"When the session was closed, before close was retired. It took no more turns, and resumable is false. New sessions are never closed; closing now archives. The default list hides a closed session, like an archived one."`
+	// AgentName is the name of the agent AgentID names, read when the session is
+	// read (withAgentNames) and never stored.
+	AgentName string     `json:"agent_name,omitempty" doc:"The name of the saved agent agent_id names, as it is now, or as it was when the agent was removed: a removed agent keeps its name here, though GET /api/v0/agents lists it no more. Absent when your key may not read that agent (listAgents on it), when no saved agent has that id (shell, or an agent that was never saved), for a session with no agent, and on a runner's service."`
+	Closed    *time.Time `json:"closed,omitempty" doc:"When the session was closed, before close was retired. It took no more turns, and resumable is false. New sessions are never closed; closing now archives. The default list hides a closed session, like an archived one."`
 	// Why is why the session takes no more turns (sessionWhys), read when the
 	// session is read and never stored.
 	Why string `json:"why,omitempty" doc:"Why the session takes no more turns of its agent, as one sentence to show as it is: what POST /api/v0/turns would refuse with, or what the turn would end failed with. resumable is then false. Absent when nothing stops the next turn for good: while a turn runs, resumable is false and there is no why. Causes: its agent was removed, or is no saved agent any more; a key its agent needs has ended; its workspace is of a kind this version does not run (mode is not direct), or its agent is and it is on a folder; its machine was removed; its first turn ended before it was set up (sessions of older releases only); its folder was refused, or it has no workspace; it was closed; or it was first seen from a terminal and has no resume id. Read again on settings.changed (its agent), key.revoked (a key), runner.removed (its machine), and turn.ended or run.ended of the session. A command (a ! line) may still run where only the agent stops a turn. Absent on a runner's service."`
@@ -675,7 +728,7 @@ type Session struct {
 	// here with no help from the queue.
 	// Runner is the machine a session with no folder belongs to, from the
 	// queue (scratchRunners). A workspace names its own.
-	Runner string `json:"runner,omitempty" doc:"For a session with no folder: the machine it runs on, by its id (con_ and 16 hex digits), as GET /api/v0/runners names it. The runner that started its first turn; absent until then. Absent for a session on a folder, whose workspace names its machine."`
+	Runner string `json:"runner,omitempty" names:"machine,leave" doc:"For a session with no folder: the machine it runs on, by its id (con_ and 16 hex digits), as GET /api/v0/runners names it. The runner that started its first turn; absent until then. Absent for a session on a folder, whose workspace names its machine."`
 	// State is the session's latest turn's state, read when the session is
 	// read (sessionStates). A session stores no state of its own (his rule,
 	// 0.6.14): one owner, the turn, so the view cannot drift from it.
@@ -689,8 +742,8 @@ type Session struct {
 // queue. A closed session is never resumable. Archived sessions are left out
 // unless showArchived, which only changes what the page shows. A page may hold fewer than limit once archived sessions are left
 // out; NextBefore still steps to the next page.
-func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot, error) {
-	snap, err := a.cfg.Store.Sessions(at, before, limit)
+func (a *API) snapshot(at, before int64, limit int, showArchived bool, keep func([]store.Session) ([]store.Session, error)) (Snapshot, error) {
+	snap, err := a.cfg.Store.Sessions(at, before, limit, keep)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -795,25 +848,29 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	showArchived := r.URL.Query().Get("archived") == "true"
-	snap, err := a.snapshot(at, before, limit, showArchived)
+	// Each session is asked of the caller's policy (listSessions on it), before the
+	// page is cut, so a page is full of what the caller may see.
+	c := callerOf(r)
+	snap, err := a.snapshot(at, before, limit, showArchived, func(all []store.Session) ([]store.Session, error) {
+		if err := c.knowRows(all); err != nil {
+			return nil, err
+		}
+		return slices.DeleteFunc(all, func(s store.Session) bool { return !c.keepsIn("listSessions", s.ID) }), c.failed()
+	})
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	// Each session is asked of the caller's policy (listSessions on it). A page
-	// may hold fewer than limit; NextBefore still steps to the next.
-	c, kept := callerOf(r), snap.Sessions[:0]
-	for _, s := range snap.Sessions {
-		if c.keepsIn("listSessions", s.ID) {
-			kept = append(kept, s)
-		}
-	}
-	snap.Sessions = kept
-	origins, rows := make([]**event.Origin, len(kept)), make([]*Session, len(kept))
+	kept := snap.Sessions
+	rows := make([]*Session, len(kept))
 	for i := range kept {
-		origins[i], rows[i] = &kept[i].Origin, &kept[i]
+		rows[i] = &kept[i]
 	}
 	if err := a.sessionWhys(c, rows); err != nil {
+		a.internal(w)
+		return
+	}
+	if err := a.withAgentNames(c, rows); err != nil {
 		a.internal(w)
 		return
 	}
@@ -821,7 +878,7 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	if err := a.withTitles(c, origins); err != nil {
+	if err := a.withOrigins(c, originsOfSessions(rows)); err != nil {
 		a.internal(w)
 		return
 	}
@@ -906,9 +963,9 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	// Each event is asked of the caller's policy as the stream sends it
 	// (eventReader): one it may not read is left out, so a line that forbids a
 	// session holds for the stream's whole life, a session made after it opened
-	// too. The key is read again for each page it sends and at each ping, never
-	// for each event: a stream is one request that never ends, so a key's end or
-	// change has to reach it here.
+	// too. The key, or the turn's token, is read again for each page it sends and at
+	// each ping, never for each event: a stream is one request that never ends, so
+	// the end of either, or a key's change, has to reach it here.
 	c := callerOf(r)
 	events := a.eventsFor(c, "streamEvents")
 	live := func() bool {
@@ -928,6 +985,9 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 				return // the stream ends; the cockpit reconnects with its cursor
 			}
 			if len(recs) > 0 && !live() {
+				return
+			}
+			if events.know(recs) != nil {
 				return
 			}
 			for _, rec := range recs {
@@ -966,12 +1026,29 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// keyAgain is c, a stream's caller, as its key is now: c itself when nothing
-// changed, one with the new lines when they did, and false when the key, or one
-// above it, has ended, or its lines let it open this stream no more. A turn is
-// not asked: it keeps the lines it started with, and its token ends with it.
+// keyAgain is keyNow, and, for lines that name a tree, one that reads the keys again: whose
+// tree a line gives hangs on keys above and below, which end with no change of c's own.
 func (a *API) keyAgain(r *http.Request, c *caller) (*caller, bool) {
-	if c.Turn != "" || c.KeyID == "" {
+	now, ok := a.keyNow(r, c)
+	if ok && now.namesTree() {
+		fresh := *now
+		fresh.sight = a.newSight()
+		now = &fresh
+	}
+	return now, ok
+}
+
+// keyNow is c, a stream's caller, as its key is now: c itself when nothing
+// changed, one with the new lines when they did, and false when the key, or one
+// above it, has ended, or its lines let it open this stream no more. A turn's
+// token is asked as the door asks it: false once the turn has ended. The turn
+// keeps the lines it started with, so it is c itself until then.
+func (a *API) keyNow(r *http.Request, c *caller) (*caller, bool) {
+	if c.Turn != "" {
+		_, ok := a.authorized(r)
+		return c, ok
+	}
+	if c.KeyID == "" {
 		return c, true
 	}
 	g, ok := a.authorized(r)
@@ -983,11 +1060,11 @@ func (a *API) keyAgain(r *http.Request, c *caller) (*caller, bool) {
 	}
 	now := *c
 	now.Chain = g.Chain
-	on := policy.Every(policy.Session)
+	of := every(policy.Session)
 	if q := r.URL.Query(); q.Has("session") {
-		on = inSessionOn(q.Get("session"))
+		of = c.session(q.Get("session"))
 	}
-	return &now, now.Decide(policy.Ask{Action: "streamEvents", On: on}).Allow
+	return &now, now.keeps("streamEvents", of)
 }
 
 // oneLine keeps a kind from breaking the stream's framing.
@@ -1110,7 +1187,7 @@ func checkIn(rt route) string {
 // its level (policy.Level), the level the vocabulary files its op under
 // (policy.ActionLevel), so no route is open or closed by an omission and
 // Decide reads the route as the table shows it; and that the resource type it
-// names is one of policy.ResourceTypes. A transport (perCall) is at read, and
+// names is one of policy.ResourceTypes, or a machine. A transport (perCall) is at read, and
 // each machine action's kind names its own action and level under the same
 // rule. The runner protocol's routes take a runner's own token, never a key,
 // and name neither.
@@ -1122,7 +1199,7 @@ func checkActions(table []route, kinds []machineKind) error {
 			}
 			continue
 		}
-		if msg := checkIn(rt); msg != "" {
+		if msg := cmp.Or(checkIn(rt), checkOpen(rt)); msg != "" {
 			return fmt.Errorf("api: %s %s %s", rt.method, rt.path, msg)
 		}
 		if !rt.level.Known() {
@@ -1134,7 +1211,7 @@ func checkActions(table []route, kinds []machineKind) error {
 		if rt.perCall && rt.level != policy.Read {
 			return fmt.Errorf("api: %s %s carries calls of their own, so its level is read", rt.method, rt.path)
 		}
-		if rt.res != "" && !slices.Contains(policy.ResourceTypes, rt.res) {
+		if rt.res != "" && rt.res != policy.Machine && !slices.Contains(policy.ResourceTypes, rt.res) {
 			return fmt.Errorf("api: %s %s names %s, no type of resource", rt.method, rt.path, rt.res)
 		}
 	}

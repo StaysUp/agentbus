@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -36,38 +37,70 @@ const (
 // named, when it is online; else the only one online. status and msg say why
 // not, when msg is not empty. The same rule in agentbus up and server:
 // control has no machine of its own.
-func (a *API) typedMachine(machine string) (string, int, string) {
+// Only the machines there for c count (machinesFor), and it is told which one is not running,
+// and what to run there, when it may list that one (queue.Runner.NotRunning).
+func (a *API) typedMachine(c *caller, machine string) (string, int, string) {
+	internal := func() (string, int, string) { return "", http.StatusInternalServerError, "internal" }
+	if machine != "" && !queue.ConnectorShape.MatchString(machine) {
+		return "", http.StatusBadRequest, "machine must be con_ and 16 hex digits: a machine's id, from GET /api/v0/runners"
+	}
+	view, err := a.machinesFor(c, "listRunners")
+	if err != nil {
+		return internal()
+	}
 	if machine != "" {
-		if !queue.ConnectorShape.MatchString(machine) {
-			return "", http.StatusBadRequest, "machine must be con_ and 16 hex digits: a machine's id, from GET /api/v0/runners"
-		}
+		there := view.has(machine)
 		seen, err := a.cfg.Queue.MachineSeen(queue.DefaultTeam, machine)
-		if err != nil {
-			return "", http.StatusInternalServerError, "internal"
+		if err != nil || c.failed() != nil {
+			return internal()
 		}
-		if !seen {
-			return "", http.StatusServiceUnavailable, "machine " + machine + " is offline; start agentbus runner there, or name another"
+		if there && seen {
+			return machine, 0, ""
 		}
-		return machine, 0, ""
+		if view.names(machine) {
+			rn, err := a.cfg.Queue.Machine(queue.DefaultTeam, machine)
+			if err != nil && !errors.Is(err, queue.ErrNotFound) {
+				return internal()
+			}
+			if why := rn.NotRunning(a.cfg.Now()); err == nil && why != "" {
+				return "", http.StatusServiceUnavailable, why
+			}
+		}
+		// One that is not there for c is answered as one that never was.
+		return "", http.StatusServiceUnavailable, "machine " + machine + " is offline; start agentbus runner there, or name another"
 	}
 	all, err := a.cfg.Queue.Machines(queue.DefaultTeam)
 	if err != nil {
-		return "", http.StatusInternalServerError, "internal"
+		return internal()
+	}
+	all = slices.DeleteFunc(all, func(m queue.OnlineMachine) bool { return !view.has(m.ID) })
+	if c.failed() != nil {
+		return internal()
 	}
 	switch len(all) {
 	case 0:
-		return "", http.StatusServiceUnavailable, "no machine is online, so the folder cannot be reached; start agentbus runner on the folder's machine"
+		rows, err := a.cfg.Queue.Runners(queue.DefaultTeam)
+		if err == nil {
+			rows, err = view.rows(rows), c.failed()
+		}
+		if err != nil {
+			return internal()
+		}
+		return "", http.StatusServiceUnavailable, "no machine is online, so the folder cannot be reached. " + queue.NotRunning(nil, rows, a.cfg.Now(), listsMachines(c))
 	case 1:
 		return all[0].ID, 0, ""
 	}
-	return "", http.StatusBadRequest, severalOnline(all)
+	return "", http.StatusBadRequest, severalOnline(all, view.names)
 }
 
 // severalOnline is the refusal of a typed folder with no machine while more
-// than one is online: it names each, so the person can pick one.
-func severalOnline(all []queue.OnlineMachine) string {
+// than one is online: it names each, so the person can pick one, to who may know them all.
+func severalOnline(all []queue.OnlineMachine, told func(machine string) bool) string {
 	names := make([]string, len(all))
 	for i, m := range all {
+		if !told(m.ID) {
+			return strconv.Itoa(len(all)) + " machines are online; pass machine to say which one holds the folder"
+		}
 		names[i] = m.Name + " (" + m.ID + ")"
 	}
 	return strconv.Itoa(len(all)) + " machines are online: " + strings.Join(names, ", ") +
@@ -120,10 +153,10 @@ func (a *API) typedRefused(w http.ResponseWriter, status int, msg string) {
 // the check's key is matched by in place of the workspace it makes; a
 // request with no agent is matched by that workspace.
 func (a *API) typedWorkspace(w http.ResponseWriter, r *http.Request, machine, path, key, hash, sentHash string, made event.Event) {
-	if done := a.workspaceByKey(w, key, hash); done {
+	if done := a.workspaceByKey(w, r, key, hash); done {
 		return
 	}
-	machine, status, msg := a.typedMachine(machine)
+	machine, status, msg := a.typedMachine(callerOf(r), machine)
 	if msg != "" {
 		a.typedRefused(w, status, msg)
 		return
@@ -138,13 +171,13 @@ func (a *API) typedWorkspace(w http.ResponseWriter, r *http.Request, machine, pa
 	if !ok {
 		return
 	}
-	a.answerCheck(w, job, key)
+	a.answerCheck(w, r, job, key)
 }
 
 // answerCheck answers POST /api/v0/workspaces with the folder check job
 // that makes its workspace: the workspace once made, the check's refusal,
 // or the check, as a machine action, while it runs.
-func (a *API) answerCheck(w http.ResponseWriter, job queue.Job, key string) {
+func (a *API) answerCheck(w http.ResponseWriter, r *http.Request, job queue.Job, key string) {
 	act, _ := a.machineActionOf(job)
 	switch {
 	case act.State == ActionRefused && key != "":
@@ -152,19 +185,26 @@ func (a *API) answerCheck(w http.ResponseWriter, job queue.Job, key string) {
 		writeError(w, http.StatusBadRequest, act.Refused)
 	case act.State == ActionDone && key != "":
 		// Made by the finisher since the record was read above.
-		a.replyWorkspace(w, queue.WorkspaceOfJob(job.ID))
+		a.replyWorkspace(w, r, queue.WorkspaceOfJob(job.ID))
 	default:
 		writeJSON(w, http.StatusAccepted, act)
 	}
 }
 
 // replyWorkspace writes the workspace id as POST /api/v0/workspaces answers
-// it: 201 with the workspace.
-func (a *API) replyWorkspace(w http.ResponseWriter, id string) {
+// it: 201 with the workspace. One a request's idempotency key made before is read here as
+// any read of it is, so one another key made, that the caller does not see, is refused as
+// a key used for something else.
+func (a *API) replyWorkspace(w http.ResponseWriter, r *http.Request, id string) {
 	out, ok, err := a.cfg.Store.Workspace(ids.WorkspaceID(id))
 	if err != nil || !ok {
 		a.internal(w)
 		return
 	}
-	writeJSON(w, http.StatusCreated, out)
+	v := Workspace{Workspace: out, Viewed: viewOf(ids.WorkspaceID(out.ID))}
+	if !a.seenBy(callerOf(r)).shows(&v, "getWorkspace") {
+		writeError(w, http.StatusConflict, workspaceConflict)
+		return
+	}
+	writeJSON(w, http.StatusCreated, v)
 }

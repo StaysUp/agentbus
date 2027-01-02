@@ -31,7 +31,7 @@ func TestAKeyATurnMakesIsItsAgentsKeys(t *testing.T) {
 	if got := k.Chain; len(got) != 3 || got[0].Key != root.ID || got[1].Key != own || got[2].Key != child.ID || got[2].Spec == nil || got[2].Spec.Allow[0].Action != "read" {
 		t.Errorf("the child's chain: %+v, want the root, the agent's key, then the child with its lines", got)
 	}
-	if d := policy.Decide(k.Chain, policy.Ask{Action: "startTurn", On: "Agent::x"}); d.Allow || !strings.Contains(d.Rule, child.ID) {
+	if d := policy.Decide(k.Chain, policy.Ask{Action: "startTurn", On: "Agent::x", Made: &policy.Made{Own: true}}); d.Allow || !strings.Contains(d.Rule, child.ID) {
 		t.Errorf("the read key starts a turn: %+v", d)
 	}
 	if _, err := q.RevokeKey(DefaultTeam, own); err != nil {

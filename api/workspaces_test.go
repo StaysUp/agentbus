@@ -157,8 +157,8 @@ func TestOpenAPICreate409RoutesDescribe(t *testing.T) {
 	t.Parallel()
 	doc := loadSpec(t)
 	cases := map[string][]string{
-		"/api/v0/workspaces": {"`error`", "more room", "mode AgentBus does not know", "closed workspace", "checkpoint"},
-		"/api/v0/sessions":   {"`error`", "more room", "mode AgentBus does not know", "reviews", "another agent"},
+		"/api/v0/workspaces": {"`error`", "more room", "mode AgentBus does not know"},
+		"/api/v0/sessions":   {"`error`", "more room", "mode AgentBus does not know", "another agent", "from.needs", "scratch own"},
 	}
 	for p, wants := range cases {
 		op := doc.Paths.Find(p).Post

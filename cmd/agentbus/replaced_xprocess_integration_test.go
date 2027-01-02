@@ -81,7 +81,7 @@ func TestXProcReplacedOnACopyTurn(t *testing.T) {
 		t.Fatalf("tool.refused on control: %+v, want one", refused)
 	}
 	if r := refused[0]; r.Rule != "Bash run_in_background=true -> run_command" || r.ToolName != "Bash" ||
-		!strings.Contains(r.Text, "Bash with run_in_background=true is replaced by run_command") {
+		!strings.Contains(r.Text, "Bash with run_in_background=true did not run. ") {
 		t.Errorf("tool.refused = %+v", r)
 	}
 	mu.Lock()
@@ -93,7 +93,7 @@ func TestXProcReplacedOnACopyTurn(t *testing.T) {
 		t.Fatalf("model calls: %d, want the call and the agent's follow-up:\n%s", len(calls), strings.Join(calls, "\n"))
 	}
 	if next := calls[1]; strings.Contains(next, "AgentBusRefused_") || strings.Contains(next, "No such tool") ||
-		!strings.Contains(next, "end your turn and the result comes back") || !strings.Contains(next, "run_command") {
+		!strings.Contains(next, "then end your turn: its result comes back") || !strings.Contains(next, "mcp__agentbus__run_command") {
 		t.Errorf("the follow-up the model got: %s", next)
 	}
 

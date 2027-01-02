@@ -121,16 +121,16 @@ func TestOtherKindsRefused(t *testing.T) {
 }
 
 // A field that could hold a secret is refused: by its name at any depth,
-// and by a value shaped like a key.
+// and by a value that holds a key of AgentBus's.
 func TestSecretShapedFieldsRefused(t *testing.T) {
 	for _, c := range []struct{ name, doc, field string }{
 		{"api_key in the header", good + "api_key: x\n", "api_key"},
 		{"token in the spec", strings.Replace(good, "  mode: copy", "  mode: copy\n  token: abc", 1), "spec.token"},
 		{"password as an input", strings.Replace(good, "    harness: {type: string}", "    harness: {type: string}\n    password: {type: string}", 1), "inputs.properties.password"},
-		{"a key as a value", strings.Replace(good, "description: Reviews things.", "description: sk-ant-api03-"+strings.Repeat("a", 90), 1), "spec.description"},
-		{"a key in a comment", "# sk-ant-api03-" + strings.Repeat("a", 90) + "\n" + good, ""},
-		{"a key after a value", strings.Replace(good, "title: Test one", "title: Test one # sk-ant-api03-"+strings.Repeat("a", 90), 1), ""},
-		{"a bearer token in a default", strings.Replace(good, "harness: {type: string}", `harness: {type: string, default: "Bearer abcdefghijklmnopqrstuvwxyz0123456789"}`, 1), "inputs.properties.harness.default"},
+		{"a key as a value", strings.Replace(good, "description: Reviews things.", "description: abp_"+strings.Repeat("a", 64), 1), "spec.description"},
+		{"a key in a comment", "# abp_" + strings.Repeat("a", 64) + "\n" + good, ""},
+		{"a key after a value", strings.Replace(good, "title: Test one", "title: Test one # abp_"+strings.Repeat("a", 64), 1), ""},
+		{"a key in a default", strings.Replace(good, "harness: {type: string}", `harness: {type: string, default: "abp_0123456789abcdef0123456789abcdef"}`, 1), "inputs.properties.harness.default"},
 	} {
 		_, err := Parse([]byte(c.doc))
 		if err == nil {
@@ -361,11 +361,12 @@ func TestIntegrationPackage(t *testing.T) {
 	}
 	// git is the git form, which names no branch: what a push may do is
 	// GitHub's to say. The package has no http form.
-	if rec.Name != "github" || rec.Secret != "integration/github" || rec.From.Package != "github" || rec.From.Version != 11 ||
+	if rec.Name != "github" || rec.Secret != "integration/github" || rec.From.Package != "github" || rec.From.Version != 12 ||
 		rec.MCP.Endpoint != "https://api.githubcopilot.com/mcp/" || rec.MCP.Repository != "{owner}/{repo}" || rec.HTTP != nil ||
 		rec.Git == nil || rec.Git.Endpoint != "https://github.com" || rec.Git.User != "x-access-token" ||
 		kinds["create_pull_request"] != "tool:write" || kinds["get_job_logs"] != "tool:read" || kinds["update_pull_request"] != "" ||
 		kinds["list_issues"] != "tool:read" || kinds["issue_read"] != "tool:read" || kinds["search_issues"] != "tool:read" ||
+		kinds["list_releases"] != "tool:read" || kinds["get_latest_release"] != "tool:read" || kinds["list_tags"] != "tool:read" || kinds["list_commits"] != "tool:read" ||
 		kinds["create_issue"] != "tool:send" || kinds["add_issue_comment"] != "tool:send" || kinds["issue_write"] != "" || kinds["update_issue_state"] != "" ||
 		kinds["merge_pull_request"] != "" || kinds["push_files"] != "" || kinds["create_branch"] != "" {
 		t.Fatalf("made %+v %+v %+v", rec, rec.MCP, rec.Git)

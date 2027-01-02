@@ -53,6 +53,12 @@ const (
 // seedReach records reachStore's workspaces and sessions in st.
 func seedReach(t *testing.T, st *store.Store) {
 	t.Helper()
+	seedReachOf(t, st, "key_root")
+}
+
+// seedReachOf is seedReach of the key root, which opened every session.
+func seedReachOf(t *testing.T, st *store.Store, root string) {
+	t.Helper()
 	ws := func(id, machine string, sandbox bool, maker string) {
 		sb := sandbox
 		e := event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: time.Now().UTC(), Workspace: id,
@@ -66,7 +72,7 @@ func seedReach(t *testing.T, st *store.Store) {
 	}
 	// asker is the session it is below, and owners are the keys it belongs to.
 	sess := func(session, workspace, asker string, owners ...string) {
-		e := event.Event{ID: "sc_" + session, Kind: event.SessionCreated, Session: session, Workspace: workspace, Time: time.Now().UTC(), Owners: owners}
+		e := event.Event{ID: "sc_" + session, Kind: event.SessionCreated, Session: session, Workspace: workspace, Time: time.Now().UTC(), KeyID: root, Owners: owners}
 		if asker != "" {
 			e.Origin = &event.Origin{Kind: event.OriginAsked, Session: asker, Turn: "t_" + asker}
 		}
@@ -75,27 +81,27 @@ func seedReach(t *testing.T, st *store.Store) {
 		}
 	}
 	ws("ws_a", reachM1, true, "")
-	sess("s_asker", "ws_a", "", "key_root")
-	sess("s_mine", "ws_a", "s_asker", "key_root", "key_a")
-	sess("s_sib", "ws_a", "s_elsewhere", "key_root", "key_b")
+	sess("s_asker", "ws_a", "", root)
+	sess("s_mine", "ws_a", "s_asker", root, "key_a")
+	sess("s_sib", "ws_a", "s_elsewhere", root, "key_b")
 	ws("ws_made", reachM1, true, "s_asker")
-	sess("s_made", "ws_made", "s_asker", "key_root", "key_a")
+	sess("s_made", "ws_made", "s_asker", root, "key_a")
 	ws("ws_other", reachM1, true, "")
-	sess("s_other", "ws_other", "", "key_root")
+	sess("s_other", "ws_other", "", root)
 	ws("ws_d", reachM1, false, "")
-	sess("s_d", "ws_d", "", "key_root")
+	sess("s_d", "ws_d", "", root)
 	ws("ws_dmade", reachM1, true, "s_d") // a copy the Direct session made
 	ws("ws_e", reachM1, true, "")
-	sess("s_e", "ws_e", "", "key_root")
+	sess("s_e", "ws_e", "", root)
 	ws("ws_f", reachM2, true, "")
-	sess("s_f", "ws_f", "", "key_root")
+	sess("s_f", "ws_f", "", root)
 	// For the one rule of where a turn sends work (sendRefusal).
-	sess("s_grand", "ws_a", "s_mine", "key_a", "key_b", "key_root") // opened by work the asker asked for
-	sess("s_sibkid", "ws_a", "s_sib", "key_b", "key_c", "key_root") // a sibling's child
-	sess("s_widekid", "ws_d", "s_asker", "key_a", "key_root")       // opened by the asker, in a Direct workspace
-	sess("s_same", "ws_other", "s_other", "key_a", "key_root")      // opened by the asker's agent in another session
-	sess("s_person", "ws_a", "s_mine", "key_b", "key_root")         // opened below it, for the person
-	sess("s_old", "ws_a", "s_asker")                                // from before 0.7.6
+	sess("s_grand", "ws_a", "s_mine", "key_a", "key_b", root) // opened by work the asker asked for
+	sess("s_sibkid", "ws_a", "s_sib", "key_b", "key_c", root) // a sibling's child
+	sess("s_widekid", "ws_d", "s_asker", "key_a", root)       // opened by the asker, in a Direct workspace
+	sess("s_same", "ws_other", "s_other", "key_a", root)      // opened by the asker's agent in another session
+	sess("s_person", "ws_a", "s_mine", "key_b", root)         // opened below it, for the person
+	sess("s_old", "ws_a", "s_asker")                          // from before 0.7.6
 }
 
 // A turn token sends work only to its own session and those that belong to its
@@ -198,7 +204,7 @@ func TestARefusedSendHidesWhatTheTurnMayNotRead(t *testing.T) {
 		}
 	}
 	// What it may send to stays so: reading decides only the words.
-	if why, err := a.toldRefusal(g, g, "s_mine"); err != nil || why != "" {
+	if why, err := a.toldRefusal(a.callerFor(g), g, "s_mine"); err != nil || why != "" {
 		t.Errorf("a session of its key is refused: %q %v", why, err)
 	}
 }

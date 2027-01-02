@@ -1,6 +1,10 @@
 package queue
 
-import "time"
+import (
+	"time"
+
+	"github.com/staysup/agentbus/ids"
+)
 
 // Action is what an on does when it fires. The zero Action delivers the subject
 // turn's reply (a turn.completed on).
@@ -8,9 +12,9 @@ import "time"
 // Automation is the id of the automation it starts a run of, Name that one's
 // name, and Key the key the run asks with (starts.go).
 type Action struct {
-	Automation string `json:"automation,omitempty"`
-	Name       string `json:"name,omitempty"`
-	Key        string `json:"key,omitempty"`
+	Automation ids.AutomationID `json:"automation,omitempty"`
+	Name       string           `json:"name,omitempty"`
+	Key        string           `json:"key,omitempty"`
 }
 
 // RecordEvent is one record event an on over the record reads: its id, its seq

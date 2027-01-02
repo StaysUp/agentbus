@@ -16,6 +16,11 @@ import (
 	"time"
 )
 
+// NoServer is the address of a server that is not there: every connection is
+// refused. Nothing listens on port 1, and the system never gives it out, while
+// the port of a server a test closed may go to the next one opened.
+const NoServer = "http://127.0.0.1:1"
+
 // TB is the part of testing.TB the waits use.
 type TB interface {
 	Helper()

@@ -24,6 +24,7 @@ import (
 
 	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
@@ -57,11 +58,12 @@ type AutomationPlan struct {
 // PlanNeed is one thing an automation needs.
 type PlanNeed struct {
 	Name string `json:"name"`
-	Met  *bool  `json:"met,omitempty" doc:"Whether it is there now. Absent when your key may not read it (getAgent, getIntegration)."`
+	Met  *bool  `json:"met,omitempty" doc:"Whether it is there now: false too for an agent your key does not see or may not read. Absent when a line keeps your key from reading what has that name (getAgent, getIntegration)."`
 }
 
 // AutomationFacts is one automation as the list sends it.
 type AutomationFacts struct {
+	Viewed  viewed                     `json:"-"`
 	Name    string                     `json:"name" doc:"Its name, unique."`
 	Version int                        `json:"version" doc:"Its file's version."`
 	Title   string                     `json:"title"`
@@ -140,11 +142,11 @@ func (a *API) keyEnded(key string) bool {
 
 // automationView is m whole, as c may read it.
 func (a *API) automationView(c *caller, m automation) (AutomationView, error) {
-	v := AutomationView{ID: m.ID, Digest: m.Digest, Added: m.added, File: m.file, With: m.With, Key: m.KeyID}
+	v := AutomationView{Viewed: viewOf(&m.Automation), ID: m.ID, Digest: m.Digest, Added: m.added, File: m.file, With: m.With, Key: m.KeyID}
 	if a.cfg.Queue == nil {
 		return v, nil
 	}
-	ons, err := a.cfg.Queue.AutomationOns(queue.DefaultTeam, []string{m.ID})
+	ons, err := a.cfg.Queue.AutomationOns(queue.DefaultTeam, []ids.AutomationID{m.ID})
 	if err == nil {
 		v.OwnStarts = startsOf(a.seenBy(c), m, ons[m.ID])
 	}
@@ -158,7 +160,8 @@ type AutomationList struct {
 
 // AutomationView is one automation, whole.
 type AutomationView struct {
-	ID     string           `json:"id" doc:"Its id (am_ and 16 hex digits). One removed and added again has another."`
+	Viewed viewed           `json:"-"`
+	ID     ids.AutomationID `json:"id" doc:"Its id (am_ and 16 hex digits). One removed and added again has another."`
 	Digest string           `json:"digest" doc:"The SHA-256 of package, in hex: each run names the file it runs by it."`
 	Added  time.Time        `json:"added"`
 	File   packages.Package `json:"package" doc:"Its file, as control reads it."`
@@ -198,7 +201,7 @@ func (a *API) liveAutomations() ([]automation, error) {
 	if err != nil {
 		return nil, err
 	}
-	gone := map[string]bool{}
+	gone := map[ids.AutomationID]bool{}
 	for _, e := range removed {
 		gone[e.Automation.ID] = true
 	}
@@ -229,6 +232,19 @@ func (a *API) liveAutomation(name string) (automation, bool, error) {
 	return all[i], true, nil
 }
 
+// automationCalled is the automation a request or a file calls name, as c may know: one
+// it does not see is none, and of is then what c sent, as for a name nothing has. It is
+// for automations what agentOf is for agents.
+func (a *API) automationCalled(c *caller, name string) (m *automation, of object, err error) {
+	live, found, err := a.liveAutomation(name)
+	if err == nil && found {
+		if of = c.automation(&live.Automation); c.sees(of) {
+			return &live, of, nil
+		}
+	}
+	return nil, absent(policy.Automation, name), err
+}
+
 // POST /api/v0/automations. The door asks checkAutomation, what a dry run
 // needs; an add is decided here.
 func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
@@ -242,7 +258,7 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	if !body.DryRun && !c.decide(a, w, "addAutomation", policy.Every(policy.Automation)) {
+	if !body.DryRun && !c.decide(a, w, "addAutomation", every(policy.Automation)) {
 		return
 	}
 	p, bad := a.automationAsked(c, body)
@@ -252,7 +268,7 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.DryRun {
 		plan := a.automationPlan(c, p, vals, bad)
-		if p.Kind == packages.KindAutomation && (body.From == nil || c.Decide(policy.Ask{Action: "getPackage"}).Allow) {
+		if p.Kind == packages.KindAutomation && (body.From == nil || c.keeps("getPackage", object{})) {
 			plan.File = &p
 		}
 		writeJSON(w, http.StatusOK, plan)
@@ -262,7 +278,7 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, bad.Error())
 		return
 	}
-	if !c.decide(a, w, "addAutomation", policy.Named(policy.Automation, p.Package)) {
+	if !c.decide(a, w, "addAutomation", c.making(policy.Automation, p.Package)) {
 		return
 	}
 	var own ownStart
@@ -282,7 +298,7 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sum := sha256.Sum256(file)
-	id := queue.NewID("am_")
+	id := ids.AutomationID(queue.NewID("am_"))
 	e := event.Event{ID: automationAddedID(id), Kind: event.AutomationAdded, Time: a.cfg.Now().UTC(), By: jobs.EventBy(c.actor()),
 		Automation: &event.Automation{ID: id, Name: p.Package, KeyID: ownKey(c), Version: p.Version, Digest: hex.EncodeToString(sum[:]), File: file}}
 	if len(body.With) > 0 {
@@ -353,23 +369,24 @@ func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
 	c, q := callerOf(r), strings.ToLower(r.URL.Query().Get("q"))
 	see := a.seenBy(c)
 	out := AutomationList{Automations: []AutomationFacts{}}
-	var runsOf, idOf []string
+	var runsOf []string
+	var idOf []ids.AutomationID
 	var kept []automation
 	for _, m := range all {
 		// What starts it is of its file, which getAutomation reads.
-		on := policy.Named(policy.Automation, m.Name)
+		on := c.automation(&m.Automation)
 		if !c.keeps("listAutomations", on) || !c.keeps("runAutomation", on) || !c.keeps("getAutomation", on) ||
 			!strings.Contains(strings.ToLower(m.Name+"\n"+m.file.Title+"\n"+m.file.Description), q) {
 			continue
 		}
-		f := AutomationFacts{Name: m.Name, Version: m.Version, Title: m.file.Title, Summary: m.file.FirstLine(), On: m.file.On, Added: m.added, RunsHidden: !c.keeps("getRun", on)}
+		f := AutomationFacts{Viewed: viewOf(&m.Automation), Name: m.Name, Version: m.Version, Title: m.file.Title, Summary: m.file.FirstLine(), On: m.file.On, Added: m.added, RunsHidden: !c.keeps("getRun", on)}
 		if !f.RunsHidden {
 			runsOf = append(runsOf, m.Name)
 		}
 		idOf, kept = append(idOf, m.ID), append(kept, m)
 		out.Automations = append(out.Automations, f)
 	}
-	ons := map[string][]queue.AutomationOn{}
+	ons := map[ids.AutomationID][]queue.AutomationOn{}
 	if a.cfg.Queue != nil {
 		if ons, err = a.cfg.Queue.AutomationOns(queue.DefaultTeam, idOf); err != nil {
 			a.internal(w)
@@ -385,7 +402,7 @@ func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
 		f := &out.Automations[i]
 		f.OwnStarts = startsOf(see, kept[i], ons[idOf[i]])
 		// One removed and added again has run by its name, and not since.
-		if run, ran := last[f.Name]; ran && run.Start.Automation.ID == idOf[i] {
+		if run, ran := last[f.Name]; ran && run.Start.Automation.ID == idOf[i] && c.keepsRun(run.Start.Automation) {
 			facts := runFacts(run.Start, run.End)
 			f.LastRun = &facts
 		}
@@ -395,14 +412,11 @@ func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/v0/automations/{id}, by its name.
 func (a *API) getAutomation(w http.ResponseWriter, r *http.Request, name string) {
-	m, found, err := a.liveAutomation(name)
-	switch {
-	case err != nil:
-		a.internal(w)
-	case !found:
+	switch m := callerOf(r).at; {
+	case m == nil:
 		writeError(w, http.StatusNotFound, noAutomation)
 	default:
-		v, err := a.automationView(callerOf(r), m)
+		v, err := a.automationView(callerOf(r), *m)
 		if err != nil {
 			a.internal(w)
 			return
@@ -439,7 +453,7 @@ func (a *API) endAutomation(of *event.Automation, asker *queue.By, why string, b
 				}
 			}
 		}
-		open, err := a.cfg.Store.OpenRunsBelow(of.ID)
+		open, err := a.cfg.Store.OpenRunsBelow(string(of.ID))
 		runs = append(runs, open...)
 		return []event.Event{{ID: automationRemovedID(of.ID), Kind: event.AutomationRemoved, Time: a.cfg.Now().UTC(), By: by, Error: why, ErrorOf: because(event.WhyStopped, why).author(),
 			Automation: &event.Automation{ID: of.ID, Name: of.Name}}}, runs, by, err
@@ -448,18 +462,14 @@ func (a *API) endAutomation(of *event.Automation, asker *queue.By, why string, b
 
 // DELETE /api/v0/automations/{id}
 func (a *API) removeAutomation(w http.ResponseWriter, r *http.Request, name string) {
-	m, there, err := a.liveAutomation(name)
-	if err != nil {
-		a.internal(w)
-		return
-	}
-	if !there {
+	m := callerOf(r).at
+	if m == nil {
 		writeError(w, http.StatusNotFound, noAutomation)
 		return
 	}
 	if m.KeyID != "" && a.cfg.Queue != nil {
 		err := a.cfg.Queue.Rules(queue.DefaultTeam, askedBy(r), []string{m.KeyID})
-		if a.notAbove(w, r, policy.Ask{Action: "removeAutomation", On: policy.Named(policy.Automation, m.Name)}, err) || a.writeKeyEnded(w, r, err) {
+		if a.notAbove(w, r, question{do: "removeAutomation", of: callerOf(r).automation(&m.Automation)}, err) || a.writeKeyEnded(w, r, err) {
 			return
 		}
 		if err != nil {
@@ -490,7 +500,7 @@ func (a *API) stepTools(c *caller) stepTools {
 // mayReadIntegrations says c may read an integration, as its route asks. A dry
 // run is no way to ask what is there.
 func mayReadIntegrations(c *caller) bool {
-	return c.Decide(policy.Ask{Action: "getIntegration"}).Allow
+	return c.keeps("getIntegration", object{})
 }
 
 // packageToolNamed is the tool package served as name.
@@ -857,7 +867,7 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 		}
 		if ask, d, no := own.refused(who); no {
 			why := a.refusalOf(who, ask, d)
-			out.Valid, out.Field, out.Error = false, "lines", own.tell(why.Error+" It must allow "+policy.Rule{Action: ask.Action, On: ask.On}.String()+". The line: "+why.Rule)
+			out.Valid, out.Field, out.Error = false, "lines", own.tell(why.Error+" It must allow "+policy.Rule{Action: ask.do, On: ask.of.words}.String()+". The line: "+why.Rule)
 		}
 	}
 	see := a.seenBy(who)
@@ -891,8 +901,9 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 	if p.Needs != nil {
 		for _, n := range p.Needs.Agents {
 			need := PlanNeed{Name: n}
-			if who.Decide(policy.Ask{Action: "getAgent", On: policy.Named(policy.Agent, n)}).Allow {
-				_, met := see.agentNamed(n)
+			// One the caller does not see or may not read is not there. Whether that is
+			// said goes by the word it sent alone, so it tells nothing of the agent.
+			if _, met := see.agentNamed(n); met || who.decideNamed(question{do: "getAgent", of: absent(policy.Agent, n)}).Allow {
 				need.Met = &met
 			}
 			out.Agents = append(out.Agents, need)

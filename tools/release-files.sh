@@ -4,19 +4,17 @@
 # --skip=publish; the publish job, which holds the tokens, then uploads this
 # folder as it is and runs nothing from it.
 #
-#   tools/release-files.sh DIST TOOLS_SOURCE NOTES OUT
+#   tools/release-files.sh DIST NOTES OUT
 #
-# DIST is goreleaser's dist, TOOLS_SOURCE is build/tools-source
-# (tools/pack-tools.sh), NOTES the release body. OUT, which must not exist yet,
-# gets:
+# DIST is goreleaser's dist, NOTES the release body. OUT, which must not
+# exist yet, gets:
 #
 #   OUT/release/     every file dist/checksums.txt names, and checksums.txt
 #   OUT/agentbus.rb  the Homebrew formula
 #   OUT/notes.md     the release body
 #
-# checksums.txt is the list: it names the archives and the GPL source assets
-# (.goreleaser.yaml's checksum.extra_files), and nothing else is copied. Each
-# copy is checked against its sum.
+# checksums.txt is the list: it names the archives, and nothing else is
+# copied. Each copy is checked against its sum.
 set -eu
 
 fail() {
@@ -24,11 +22,10 @@ fail() {
 	exit 1
 }
 
-[ $# -eq 4 ] || fail "usage: tools/release-files.sh DIST TOOLS_SOURCE NOTES OUT"
+[ $# -eq 3 ] || fail "usage: tools/release-files.sh DIST NOTES OUT"
 dist=$1
-src=$2
-notes=$3
-out=$4
+notes=$2
+out=$3
 
 [ -s "$notes" ] || fail "$notes is missing or empty"
 [ -s "$dist/checksums.txt" ] || fail "$dist/checksums.txt is missing or empty"
@@ -45,16 +42,9 @@ while read -r sum name rest; do
 	[ ${#sum} -eq 64 ] || fail "checksums.txt has a sum for $name that is not a sha256"
 	case $name in
 	*/* | .* | -*) fail "checksums.txt names $name, which is not a plain file name" ;;
-	*_tools-build.tar.gz) from=$src/agentbus-tools-build.tar.gz ;;
-	*)
-		if [ -f "$dist/$name" ]; then
-			from=$dist/$name
-		else
-			from=$src/upstream/$name
-		fi
-		;;
 	esac
-	[ -f "$from" ] || fail "no file for $name in $dist or $src"
+	from=$dist/$name
+	[ -f "$from" ] || fail "no file for $name in $dist"
 	[ ! -e "$out/release/$name" ] || fail "checksums.txt names $name twice"
 	cp "$from" "$out/release/$name"
 done <"$dist/checksums.txt"

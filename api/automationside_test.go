@@ -246,7 +246,7 @@ func (x *autoEnv) delivers() {
 				return queue.DeliverTo{}, false, err
 			}
 			if scratch != "" {
-				return queue.DeliverTo{Workspace: string(ws), Scratch: scratch, Machine: w.Machine, ScratchOwn: w.ScratchOwn}, true, nil
+				return queue.DeliverTo{Workspace: string(ws), Scratch: scratch, Machine: w.Machine}, true, nil
 			}
 			return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Machine: w.Machine}, true, nil
 		}, func(session ids.SessionID, asking queue.Spec) (queue.Spec, string, error) {

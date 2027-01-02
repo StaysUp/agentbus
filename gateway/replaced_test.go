@@ -113,13 +113,13 @@ func TestReplacedModeIsRefused(t *testing.T) {
 		rule              string
 		says              string // what the refusal names as replaced
 	}{
-		{"bash in the background", "Bash", `{"command":"sleep 600","run_in_background":true}`, true, "Bash run_in_background=true -> run_command", "Bash with run_in_background=true is replaced by run_command"},
+		{"bash in the background", "Bash", `{"command":"sleep 600","run_in_background":true}`, true, "Bash run_in_background=true -> run_command", "Bash with run_in_background=true did not run. "},
 		{"bash in the foreground", "Bash", `{"command":"sleep 600","run_in_background":false}`, false, "", ""},
 		{"bash with no mode", "Bash", `{"command":"sleep 600"}`, false, "", ""},
 		{"bash with the mode as text", "Bash", `{"command":"sleep 600","run_in_background":"true"}`, false, "", ""},
-		{"monitor", "Monitor", `{"command":"tail -f log"}`, true, "Monitor -> run_command", "Monitor is replaced by run_command"},
-		{"background output", "TaskOutput", `{"task_id":"b1"}`, true, "TaskOutput -> run_command", "TaskOutput is replaced by run_command"},
-		{"background stop", "TaskStop", `{"task_id":"b1"}`, true, "TaskStop -> run_command", "TaskStop is replaced by run_command"},
+		{"monitor", "Monitor", `{"command":"tail -f log"}`, true, "Monitor -> run_command", "Monitor did not run. "},
+		{"background output", "TaskOutput", `{"task_id":"b1"}`, true, "TaskOutput -> run_command", "TaskOutput did not run. "},
+		{"background stop", "TaskStop", `{"task_id":"b1"}`, true, "TaskStop -> run_command", "TaskStop did not run. "},
 		{"read", "Read", `{"file_path":"/x","run_in_background":true}`, false, "", ""},
 	} {
 		for _, streamed := range []bool{true, false} {
@@ -143,8 +143,8 @@ func TestReplacedModeIsRefused(t *testing.T) {
 				}
 				e := ref[0]
 				if e.Rule != tc.rule || e.ToolName != tc.tool || !strings.Contains(e.Text, "run_command") ||
-					!strings.Contains(e.Text, "end your turn and the result comes back") || string(e.ToolInput) == "" ||
-					!strings.Contains(e.Text, "gateway: "+tc.says+" here.") {
+					!strings.Contains(e.Text, "then end your turn: its result comes back") || string(e.ToolInput) == "" ||
+					!strings.Contains(e.Text, "gateway: "+tc.says+"Run the command with mcp__agentbus__run_command, ") {
 					t.Errorf("streamed=%v: tool.refused = rule %q tool %q input %s text %q", streamed, e.Rule, e.ToolName, e.ToolInput, e.Text)
 				}
 			})
@@ -236,7 +236,7 @@ func TestReplacedThroughTheGateway(t *testing.T) {
 	last := sent[len(sent)-1]
 	mu.Unlock()
 	if strings.Contains(last, RefusedPrefix) || strings.Contains(last, "No such tool") ||
-		!strings.Contains(last, `"name":"Bash"`) || !strings.Contains(last, "end your turn and the result comes back") {
+		!strings.Contains(last, `"name":"Bash"`) || !strings.Contains(last, "then end your turn: its result comes back") {
 		t.Errorf("history not fixed: %s", last)
 	}
 }

@@ -135,16 +135,15 @@ func TestAgyAPIKey(t *testing.T) {
 }
 
 // On its own login agy is pointed at the service by CLOUD_CODE_URL alone,
-// and reads its own login where agy keeps it: the entry names its macOS
-// Keychain item, as data, and nothing of agy's login is ever written by
-// AgentBus (0.6.11).
+// and reads its own login where agy keeps it: nothing of agy's login is
+// ever written by AgentBus (0.6.11).
 func TestAgyOwnLogin(t *testing.T) {
 	h := agy{}
 	env, args := h.Wire("http://127.0.0.1:9/s/x/t/t_1")
 	if !slices.Equal(env, []string{"CLOUD_CODE_URL=http://127.0.0.1:9/s/x/t/t_1"}) || len(args) != 0 {
 		t.Fatalf("%q %q", env, args)
 	}
-	if i := h.Info(); !slices.Equal(i.Keychain, []string{"gemini"}) || i.Leftover != "agy-home" || !Offers(i, Subscription) {
+	if i := h.Info(); i.Leftover != "agy-home" || !Offers(i, Subscription) {
 		t.Fatalf("%+v", i)
 	}
 }

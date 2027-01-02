@@ -30,6 +30,7 @@ type commandEnv struct {
 	tok            string
 	folder         string
 	ref, machine   string
+	data           string // the runner's own data folder, which it serves as a folder too
 }
 
 func newCommandEnv(t *testing.T) *commandEnv {
@@ -105,7 +106,7 @@ func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func
 	signInRunner(t, controlURL, tok, runnerHome, "far")
 	r, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: stateOf(runnerHome), work: workOf(runnerHome), upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, lookPath: func(string) (string, error) { return program, nil }, noReplay: true,
-		server: controlURL, runnerName: "far", folders: []string{folder}})
+		server: controlURL, runnerName: "far", folders: []string{folder, runnerHome}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +127,7 @@ func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func
 	// Its runner may reach control through a proxy: its copies are this
 	// control's runner's (copySession).
 	runnerCopies.Store("http://"+server.addr, copiesIn(workOf(runnerHome)))
-	return &commandEnv{server: server, runner: r, tok: tok, folder: folder, ref: ref, machine: machine}
+	return &commandEnv{server: server, runner: r, tok: tok, folder: folder, ref: ref, machine: machine, data: runnerHome}
 }
 
 // askCommand makes the fake agent's turn whose prompt is "run it" call the
@@ -375,7 +376,7 @@ func TestATurnRunsBesideACommand(t *testing.T) {
 func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	t.Parallel()
 	e := newCommandEnvVia(t, 700*time.Millisecond)
-	line := `echo x > written-by-command.txt`
+	line, in := `echo x > written-by-command.txt`, folders.Ref(e.data)
 	// try runs a turn of agent that hands line to AgentBus, over HTTP (as
 	// call_api: a turn of the agent shell) or over MCP (the run_command tool), and returns the answer.
 	try := func(agent string, mcp bool) string {
@@ -384,7 +385,7 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 		ownEnv(t).Setenv("ABTEST_FAKE_MCP", "")
 		ownEnv(t).Setenv("ABTEST_FAKE_POST", "")
 		var ws string
-		ws = newWorkspaceOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
+		ws = newWorkspaceOf(t, e.server, e.tok, map[string]any{"folder_ref": in, "machine": e.machine, "mode": "direct"})
 		inWS := func() string {
 			t.Helper()
 			b, _ := json.Marshal(map[string]any{"workspace": ws})
@@ -423,10 +424,10 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 			t.Errorf("%s: %s, want a refusal saying %q", name, got, want)
 		}
 	}
-	// Codex in a Direct folder runs its shell in its own sandbox, and the
-	// command would leave it.
-	refused("codex over HTTP", try("codex", false), "own sandbox")
-	refused("codex over MCP", try("codex", true), "own sandbox")
+	// In a folder that holds the runner's own data codex keeps its sandbox and
+	// runs read-only, which a command would leave.
+	refused("codex over HTTP", try("codex", false), "runs read-only")
+	refused("codex over MCP", try("codex", true), "runs read-only")
 	list, err := e.server.queue.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindTurn}, 200)
 	if err != nil {
 		t.Fatal(err)
@@ -436,15 +437,16 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 			t.Fatalf("a refused command made a job: %s %s", j.ID, j.Spec.Prompt)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(e.folder, "written-by-command.txt")); err == nil {
+	if _, err := os.Stat(filepath.Join(e.data, "written-by-command.txt")); err == nil {
 		t.Fatal("a refused command wrote in the folder")
 	}
-	// A turn its own shell runs unwalled for, which may edit, may hand one over.
+	in = e.ref
+	// In any other folder every turn may edit, and may hand one over.
 	if got := try("claude", false); !strings.HasPrefix(got, "202 ") {
 		t.Fatalf("claude in a direct folder that may edit: %s, want 202", got)
 	}
 	// No rule reads the line: one named only at run time, and one that would
-	// push, are taken from a turn with no box and a boxed one alike.
+	// push, are taken alike.
 	named := line
 	for _, l := range []string{`$NOWHERE/tool version`, "git push --force"} {
 		line = l
@@ -452,62 +454,38 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 			t.Errorf("claude in a direct folder, %s: %s, want 202", l, got)
 		}
 	}
-	boxed := map[string]string{}
-	for _, h := range []string{"claude", "codex"} {
-		code, ag := sendAPI(t, e.server, e.tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "box": "", "name": "Boxed " + h, "harness": h, "access": "subscription"}))
-		if code != 201 {
-			t.Fatalf("save the boxed %s: %d %v", h, code, ag)
-		}
-		boxed[h] = ag["id"].(string)
-	}
-	if got := try(boxed["claude"], true); !strings.Contains(got, `\"state\":\"submitted\"`) {
-		t.Errorf("claude in the box, %s: %s, want its shell turn queued", line, got)
+	// codex too, saved in the person's home: its own sandbox is off, so no command
+	// leaves one.
+	code, ag := sendAPI(t, e.server, e.tok, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"home": "person", "mode": "direct", "name": "Saved codex", "harness": "codex", "access": "subscription"}))
+	if code != 201 {
+		t.Fatalf("save the codex agent: %d %v", code, ag)
 	}
 	line = named
-	// The shell turns so far (the Direct turn's, over HTTP) are not walled;
-	// only those the boxed turns make below are counted.
-	direct := map[string]bool{}
-	if before, err := e.server.queue.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindTurn}, 100); err == nil {
-		for _, j := range before {
-			direct[j.ID] = true
-		}
-	} else {
-		t.Fatal(err)
-	}
-	for _, agent := range []string{"codex", "claude"} {
-		if got := try(boxed[agent], true); strings.Contains(got, `"isError":true`) || !strings.Contains(got, `\"state\":\"submitted\"`) {
-			t.Errorf("%s in the box, run_command: %s, want its shell turn queued", agent, got)
+	for _, mcp := range []bool{false, true} {
+		if got := try(ag["id"].(string), mcp); strings.Contains(got, `"isError":true`) || !strings.Contains(got, `"state`) && !strings.Contains(got, `\"state\":\"submitted\"`) {
+			t.Errorf("a saved codex, run_command (MCP %v): %s, want its shell turn queued", mcp, got)
 		}
 	}
-	// Each shell turn those calls made ran in the wall: its start records it.
+	// Every shell turn those calls made ran to its end with no wall.
 	shells, err := e.server.queue.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindTurn}, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	walled := 0
+	ran := 0
 	for _, j := range shells {
-		if j.Spec.Harness != "shell" || direct[j.ID] {
+		if j.Spec.Harness != "shell" {
 			continue
 		}
-		// The shell turn ran to its end first: a turn its runner refused
-		// before it started has no start in the record, so no wall to read
-		// (CI ubuntu, 2026-12-10: wall "" with no word of how the job ended).
-		ended := waitJob(t, e.server, e.tok, j.ID)
-		if ended.State != queue.Finished {
-			t.Errorf("the shell turn %s of a boxed turn ended %s %s: %s; its record: %q",
-				j.Turn, ended.State, ended.Reason, ended.Result, turnRecord(t, e.server.store, j.Session, j.Turn))
-			walled++
-			continue
+		ran++
+		waitJob(t, e.server, e.tok, j.ID)
+		if level, err := e.server.store.TurnWall(j.Session, j.Turn); err != nil || level != "direct" {
+			t.Errorf("the shell turn %s: wall %q (%v), want direct; its record: %q",
+				j.Turn, level, err, turnRecord(t, e.server.store, j.Session, j.Turn))
 		}
-		level, err := e.server.store.TurnWall(j.Session, j.Turn)
-		if err != nil || level != "copy" || j.Spec.Wall != queue.WallCopy {
-			t.Errorf("the shell turn %s of a boxed turn: wall %q (%v), job wall %q, want copy; its record: %q",
-				j.Turn, level, err, j.Spec.Wall, turnRecord(t, e.server.store, j.Session, j.Turn))
-		}
-		walled++
 	}
-	if walled != 2 {
-		t.Errorf("%d shell turns ran for the two boxed turns' commands, want 2", walled)
+	// The delivered results of those over HTTP may have handed over more.
+	if ran < 5 {
+		t.Errorf("%d shell turns ran, want 5 or more", ran)
 	}
 }
 

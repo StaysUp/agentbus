@@ -57,7 +57,10 @@ const (
 const firstKeyName = "first key"
 
 // upgraded refuses a data folder of another release. This release changes no
-// stored shape: it takes one of 0.7.6, and upgrades none.
+// shape of jobs.db: it takes one of 0.7.6, and upgrades none. It is asked before
+// the record's shape (recordsUpgraded): an older folder's record is an older one
+// too, and upgrade080 takes only one that 0.7.8 has started on. So the sentence
+// names each step in its order.
 func upgraded(home string) error {
 	path := filepath.Join(home, "jobs.db")
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
@@ -66,7 +69,7 @@ func upgraded(home string) error {
 	err := queue.CheckShape(path)
 	switch {
 	case errors.Is(err, queue.ErrTooOld):
-		return fmt.Errorf("the data folder %s is from before agentbus 0.7.6: install 0.7.6 first and run its upgrade program, upgrade076, on the folder, then start this release", home)
+		return fmt.Errorf("the data folder %s is from before agentbus 0.7.6: install 0.7.6 first and run its upgrade program, upgrade076, on the folder. Then install 0.7.8, start it once and stop it. Then start this release again: it names the last step", home)
 	case errors.Is(err, queue.ErrOtherShape):
 		return fmt.Errorf("the data folder %s is of a release this one does not know, such as a later one: start the release that wrote it", home)
 	}

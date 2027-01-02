@@ -182,14 +182,14 @@ func (h *History) exchangeAt(x string) *attempt {
 }
 
 // TurnStart implements replay.Source.
-func (h *History) TurnStart(session, turn string) (string, string, bool, bool, error) {
+func (h *History) TurnStart(session, turn string) (string, int, string, bool, bool, error) {
 	at := h.at(session, turn)
 	if at == nil {
 		return h.local.TurnStart(session, turn)
 	}
 	var t jobs.TurnStartValue
 	found, err := h.readInto(at, jobs.HistoryRead{Op: jobs.ReadTurnStart, Session: session, Turn: turn}, &t)
-	return t.Prompt, t.ReplayFrom, t.Transcript, found, err
+	return t.Prompt, t.Context, t.ReplayFrom, t.Transcript, found, err
 }
 
 // TurnBudget implements replay.Source.

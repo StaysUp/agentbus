@@ -324,6 +324,7 @@ func localCallGoesNoFurther(t *testing.T, keyEnds bool) {
 	t.Helper()
 	f, d := deskFixture(t)
 	x := f.x
+	x.sharesAll()
 	// Direct: a step's turn on a folder makes no copy (Copy is retired).
 	saveAgentOf(t, x, "Copier", "direct")
 	x.addRunner("far", t.TempDir())

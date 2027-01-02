@@ -8,7 +8,6 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/policy"
-	"github.com/staysup/agentbus/run"
 )
 
 // byPaths are the JSON paths of every by (an *event.By of that name: who did
@@ -122,9 +121,9 @@ func TestWhoDidItIsToldAsTheyAreRead(t *testing.T) {
 		{Kind: event.ByAgent, Session: x.s1, Turn: x.t1, Agent: "a_00000000000000dd"},
 	}
 	read := &event.By{Kind: event.ByPerson, KeyID: shown.ID, KeyName: shown.Name}
-	root := policy.Root()
-	reader := &caller{Grant: run.KeyGrant("own_x", "key_00000000000000aa", "k", []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &policy.Spec{Forbid: []policy.Rule{
-		{Action: "getKey", On: "Key::" + hidden.Name}, {Action: "read", On: "Session::" + x.s2}, {Action: "read", On: "Agent::**"}}}}}), limits: noLimits{}}
+	reader := readerOf(t, x.env, policy.Spec{Forbid: []policy.Rule{
+		{Action: "getKey", On: "Key::" + hidden.Name}, {Action: "read", On: "Session::" + x.s2}, {Action: "read", On: "Agent::**"}}})
+	x.automationOf(t, "au_1", "nightly")
 	paths := byPaths(t)
 	if len(paths) < 2 {
 		t.Fatalf("found the by of %v only", paths)
@@ -135,7 +134,7 @@ func TestWhoDidItIsToldAsTheyAreRead(t *testing.T) {
 		return event.Event{ID: "evt_by", Kind: kind, Session: session, JobSession: x.s1, Turn: x.t1, Workspace: x.ws1,
 			KeyID: shown.ID, KeyName: shown.Name, Sessions: []string{x.s1}, Runner: "con_00000000000000cc", Label: "gpu",
 			On: &event.On{ID: "on_1"}, Automation: &event.Automation{ID: "au_1", Name: "nightly"},
-			Origin: &event.Origin{Kind: event.OriginAsked, Session: x.s1}}
+			Origin: &event.Origin{Kind: event.OriginAsked, Session: x.s1}, By: read}
 	}
 	for _, k := range event.Kinds {
 		for _, session := range []string{"", x.s1} {

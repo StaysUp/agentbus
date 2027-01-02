@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 )
@@ -36,7 +37,7 @@ type MachineActionRequest struct {
 type MachineAction struct {
 	ID      string          `json:"id" doc:"The action's id (job_ and 16 hex digits). Read it at GET /api/v0/machine-actions/{id}."`
 	Kind    string          `json:"kind" doc:"Its kind, as it was asked."`
-	Machine string          `json:"machine" doc:"The machine whose runner acts (con_ and 16 hex digits)."`
+	Machine string          `json:"machine" names:"machine,leave" doc:"The machine whose runner acts (con_ and 16 hex digits)."`
 	State   string          `json:"state" doc:"queued: the machine's runner has not answered yet. done: it did what was asked, and result says what came of it. refused: it did not, and refused says why. The same three for every kind."`
 	Result  json.RawMessage `json:"result,omitempty" doc:"With state done: what the kind answers, of the kind's result type. A folder.check made by POST /api/v0/workspaces carries result.workspace from the start. Absent otherwise."`
 	Refused string          `json:"refused,omitempty" doc:"With state refused: why, in one sentence that names no path."`
@@ -229,7 +230,7 @@ func (a *API) startMachineAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	if !c.decide(a, w, k.action, "") {
+	if !c.decide(a, w, k.action, object{}) {
 		return
 	}
 	if body.IdempotencyKey != "" && !k.keyed {
@@ -249,13 +250,17 @@ func (a *API) startMachineAction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, noTurns)
 		return
 	}
-	machine, status, msg := a.typedMachine(body.Machine)
+	machine, status, msg := a.typedMachine(callerOf(r), body.Machine)
 	if msg != "" {
 		a.typedRefused(w, status, msg)
 		return
 	}
-	// A runner acts on its machine with no box, so a turn asks for it only when it
-	// works in the folder as it is: a walled agent never probes the disk.
+	// A line on a tree says it of the machines of that tree.
+	if !c.decide(a, w, k.action, c.readMachine(ids.MachineID(machine))) {
+		return
+	}
+	// A turn asks a runner to act on its machine only when it works in the folder as
+	// it is: one in a scratch names no folder of the machine.
 	if reach, err := c.limits.machines(a); err != nil {
 		a.internal(w)
 		return
@@ -295,7 +300,14 @@ func (a *API) machineAction(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAction)
 		return
 	}
-	if reach, err := callerOf(r).limits.machines(a); err != nil {
+	// An action on a machine that is not there for the caller is not either.
+	c := callerOf(r)
+	view, err := a.machinesFor(c, "listRunners")
+	if err == nil && !view.has(j.Spec.Machine) && c.failed() == nil {
+		writeError(w, http.StatusNotFound, noAction)
+		return
+	}
+	if reach, rerr := c.limits.machines(a); errors.Join(err, rerr, c.failed()) != nil {
 		a.internal(w)
 		return
 	} else if !reach.home(j.Spec.Machine) {

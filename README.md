@@ -69,8 +69,7 @@ brew trust --formula staysup/tap/agentbus
 brew install staysup/tap/agentbus
 ```
 
-**From source** (Go 1.27.5 or later). A source build has no cockpit, and not what the box needs
-to run, for agents that still have it. `agentbus up` then prints the one command that installs the full release.
+**From source** (Go 1.27.5 or later). A source build has no cockpit. `agentbus up` then prints the one command that installs the full release.
 
 ```sh
 go install github.com/staysup/agentbus/cmd/agentbus@latest
@@ -86,7 +85,13 @@ control on a machine of its own, with runners on other machines:
 `agentbus server` runs control alone, and `agentbus join` adds a machine.
 `agentbus up` runs both on one machine, the easy way to start. If you keep them
 together, that is your responsibility: an agent there can read control's keys and
-act as you. Only an agent that still has the box cannot.
+act as you.
+
+**Behind an HTTPS proxy or tunnel.** Keep control on loopback and tell it the
+address people open: `agentbus server -url https://control.example`. Point the
+proxy at `http://127.0.0.1:8787` and have it keep the `Host` header. The
+sign-in link, and the command that joins a machine, then start with that
+address.
 
 ## Quickstart
 
@@ -98,16 +103,19 @@ and a Claude and a ChatGPT subscription.
 2. **Add your agents.** A new AgentBus has no agents. Press **+ New** at the top of the Agents
    column, pick **Claude Code** in **From**, and press **Create agent**. Do the same for
    **Codex**, under **Harnesses**.
-3. **Log in to your harnesses.** If you have not yet, run `claude auth login` and `codex login` on
-   this machine. AgentBus uses each harness's own login, so you do this once per machine. The
-   Machines page shows whether each is logged in.
+3. **Log in to your harnesses.** Claude Code uses the login already on this machine. If there is
+   none, run `claude auth login`. A Codex agent has a login of its own, so `codex login` is not
+   enough. Open the agent's page. Within a few seconds it shows a login command under **Logins**.
+   Copy it and run it in a terminal on this machine. The agent works from its first message. The
+   page shows the new login within a minute.
 4. **Ask Claude something.** Press **+ New** at the top of the Sessions column, pick Claude Code,
    type the full path of a project folder, or press **Browse**, and press **Start**. Send a first message, such as "what
    does this project do?".
 5. **Ask Codex about it.** In the same session, send "ask Codex what it thinks of your answer".
    Claude asks Codex, and Codex's answer comes back into the session.
 
-Every turn and every model call is now in the record, with its cost.
+Every turn and every model call is now in the record, with its cost. On a subscription, the cost is
+what the call would have cost at API prices. It is not a bill.
 
 ## Where an agent works
 
@@ -128,8 +136,8 @@ It hands its work over by pushing a branch.
 control. It runs as you there, like your terminal, and reads what your terminal
 reads. Work you do not trust belongs on a machine that holds none of your keys.
 
-**The box goes in 0.7.9.** It is a wall round an agent that limits where it can
-write. New agents have none. An agent you saved before keeps it until then.
+**No agent runs in the box any more.** It was a wall round an agent that limited
+where it could write. An agent you saved with it runs without it from 0.8.
 
 [Where agents work, in detail](docs/MODES_AND_AGENTS.md) has the full table.
 
@@ -185,6 +193,18 @@ has no lines may do all that the key that made it may. Made by you, that include
 managing agents, keys, secrets, integrations, automations, tools and machines. A
 package can bring its own lines.
 
+**An agent from a general package manages AgentBus as you can.** Claude, Codex,
+Antigravity and OpenCode bring no lines; the role packages do. Such an
+agent can:
+
+- replace or remove any saved secret, and list their names, never a value;
+- add or remove any integration, with its token;
+- add or remove any tool, for every agent on control.
+
+Your own machines, agents, automations and keys it cannot change. What it makes
+is below its own key. To take managing away, put `forbid permissions` on its
+key ([SECURITY.md](SECURITY.md#what-a-key-can-do)).
+
 **A few rules hold whatever the lines say.** An agent sends work only to its own
 session and to those that belong to its key: the ones it opened, and the ones
 opened by work it asked for. One that works with no folder sends none to a
@@ -207,14 +227,16 @@ stays.
 
 ## Logins and keys
 
-- **Your harnesses' logins.** A turn on a subscription uses the harness's own login on the machine
-  that runs it (`claude auth login`, `codex login`, or `agy`). The Machines page shows each login.
+- **Your harnesses' logins.** Claude Code agents on a subscription use the login on the machine that
+  runs them (`claude auth login`). Each Codex or Antigravity agent has a login of its own on each
+  machine. Its page has the command for each machine under **Logins**, a few seconds after you
+  create the agent. The Machines page shows each login.
 - **Vendor keys.** An agent can use an API key instead, from OpenRouter, Anthropic, OpenAI, Gemini
   or xAI. Set it once under **Keys**, **Models**. With an OpenRouter key, Claude Code, Codex and
   OpenCode can run on the models OpenRouter offers.
 - **AgentBus API keys,** for scripts and assistants that call the API. The first `agentbus up` makes
-  your first key and saves it in the data folder's `token` file. Make and remove others under
-  **Keys**, **API keys**. A key may do what its lines allow. The first key may do everything, so
+  your first key and saves it in the data folder's `token` file. Make others under **Keys**,
+  **API keys**. To end one, call `DELETE /api/v0/keys/{id}`. A key may do what its lines allow. The first key may do everything, so
   keep it as you keep a password.
 - **If a key's secret leaks,** replace it with `POST /api/v0/keys/{id}/secret`. The old one stops
   working at once, and the key and all it made go on. This works for the first key too.
@@ -224,9 +246,13 @@ stays.
 - **The sign-in link.** `agentbus up` prints a one-time link to the cockpit. For a new one, run
   `agentbus open`. It also gets you back in if you revoke every key.
 
-Agents can also run on other machines (early): see `agentbus join --help`.
+Agents can also run on other machines (early): in the cockpit, open Machines and
+press **+ New**. It shows one command to run on the other machine.
 
-To keep a Linux runner running, a systemd user unit, in
+### Keep a runner running
+
+`agentbus join` runs the machine's runner until Ctrl-C, and makes no background
+service. To keep a Linux runner running, a systemd user unit, in
 `~/.config/systemd/user/agentbus-runner.service`. `ExecStart` is the command
 `agentbus join` printed, with `-finish-within 3h` added and the full path of
 `agentbus`, and `PATH` names the folders your harnesses are in:
@@ -260,15 +286,37 @@ once.
 
 ## Upgrading
 
-Read the two notes below first. Then install again the way you installed, and restart
+Read the notes below first. Then install again the way you installed, and restart
 `agentbus up`:
 
 - **Install script:** run the same `curl ... | sh` line. It replaces the binary.
-- **Homebrew:** `brew upgrade staysup/tap/agentbus`.
+- **Homebrew:** `brew upgrade staysup/tap/agentbus`. If Homebrew says the tap is
+  untrusted, run `brew trust --formula staysup/tap/agentbus` once first.
+
+**To 0.8 from 0.7.8, upgrade the record once.** Stop AgentBus, install 0.8, then
+run `upgrade080 ~/.local/share/agentbus ~/.local/share/agentbus-runner` (or your
+`AGENTBUS_HOME` and `AGENTBUS_RUNNER_HOME`) and start again. On a machine with a
+runner only, name the runner's folder alone. The program comes with 0.8. If you
+built from source, run `go run github.com/staysup/agentbus/tools/upgrade080@v0.8.0`
+with the same folders. The old record stays beside the new one.
+
+**To 0.8.3, if an agent of yours has memory files,** move their texts once. Stop
+AgentBus, install 0.8.3, run `upgrade083 ~/.local/share/agentbus` (or your
+`AGENTBUS_HOME`) and start again. You need no check first: `agentbus up` does not
+start on a folder that needs this, and prints the line to run. The program comes
+with 0.8.3 and copies `jobs.db` first. If you built from source, run
+`go run github.com/staysup/agentbus/tools/upgrade083@v0.8.3` with the same folder.
 
 Your sessions and settings stay as they are. If you run runners on other
 machines, upgrade them too: control gives no work to a runner older than 0.7.7,
 and the machine's row says so.
+
+**From 0.7.8:** the tools of the box that 0.7.8 kept beside the binary stay where
+they are, so a runner of 0.7.8 that still runs keeps them. After an install
+script, they are in `libexec/agentbus-tools` beside the binary's folder: remove it
+once no runner of 0.7.8 runs. With Homebrew they are in the old version's folder,
+which Homebrew's own cleanup removes. Update through 0.8: it is the one release
+whose runners clear the build caches agents had in the box, up to 1.3 GB each.
 
 **If you used Copy, finish with your copies on 0.7.6.** Copy is gone in 0.7.7.
 Let the turns that work in a copy end, and let running Applies finish. Then apply
@@ -280,7 +328,8 @@ Copy mode does no work on a folder: make a new one from **Packages**.
 
 **From before 0.7.6:** install 0.7.6 first, with its own install script, and run its upgrade program,
 `upgrade076`, on your data folder. This release refuses an older folder and changes nothing in it.
-The [release notes](release-notes/v0.7.6.md) have each step, and how to go back.
+The [release notes](release-notes/v0.7.6.md) have each step.
+After it, and from 0.7.6 or 0.7.7, start 0.7.8 once and stop it, then upgrade the record as above.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/v0.7.6/install.sh | AGENTBUS_VERSION=0.7.6 sh
@@ -296,44 +345,30 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
 ## Known limits
 
 - **Windows** is not supported yet.
-- **Ubuntu 24.04 and later:** Without AgentBus's AppArmor profile, the wall may not
-  start, so agents that still have the box do not run. Other agents do not need
-  it. This install puts the profile in place:
-  `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`
 - **Nothing hides your secrets from an agent.** It reads what your terminal reads: `~/.aws`,
   `~/.ssh`, git credentials, a `.env`.
 - **A key's lines cover what an agent does through AgentBus, not what its own shell does.**
   An agent's shell can reach the internet, and use a login it finds on the machine.
 - **Saved vendor keys and tokens are not encrypted on disk.** They are files in the data folder that
   only your user can read.
-- **On an address other than this machine's, AgentBus speaks plain HTTP.** Put TLS or a tunnel in
-  front of it before you join other machines.
+- **On an address other than this machine's, AgentBus speaks plain HTTP.** Put TLS in front of it,
+  with `-url`, before you join machines over a network.
 - **Antigravity and OpenCode do not get an agent's role yet,** only AgentBus's tools. Say in the
   message what you want from them. Antigravity also keeps its own subagents on, and OpenCode makes
   no edits when its folder is below a git repository's root.
-- **In the box, a tool that writes outside its own folders is refused.** A cache
-  or state folder AgentBus does not know yet fails with a refused write. Install
-  plugins and tools from your own terminal.
-- **Docker is a way past the box.** An agent can ask it to write any folder you
-  can reach, also when the agent works in a scratch.
 - **No command waits for you, and AgentBus refuses none by what it says.**
   Lines on an agent's key limit what it does through AgentBus.
-- **A new agent can edit any file your user account can.** It has no box, and
-  its tool's own sandbox and permission checks are off. Agents you saved before
-  0.7.8, and new ones made with `home: person`, keep their tool's own limits when
-  they have no box. A Codex agent of those cannot use `run_command`.
+- **An agent can edit any file your user account can.** AgentBus puts no wall
+  round it, and its tool's own sandbox and permission checks are off. They stay
+  on in a folder that holds AgentBus's own data, and for Claude Code where the
+  runner runs as root.
 - **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
   AgentBus yet.
-- **In the box, a Claude turn can stop because Claude's sign-in ran out.** Claude may not be able
-  to save a renewed one from inside the wall. The failed turn says what to do. On your own login, run
-  `claude` once in a terminal on that machine, then send again. On a Mac, an agent with a Claude
-  sign-in of its own needs this after about 8 hours, each time: run the line the turn shows. This
-  stays so until 0.7.9, when the box goes.
 - **After an upgrade, new turns wait for the running ones.** The runner on the old build finishes
   the turns it is running, takes no new ones, then hands over to the new build. Upgrade when no
   long turn is running.
 
-Every deeper case of the wall is in [SECURITY.md](SECURITY.md#limits-of-the-wall).
+More limits are in [SECURITY.md](SECURITY.md#known-limits).
 
 ## Docs
 
@@ -345,7 +380,7 @@ The running service describes its own API, without the token or the internet:
 - `http://127.0.0.1:8787/docs/llms.txt`: the guide, one page for agents in a
   turn and for assistants outside with a key.
 
-Where agents work, the box and what each agent gets:
+Where agents work and what each agent gets:
 [docs/MODES_AND_AGENTS.md](docs/MODES_AND_AGENTS.md).
 
 Running agents on more than one machine is described at `/api/v0/runner/openapi.json`. Third-party

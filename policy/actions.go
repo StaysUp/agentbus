@@ -11,8 +11,7 @@ package policy
 // (checkFolder, makeFolder, listFolder), the vendor call of a models list
 // (refreshModels) and the person's own shell line (runShell); the read of what an
 // old event says a copy changed (workspaceChanges, api/eventread.go), so a key
-// that forbids it reads no such event; and box, a turn
-// with no box, which the queue decides as the turn starts (BoxAsk). use is not here: it is filed under the
+// that forbids it reads no such event. use is not here: it is filed under the
 // level of the call (Use).
 var actions = map[string]Level{
 	"callContext":        Read,
@@ -89,7 +88,6 @@ var actions = map[string]Level{
 
 	"addAutomation":       Permissions,
 	"addTool":             Permissions,
-	"box":                 Permissions,
 	"approveMachine":      Permissions,
 	"createAgent":         Permissions,
 	"createIntegration":   Permissions,
@@ -100,7 +98,6 @@ var actions = map[string]Level{
 	"listSubscriptions":   Permissions,
 	"newSignInCode":       Permissions,
 	"refreshIntegration":  Permissions,
-	"refuseMachine":       Permissions,
 	"removeAgent":         Permissions,
 	"removeAnthropicKey":  Permissions,
 	"removeAutomation":    Permissions,
@@ -127,6 +124,37 @@ var actions = map[string]Level{
 	"updateAgent":         Permissions,
 	"updateKey":           Permissions,
 }
+
+// retired are the actions and the types of object earlier releases knew and this one
+// does not. A line that names one still loads, and matches nothing, as with any word
+// that is not known. The words are listed only so a key that holds one can still be
+// made and edited: what matches nothing hands nothing down (covered). No name here
+// may come back with another meaning.
+var retired = map[string]bool{
+	"addIntegration":   true,
+	"applyWorkspace":   true,
+	"askUpdate":        true,
+	"box":              true,
+	"closeWorkspace":   true,
+	"decideApproval":   true,
+	"discardWorkspace": true,
+	"getInstructions":  true,
+	"getPermissions":   true,
+	"listApprovals":    true,
+	"patchPermissions": true,
+	"putInstructions":  true,
+	"putPermissions":   true,
+	"refuseMachine":    true,
+	"turnChanges":      true,
+	"turnDiff":         true,
+	"updateWorkspace":  true,
+	"workspaceOutcome": true,
+
+	"Box": true,
+}
+
+// isRetired says word, an action or an object (Type::name), names what is retired.
+func isRetired(word string) bool { return retired[typeOf(word)] }
 
 // Use is the one action of an outside thing: an integration, by its tools, its
 // HTTP paths and its git; later a model. It has no level of its own: each call is
@@ -200,9 +228,13 @@ const (
 	Integration = "Integration"
 	Model       = "Model"
 	Folder      = "Folder"
-	Box         = "Box"
 	Automation  = "Automation"
 )
 
-// ResourceTypes are the types a line's object names.
-var ResourceTypes = []string{Agent, Session, KeyType, Integration, Model, Folder, Box, Automation}
+// Machine is the type of a machine that a key joined. Its maker is asked (Held), and no
+// line names one: to every line it is as an untyped object, so it is none of
+// ResourceTypes, and sharing one has no shape yet.
+const Machine = "Machine"
+
+// ResourceTypes are the types a line's object names: of a thing, or a key's whole Tree.
+var ResourceTypes = []string{Agent, Session, KeyType, Integration, Model, Folder, Automation, Tree}

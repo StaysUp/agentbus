@@ -146,12 +146,12 @@ func (e *Edge) localTools(ctx context.Context, rec Record) (Listed, error) {
 // listed: of each, only what control reads (fill). Control does not know this
 // machine's credentials, so the check a remote server's tools get on control
 // (heldIn) is made here: a tool that holds one goes with its name and hints
-// alone, and refused names it. One whose name holds one, or looks like one, is
+// alone, and refused names it. One whose name holds one is
 // left out, as control leaves it out of the record (unoffered).
 func localList(listed []*mcp.Tool) (tools []*mcp.Tool, refused []string) {
 	tools = []*mcp.Tool{}
 	for _, t := range listed {
-		if redact.String(t.Name) != t.Name { // Known too
+		if redact.String(t.Name) != t.Name {
 			continue
 		}
 		out := &mcp.Tool{Name: t.Name}
@@ -217,7 +217,7 @@ func RunLocal(ctx context.Context, version string, call LocalCall) LocalAnswer {
 	if err != nil {
 		return ended(LocalAnswer{}, err)
 	}
-	return ended(LocalAnswer{Text: redact.Text(resultText(res)), IsError: res.IsError}, nil)
+	return ended(LocalAnswer{Text: redact.String(resultText(res)), IsError: res.IsError}, nil)
 }
 
 // localFailure is why a local call failed, from what the carrier saw. c.mu is held.

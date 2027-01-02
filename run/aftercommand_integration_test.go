@@ -16,8 +16,7 @@ import (
 // the folder.
 func TestFirstAgentTurnAfterACommand(t *testing.T) {
 	const ws, session = "ws_00000000000000aa", "s0000001"
-	var walls []Wall
-	e, _ := toolsEngine(t, t.TempDir(), &walls)
+	e, _ := toolsEngine(t, t.TempDir())
 	e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 	code := 0
 	for _, ev := range []event.Event{
@@ -29,7 +28,7 @@ func TestFirstAgentTurnAfterACommand(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	turn, err := e.Start(Request{Harness: "claude", NewSession: session, Workspace: ws, Folder: realDir(t), Boxed: true,
+	turn, err := e.Start(Request{Harness: "claude", NewSession: session, Workspace: ws, Folder: realDir(t),
 		Prompt: "what is in out.txt?", Token: testTurnKey, APIURL: testAPIURL, Note: func(string) {}})
 	if err != nil {
 		t.Fatal(err)

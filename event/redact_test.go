@@ -11,9 +11,8 @@ import (
 	"time"
 )
 
-// The text fields Redacted runs the redactor over: each says why or how
-// something ended, in words that can be copied from a vendor's body, a Go
-// error or an agent's stderr.
+// The text fields that say why or how something ended, in words that can be
+// copied from a vendor's body, a Go error or an agent's stderr.
 var redactedFields = []string{
 	"Error", "ErrorType", "RequestID", "ErrorTail", "StopReason", "RecoveredReason",
 	"Changes.Error", "Applied.Error", "Applied.Conflicts.Why", "Failed.Error", "Removed.Error", "Updated.Error",
@@ -22,9 +21,8 @@ var redactedFields = []string{
 
 // The text fields left as they are, by why.
 var keptFields = map[string][]string{
-	// The conversation and the person's files: no guess by shape, only the
-	// exact credentials AgentBus handled, which the store hides everywhere.
-	"conversation": {"Text", "ToolInput", "ToolOutput", "Added.Text", "Context", "Output",
+	// The conversation and the person's files.
+	"conversation": {"Text", "ToolInput", "ToolOutput", "Added.Text", "KeyRules", "Context", "Output",
 		"Command.Line", "Command.Output", "Command.Stdout", "Command.Stderr", "Commands",
 		"Changes.Files.Diff", "Changes.Files.Content", "Previewed.Files.Diff", "Data", "Title", "OldTitle", "Origin.Title", "Automation.Origin.Title",
 		"Automation.File", "Automation.Inputs", "Automation.With", "Automation.Answer", "Automation.Fields", "Automation.Outputs"},
@@ -58,7 +56,7 @@ var keptFields = map[string][]string{
 	// setting, a policy entry, a call (method and path, never its query), a
 	// host, and the adapter's unknown shapes (names only, adapter.clean).
 	"names": {"Automation.Name", "Automation.Trigger", "Automation.Step", "Automation.Tool", "Automation.Via", "Automation.Event.Agent", "Automation.Origin.Agent", "Automation.Origin.Automation", "Automation.Origin.Step", "On.Automation", "On.WatchesAgent", "On.WatchesAutomation", "Origin.Automation", "Origin.Step", "Vendor", "Client", "Model", "On.Every", "On.Cron", "On.Timezone", "On.At", "ToolsOffered", "ToolName", "Rule", "Rules", "Action", "Resource", "KeyPolicy", "Server", "Tools",
-		"ToolsHidden.Name", "History.Model", "Call", "Host", "Setting", "Keys", "File", "Harness", "Folder", "HomeWritten",
+		"ToolsHidden.Name", "History.Model", "Call", "Host", "Setting", "Keys", "File", "Harness", "Folder", "HomeWritten", "HomeKept",
 		"KeyEnv", "Folders.Name", "Folders.Folder", "Refused.Path", "Refused.Process", "Refused.Operation", "Changes.Files.Path", "Applied.Files", "Applied.Conflicts.Path",
 		"Applied.Against.Left.Path", "Snapshot.Left.Path", "Updated.Conflicts", "Updated.Unresolved",
 		"Updated.Left.Path", "Updated.Unmergeable", "Previewed.Files.Path", "Previewed.Conflicts.Path",
@@ -195,11 +193,13 @@ func jsonLeaf(t *testing.T, path string) string {
 	return name
 }
 
-// Redacted hides a key in each field it covers, leaves the conversation as
-// it is, and never changes the caller's event.
-func TestRedactedHidesKeysInEveryReason(t *testing.T) {
-	const key = "sk-ant-api03-FAKEfake0123456789FAKEfake"
-	why := "refused: invalid x-api-key " + key
+// Clean hides a credential this process handled in each field that says why
+// something ended, and in the conversation, and never changes the caller's
+// event. A key it never handled is recorded as it was printed. Made up.
+func TestCleanHidesAHandledKeyInEveryReason(t *testing.T) {
+	const key, printed = "FAKEhandledReason0123456789", "sk-ant-api03-FAKEprinted0123456789"
+	redact.Known.Remember(key)
+	why := "refused: invalid x-api-key " + key + ", not " + printed
 	e := Event{
 		Error: why, ErrorType: why, RequestID: why, ErrorTail: why, StopReason: why, RecoveredReason: why,
 		Changes:     &TurnChanges{Error: why},
@@ -212,16 +212,16 @@ func TestRedactedHidesKeysInEveryReason(t *testing.T) {
 		Text:        why, ToolOutput: why,
 	}
 	before, _ := json.Marshal(e)
-	r := e.Redacted()
+	r, err := e.Clean()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if after, _ := json.Marshal(e); string(after) != string(before) {
-		t.Fatal("Redacted changed the caller's event")
+		t.Fatal("Clean changed the caller's event")
 	}
-	r.Text, r.ToolOutput = "", ""
-	if b, _ := json.Marshal(r); strings.Contains(string(b), "FAKEfake") || strings.Count(string(b), "[hidden]") != len(redactedFields) {
-		t.Fatalf("redacted event %s, want each of %d reasons hidden", b, len(redactedFields))
-	}
-	if got := e.Redacted(); got.Text != why || got.ToolOutput != why {
-		t.Fatalf("the conversation changed: %q %q", got.Text, got.ToolOutput)
+	b, _ := json.Marshal(r)
+	if n := len(redactedFields) + 2; strings.Contains(string(b), key) || strings.Count(string(b), "[hidden]") != n || strings.Count(string(b), printed) != n {
+		t.Fatalf("cleaned event %s, want the handled key hidden and the printed one kept in %d fields", b, n)
 	}
 }
 
@@ -255,27 +255,16 @@ func textFields(t reflect.Type, prefix string) []string {
 }
 
 // r3#12: the JSON-lines sink (cmd/abgateway's) writes what the store would:
-// a known value hidden in every field, and a credential's shape in an error.
+// a known value hidden in every field.
 // Made up.
 func TestJSONLinesWritesClean(t *testing.T) {
 	const key = "FAKEjsonLines0123456789abcdef"
 	redact.Known.Remember(key)
 	var out bytes.Buffer
 	NewJSONLines(&out).Emit(Event{ID: "e1", Kind: ModelResponded, Text: "you sent " + key,
-		Error: "refused sk-ant-api03-FAKEjsonLinesShape0123456789"})
+		Error: "refused " + key})
 	if s := out.String(); strings.Contains(s, "FAKEjsonLines") || !strings.Contains(s, "[hidden]") {
 		t.Fatalf("wrote %s", s)
-	}
-}
-
-// Codex round 5, #2: a known value that is the start of a longer key does not
-// hide the prefix the longer key's shape needs, in an event's error: both are
-// matched on the text as it is. Made up.
-func TestKnownPrefixOfALongerKey(t *testing.T) {
-	redact.Known.Remember("sk-proj-FAKEprefix0123456789")
-	e, err := Event{ID: "e1", Kind: ModelResponded, Error: "refused sk-proj-FAKEprefix0123456789FAKEsuffix0123456789 here"}.Clean()
-	if err != nil || e.Error != "refused [hidden] here" {
-		t.Fatalf("Error = %q, %v", e.Error, err)
 	}
 }
 

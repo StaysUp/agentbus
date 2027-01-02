@@ -125,10 +125,9 @@ type DelegatedCount struct {
 	// so a place is all they wait for. A turn waiting for an earlier job of
 	// its own workspace is not counted.
 	Waiting int
-	// WaitingFor: the same turns, by the runner that will take each one: the
-	// runner holding its workspace's copy, or else the runner of the machine
-	// it names, the one seen last. A turn bound to neither (a first turn that
-	// names no machine) may go to any runner, so it counts in Waiting only.
+	// WaitingFor: the same turns, by the runner that will take each one: that of
+	// its machine (jobMachine), the one seen last. A turn with none (a first turn
+	// that names no machine) may go to any runner, so it counts in Waiting only.
 	WaitingFor map[string]int
 }
 
@@ -153,12 +152,8 @@ func (q *Queue) Delegated(team string) (DelegatedCount, error) {
 		return c, fmt.Errorf("queue: count attempts: %w", err)
 	}
 	now := nanos(q.now())
-	machine := `COALESCE(json_extract(%s, '$.machine'), '')`
-	wait, err := q.db.Query(boundNow(`SELECT COALESCE(
-			(SELECT (SELECT r.id FROM runners r WHERE r.team = s.team AND r.removed IS NULL AND `+copyHeldBy("s", "r")+` ORDER BY r.seen DESC, r.id LIMIT 1)
-				FROM copies s WHERE s.id = `+jobCopyKey("j")+` AND s.team = j.team),
-			(SELECT r.id FROM runners r WHERE r.team = j.team AND r.removed IS NULL AND `+fmt.Sprintf(machine, "j.spec")+` != ''
-				AND `+fmt.Sprintf(machine, "r.caps")+` = `+fmt.Sprintf(machine, "j.spec")+` ORDER BY r.seen DESC LIMIT 1), '')
+	wait, err := q.db.Query(boundNow(`SELECT COALESCE((SELECT r.id FROM runners r WHERE r.team = j.team AND r.removed IS NULL
+			AND `+machineColOf("r")+` != '' AND `+machineColOf("r")+` = `+jobMachine("j")+` ORDER BY r.seen DESC, r.id LIMIT 1), '')
 		FROM jobs j WHERE j.team = ? AND j.state = 'queued' AND `+delegatedJob("j")+` AND `+due("j")+`
 		AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.team = j.team AND o.id != j.id AND (`+laneTake()+`))`), team, now)
 	if err != nil {
@@ -183,8 +178,7 @@ func (q *Queue) Delegated(team string) (DelegatedCount, error) {
 
 // heldForDisk is, in SQL, that the queued job of alias a is a turn held by a
 // full disk: the runner of the machine it would run on reports that it takes
-// no turns (StorageReport.Taking false). That machine is its workspace's, or, for a
-// workspace with no row yet (its first turn), the machine the turn names.
+// no turns (StorageReport.Taking false). That machine is jobMachine.
 // The one rule of the order (laneTake): a turn held for disk that has not
 // started holds no place in its workspace's order, so a removal or a
 // command made after it runs first, and the turn runs later. A removal that
@@ -193,9 +187,7 @@ func (q *Queue) Delegated(team string) (DelegatedCount, error) {
 func heldForDisk(a string) string {
 	return `(` + a + `.kind = '` + KindTurn + `' AND ` + a + `.state = 'queued' AND EXISTS (SELECT 1 FROM runners hr
 		WHERE hr.team = ` + a + `.team AND hr.removed IS NULL AND json_extract(hr.caps, '$.storage.taking') = 0
-		AND ` + machineColOf("hr") + ` != '' AND ` + machineColOf("hr") + ` = COALESCE(
-			(SELECT ` + copyMachine("hs") + ` FROM copies hs WHERE hs.id = ` + jobCopyKey(a) + ` AND hs.team = ` + a + `.team),
-			json_extract(` + a + `.spec, '$.machine'))))`
+		AND ` + machineColOf("hr") + ` != '' AND ` + machineColOf("hr") + ` = ` + jobMachine(a) + `))`
 }
 
 // endClosedSQL ends the queued turns of team made before the job named by the

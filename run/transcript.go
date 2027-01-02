@@ -42,8 +42,8 @@ const (
 	// transcriptRanHead opens the earlier turns when some of them ran a
 	// command line and no model: before the session's first agent turn, or
 	// after the turn a vendor's resume would carry on from. It also opens
-	// them when the vendor's resume cannot carry on (no resume_id, or the
-	// session used own replay).
+	// them when the vendor's resume cannot carry on (no resume_id, the
+	// session used own replay, or its rules or role changed).
 	transcriptRanHead = "[AgentBus: this conversation's earlier turns follow as text, oldest first: " +
 		"each message the person sent and the final reply the agent gave, and each command line that ran in the folder, " +
 		"with its exit code and output. Tool calls are left out. " + filesHere + "]\n\n"

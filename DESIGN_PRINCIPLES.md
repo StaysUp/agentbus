@@ -31,8 +31,8 @@ leaves the box: model calls, tools, delivery.
    with its own key; the asker's key decides only whom it may ask. A
    credential is a way to act as a key: a cockpit sign-in, a key's secret, a
    turn's token. It owns nothing and can end or be replaced while its key
-   lives. A tool's sign-in (Claude, Codex) is an outside service's credential,
-   kept in an agent's home. Sessions, turns, automations and runs are work,
+   lives. A tool's sign-in (Claude, Codex) is a vendor secret (principle 34),
+   not a credential of AgentBus. Sessions, turns, automations and runs are work,
    and work gives no authority. It records its keys once, as it is made: the
    key that made it, any key it acts with, and the keys of the work it was
    made in. Ending any of them stops the work. A key is made to narrow, never
@@ -65,6 +65,12 @@ leaves the box: model calls, tools, delivery.
    it read.
 8. **Secrets never reach the record.** No credential, header value or token is
    written to an event, a log or a file.
+34. **Vendor secrets** (a tool's login, a vendor's API key) are how an engine
+    reaches its model. A tool's login stays where the tool keeps it: AgentBus
+    never moves, copies or manages it. A vendor API key is a secret the person
+    sets on control: held there, added at AgentBus's edge, never shown. Either
+    way, a secret only tells which runners can serve a turn; it never ties a turn
+    to one.
 27. **We build the promises; everything else we adopt.** The promises are ours
     to build and review hardest: the record, made by the edge and not by the
     agent; every action traced to the person it acted for; the edges and the

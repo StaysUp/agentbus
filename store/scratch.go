@@ -44,15 +44,13 @@ func (s *Store) ScratchAt(place ids.WorkspaceID) (owner ids.SessionID, ok bool, 
 
 // ScratchMade is what owner's session.created says of its scratch: the machine
 // it was put on as the session was made, "" when it was left to the runner that
-// takes its first turn (queue/scratch.go), and whether it was asked for with
-// scratch own (event.Event.ScratchOwn).
-func (s *Store) ScratchMade(owner ids.SessionID) (machine string, own bool, err error) {
+// takes its first turn (queue/scratch.go).
+func (s *Store) ScratchMade(owner ids.SessionID) (machine string, err error) {
 	var m sql.NullString
-	var o sql.NullBool
-	err = s.r.QueryRow(`SELECT json_extract(data, '$.machine'), json_extract(data, '$.scratch_own') FROM events WHERE kind = ? AND session = ? ORDER BY seq LIMIT 1`,
-		string(event.SessionCreated), string(owner)).Scan(&m, &o)
+	err = s.r.QueryRow(`SELECT json_extract(data, '$.machine') FROM events WHERE kind = ? AND session = ? ORDER BY seq LIMIT 1`,
+		string(event.SessionCreated), string(owner)).Scan(&m)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", false, fmt.Errorf("store: read scratch: %w", err)
+		return "", fmt.Errorf("store: read scratch: %w", err)
 	}
-	return m.String, o.Bool, nil
+	return m.String, nil
 }

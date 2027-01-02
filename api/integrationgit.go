@@ -62,7 +62,7 @@ func (a *API) integrationGit(w http.ResponseWriter, r *http.Request, id string) 
 		return
 	}
 	// call_api keeps an answer whole, in memory.
-	if _, ok := w.(*toolRecorder); ok {
+	if _, ok := beneath(w).(*toolRecorder); ok {
 		gitError(w, http.StatusBadRequest, "this path is for git itself: use it as a git remote, not through call_api")
 		return
 	}

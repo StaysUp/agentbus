@@ -277,8 +277,8 @@ func TestAgentFromPackageWithHome(t *testing.T) {
 		t.Fatalf("bad home: %d %s", resp.StatusCode, raw)
 	}
 	resp, raw = do(t, e.req(t, "PUT", "/api/v0/agents/"+string(made.ID), strings.NewReader(`{"name":"Test lead","harness":"claude","access":"subscription","home":"person"}`)))
-	if resp.StatusCode != 400 || !strings.Contains(raw, agents.HomeFixed) {
-		t.Fatalf("home changed by an edit: %d %s", resp.StatusCode, raw)
+	if resp.StatusCode != 200 || !strings.Contains(raw, `"home":"person"`) || strings.Contains(raw, `"login"`) {
+		t.Fatalf("home moved by an edit: %d %s", resp.StatusCode, raw)
 	}
 }
 

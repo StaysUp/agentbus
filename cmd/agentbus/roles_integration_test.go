@@ -354,14 +354,6 @@ func standInDir(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(pinStandIn), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The wall's stand-in, so a runner's Copy turns run (wall_standin_test.go).
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeStandIn(dir, self); err != nil {
-		t.Fatal(err)
-	}
 	return dir
 }
 

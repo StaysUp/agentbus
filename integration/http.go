@@ -157,7 +157,7 @@ func (e *Edge) Pass(ctx context.Context, rec Record, rest, query string, in *htt
 		return sent(), &Refused{Why: "the integration's answer is larger than AgentBus passes on (64 MiB)", Status: http.StatusBadGateway}
 	}
 	if redact.String(string(b)) != string(b) {
-		return sent(), &Refused{Why: "the integration's answer holds what looks like a credential, so AgentBus did not pass it on", Status: http.StatusBadGateway}
+		return sent(), &Refused{Why: "the integration's answer holds a credential AgentBus handles, so it was not passed on", Status: http.StatusBadGateway}
 	}
 	setGiven(w, media)
 	w.WriteHeader(resp.StatusCode)

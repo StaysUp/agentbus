@@ -186,12 +186,6 @@ func (u *uses[K]) remove(ctx context.Context, stop <-chan struct{}, k K) bool {
 	return u.take(ctx, stop, k, unused)
 }
 
-// tryRemove is remove without waiting: false while a turn uses k.
-func (u *uses[K]) tryRemove(k K) bool {
-	_, ok := u.change(k, unused)
-	return ok
-}
-
 // recorded is a removal control recorded, for reclaimDisk: the decision and the
 // attempt's own stop. done is what reclaimDisk did of it. A copy is no part of
 // one: a removal an older control queued may say so (Removal.Copy), and the copy
@@ -238,11 +232,8 @@ func (r *Runner) removeWork(ctx context.Context, at *attempt) (f queue.Finish, o
 		return queue.Finish{}, false
 	}
 	// The report's list of agent homes shows the removal (homelogins.go).
-	if d.Agent != "" && r.homeKick != nil {
-		select {
-		case r.homeKick <- struct{}{}:
-		default:
-		}
+	if d.Agent != "" {
+		r.probeHomesNow()
 	}
 	res := queue.Result{Removed: &done.files}
 	if done.failed == "" {

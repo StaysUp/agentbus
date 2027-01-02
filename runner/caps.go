@@ -11,8 +11,8 @@ package runner
 // changed (the generation goes up by 1), when control asks for it, or once
 // queue.ReportEvery intervals have passed. Only the probe loop sends a beat
 // with nothing new: a stuck probe sends none, so control reads its report
-// stale. The wall loop and a folder job send the report when they changed
-// it, so a Copy turn and a typed folder wait for no probe.
+// stale. A folder job sends the report when it changed it, so a typed
+// folder waits for no probe.
 
 import (
 	"context"
@@ -32,12 +32,12 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/wall"
 )
 
-// caps is what the runner can report now. harnesses is nil before a probe,
-// and walled before a wall probe.
-func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Capabilities {
+// caps is what the runner can report now. harnesses is nil before a probe.
+// It reports no wall (queue.Capabilities.Wall): no turn runs in one since
+// 0.8.
+func (r *Runner) caps(harnesses []harness.Report) *queue.Capabilities {
 	// What each harness's own models cache held at its latest read: after a
 	// turn, or in this machine's home on a probe (run.Engine.ReadOwnModels).
 	if seen := r.cfg.Engine.Models(); len(seen) > 0 {
@@ -50,7 +50,7 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 			}
 		}
 	}
-	c := &queue.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, CLIs: harnesses, Inventory: MachineInventory()}
+	c := &queue.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, Version: r.cfg.Version, CLIs: harnesses, Inventory: MachineInventory()}
 	// How the machine would make a copy is not reported: none is made, and
 	// finding it out wrote to the folder the old copies are in.
 	// The last walk of the runner's folder, only to a control that reads it:
@@ -69,12 +69,19 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 	if len(logins) > 0 && r.ctlProto.Load() >= 18 {
 		c.Logins = logins
 	}
+	// The machine's load at the last probe, only to a control that reads it:
+	// one of protocol 28 or below refuses a report with a key it does not
+	// know. It is measured once a probe and not here, so the beats between
+	// two probes send the same one.
+	r.probeMu.Lock()
+	load := r.load
+	r.probeMu.Unlock()
+	if load != nil && r.ctlProto.Load() >= 29 {
+		c.Load = load
+	}
 	c.Scratch = r.cfg.Scratch != ""
 	if r.retiring() {
 		c.Finishing = &queue.Finishing{Turns: int(r.turns.Load())}
-	}
-	if walled != nil {
-		c.Wall = &queue.WallReport{Engine: wall.Engine, Version: walled.Version, Levels: walled.Levels, Problem: walled.Problem, NoSockets: walled.NoSockets, InPlace: true}
 	}
 	if f := r.cfg.Folders; f != nil {
 		// This machine, and the folders the runner holds on it.
@@ -124,37 +131,16 @@ func MachineInventory() *queue.Inventory {
 // ends. Without LookPath it finds no harness; Take still hands it a job on a
 // harness no runner has, whose engine then refuses it with how to install
 // the program.
-//
-// The wall is probed beside the harnesses, on a loop of its own, and each
-// result that changed the report is sent as it ends. A Copy turn waits for
-// the first wall probe (no runner takes it before one is reported), so
-// neither probe waits for the other: run one after the other, a Copy turn
-// after a runner started waited for every harness's status command too
-// (found 2026-11-30: two cross-process tests timed out under -race).
 func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 	defer wg.Done()
-	if r.cfg.Wall != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			r.every(ctx, nil, func() {
-				w := r.cfg.Wall(ctx)
-				if ctx.Err() != nil {
-					return
-				}
-				r.probeMu.Lock()
-				r.walled = &w
-				r.probeMu.Unlock()
-				r.beat(ctx)
-			})
-		}()
-	}
 	// Agents' homes, on a loop of their own (homelogins.go).
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		r.homesLoop(ctx)
 	}()
+	// The first load report covers the time since here.
+	r.lastReading = readMachine()
 	r.every(ctx, r.kick, func() {
 		hs := probeHarnesses(ctx, r.cfg.LookPath, r.cfg.Environ, probeGrace, r.cfg.Logf)
 		if ctx.Err() != nil {
@@ -169,6 +155,7 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		}
 		r.cfg.Engine.ReadOwnModels(env)
 		r.plansRead = stampPlans(hs, r.plansRead, time.Now())
+		r.measureLoad()
 		r.probeMu.Lock()
 		r.probed = hs
 		r.probes++
@@ -358,14 +345,11 @@ func (r *Runner) probeNow() {
 	case r.kick <- struct{}{}:
 	default:
 	}
-	select {
-	case r.homeKick <- struct{}{}:
-	default:
-	}
+	r.probeHomesNow()
 }
 
 // beat sends the runner's heartbeat now, with its last probes: after each
-// probe, and from the wall loop or a folder job that registered a folder, so
+// probe, and from another loop or a folder job that registered a folder, so
 // GET /api/v0/folders lists it before the job ends without waiting for a
 // probe.
 //
@@ -373,10 +357,11 @@ func (r *Runner) probeNow() {
 // probed, whichever loop sends it, and no other is: control stamps the
 // report reported on it, and reads the rows' age from such beats alone, so a
 // stuck probe's rows go stale whatever else is sent (found in review
-// 2026-12-02: a wall report every 5 intervals made them read fresh again).
+// 2026-12-02: the wall's report, up to 0.7.8, every 5 intervals made them
+// read fresh again).
 // One owner of "this probe reached control" (probes against sentProbe, read
 // under beatMu) makes a probe's rows land once: before it, the probe loop's
-// beat alone was marked probed, so a wall beat that came between a probe and
+// beat alone was marked probed, so another beat that came between a probe and
 // that beat sent its rows unprobed (control held rows with no reported_at,
 // and recorded runner.reported), and the probe loop's beat then stamped the
 // same report reported (a second runner.reported; found in review
@@ -396,7 +381,7 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 	r.beatMu.Lock()
 	defer r.beatMu.Unlock()
 	r.probeMu.Lock()
-	hs, walled, probes, homeProbes := r.probed, r.walled, r.probes, r.homeProbes
+	hs, probes, homeProbes := r.probed, r.probes, r.homeProbes
 	r.probeMu.Unlock()
 	probe := probes != r.sentProbe
 	// A probe of agents' homes is marked on the beat once, as a CLI probe
@@ -405,7 +390,7 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 	// probe's.
 	homesOn := r.ctlProto.Load() >= 18
 	homesProbe := homesOn && homeProbes != r.sentHomeProbe
-	c := r.caps(hs, walled)
+	c := r.caps(hs)
 	key, _ := json.Marshal(c)
 	full := string(key) != r.sentKey || r.ask || time.Since(r.sentAt) >= queue.ReportEvery*r.interval()
 	if !probe && !homesProbe && !full {
@@ -477,30 +462,6 @@ func (r *Runner) beat(ctx context.Context) (ok bool, status int) {
 		}
 	}
 	return false, 0
-}
-
-// wallReading is one reading of this runner's last wall probe, for one turn
-// that must run in a wall of the level: refusal says why the runner cannot
-// run it, or "" when the probe lists the level, and noSockets is then the
-// shape the turn's wall is built in (wall.Result.NoSockets). The same
-// reading allows the turn and names the shape, and goes with the turn to
-// what builds its wall (run.Request.WallNoSockets): a second reading, taken
-// when the wall was built, could come from a later probe that failed and
-// name the open shape on a machine where only the closed one holds (found
-// in review 2026-11-29, t_f7f7177fbdaec80a).
-func (r *Runner) wallReading(level string) (refusal string, noSockets bool) {
-	r.probeMu.Lock()
-	w := r.walled
-	r.probeMu.Unlock()
-	switch {
-	case w == nil:
-		return "this turn must run in a " + level + " wall, and this runner has not probed for one yet; it probes when it starts", false
-	case w.Problem != "":
-		return "this turn must run in a " + level + " wall, and this runner cannot build one: " + w.Problem, false
-	case !slices.Contains(w.Levels, level):
-		return "this turn must run in a " + level + " wall, and this runner's build cannot put one around a turn: upgrade agentbus on this machine", false
-	}
-	return "", w.NoSockets
 }
 
 // folderPath is the path of the folder a job names: by reference, from this

@@ -9,11 +9,10 @@
 //     every other machine joins by agentbus login (login.go).
 //   - a runner token, made when a runner registers or signs in and returned
 //     once: every other call, for its own runner and the attempts it holds,
-//     and only once its runner exists (a sign-in the person approved) and is
-//     not removed.
+//     and only while its runner is not removed.
 //
-// POST /api/v0/runner/login takes no token: anyone who reaches control may
-// ask to sign a machine in, and the person decides.
+// POST /api/v0/runner/join takes no token but a join code made ahead, which lets
+// one machine in, once. GET on it says which control this is, to anyone.
 //
 // An API key is not taken here, nor known: the turn tokens control signs
 // for runners' turns are keyed by control's turn keys (Config.TurnKeys,
@@ -74,6 +73,7 @@ package jobs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/cipher"
 	"crypto/sha256"
@@ -95,8 +95,10 @@ import (
 	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/filestore"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/queue"
@@ -246,7 +248,7 @@ const (
 // for none (queue.Spec.AgentBox); a runner of 19 runs every such turn with no
 // wall. So a runner's wall report says in_place (queue.WallReport.InPlace), and
 // control hands a turn in the box in the folder as it is to no runner that
-// does not say it (queue's wallTake). A runner of 20 also makes its turns' calls
+// does not say it. A runner of 20 also makes its turns' calls
 // of a server on its own machine (localcall.go): an attempt's heartbeat answer
 // names them (local_calls), and the runner reads each and posts its answer; an
 // older one's next heartbeat ends such a call, with why. Control still takes
@@ -266,7 +268,7 @@ const (
 // whose home is its own never runs on the person's login (run's setUpAgentHome,
 // #852). One of 22 lends it, and reads a home that links the person's login file
 // as signed in, so control took no runner before 23. 24: a job
-// of a boxed scratch (queue.Spec.ScratchBoxed) runs in the box whatever it asks,
+// of a boxed scratch runs in the box whatever it asks,
 // a person's command too, in a wall started in its own folder, which lifts
 // srt's guard of git's names from the scratch (run.Request.BoxedScratch). One
 // of 23 would run that command with no box, and a turn with no box in a scratch
@@ -282,7 +284,7 @@ const (
 // runner sends no blob, and a turn's finish names no change. No release spoke 23 to 25.
 // 27: a turn's job may name its agent's login (queue.Spec.AgentLogin), for an
 // agent made from 0.7.8 on, and its attempt the agent's memory files
-// (TurnAgent.Memory): the runner builds the agent's home from them, with
+// (TurnAgent.Files since 29): the runner builds the agent's home from them, with
 // nothing of the person's in it. A runner of 26 reads neither and would run
 // such a turn as an agent saved before, so control ends such a turn on it
 // failed, saying to update AgentBus there (OlderBuilds), and still gives it
@@ -291,7 +293,31 @@ const (
 // copy (queue's turnRefusal, in Start), so a runner of 27 has no such check of its
 // own. A control of 26 has none at the start, so it must hand a runner of 27
 // nothing: it would run that job in the person's folder.
-const ProtocolVersion = 27
+// 28: a runner builds no box and reports no wall (#915). A control of 27 still
+// routes a boxed turn by that report, so it would hand a runner of 28 none, with
+// nothing said; it refuses the runner instead, which says to upgrade control first
+// and waits (runner's OldControlOf). A runner of 27 is still given every job: it
+// runs a turn that says no box with none, and keeps the limits of the tool for an
+// agent saved before 0.7.8 or with home person (MinProtocol stays 26). A runner of
+// 28 also reports its release (queue.Capabilities.Version). A control of 27 refuses
+// it before it reads that field, and no release spoke 28 without it.
+// 29: an attempt's agent may come with the rules of the keys above it
+// (TurnAgent.Rules), which the runner tells the turn before the agent's role. One
+// of 28 would run the turn and tell it none, so control ends such a turn on it
+// failed, saying to update AgentBus there (OlderRules), and still gives it every
+// other job (MinProtocol stays 26).
+// 29 also: a report may carry load (queue.LoadReport), the machine's memory and CPU as
+// its runner measured them. A runner sends it only to a control whose answers name
+// 29 or more, so a control of 28 is sent no key it would refuse. Control still takes
+// runners of 26 to 28, which send none.
+// 29 also: an attempt's agent comes with its files as path, hash and size
+// (TurnAgent.Files), where it came with the texts of its memory files. A runner
+// fetches the bytes it does not hold by their hash (FileAsk), and only those its
+// attempt names. One of 28 would run the turn and write none of them, so control
+// ends a turn of an agent that has files on it failed, saying to update AgentBus
+// there (OlderFiles), and still gives it every other job.
+// No release spoke 29 without all three.
+const ProtocolVersion = 29
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is
 // refused at its take and its sign-in, and its row says to update AgentBus there
@@ -310,6 +336,9 @@ type Config struct {
 	// it enrolls, so a runner newer than control refuses to start (upgrade
 	// control first). Empty is not told, and the runner skips the check.
 	Version string
+	// Control is control's id (ControlID), told to a machine that asks which
+	// control this is and to a runner with every answer to its beats.
+	Control string
 	// Lease and Heartbeat override the defaults, for tests. Zero keeps them.
 	Lease, Heartbeat, MaxWait, BodyWait time.Duration
 	// ProbeEvery is the probe interval control gives each runner, which its
@@ -322,6 +351,9 @@ type Config struct {
 	// Packages are those of this release: the one an agent was made from says
 	// how to install what it needs. Nil has none.
 	Packages *packages.Set
+	// Files is control's file store, which holds the bytes of every agent's
+	// files (attemptFile). Nil: no runner is given one.
+	Files filestore.Store
 	// Settings are the policy a runner reads for each
 	// turn (GET /api/v0/runner/settings). Nil sends the defaults.
 	Settings settings.Store
@@ -372,6 +404,8 @@ type Server struct {
 	// to lose the turn in between: checked runs after the attempt check,
 	// storing right before the batch is stored.
 	checked, storing func()
+	// JoinCodes are the codes machines may join with (login.go).
+	JoinCodes Codes
 	// Logf writes one line to the service log for each runner that
 	// enrolls. Set before serving; nil: none.
 	Logf func(format string, args ...any)
@@ -443,9 +477,8 @@ func New(cfg Config) (*Server, error) {
 		s.fin = newFinisher(cfg.Queue, cfg.Record)
 	}
 	s.mux.HandleFunc("POST /api/v0/runner/register", s.enroll)
-	s.mux.HandleFunc("POST /api/v0/runner/login", s.loginStart)
-	s.mux.HandleFunc("GET /api/v0/runner/login", s.loginState)
-	s.mux.HandleFunc("DELETE /api/v0/runner/login", s.loginWithdraw)
+	s.mux.HandleFunc("GET /api/v0/runner/join", s.whoIsControl)
+	s.mux.HandleFunc("POST /api/v0/runner/join", s.join)
 	s.mux.HandleFunc("POST /api/v0/runner/ended", s.runner(s.ended))
 	s.mux.HandleFunc("POST /api/v0/runner/heartbeat", s.runner(s.runnerBeat))
 	s.mux.HandleFunc("GET /api/v0/runner/settings", s.runner(s.runnerSettings))
@@ -459,6 +492,7 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/calls/{call}", s.runner(s.whole(s.answerLocalCall)))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/record", s.runner(s.whole(s.record)))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/read", s.runner(s.read))
+	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/file", s.runner(s.attemptFile))
 	s.mux.HandleFunc("POST /api/v0/runner/record/held", s.runner(s.held))
 	if rec := cfg.Record; rec != nil {
 		// A delivery an on refused, such as one past a cap, is the record's
@@ -768,6 +802,8 @@ type RunnerBeat struct {
 type RunnerBeatReply struct {
 	queue.Runner
 	ControlVersion string `json:"control_version,omitempty"`
+	// Control is control's id (ControlID).
+	Control string `json:"control,omitempty"`
 	// Protocol is the runner protocol control speaks (ProtocolVersion), so a
 	// runner knows whether control serves its history (history.go).
 	Protocol int `json:"protocol,omitempty"`
@@ -808,7 +844,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 			s.internal(w)
 			return
 		}
-		writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: rn, ControlVersion: s.cfg.Version, Protocol: ProtocolVersion, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
+		writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: rn, ControlVersion: s.cfg.Version, Control: s.cfg.Control, Protocol: ProtocolVersion, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 		return
 	case !speaks(protocol):
 		fail(w, http.StatusBadRequest, protocolWhy)
@@ -886,16 +922,16 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 		return
 	}
 	if named || got.Named {
-		// Its enroll or sign-in named no machine: it is a machine, and
+		// It named no machine as it was let in: it is a machine, and
 		// listed, from this report on. Its runner.enrolled is told from
-		// the queue (runners_named), after its request's runner.asked.
+		// the queue (runners_named).
 		s.enrolled(got.Runner, false)
 		s.recordDue()
 	}
 	if got.Changed {
 		s.reported(got.Runner)
 	}
-	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Protocol: ProtocolVersion, Generation: got.Runner.Generation,
+	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Control: s.cfg.Control, Protocol: ProtocolVersion, Generation: got.Runner.Generation,
 		Report: got.Ask, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 }
 
@@ -985,6 +1021,8 @@ type Enrolled struct {
 	// ControlVersion is control's release, for the runner to refuse a control
 	// older than itself. Absent when control does not know its release.
 	ControlVersion string `json:"control_version,omitempty"`
+	// Control is control's id (ControlID).
+	Control string `json:"control,omitempty"`
 	// Protocol is the runner protocol control speaks (ProtocolVersion).
 	Protocol int `json:"protocol,omitempty"`
 }
@@ -1019,7 +1057,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	rn, err := s.cfg.Queue.RegisterRunner(queue.DefaultTeam, b.Name, b.Labels, queue.HashToken(rt), b.Capabilities)
 	if errors.Is(err, queue.ErrMachineHeld) {
 		s.unspendEnrol(spent)
-		fail(w, http.StatusConflict, "the machine this runner names has a runner now; a machine moves to a new runner only by agentbus join, which the person approves")
+		fail(w, http.StatusConflict, "the machine this runner names has a runner now; a machine moves to a new runner only by agentbus join, with a code made for it")
 		return
 	}
 	if err != nil {
@@ -1029,8 +1067,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	knownToken(rt)
 	s.enrolled(rn, true)
-	writeJSON(w, http.StatusCreated, Enrolled{Runner: rn, Token: rt, Heartbeat: s.cfg.Heartbeat.Milliseconds(),
-		Lease: s.cfg.Lease.Milliseconds(), ProbeMS: s.cfg.ProbeEvery.Milliseconds(), ControlVersion: s.cfg.Version, Protocol: ProtocolVersion})
+	writeJSON(w, http.StatusCreated, s.enrolledAnswer(rn, rt))
 }
 
 // enrolRefused is the reply to an enroll without the enrollment token, or
@@ -1076,13 +1113,13 @@ func (s *Server) unspendEnrol(sum [32]byte) {
 	s.enrolMu.Unlock()
 }
 
-// checkEnroll says what is wrong with an enroll or a sign-in's body, or "".
+// checkEnroll says what is wrong with an enroll's or a join's body, or "".
 func (s *Server) checkEnroll(b EnrollRequest) string {
 	if !speaks(b.Protocol) {
 		return protocolWhy
 	}
-	if b.Name == "" || len(b.Name) > 128 || b.Capacity < 0 || b.Capacity > MaxCapacity || len(b.Labels) > 64 {
-		return "name must be 1 to 128 bytes, capacity (ignored) 0 to 64, and at most 64 labels"
+	if b.Name == "" || len(b.Name) > MaxRunnerName || b.Capacity < 0 || b.Capacity > MaxCapacity || len(b.Labels) > 64 {
+		return "name must be 1 to " + strconv.Itoa(MaxRunnerName) + " bytes, capacity (ignored) 0 to 64, and at most 64 labels"
 	}
 	if msg := checkLabels(b.Labels); msg != "" {
 		return msg
@@ -1100,11 +1137,10 @@ func newRunnerToken() string {
 }
 
 // enrolled logs a runner added to control, and records it when record says
-// so: only the enroll of the built-in runner, which made no request. The
-// record names it by its machine id, so a runner whose enroll or sign-in
-// named no machine is recorded when its first report names one. An approved
-// sign-in, and a first report that names the machine, are recorded from the
-// queue, after the request (jobs/due.go), never here.
+// so: only the enroll of the built-in runner. The
+// record names it by its machine id, so a runner whose enroll named no machine
+// is recorded when its first report names one. That, and a machine that joins,
+// are recorded from the queue (jobs/due.go), never here.
 func (s *Server) enrolled(rn queue.Runner, record bool) {
 	if s.Logf != nil {
 		s.Logf("runner.enrolled id=%s machine=%s name=%q", rn.ID, rn.MachineID(), rn.Name)
@@ -1119,7 +1155,7 @@ func (s *Server) enrolled(rn queue.Runner, record bool) {
 		}
 	}
 	if record && s.cfg.Record != nil && rn.MachineID() != "" {
-		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerEnrolled, Time: rn.Created, Runner: rn.MachineID()}); err != nil && s.Logf != nil {
+		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerEnrolled, Time: rn.Created, Runner: rn.MachineID(), KeyID: rn.Key}); err != nil && s.Logf != nil {
 			s.Logf("store.error what=%s", event.RunnerEnrolled)
 		}
 	}
@@ -1152,6 +1188,10 @@ type TakeRequest struct {
 	// (its machine's turns at once); interactive, the person's
 	// own turns and the workspace jobs, which are not counted.
 	Lane queue.Lane `json:"lane"`
+	// Agents is the mark of the last TakenWork.Homes the runner got, 0 for none.
+	// Absent, from a runner that makes no home ahead (one of 0.7.8), it is told
+	// of none.
+	Agents *int64 `json:"agents,omitempty"`
 }
 
 // protocolWhy refuses a runner of another protocol version. A newer runner
@@ -1185,6 +1225,10 @@ type TakenWork struct {
 	Job        *queue.Job     `json:"job,omitempty"`
 	Attempt    *queue.Attempt `json:"attempt,omitempty"`
 	LeaseUntil *time.Time     `json:"lease_until,omitempty"`
+	// Agents, with no job: the saved agents changed since the mark the take
+	// named. This is the new mark, and Homes every home the runner makes ahead.
+	Agents *int64             `json:"agents,omitempty"`
+	Homes  []queue.WantedHome `json:"homes,omitempty"`
 }
 
 func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
@@ -1245,6 +1289,17 @@ func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 			}
 			writeJSON(w, http.StatusOK, TakenWork{Job: &j, Attempt: &a, LeaseUntil: &a.LeaseUntil})
 			return
+		}
+		if b.Agents != nil {
+			mark, homes, err := s.cfg.Queue.WantedHomes(rn.Team, *b.Agents)
+			if err != nil {
+				s.internal(w)
+				return
+			}
+			if mark != *b.Agents {
+				writeJSON(w, http.StatusOK, TakenWork{Agents: &mark, Homes: homes})
+				return
+			}
 		}
 		select {
 		case <-notify:
@@ -1325,11 +1380,15 @@ type TurnAgent struct {
 	// refusal on a machine without the program says it (run.Request.Install).
 	// Empty: the package says none, and the runner has the harness's own hint.
 	Install string `json:"install,omitempty"`
-	// Memory are the agent's memory files (agents.Agent.Memory), path to
-	// text, which a runner writes into the home of an agent made from
-	// 0.7.8 on (run.Request.Memory). Read at every start, so an edit
-	// reaches the next turn.
-	Memory map[string]string `json:"memory,omitempty" doc:"The agent's memory files, path to text, for an agent made from 0.7.8 on: the runner writes them into the agent's home under the tool's config folder, each once, and never over a file that is there. Absent: none."`
+	// Files are the agent's files (agents.Agent.Files), each a path to its hash
+	// and size, which a runner writes into the home of an agent made from 0.7.8
+	// on (run.Request.Files). Read at the attempt's first start and pinned on it
+	// (queue.PinFiles), so an edit reaches the next turn.
+	Files map[string]homefiles.File `json:"files,omitempty" doc:"The agent's files, each path below the tool's config folder in the agent's home to its hash and size, for an agent made from 0.7.8 on: at each start the runner makes the files there what these are. It fetches the bytes the home does not hold with POST /api/v0/runner/attempts/{id}/file. Absent: none."`
+	// Rules are the rules of each key above the agent's own (queue.RulesAbove),
+	// told to the turn before its role (run.Request.Rules). Read at every
+	// start, so a change reaches the next turn.
+	Rules []queue.KeyRules `json:"rules,omitempty" doc:"The rules of each key above the agent's own key, the root key's first: the turn is told them before the agent's role. Absent: none."`
 }
 
 // RulesRefusal is a setting control cannot use, so a turn cannot start: where
@@ -1395,6 +1454,13 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 		if j.Kind == queue.KindTurn && j.Spec.AgentLogin != "" && b.Protocol < BuildsHomes {
 			st.Signin = OlderBuilds(rn.Name)
 		}
+		var above []queue.KeyRules
+		if j.Kind == queue.KindTurn && j.Spec.AgentKey != "" {
+			if above, err = s.cfg.Queue.RulesAbove(rn.Team, j.Spec.AgentKey); err != nil {
+				s.internal(w)
+				return
+			}
+		}
 		if j.Kind == queue.KindTurn {
 			rules, err := s.turnRules(rn.ID, a)
 			var se *settings.Error
@@ -1417,8 +1483,25 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 					st.AgentNames[string(ag.ID)] = ag.Name
 				}
 				if j.Spec.AgentID != "" {
-					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err == nil {
-						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Memory: ag.Memory}
+					// An agent removed since gets no turn: one told nothing of it would
+					// run without its rules, its role and its files.
+					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err != nil {
+						st.Signin = cmp.Or(st.Signin, queue.AgentRemovedWhy(ids.SessionID(j.Session)))
+					} else {
+						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Rules: above}
+						// Only a turn asked in a home the runner builds is given the
+						// files: one asked in the person's home, before or after an edit
+						// of the agent's home, writes none there (filesOf).
+						if st.Agent.Files, err = s.cfg.Queue.PinFiles(rn.ID, a.ID, a.Number, filesOf(j.Spec, ag)); err != nil {
+							s.queueError(w, err)
+							return
+						}
+						if st.Signin == "" {
+							st.Signin = cmp.Or(filesWhy(st.Agent, rn.Name, b.Protocol), rulesWhy(st.Agent, rn.Name, b.Protocol))
+						}
+						if st.Signin != "" {
+							st.Agent.Rules, st.Agent.Files = nil, nil // the turn does not start, and the answer stays small
+						}
 						// The record keeps these words for all who read the turn, so
 						// those of a person's own file are not among them.
 						if ag.From != nil && ag.From.Source != packages.SourceFile {

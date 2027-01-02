@@ -97,6 +97,7 @@ func TestXProcTurnWait(t *testing.T) {
 	release := filepath.Join(t.TempDir(), "release")
 	ran := filepath.Join(t.TempDir(), "ran")
 	x := startServerEnv(t, nil, "claude")
+	x.sharesAll()
 	x.setAgentEnv("ABTEST_FAKE_MARK="+ran, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_STDOUT=done")
 	x.addRunner("far", folder)
 	fs := x.folders()

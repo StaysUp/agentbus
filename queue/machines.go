@@ -8,8 +8,8 @@ package queue
 //
 // The one rule: a sign-in's machine is fixed when it is let in, and only that
 // step moves a machine to a new sign-in. agentbus join sends the machine's id
-// with its request, and the person's approval of it is the decision
-// (ApproveLoginBy); an enroll with control's enrollment token is control's
+// with a code made for that machine, and making the code is the decision
+// (Join); an enroll with control's enrollment token is control's
 // own (RegisterRunner), and takes no machine whose runner was seen within
 // RunnerFresh. Then the machine's attempts move to the new sign-in, it keeps
 // the machine's turns at once, and the older sign-ins are retired, their
@@ -28,6 +28,11 @@ package queue
 // attempt's own lease (attempts.runner). copyrunner_test.go holds every query
 // to it. (2026-12-20: copies.runner = run_ stranded every session of a
 // re-enrolled runner when adopt matched no older row.)
+//
+// Before a session's first turn has made that row, the machine its work names is
+// its machine. Which machine work belongs to is asked in one place, workMachine:
+// for the runner that takes a job, the turns a full disk holds, the machine a
+// waiting turn is shown on, and what ends when a machine is removed.
 
 import (
 	"database/sql"
@@ -36,6 +41,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/staysup/agentbus/ids"
 )
 
 // machineCol is a runner row's machine id in SQL, as MachineID reads it:
@@ -58,19 +65,35 @@ func copyHeldBy(a, r string) string {
 	return `(` + machineColOf(r) + ` != '' AND ` + copyMachine(a) + ` = ` + machineColOf(r) + `)`
 }
 
-// copyMachineGone is, in SQL, that the copies row named a is on a machine no
-// sign-in holds any more: every runner row of it was removed. A copy whose
-// machine is "" is never gone; no runner takes its turns either.
-func copyMachineGone(a string) string {
-	return `(` + copyMachine(a) + ` != '' AND NOT EXISTS (SELECT 1 FROM runners cg WHERE cg.team = ` + a + `.team
-		AND cg.removed IS NULL AND ` + roleColOf("cg") + ` = '' AND ` + machineColOf("cg") + ` = ` + copyMachine(a) + `))`
+// workMachine is, in SQL, the machine that work of team belongs to: the one its
+// workspace's copies row (of id copyKey) is on, or, with no such row yet, the one
+// the work names (named). NULL is any machine. "" is none: the row's maker named
+// no machine, so no runner takes the work.
+func workMachine(team, copyKey, named string) string {
+	return `COALESCE((SELECT ` + copyMachine("wm") + ` FROM copies wm WHERE wm.id = ` + copyKey + ` AND wm.team = ` + team + `), NULLIF(` + named + `, ''))`
 }
 
-// copyMachineName is, in SQL, the name of the copy a's machine: of its live
-// sign-in when it has one, else of its latest. "" for a copy with no machine.
-func copyMachineName(a string) string {
-	return `COALESCE((SELECT cn.name FROM runners cn WHERE cn.team = ` + a + `.team AND ` + copyMachine(a) + ` != ''
-		AND ` + machineColOf("cn") + ` = ` + copyMachine(a) + ` ORDER BY cn.removed IS NOT NULL, cn.seen DESC, cn.id LIMIT 1), '')`
+// jobMachine is workMachine of the job of alias a. A folder job has no workspace,
+// so its machine is the one it names.
+func jobMachine(a string) string {
+	return workMachine(a+".team", jobCopyKey(a), `json_extract(`+a+`.spec, '$.machine')`)
+}
+
+// machineGone is, in SQL, that machine of team was removed: a sign-in of it was,
+// and none holds it now. NULL and "" are never gone, nor is a machine no sign-in
+// ever named.
+func machineGone(team, machine string) string {
+	return `(` + machine + ` != '' AND EXISTS (SELECT 1 FROM runners cr WHERE cr.team = ` + team + `
+		AND cr.removed IS NOT NULL AND ` + machineColOf("cr") + ` = ` + machine + `)
+		AND NOT EXISTS (SELECT 1 FROM runners cg WHERE cg.team = ` + team + `
+		AND cg.removed IS NULL AND ` + roleColOf("cg") + ` = '' AND ` + machineColOf("cg") + ` = ` + machine + `))`
+}
+
+// machineName is, in SQL, the name of machine of team: of its live sign-in when it
+// has one, else of its latest. "" for no machine.
+func machineName(team, machine string) string {
+	return `COALESCE((SELECT cn.name FROM runners cn WHERE cn.team = ` + team + ` AND ` + machine + ` != ''
+		AND ` + machineColOf("cn") + ` = ` + machine + ` ORDER BY cn.removed IS NOT NULL, cn.seen DESC, cn.id LIMIT 1), '')`
 }
 
 // roleCol is a runner row's role in SQL: empty for a runner, RoleConnector for a
@@ -156,8 +179,9 @@ func machineRowTx(tx *sql.Tx, team, machine string) (string, error) {
 }
 
 // ErrMachineHeld: a report names another machine than its sign-in's, or a
-// sign-in that named no machine names one another sign-in holds. Only a new
-// sign-in the person approves moves a machine (adoptMachineTx).
+// sign-in that named no machine names one another sign-in holds, or a removed
+// one of another key's. Only a new
+// sign-in with a code made for it moves a machine (adoptMachineTx).
 var ErrMachineHeld = errors.New("queue: the machine belongs to another sign-in")
 
 // reportMachineTx checks the machine a report of runner row id names against
@@ -181,6 +205,25 @@ func reportMachineTx(tx *sql.Tx, team, id, was string, rep *Capabilities) (bool,
 		return false, fmt.Errorf("queue: read runners: %w", err)
 	}
 	if n > 0 {
+		return false, ErrMachineHeld
+	}
+	// A removed one is claimed by a sign-in of a key it belongs to alone, as a
+	// join takes it back.
+	var key string
+	if err := tx.QueryRow(`SELECT key FROM runners WHERE id = ?`, id).Scan(&key); err != nil {
+		return false, fmt.Errorf("queue: read runner: %w", err)
+	}
+	if key == "" {
+		return true, nil // the root's
+	}
+	may, err := mayTakeTx(tx, team, key, ids.MachineID(got))
+	if errors.Is(err, ErrTreeRevoked) {
+		may, err = false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !may {
 		return false, ErrMachineHeld
 	}
 	return true, nil
@@ -212,7 +255,7 @@ func liveMachineTx(tx *sql.Tx, team, id, machine string, now time.Time) error {
 // machine's turns at once, and the older rows are retired (removed): their
 // tokens work no more. The machine's copies move nowhere: they are the
 // machine's (copyMachine), so id takes their sessions' turns as it is. It is
-// called only where a sign-in is let in (ApproveLoginBy, RegisterRunner),
+// called only where a sign-in is let in (Join, RegisterRunner),
 // never on a report.
 //
 // It answers how many open copies of the machine's sessions are on no machine
@@ -258,25 +301,27 @@ func strandedTx(tx *sql.Tx, team, machine string) (int, error) {
 // again (runners_gone). Marks of the older rows not yet told stay on them
 // and are told from there, before id's, as their numbers are lower: the
 // machine's gone and back still take turns, its last one its state. The
-// only paths that take over a machine come here: an approved sign-in and an
+// only paths that take over a machine come here: a join and an
 // enroll (adoptMachineTx). A report never takes one over (reportMachineTx).
 func takeOverTx(tx *sql.Tx, team, id, machine string, now int64) error {
-	rows, err := tx.Query(`SELECT id, at_once, gone FROM runners WHERE team = ? AND id != ? AND removed IS NULL
+	rows, err := tx.Query(`SELECT id, at_once, gone, seen FROM runners WHERE team = ? AND id != ? AND removed IS NULL
 		AND `+roleCol+` = '' AND `+machineCol+` = ? ORDER BY seen DESC, id`, team, id, machine)
 	if err != nil {
 		return fmt.Errorf("queue: read runners: %w", err)
 	}
 	var older []any
 	var carried, absent sql.NullInt64
+	var seen int64
 	for rows.Next() {
 		var o string
 		var n, g sql.NullInt64
-		if err := rows.Scan(&o, &n, &g); err != nil {
+		var at int64
+		if err := rows.Scan(&o, &n, &g, &at); err != nil {
 			rows.Close()
 			return fmt.Errorf("queue: read runners: %w", err)
 		}
 		if len(older) == 0 {
-			absent = g
+			absent, seen = g, at
 		}
 		older = append(older, o)
 		if !carried.Valid && n.Valid {
@@ -295,6 +340,12 @@ func takeOverTx(tx *sql.Tx, team, id, machine string, now int64) error {
 		if _, err := tx.Exec(`UPDATE runners SET at_once = ? WHERE id = ?`, carried.Int64, id); err != nil {
 			return fmt.Errorf("queue: write runner: %w", err)
 		}
+	}
+	// The machine was last seen when its older sign-in was, until this one asks:
+	// so one that never does is still told gone (MarkGone). Before gone is
+	// carried, since a write of seen after it is a return (runners_back).
+	if _, err := tx.Exec(`UPDATE runners SET seen = ? WHERE id = ? AND seen < ?`, seen, id, seen); err != nil {
+		return fmt.Errorf("queue: write runner: %w", err)
 	}
 	if absent.Valid {
 		if _, err := tx.Exec(`UPDATE runners SET gone = ?, went = ? WHERE id = ?`, absent.Int64, absent.Int64, id); err != nil {

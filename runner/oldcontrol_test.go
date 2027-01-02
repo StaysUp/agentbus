@@ -69,7 +69,10 @@ func TestOldControlOf(t *testing.T) {
 		version, why, mine string
 		guide, want        string
 	}{
-		"0.7.7":                      {400, "", refusal077, "0.7.8", guide077, "AgentBus 0.7.7, older than this one (0.7.8)"},
+		"0.7.7": {400, "", refusal077, "0.7.8", guide077, "AgentBus 0.7.7, older than this one (0.7.8)"},
+		// 0.7.8 hands a runner that reports no wall no boxed turn, and says nothing of
+		// it: a runner of this release must be refused there (jobs.ProtocolVersion, 28).
+		"0.7.8":                      {400, "", strings.Replace(refusal077, "26", "27", 1), "0.8.0", strings.Replace(guide077, "0.7.7", "0.7.8", 1), "AgentBus 0.7.8, older than this one (0.8.0)"},
 		"no guide":                   {400, "", refusal077, "0.7.8", "", "older than this AgentBus (0.7.8)"},
 		"a source build":             {400, "", refusal077, "dev", guide077, "AgentBus 0.7.7, older than this AgentBus"},
 		"neither known":              {400, "", refusal077, "dev", "# AgentBus dev: the guide\n", "older than this AgentBus"},

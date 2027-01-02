@@ -144,7 +144,7 @@ func TestAgentModelChangeKeepsClaudeHistory(t *testing.T) {
 	home := t.TempDir()
 	svc := runServiceWith(t, home, nil, 0, upstream.URL, false)
 	tok := readToken(t, home)
-	fields := map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "Chief", "harness": "claude", "access": "subscription", "model": "claude-x"}
+	fields := map[string]any{"home": "person", "mode": "direct", "name": "Chief", "harness": "claude", "access": "subscription", "model": "claude-x"}
 	agent := saveAgentModel(t, svc, tok, fields)
 
 	ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
@@ -194,7 +194,7 @@ func TestAgentModelChangeKeepsCodexHistory(t *testing.T) {
 	home := t.TempDir()
 	svc := runServiceVendors(t, home, nil, 0, "http://127.0.0.1:1", chatgpt.URL, false)
 	tok := readToken(t, home)
-	fields := map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "Builder", "harness": "codex", "access": "subscription", "model": "gpt-x"}
+	fields := map[string]any{"home": "person", "mode": "direct", "name": "Builder", "harness": "codex", "access": "subscription", "model": "gpt-x"}
 	agent := saveAgentModel(t, svc, tok, fields)
 
 	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", freshCodexBody(th1, "one"))
@@ -241,10 +241,10 @@ func TestAgentModelChangeKeepsOpencodeHistory(t *testing.T) {
 	home := t.TempDir()
 	svc := openRouterServiceReplay(t, home, upstream.URL+"/api")
 	tok := readToken(t, home)
-	fields := map[string]any{"home": "person", "mode": "direct", "box": "none", "name": "GLM", "harness": "opencode", "access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}
+	fields := map[string]any{"home": "person", "mode": "direct", "name": "GLM", "harness": "opencode", "access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}
 	agent := saveAgentModel(t, svc, tok, fields)
 
-	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("one"))
+	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("@PROMPT@"))
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("turn 1: %d %s", code, raw)
@@ -256,7 +256,7 @@ func TestAgentModelChangeKeepsOpencodeHistory(t *testing.T) {
 
 	report := t.TempDir() + "/report"
 	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
-	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", strings.Replace(freshOpencodeBody("which word?"), `"model":"z-ai/glm-5.3-flash"`, `"model":"z-ai/glm-5.4"`, 1))
+	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", strings.Replace(freshOpencodeBody("@PROMPT@"), `"model":"z-ai/glm-5.3-flash"`, `"model":"z-ai/glm-5.4"`, 1))
 	second := nextTurnNamingNoAgent(t, svc, tok, session, "which word?")
 	checkNewModel(t, svc, session, first, second, agent, "z-ai/glm-5.4", readReport(t, report))
 
@@ -273,9 +273,9 @@ func TestAgentModelChangeKeepsOpencodeHistory(t *testing.T) {
 	}
 	want := []string{
 		`{"role":"system","content":"You are opencode."}`,
-		`{"role":"user","content":"one"}`,
+		`{"role":"user","content":` + quoteJSON(toldGLM("one")) + `}`,
 		`{"role":"assistant","content":"Noted: kiwi."}`,
-		`{"role":"user","content":"which word?"}`,
+		`{"role":"user","content":` + quoteJSON(toldGLM("which word?")) + `}`,
 	}
 	var got []string
 	for _, m := range req.Messages {

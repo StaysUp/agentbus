@@ -1,6 +1,6 @@
 package: builder
 kind: agent
-version: 6
+version: 7
 title: Builder
 description: |
   Builds one scoped piece of work.
@@ -25,7 +25,6 @@ needs:
         on: "Integration::*"
         except: ["Integration::github"]
       - action: permissions
-        except: [box]
 spec:
   name: Builder
   description: |

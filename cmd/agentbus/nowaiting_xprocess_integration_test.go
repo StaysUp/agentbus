@@ -20,10 +20,9 @@ import (
 // separate runner. Control starts, with nothing said, on a data folder 0.7.3
 // left, whose settings ask before every command, forbid git push and hold the
 // Agents may apply switch; a cost cap too. The model then asks to run git push:
-// in the folder as it is and in a copy the agent gets the call as the model wrote
-// it, so its turn ends well, and the record holds the call and no refusal and no
-// approval. A workspace 0.7.3 made as a Sandbox one runs its next turn as Copy,
-// in the Copy wall.
+// a starter and a saved agent each get the call as the model wrote it, so the turn
+// ends well, and the record holds the call and no refusal and no approval. A
+// workspace 0.7.3 made as a Sandbox one reads as Copy.
 func TestXProcNoCommandIsReadAndNoCallWaits(t *testing.T) {
 	t.Parallel()
 	upstream := bashStreamUpstream(t, func() string { return "git push --force origin main" })
@@ -32,7 +31,6 @@ func TestXProcNoCommandIsReadAndNoCallWaits(t *testing.T) {
 	x.setAgentEnv("ABTEST_FAKE_CALL=1") // the agent makes one model call
 	folder := realTemp(t)
 	x.addRunner("far", folder)
-	waitWallReport(t, x, "far")
 	fs := x.folders()
 
 	in := func() (workspace, session string) {
@@ -50,8 +48,8 @@ func TestXProcNoCommandIsReadAndNoCallWaits(t *testing.T) {
 		return workspace, sc["session"].(string)
 	}
 	_, direct := in()
-	_, inBox := in()
-	boxed := boxedAgent(t, x, map[string]any{"name": "Boxed", "harness": "claude", "access": "subscription"})
+	_, saved := in()
+	agent := claudeAgent(t, x, "Saved")
 	sandboxWS := x.copyWorkspaceOf(folders.Ref(folder), fs[0].Machine) // a copy left by a release before 0.7.7
 
 	// What 0.7.3 stored.
@@ -79,11 +77,11 @@ func TestXProcNoCommandIsReadAndNoCallWaits(t *testing.T) {
 		t.Errorf("a workspace made as sandbox: %d %s, want mode copy", code, raw)
 	}
 
-	for _, c := range []struct{ name, session, wall string }{
-		{"direct", direct, `"wall":{"level":"direct"}`},
-		{"in the box", inBox, `"wall":{"level":"copy","engine":"srt"`},
+	for _, c := range []struct{ name, session, agent string }{
+		{"a starter", direct, "claude"},
+		{"a saved agent", saved, agent},
 	} {
-		code, st := x.startTurnX(map[string]any{"session": c.session, "agent": map[string]string{"direct": "claude", "in the box": boxed}[c.name], "prompt": "do a thing"})
+		code, st := x.startTurnX(map[string]any{"session": c.session, "agent": c.agent, "prompt": "do a thing"})
 		if code/100 != 2 || st.Turn == "" {
 			t.Fatalf("%s: a turn: %d %+v", c.name, code, st)
 		}
@@ -98,8 +96,8 @@ func TestXProcNoCommandIsReadAndNoCallWaits(t *testing.T) {
 				t.Errorf("%s: the record holds a %s", c.name, kind)
 			}
 		}
-		if !strings.Contains(events, c.wall) {
-			t.Errorf("%s: the turn's start does not record %s", c.name, c.wall)
+		if !strings.Contains(events, `"wall":{"level":"direct"}`) {
+			t.Errorf("%s: the turn's start does not record that it had no wall", c.name)
 		}
 	}
 }

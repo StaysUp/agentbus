@@ -32,7 +32,7 @@ func TestRunnerReadsOnlyItsOwnSession(t *testing.T) {
 	t.Cleanup(func() { st.Close() })
 	now := time.Now().UTC()
 	for _, e := range []event.Event{
-		{ID: "e1", Kind: event.TurnStarted, Session: own, Turn: "t_own", Time: now},
+		{ID: "e1", Kind: event.TurnStarted, Session: own, Turn: "t_own", Time: now, Context: "told, ", Text: "the words"},
 		{ID: "e2", Kind: event.TurnStarted, Session: "other", Turn: "t_other", Time: now},
 		{ID: "e3", Kind: event.ModelRequested, Session: "other", Turn: "t_other", Exchange: "x-other", Time: now},
 	} {
@@ -59,6 +59,12 @@ func TestRunnerReadsOnlyItsOwnSession(t *testing.T) {
 	}
 	if code, out := read(HistoryRead{Op: ReadSessionTurns, Session: own}); code != 200 || string(out.Value) != `["t_own"]` {
 		t.Fatalf("its own session's turns: %d %s", code, out.Value)
+	}
+	// A turn's message comes with where the person's own words begin in it.
+	var start TurnStartValue
+	if code, out := read(HistoryRead{Op: ReadTurnStart, Session: own, Turn: "t_own"}); code != 200 || json.Unmarshal(out.Value, &start) != nil ||
+		start.Prompt != "told, the words" || start.Context != len("told, ") {
+		t.Errorf("turn_start: %d %s", code, out.Value)
 	}
 	if code, _ := read(HistoryRead{Op: ReadSessionTurns, Session: "other"}); code != 403 {
 		t.Fatalf("another session's turns: %d, want 403", code)

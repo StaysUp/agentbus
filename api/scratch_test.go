@@ -24,7 +24,7 @@ func scratchEnv(t *testing.T) (e *env, grants map[string]run.Grant) {
 	grants = map[string]run.Grant{}
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, grants)
 	saveWorker(t, e, `{"name":"Writer","harness":"claude","access":"subscription","mode":"direct"}`)
-	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Open","harness":"claude","access":"subscription","mode":"direct","box":"none"}`))
+	saveAgent(t, e, "POST", "/api/v0/agents", packagestest.Agent(`{"name":"Open","harness":"claude","access":"subscription","mode":"direct"}`))
 	held, m := e.folderRef(t, namedDir(t, "held"))
 	s := e.makeSession(t, e.makeWorkspace(t, held, m, false))
 	grants["tok_direct"] = asTurn(t, e, run.Grant{Session: s, Root: s}, "Writer")
@@ -50,7 +50,7 @@ func TestAFirstTurnNeedsOnlyAnAgentAndAPrompt(t *testing.T) {
 	code, _, raw := postTurnBody(t, e, body)
 	st := startedOf(t, code, raw)
 	j := turnJob(t, e, st.Turn)
-	if s := j.Spec; string(s.Scratch) != st.Session || string(s.Workspace) != st.Session || s.FolderRef != "" || s.Folder != "" || s.Machine != "" || s.NotUsable != "" || s.Wall != queue.WallCopy {
+	if s := j.Spec; string(s.Scratch) != st.Session || string(s.Workspace) != st.Session || s.FolderRef != "" || s.Folder != "" || s.Machine != "" || s.NotUsable != "" || s.AgentBox != "none" {
 		t.Fatalf("the job's place: %+v", s)
 	}
 	if now := leftNow(t, e); now.workspaces != before.workspaces || now.sessions != before.sessions+1 {
