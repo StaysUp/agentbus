@@ -1088,17 +1088,20 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 // resumeTold are the instructions that began the conversation of the session's latest
 // resume id. It began with the newest run that gave a resume id and did not itself
 // resume: a run that gave none began nothing a later turn can resume. What that run
-// was told is in the context.added between its start and its end.
+// was told is in the context.added between its start and its end. Every turn reads
+// this, so a run's other events are found by its turn, never by a walk of the
+// session: a walk for each run took seconds at 1,000 turns.
 func (s *Store) resumeTold(session string) ([]string, error) {
 	rows, err := s.r.Query(`WITH began AS (
 			SELECT r.seq AS start, g.seq AS end, g.turn AS turn
-			FROM events g JOIN events r ON r.session = g.session AND r.kind = 'run.started'
+			FROM events g INDEXED BY events_session_kind CROSS JOIN events r INDEXED BY events_turn_kind
+				ON r.session = ?1 AND r.turn = g.turn AND r.kind = 'run.started'
 				AND json_extract(r.data, '$.hold') = json_extract(g.data, '$.hold')
 			WHERE g.session = ?1 AND g.kind = 'run.ended' AND json_extract(g.data, '$.resume_id') IS NOT NULL
-				AND NOT EXISTS(SELECT 1 FROM events t WHERE t.session = ?1 AND t.turn = g.turn AND t.kind = 'turn.started'
+				AND NOT EXISTS(SELECT 1 FROM events t INDEXED BY events_turn_kind WHERE t.session = ?1 AND t.turn = g.turn AND t.kind = 'turn.started'
 					AND json_extract(t.data, '$.continuity') = 'resume')
 			ORDER BY g.seq DESC LIMIT 1)
-		SELECT json_extract(p.value, '$.text') FROM began JOIN events a ON a.session = ?1 AND a.turn = began.turn
+		SELECT json_extract(p.value, '$.text') FROM began CROSS JOIN events a INDEXED BY events_turn_kind ON a.session = ?1 AND a.turn = began.turn
 			AND a.kind = 'context.added' AND a.seq > began.start AND a.seq < began.end, json_each(a.data, '$.added') p
 		WHERE json_extract(p.value, '$.kind') = '`+event.AddedInstructions+`' ORDER BY a.seq, p.key`, session)
 	if err != nil {
