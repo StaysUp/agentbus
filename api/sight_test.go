@@ -577,6 +577,7 @@ func TestTheAskedReadsTheTurnThatAsked(t *testing.T) {
 	turn := "/api/v0/turns/" + a.turn
 	for path, want := range map[string]int{
 		turn: http.StatusOK, turn + "/tools": http.StatusOK, turn + "/tools?session=" + a.session: http.StatusOK, turn + "/calls": http.StatusOK,
+		turn + "/reply": http.StatusOK, "/api/v0/turns/" + other + "/reply": http.StatusNotFound,
 		turn + "/context": http.StatusNotFound, turn + "/processes": http.StatusNotFound, turn + "/calls/x": http.StatusNotFound,
 		"/api/v0/turns/" + other: http.StatusNotFound, "/api/v0/turns/" + other + "/tools": http.StatusNotFound, "/api/v0/turns/" + a.runTurn: http.StatusNotFound,
 		"/api/v0/sessions/" + a.session: http.StatusNotFound, "/api/v0/sessions/" + a.session + "/events": http.StatusNotFound,

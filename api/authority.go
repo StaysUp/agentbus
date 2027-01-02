@@ -536,7 +536,7 @@ func (rt *route) missing(ask question) string {
 // ofAsker are the reads of a turn that hold what that turn did and nothing of the
 // session's others: what a turn may read of the turn that asked it. A call's context is
 // none, since it holds the turns before.
-var ofAsker = map[string]bool{"getTurn": true, "turnCalls": true, "turnTools": true, "turnRecord": true}
+var ofAsker = map[string]bool{"getTurn": true, "turnReply": true, "turnCalls": true, "turnTools": true, "turnRecord": true}
 
 // askedBy says turn id of session is the turn that asked for c's own.
 func (a *API) askedBy(c *caller, id, session string) (bool, error) {
