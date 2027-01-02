@@ -6,6 +6,7 @@ package replay
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/staysup/agentbus/adapter/openai"
@@ -280,11 +281,7 @@ func (claude) withSummary(ctx []json.RawMessage, first json.RawMessage, text str
 // codex: OpenAI Responses input items.
 
 func (codex) isPrompt(m json.RawMessage, prompt string) bool {
-	if !openai.IsPrompt(m) {
-		return false
-	}
-	s, ok := openai.PromptText(m)
-	return ok && samePrompt(s, prompt)
+	return slices.ContainsFunc(codex{}.promptTexts(m), func(s string) bool { return samePrompt(s, prompt) })
 }
 
 // shorten: a function_call_output or custom_tool_call_output's output, or a

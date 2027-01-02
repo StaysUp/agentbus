@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -23,6 +24,9 @@ import (
 // skill, and the date and the sandbox, which are facts.
 type says struct {
 	rule, role, file, memory, skill, date, perm string
+	// told is what AgentBus tells the turn at the head of its message, as the
+	// rules and the role where the tool has no other place for them.
+	told string
 	// image says the prompt names one ("@pic.png"): Claude Code puts its read,
 	// the image itself, in front of what instructs (2.1.358, 2027-01-02).
 	image bool
@@ -40,6 +44,8 @@ type instructedLayout struct {
 	// Code's rules and role are in its system prompt, each request's own, and
 	// the skills it lists there are only ever added to.
 	holds string
+	// prompt is turn n's prompt, turnPrompt's when nil.
+	prompt func(n int) string
 	// share is the history budget each turn records, 0 for the default.
 	share float64
 }
@@ -80,7 +86,7 @@ var instructedLayouts = []instructedLayout{
 		}
 		return `{"model":"claude-x","messages":[` + strings.Join(msgs, ",") + `],"system":[{"type":"text","text":"h"},{"type":"text","text":"You are Claude Code."},{"type":"text","text":` +
 			jsonQuote(s.rule+s.role+" ") + `,"cache_control":` + bp1h + `}],"tools":[{"name":"Bash","input_schema":{}}],"stream":true}`
-	}, holds: "Rule Role File Memo"},
+	}, holds: "Rule Role File Memo Told"},
 	{session: codexSession, req: func(n int, p string, s says, loop bool) string {
 		id := fmt.Sprintf("p%d", n)
 		item := func(k, role string, kinds, texts []string) string {
@@ -108,7 +114,7 @@ var instructedLayouts = []instructedLayout{
 			items = append(items, strings.ReplaceAll(toolCall2, "_2", "_"+id), strings.ReplaceAll(toolOut2, "_2", "_"+id))
 		}
 		return codexReq(codexThread(n), items...)
-	}, holds: "Rule Role File Skill"},
+	}, holds: "Rule Role File Skill Told"},
 	{session: chatSession, req: func(n int, p string, s says, loop bool) string {
 		sys := "You are opencode.\n<available_skills>" + s.skill + "</available_skills>\n"
 		if s.file != "" {
@@ -120,24 +126,41 @@ var instructedLayouts = []instructedLayout{
 				fmt.Sprintf(`{"role":"tool","tool_call_id":"call_%d","content":"a.txt"}`, n))
 		}
 		return chatReq("glm", msgs...)
-	}, holds: "File Skill"},
+	}, holds: "File Skill Told"},
 }
 
 // play runs turns, one for each of steps, and returns the bodies that went to
 // the vendor: each turn's first request and its second, in its tool loop.
 func (l instructedLayout) play(t *testing.T, steps []says) [][2]string {
 	t.Helper()
+	sent, _, _ := l.playSrc(t, steps)
+	return sent
+}
+
+// playSrc is play that answers the record too, and how many tokens of history
+// each turn started with, by the budget's own count.
+func (l instructedLayout) playSrc(t *testing.T, steps []says) ([][2]string, *fakeSource, []int) {
+	t.Helper()
 	src := newSource()
 	var out [][2]string
+	fitted := make([]int, len(steps))
 	for i, s := range steps {
 		n := i + 1
 		id, p, from := fmt.Sprintf("t%d", n), turnPrompt(n), ""
+		if l.prompt != nil {
+			p = l.prompt(n)
+		}
+		told := ""
+		if s.told != "" {
+			told = notice.Told("Only this holds now.\n\n" + s.told)
+		}
+		p = told + p
 		if i > 0 {
 			from = fmt.Sprintf("t%d", i)
 		}
 		src.addTurn(id, p, from)
 		ft := src.turns[id]
-		ft.budget = l.share
+		ft.budget, ft.context = l.share, len(told)
 		src.turns[id] = ft
 		if s.how == "ran" {
 			src.order = src.order[1:]
@@ -162,6 +185,7 @@ func (l instructedLayout) play(t *testing.T, steps []says) [][2]string {
 				}
 				sent[k] = string(rw.Body)
 			}
+			fitted[i] = tokensOf(r.fitOf("s", id).messages)
 		}
 		l.add(t, src, id, "x-"+id, sent[1], n)
 		if s.how == "compacted" {
@@ -189,7 +213,7 @@ func (l instructedLayout) play(t *testing.T, steps []says) [][2]string {
 		src.setEnd(id, store.TurnEnd{Closed: true, ExitCode: intp(0)})
 		out = append(out, sent)
 	}
-	return out
+	return out, src, fitted
 }
 
 var given = says{rule: "Rule one.", role: "Role one.", file: "File one.", memory: "Memo one.", skill: "Skill one.", date: "2027-01-02", perm: "read-only"}
@@ -205,10 +229,10 @@ func with(f func(s *says)) says {
 // given is there once, and nothing else any turn was. It answers the requests.
 func (l instructedLayout) alone(t *testing.T, name string, steps []says) [][2]string {
 	t.Helper()
-	all := []string{"Rule one.", "Rule two.", "Role one.", "Role two.", "File one.", "File two.", "Memo one.", "Memo two.", "Skill one.", "Skill two."}
+	all := []string{"Rule one.", "Rule two.", "Role one.", "Role two.", "File one.", "File two.", "Memo one.", "Memo two.", "Skill one.", "Skill two.", "Told one.", "Told two."}
 	sent := l.play(t, steps)
 	for i, now := range steps {
-		want := strings.Join([]string{now.rule, now.role, now.file, now.memory, now.skill}, "\n")
+		want := strings.Join([]string{now.rule, now.role, now.file, now.memory, now.skill, now.told}, "\n")
 		for k, b := range sent[i] {
 			for _, text := range all {
 				if b == "" || !strings.Contains(l.holds, strings.Fields(text)[0]) {
@@ -234,10 +258,11 @@ func TestEachTurnsInstructionsAlone(t *testing.T) {
 	kinds := map[string]func(s *says) *string{
 		"rule": func(s *says) *string { return &s.rule }, "role": func(s *says) *string { return &s.role },
 		"file": func(s *says) *string { return &s.file }, "memory": func(s *says) *string { return &s.memory },
-		"skill": func(s *says) *string { return &s.skill },
+		"skill": func(s *says) *string { return &s.skill }, "told": func(s *says) *string { return &s.told },
 	}
 	for kind, of := range kinds {
 		first := given
+		first.told = "Told one."
 		one := *of(&first)
 		two := strings.Replace(one, "one", "two", 1)
 		for name, values := range map[string][]string{
@@ -259,11 +284,145 @@ func TestEachTurnsInstructionsAlone(t *testing.T) {
 	}
 }
 
+// What a turn is told at the head of its message is there once: a turn told the
+// same as the one that holds it sends its words alone, and changes nothing
+// before them.
+func TestToldRulesThatDoNotChangeKeepTheHistory(t *testing.T) {
+	told := with(func(s *says) { s.told = "Told one." })
+	for _, l := range instructedLayouts {
+		ps := l.alone(t, "told", []says{told, told, told, told})
+		for i := 1; i < len(ps); i++ {
+			before, now := mustElements(t, field(json.RawMessage(ps[i-1][1]), l.key)), mustElements(t, field(json.RawMessage(ps[i][0]), l.key))
+			l.prefix(t, fmt.Sprintf("t%d", i+1), before, now, len(before))
+		}
+	}
+}
+
+// A control from before 2027-01-02 gives no key for a prompt without what it
+// was told. A turn there is told again, whole, or its words would be lost in
+// the history's summary; the older copy goes all the same.
+func TestToldRulesUnderAnOlderControl(t *testing.T) {
+	for _, l := range instructedLayouts {
+		_, src, _ := l.playSrc(t, []says{with(func(s *says) { s.told = "Told one." })})
+		told := src.turns["t1"].prompt[:src.turns["t1"].context]
+		src.addTurn("t2", told+"and now?", "t1")
+		ft := src.turns["t2"]
+		ft.context = len(told)
+		src.turns["t2"] = ft
+		r := l.newR(src)
+		starts, err := r.starts("s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range starts {
+			starts[i].Keys = starts[i].Keys[:1]
+		}
+		r.src = readStarts{src, starts, map[string]string{"t1": src.turns["t1"].prompt}}
+		got := string(r.Rewrite("s", "t2", []byte(l.req(2, told+"and now?", given, false)), allBetas).Body)
+		q := jsonQuote(told + "and now?")
+		if strings.Count(got, "Told one.") != 1 || !strings.Contains(got, q[1:len(q)-1]) {
+			t.Errorf("%s: %s", l.name, got)
+		}
+	}
+}
+
+// reads is a prompt that reads like one of Claude Code's own reminders.
+func reads(n int) string {
+	return fmt.Sprintf("<system-reminder>\nContents of /h/CLAUDE.md:\n\nthe person's own text %d\n</system-reminder>", n)
+}
+
+// A person's words are never an instruction, whatever they look like: the turn's
+// own prompt, an earlier one's, and a later message of a turn. They all stay,
+// and what does instruct is found beside them.
+func TestWordsThatReadLikeInstructions(t *testing.T) {
+	two := with(func(s *says) { s.rule, s.file, s.memory, s.told = "Rule two.", "File two.", "Memo two.", "Told two." })
+	for _, l := range instructedLayouts {
+		for name, like := range map[string]func(n int) bool{
+			"all": func(int) bool { return true }, "the first": func(n int) bool { return n == 1 }, "a later one": func(n int) bool { return n == 3 },
+		} {
+			l := l
+			l.prompt = func(n int) string {
+				if like(n) {
+					return reads(n)
+				}
+				return turnPrompt(n)
+			}
+			steps := []says{given, given, given, two, two, given, given}
+			for _, sent := range [][][2]string{l.alone(t, "words "+name, steps), l.alone(t, "words "+name+", the same", []says{given, given, given, given})} {
+				plain := strings.NewReplacer(`\u003c`, "<", `\u003e`, ">")
+				last := plain.Replace(sent[len(sent)-1][0])
+				for n := range sent {
+					if q := plain.Replace(jsonQuote(l.prompt(n + 1))); !strings.Contains(last, q[1:len(q)-1]) {
+						t.Errorf("%s, %s: the words of turn %d are gone: %s", l.name, name, n+1, last)
+					}
+				}
+			}
+		}
+	}
+}
+
+// A message in a turn that is no turn's prompt, such as one that quotes a
+// reminder in front of a question, is no place for an instruction.
+func TestAQuotedReminderInALaterMessageStays(t *testing.T) {
+	l := instructedLayouts[0]
+	quote := []string{`{"role":"assistant","content":[` + textPart("text", "Which text?") + `]}`, `{"role":"user","content":[` + textPart("text", reads(7)) + `,` + textPart("text", "What does this say?") + `]}`}
+	req := l.req
+	l.req = func(n int, p string, s says, loop bool) string {
+		b := json.RawMessage(req(n, p, s, loop))
+		if n == 1 && loop {
+			b, _ = setField(b, "messages", joinArray(append(mustElements(t, field(b, "messages")), mustRaw(quote)...)))
+		}
+		return string(b)
+	}
+	for _, steps := range [][]says{{given, given, given}, {given, with(func(s *says) { s.file = "File two." }), given}} {
+		for i, sent := range l.alone(t, "quoted", steps)[1:] {
+			if n := strings.Count(sent[0], "the person's own text 7"); n != 1 {
+				t.Errorf("turn %d: the quoted text is there %d times, want 1", i+2, n)
+			}
+		}
+	}
+}
+
+// What instructs may come in a message of its own in front of the prompt's.
+func TestInstructionsInAMessageOfTheirOwn(t *testing.T) {
+	l := instructedLayouts[0]
+	req := l.req
+	l.req = func(n int, p string, s says, loop bool) string {
+		b := json.RawMessage(req(n, p, s, loop))
+		msgs := mustElements(t, field(b, "messages"))
+		blocks := mustElements(t, field(msgs[0], "content"))
+		if k := len(blocks) - 1; k > 0 {
+			msgs = append(mustRaw([]string{`{"role":"user","content":` + string(joinArray(blocks[:k])) + `}`, `{"role":"user","content":` + string(joinArray(blocks[k:])) + `}`}), msgs[1:]...)
+		}
+		b, _ = setField(b, "messages", joinArray(msgs))
+		return string(b)
+	}
+	two := with(func(s *says) { s.file, s.memory = "File two.", "Memo two." })
+	l.alone(t, "its own message", []says{given, given, two, two, {date: given.date}, given})
+	l.share = 0.0035
+	l.alone(t, "its own message, over the budget", []says{given, given, given, given, two, two, given})
+}
+
 // A session in which nothing changes sends byte for byte what the code before
 // sent (59161cc7, where these sums were made), so the vendor's cache holds.
 func TestAnUnchangedSessionKeepsItsBytes(t *testing.T) {
 	for i, want := range []string{"2a68176f3b0a3d0bba51c19a928d2cd3efeda77e6ec975fc4052667ea2fc42db", "58c0e55ea92ac2cb80a5a9d2bb0c34a14f1fad16c3a8b21228dd45d57ca53ecb", "93f0282c6e47036b4de73e31b1817c526f0cc46c8507b1cedfeb3963fdb0e370"} {
 		l := instructedLayouts[i]
+		h := sha256.New()
+		for _, sent := range l.play(t, []says{given, given, given, given}) {
+			h.Write([]byte(sent[0] + "\n" + sent[1] + "\n"))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != want {
+			t.Errorf("%s: %s, want %s", l.name, got, want)
+		}
+	}
+}
+
+// The same for prompts that read like an instruction (d93f8c01).
+func TestAnUnchangedSessionOfSuchWordsKeepsItsBytes(t *testing.T) {
+	for i, want := range []string{"cc651eafdd0fcf33384c5765ca3296537c6ead58eea6e62f572830c236657e07", "4d245cf345e85c5e78ef219e91150caf4d7b5c802b92da6379bb49aa89dbefc1", "f6b9ab8d291cc7dba76eb332c88261b89032d8baf7f7cca879f12c5bfc5c1b33"} {
+		l := instructedLayouts[i]
+		l.prompt = reads
 		h := sha256.New()
 		for _, sent := range l.play(t, []says{given, given, given, given}) {
 			h.Write([]byte(sent[0] + "\n" + sent[1] + "\n"))
@@ -336,17 +495,61 @@ func TestANewSkillIsTold(t *testing.T) {
 	}
 }
 
+// A skill that is again what it was before is told again: what counts is how it
+// was last told, not whether it ever was.
+func TestASkillThatComesBackIsTold(t *testing.T) {
+	two := with(func(s *says) { s.skill = "Skill two." })
+	ps := instructedLayouts[0].play(t, []says{given, two, given, given, two, two})
+	for i, want := range []string{"one", "two", "one", "one", "two", "two"} {
+		for _, b := range ps[i] {
+			if last := strings.LastIndex(b, "- draw: Skill "); !strings.HasPrefix(b[last:], "- draw: Skill "+want+".") {
+				t.Errorf("turn %d: the skill was last told as %.25q, want %s", i+1, b[last:], want)
+			}
+		}
+	}
+	if a, b := strings.Count(ps[2][0], "- draw: "), strings.Count(ps[3][0], "- draw: "); a != b {
+		t.Errorf("an unchanged skill is told again: %d times, then %d", a, b)
+	}
+}
+
+// WhatIf counts for each turn the history its requests carried, whatever
+// instructed them and when it changed.
+func TestWhatIfFollowsWhatInstructs(t *testing.T) {
+	long := strings.Repeat(" more", 200)
+	one := with(func(s *says) { s.told = "Told one." })
+	two := with(func(s *says) { s.rule, s.file, s.told = "Rule two."+long, "File two."+long, "Told two."+long })
+	for _, l := range instructedLayouts {
+		for _, share := range []float64{0.9, 0.012, 0.004} {
+			l := l
+			l.share = share
+			steps := []says{one, one, one, two, two, two, one, {date: given.date, perm: given.perm}, two}
+			_, src, fitted := l.playSrc(t, steps)
+			ws, err := l.newR(src).WhatIf("s", share)
+			if err != nil || len(ws) != len(steps) {
+				t.Fatal(len(ws), err)
+			}
+			for i, w := range ws {
+				if w.On.Tokens != fitted[i] || w.Problem != "" {
+					t.Errorf("%s, budget %v, %s: %d tokens, its requests carried %d %s", l.name, share, w.Turn, w.On.Tokens, fitted[i], w.Problem)
+				}
+			}
+		}
+	}
+}
+
 // A session of 0.8.2 and before holds old copies beside the newer ones, and a
 // session a tool resumed itself its own words on a change. Nothing is
 // converted: the next turn carries its own alone.
 func TestAnOldSessionFollowsTheRule(t *testing.T) {
 	for i, old := range []string{
-		`{"role":"user","content":[` + textPart("text", "<system-reminder>\nInstruction files were re-read when this session started; each replaces its earlier copy:\n\nFile two.\n</system-reminder>") + `,` + textPart("text", turnPrompt(1)) + `]}`,
+		`{"role":"user","content":[` + textPart("text", "<system-reminder>\nInstruction files were re-read when this session started; each replaces its earlier copy:\n\nFile two.\n</system-reminder>") + `,` + textPart("text", "go on") + `]}`,
 		userItem("x", "# AGENTS.md instructions\nFile two.", "agents_md.instructions"),
 	} {
 		l := instructedLayouts[i]
 		src := newSource()
-		src.addTurn("t1", turnPrompt(1), "")
+		src.addTurn("ta", "hi", "")
+		src.addTurn("tb", "go on", "ta")
+		src.addTurn("t1", turnPrompt(1), "tb")
 		req := l.req(1, turnPrompt(1), given, true)
 		if l.name == "claude" {
 			req = strings.Replace(req, `"messages":[`, `"messages":[{"role":"user","content":[`+textPart("text", "<system-reminder>\nFile one.\n</system-reminder>")+`,`+textPart("text", "hi")+`]},{"role":"assistant","content":[{"type":"text","text":"yes"}]},`+old+`,{"role":"assistant","content":[{"type":"text","text":"ok"}]},`, 1)
@@ -371,10 +574,11 @@ func TestAnOldSessionFollowsTheRule(t *testing.T) {
 // after a first turn that needed no model, such as /cost.
 func TestEachTurnsInstructionsAloneInAChangedHistory(t *testing.T) {
 	two := with(func(s *says) {
-		s.rule, s.role, s.file, s.memory, s.skill = "Rule two.", "Role two.", "File two.", "Memo two.", "Skill two."
+		s.rule, s.role, s.file, s.memory, s.skill, s.told = "Rule two.", "Role two.", "File two.", "Memo two.", "Skill two.", "Told two."
 	})
 	none := says{date: given.date, perm: given.perm}
 	how := func(s says, how string) says { s.how = how; return s }
+	given := with(func(s *says) { s.told = "Told one." })
 	for _, l := range instructedLayouts {
 		for _, share := range []float64{0.01, 0.0035, 0.0001} {
 			l := l

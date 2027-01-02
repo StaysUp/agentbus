@@ -25,7 +25,7 @@ import (
 // area review kept finding new cases in, round after round, while five
 // callers each had a check of their own (CodeRabbit, 2026-12-01 to 12-14).
 var shapeReaders = map[string]bool{
-	"freshLayout": true, "personsMessage": true, "personEnd": true, "chatPromptAt": true,
+	"freshLayout": true, "personsMessage": true, "chatPromptAt": true,
 	"hasPrompt": true, "identityOf": true, "threadOf": true, "chatIdentity": true,
 	"IsPrompt": true, "PromptText": true,
 }
@@ -35,7 +35,7 @@ var shapeReaders = map[string]bool{
 // its other rules (summarised, in order.go). isPrompt asks of one message of
 // a history, not of a request, whether it is a person's.
 var shapeCallers = map[string]bool{
-	"freshLayout": true, "personEnd": true, "chatPromptAt": true, "summarised": true, "isPrompt": true,
+	"freshLayout": true, "chatPromptAt": true, "summarised": true, "isPrompt": true,
 }
 
 func TestOnlyTheParserReadsARequestsShape(t *testing.T) {
@@ -104,7 +104,7 @@ func TestLiveAndStoredRequestsReadTheSame(t *testing.T) {
 				{"identity", stored.id, live.id}, {"tools", stored.tools, live.tools},
 				{"prompted", stored.prompted, live.prompted}, {"main", stored.main, live.main},
 				{"fresh", stored.fresh, live.fresh}, {"summarised", stored.summarised, live.summarised},
-				{"at", stored.at.at, live.at.at}, {"person", stored.person, live.person},
+				{"at", stored.at.at, live.at.at},
 				{"messages", len(stored.msgs), len(live.msgs)},
 			} {
 				if !reflect.DeepEqual(cmp.got, cmp.want) {
@@ -132,10 +132,13 @@ func TestEnvironmentIsNoStandingContext(t *testing.T) {
 	if !ok || !req.fresh {
 		t.Fatalf("the reminder layout does not read fresh: %+v", req)
 	}
-	if claudeStands(h.messages) {
-		t.Fatal("the environment reads as what instructs the agent")
+	now := instructions{items: claude{}.given(req.msgs, []opening{{at: req.at.at, text: "which word?"}})}
+	_, ready, _, err := r.prepare("s", "t1", h, now, "claude-x", 1)
+	if err != nil {
+		t.Fatal(err)
 	}
-	out, _, err := claude{}.build(req, &history{messages: h.messages, sent: new(sentHistory)}, "which word?")
+	ready.sent = new(sentHistory)
+	out, _, err := claude{}.build(req, ready, "which word?")
 	if err != nil {
 		t.Fatal(err)
 	}

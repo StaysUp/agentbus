@@ -116,8 +116,8 @@ func TestStandingContextFromAPersonsMessageInTwo(t *testing.T) {
 		t.Fatal("the request does not parse")
 	}
 	req := claude{}.parts(in, "which word?")
-	got, err := claudeStanding(req.msgs[:req.person])
-	if want := `[{"type":"text","text":"<system-reminder>ctx</system-reminder>"}]`; err != nil || string(joinArray(got)) != want {
-		t.Fatalf("got %s (%v)\nwant %s", joinArray(got), err, want)
+	got := claude{}.given(req.msgs, []opening{{at: req.at.at, text: "which word?"}})
+	if want := `[{"type":"text","text":"<system-reminder>ctx</system-reminder>"}]`; string(joinArray(got)) != want {
+		t.Fatalf("got %s\nwant %s", joinArray(got), want)
 	}
 }
