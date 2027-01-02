@@ -212,7 +212,7 @@ func TestXProcEachTurnIsInstructedByItsOwnAlone(t *testing.T) {
 				x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + vendor.URL, "AGENTBUS_TEST_CHATGPT_UPSTREAM=" + vendor.URL, "AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + vendor.URL + "/api"})
 				x.setModelKey("openrouter", testORKey)
 				home := realTemp(t)
-				x.setAgentEnv("ABTEST_FAKE_COMPOSE=1", "HOME="+home, "CODEX_HOME=", "CLAUDE_CONFIG_DIR=", "XDG_CONFIG_HOME=")
+				x.setAgentEnv("ABTEST_FAKE_COMPOSE=1", "ABTEST_FAKE_MACHINE_LOGIN="+fakeSubscription, "HOME="+home, "CODEX_HOME=", "CLAUDE_CONFIG_DIR=", "XDG_CONFIG_HOME=")
 				x.runnerArgs = append(x.runnerArgs, fmt.Sprintf("-replay=%v", replay))
 				conf := filepath.Join(home, h.config)
 				if err := os.MkdirAll(conf, 0o700); err != nil {

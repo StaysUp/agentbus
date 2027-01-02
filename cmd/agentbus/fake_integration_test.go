@@ -1102,6 +1102,9 @@ func fakeClaudeCallAfter(b string) {
 	} else if tok := claudeGatewayEnv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.Header.Set("anthropic-beta", "oauth-2025-04-20")
+	} else if tok := os.Getenv("ABTEST_FAKE_MACHINE_LOGIN"); tok != "" && claudeGatewayEnv("CLAUDE_SECURESTORAGE_CONFIG_DIR") == "" {
+		req.Header.Set("Authorization", "Bearer "+tok) // the machine's own login, as above
+		req.Header.Set("anthropic-beta", "oauth-2025-04-20")
 	}
 	status := 0
 	if resp, err := http.DefaultClient.Do(req); err == nil {
