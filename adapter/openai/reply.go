@@ -119,7 +119,7 @@ type seen struct {
 }
 
 // note records one event. The events of a response that carries no item are
-// its created, in-progress, queued and completed events, and ones that are
+// its created, in-progress, queued, metadata and completed events, and ones that are
 // not the response's (codex.rate_limits).
 func (s *seen) note(typ string, index int) {
 	if typ == "response.output_item.added" {
@@ -129,7 +129,7 @@ func (s *seen) note(typ string, index int) {
 		s.added[index] = true
 	}
 	switch typ {
-	case "response.created", "response.in_progress", "response.queued", "response.completed":
+	case "response.created", "response.in_progress", "response.queued", "response.metadata", "response.completed":
 	default:
 		s.output = s.output || strings.HasPrefix(typ, "response.")
 	}

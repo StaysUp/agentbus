@@ -89,6 +89,7 @@ func TestBuildKeepsAnEmptyReplyOnlyWhenNoItemWasSeen(t *testing.T) {
 	quiet := []string{`{"type":"response.created","response":{"status":"in_progress"}}`,
 		`{"type":"response.in_progress","response":{"status":"in_progress"}}`,
 		`{"type":"codex.rate_limits","plan_type":"plus"}`}
+	metadata := `{"type":"response.metadata","sequence_number":5,"response_id":"resp_1","metadata":{"openai_chatgpt_moderation_metadata":{"trimmed":true}}}`
 	added := func(i int) string {
 		return fmt.Sprintf(`{"type":"response.output_item.added","output_index":%d,"item":{"type":"message","id":"m%d","role":"assistant","content":[]}}`, i, i)
 	}
@@ -107,6 +108,11 @@ func TestBuildKeepsAnEmptyReplyOnlyWhenNoItemWasSeen(t *testing.T) {
 		{"a text delta", []string{`{"type":"response.output_text.delta","output_index":0,"delta":"ki"}`}, ""},
 		{"a reasoning event", []string{`{"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"x"}`}, ""},
 		{"an item added and done", []string{added(0), done(0)}, `[` + rMessage + `]`},
+		{"response metadata", []string{metadata}, `[]`},
+		{"response metadata and a rate limit", []string{metadata, `{"type":"codex.rate_limits","plan_type":"plus"}`}, `[]`},
+		{"response metadata and an item added never done", []string{metadata, added(0)}, ""},
+		{"response metadata and a text delta", []string{metadata, `{"type":"response.output_text.delta","output_index":0,"delta":"ki"}`}, ""},
+		{"response metadata and an item added and done", []string{metadata, added(0), done(0)}, `[` + rMessage + `]`},
 	} {
 		events := append(append([]string{}, quiet...), tc.events...)
 		events = append(events, completedEvent(`[]`))
