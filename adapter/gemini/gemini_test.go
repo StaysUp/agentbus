@@ -507,6 +507,25 @@ func TestReplyCut(t *testing.T) {
 	}
 }
 
+// A prompt Google blocks comes with no candidate, only promptFeedback.blockReason:
+// the turn ends refused with that reason, not as a stream that was cut.
+func TestBlockedPromptEndsRefused(t *testing.T) {
+	body := `{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"},"usageMetadata":{"promptTokenCount":12},"modelVersion":"m"}`
+	evs, err := Adapter{}.ResponseEvents(200, "application/json", []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 || evs[0].Error != "" || evs[0].StopReason != "PROHIBITED_CONTENT" ||
+		evs[1].Kind != event.TurnCompleted || evs[1].Outcome != event.Refused || evs[1].StopReason != "PROHIBITED_CONTENT" {
+		t.Fatalf("a blocked prompt: %+v", evs)
+	}
+	other := strings.Replace(body, "PROHIBITED_CONTENT", "OTHER", 1)
+	evs, _ = Adapter{}.ResponseEvents(200, "application/json", []byte(other))
+	if len(evs) < 2 || evs[1].Outcome != event.Refused {
+		t.Fatalf("a prompt blocked for OTHER is still refused: %+v", evs)
+	}
+}
+
 func TestReplyShapes(t *testing.T) {
 	one := `{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"MAX_TOKENS"}]}`
 	evs, err := Adapter{}.ResponseEvents(200, "application/json", []byte(one))
