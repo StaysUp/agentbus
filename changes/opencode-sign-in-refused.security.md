@@ -1,0 +1,1 @@
+- **OpenCode's sign-in is refused in `home_files`**, as Claude's, codex's, agy's and the Gemini CLI's already are: `auth.json` and `opencode.db` are never copied into a session's home, by name or inside a granted folder, wherever OpenCode's data folder is (`$XDG_DATA_HOME/opencode`).

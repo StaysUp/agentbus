@@ -45,3 +45,31 @@ func TestListHome(t *testing.T) {
 		t.Fatalf("ListHome:\n%+v\nwant\n%+v", got, want)
 	}
 }
+
+// OpenCode's login and database are refused wherever its data folder is:
+// named, or inside a granted folder, the default ~/.local/share or a moved
+// XDG_DATA_HOME. The rest of the folder goes.
+func TestListHomeLeavesOpenCodeSignInOut(t *testing.T) {
+	home := t.TempDir()
+	for p, c := range map[string]string{
+		".local/share/opencode/auth.json": "x", ".local/share/opencode/opencode.db": "xy",
+		".local/share/opencode/log/run.log": "abc",
+		"xdg/opencode/auth.json":            "x", "xdg/opencode/opencode.db": "x",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(home, p)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, p), []byte(c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := ListHome(home, []string{"~/.local/share/opencode/auth.json", "~/.local/share/opencode/opencode.db",
+		"~/.local/share/opencode/", "~/xdg/"})
+	want := []queue.HomeFile{
+		{Path: "~/.local/share/opencode/", Kind: "folder", Size: 3, Files: 1},
+		{Path: "~/xdg/", Kind: "folder", Size: 0, Files: 0},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ListHome:\n%+v\nwant\n%+v", got, want)
+	}
+}
