@@ -40,6 +40,37 @@ func sessionAgent(x execer, session ids.SessionID) (ids.AgentID, bool, error) {
 	return ids.AgentID(a.String), a.String != "", nil
 }
 
+// sessionAgentsSQL reads every session's agent, oldest event first, so the
+// first one stored for a session decides, as sessionAgentSQL reads it.
+const sessionAgentsSQL = `SELECT session, json_extract(data, '$.agent_id') FROM events
+	WHERE kind = 'session.agent' AND session <> '' ORDER BY seq`
+
+// SessionAgents is every session's agent, by session, in one read: what a
+// list of workspaces is filtered by agent with (api's listWorkspaces). A
+// session with no agent yet has no entry.
+func (s *Store) SessionAgents() (map[ids.SessionID]ids.AgentID, error) {
+	rows, err := s.r.Query(sessionAgentsSQL)
+	if err != nil {
+		return nil, fmt.Errorf("store: read session agents: %w", err)
+	}
+	defer rows.Close()
+	out := map[ids.SessionID]ids.AgentID{}
+	for rows.Next() {
+		var session string
+		var agent sql.NullString
+		if err := rows.Scan(&session, &agent); err != nil {
+			return nil, fmt.Errorf("store: read session agents: %w", err)
+		}
+		if _, had := out[ids.SessionID(session)]; !had && agent.String != "" {
+			out[ids.SessionID(session)] = ids.AgentID(agent.String)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read session agents: %w", err)
+	}
+	return out, nil
+}
+
 // SetSessionAgent gives session its agent, unless it has one already, and
 // answers the agent it has: agent, or the one an earlier call stored. h is
 // the agent's harness, kept beside it so a session's row reads both from the

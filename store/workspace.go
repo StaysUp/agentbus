@@ -34,6 +34,10 @@ type Workspace struct {
 	// of its checkpoints (workspace.created's made_from). Nil for one made from
 	// its folders.
 	From *event.WorkspaceFrom `json:"from,omitempty" names:"workspace:Workspace,leave" doc:"For a workspace made from another workspace's copy: that workspace and the checkpoint its copy starts from. Its changes are kept in the record and never applied to the folders. Absent for a workspace made from its folders."`
+	// Seq is the seq of its workspace.created: the order Workspaces lists it
+	// in, and the cursor of a page of that list (api's listWorkspaces, before
+	// and next_before). Never shown on the workspace itself.
+	Seq int64 `json:"-"`
 }
 
 // WorkspaceFolder is one folder of a workspace.
@@ -77,9 +81,9 @@ func (s *Store) Workspace(id ids.WorkspaceID) (w Workspace, found bool, err erro
 	var created int64
 	err = s.r.QueryRow(`SELECT json_extract(data, '$.folder'), json_extract(data, '$.folder_ref'),
 			json_extract(data, '$.machine'), COALESCE(json_extract(data, '$.sandbox'), 0), time,
-			json_extract(data, '$.folders'), json_extract(data, '$.made_from')
+			json_extract(data, '$.folders'), json_extract(data, '$.made_from'), seq
 		FROM events WHERE kind = ? AND json_extract(data, '$.workspace') = ? ORDER BY seq LIMIT 1`,
-		string(event.WorkspaceCreated), string(id)).Scan(&folder, &ref, &machine, &sandbox, &created, &list, &from)
+		string(event.WorkspaceCreated), string(id)).Scan(&folder, &ref, &machine, &sandbox, &created, &list, &from, &w.Seq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, false, nil
 	}
