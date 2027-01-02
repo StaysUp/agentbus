@@ -55,19 +55,28 @@ func (r *Replayer) context() gocontext.Context {
 // for it. It runs on its own, under a context of its own, and stops once no
 // call waits for it any more: a call whose agent left stops waiting, and the
 // build goes on for the calls still waiting.
+//
+// The reads of control the build makes are the build's own (reads): each
+// call that waited for it to its end adds them to its own count (wait), so
+// every such call shows them, whichever call started the build. A call that
+// leaves first, or whose turn's attempt ended, adds nothing, and changes
+// nothing for the others (#1033).
 type flight struct {
 	done    chan struct{}
 	cancel  gocontext.CancelFunc
 	waiters int // under state.mu
 	err     error
+	reads   gateway.Meter
 }
 
 // fly starts build for hd's history, with r's state. Called with r.mu held;
 // the caller then counts itself among the waiters. What the build made is
-// kept by keptWhole's rule alone.
+// kept by keptWhole's rule alone. The build's context is its own, and
+// carries its own count of reads (flight.reads), none of a call's.
 func (r *Replayer) fly(hd *held, build func(rr *Replayer) (*fitting, error)) *flight {
-	ctx, cancel := gocontext.WithCancel(gocontext.Background())
-	f := &flight{done: make(chan struct{}), cancel: cancel}
+	f := &flight{done: make(chan struct{})}
+	ctx, cancel := gocontext.WithCancel(gateway.WithMeter(gocontext.Background(), &f.reads))
+	f.cancel = cancel
 	hd.flight = f
 	rr := r.reading(ctx)
 	go func() {
@@ -94,6 +103,15 @@ func (r *Replayer) fly(hd *held, build func(rr *Replayer) (*fitting, error)) *fl
 func (f *flight) wait(r *Replayer, hd *held) error {
 	select {
 	case <-f.done:
+		// The build's reads, for this call too: it waited for them. Not for
+		// a call whose turn's attempt ended meanwhile (Forget): the build is
+		// then no longer its turn's.
+		r.mu.Lock()
+		ended := hd.ended
+		r.mu.Unlock()
+		if m := gateway.MeterOf(r.context()); m != nil && !ended {
+			m.Add(f.reads.Reads())
+		}
 		return f.err
 	case <-r.context().Done():
 		r.mu.Lock()
