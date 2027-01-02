@@ -91,6 +91,7 @@ func (agy) Info() Info {
 		// Google sign-in ("Launch the CLI without arguments to sign in",
 		// agy usage signed out, 1.5.25).
 		LoginCommand: "agy",
+		InKeychain:   true,
 		// A login of the agent's own (Info.HomeLogin), with HOME at the
 		// agent's home, its switch, since agy has no ConfigEnv. Measured on
 		// a Linux VM, agy 1.6.1, 2026-12-22:

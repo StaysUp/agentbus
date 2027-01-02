@@ -271,6 +271,8 @@ type Engine struct {
 	// (agenthome.go).
 	agentHomes agentHomeLocks
 	temps      turnTemps // the live turns' temp folders (turntemp.go)
+	began      string    // names this engine: another one, after a restart, has another (loginStamp)
+	loginWords loginWords
 }
 
 // New returns the engine. It closes every turn's hold that the service's
@@ -311,7 +313,7 @@ func New(cfg Config) (*Engine, error) {
 			return nil, err
 		}
 	}
-	e := &Engine{cfg: cfg}
+	e := &Engine{cfg: cfg, began: randomHex(8)}
 	e.runs.grace, e.runs.logf = cfg.RunGrace, cfg.Logf
 	// What a crash of this runner left in its own folder of turns' temp
 	// folders. A root that cannot be used is logged here, and the runner's
@@ -1151,6 +1153,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	cmd := exec.Command(l.Path)
 	asked := askedBy(t.origin)
 	cmd.Env = turnEnv(l.Env, os.Environ())
+	machineEnv := cmd.Env // the runner's own, before the turn's
 	noModel := h.Info().NoModel
 	if noModel {
 		// A harness with no model runs a command line someone else wrote: it
@@ -1269,6 +1272,41 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			return nil, refuse(http.StatusBadRequest, homeFilesWhy(set.grantsWhy))
 		}
 		cmd.Env, agentHomeMoved, agentHome = set.env, set.moved, set.dir
+	}
+	// A login an earlier turn found ended, and that stands as it did then,
+	// starts no tool, but for one turn after a time (endedlogin.go). It is asked here, not of control, whose
+	// report is up to a probe old: a login made again a moment ago starts.
+	on := credential{ownLogin: t.ownLogin, homeLogin: t.ownLogin && agentHome != "" && homeLoginOf(t.agentLogin) == ownHomeLogin, access: t.access}
+	if i := h.Info(); on.ownLogin && agentHome == "" && envValue(machineEnv, i.LoginEnv) != "" {
+		on.loginEnv = i.LoginEnv // a turn in its agent's home has it taken out
+	}
+	holds := func() heldLogin {
+		i := h.Info()
+		switch {
+		case on.homeLogin:
+			return e.heldLogin(i, t.agentID, nil)
+		case on.ownLogin && (agentHome == "" || (envValue(machineEnv, i.ConfigEnv) == "" && envValue(machineEnv, i.LoginEnv) == "")):
+			// A turn in its agent's home runs on the machine's default login,
+			// the stored one (harness.Info.MachineLogin). With the runner's
+			// own config folder elsewhere, or a login in its environment, that
+			// is not the login its report names, so nothing is kept of it.
+			return e.heldLogin(i, "", machineEnv)
+		}
+		return heldLogin{}
+	}
+	held := holds()
+	ok, try := e.letOn(held, t.session, t.id)
+	if !ok {
+		e.cfg.Logf("run.refused agent=%s reason=login_ended", t.harness)
+		return nil, refuse(http.StatusBadRequest, noLongerWorks(h.Info(), e.runnerName(), on))
+	}
+	if try {
+		e.cfg.Logf("run.login_try session=%s turn=%s harness=%s", t.session, t.id, t.harness)
+		defer func() {
+			if !started {
+				e.endTry(held, t.id)
+			}
+		}()
 	}
 	// A home made from 0.7.8 on holds nothing of the person's: the folder's
 	// own files (CLAUDE.md, .claude/) still load, but no MCP server but the
@@ -1559,11 +1597,13 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// from it that reaches an event; the work is in the events. Stdout and
 	// stderr together, their last RunOutputMax bytes, go to the run's own
 	// log and nowhere else.
-	ids := &idScanner{harness: h}
+	ids := &idScanner{harness: h, end: e.cfg.Store.Last}
 	out := &logfile.Tail{Max: RunOutputMax}
 	// The end of its stderr alone, for run.ended when it exits with
 	// an error (errtail.go).
 	errs := &logfile.Tail{Max: ErrorTailKept}
+	// Where the record ended as it first said there that its login ended (noteLogin).
+	spot := &spotter{texts: h.Info().SignInExpired, end: e.cfg.Store.Last}
 	// Its own session, and so its own process group: stopping it reaches
 	// what it started, and the session marks its descendants for procTree,
 	// even those that leave the group, as codex's tools do.
@@ -1727,7 +1767,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// it (lingered).
 	ids.done = func() { go e.endLingering(lt) }
 	wrote := &byteCount{}
-	copied := pipes.copy(io.MultiWriter(ids, out, wrote), io.MultiWriter(out, errs, wrote))
+	copied := pipes.copy(io.MultiWriter(ids, out, wrote), io.MultiWriter(out, errs, wrote, spot))
 	started = true
 	begun := e.cfg.Now()
 	kind := "run"
@@ -1738,6 +1778,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	res := &Turn{Session: t.session, ID: t.id, BaseURL: baseURL, temp: turnTemp.pathOf(), done: make(chan struct{})}
 	go func() {
 		err := cmd.Wait()
+		saidAt := e.cfg.Store.Last() // what the tool said came before this, if not sooner (noteLogin)
 		killsAfter, killsKnownAfter := e.cfg.MemoryKills()
 		closeStdin()
 		e.replaced.clear(t.session, t.id)
@@ -1816,7 +1857,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			// reason, but into the tail beside a login that ran out: that is why the
 			// turn failed, and the two are too long for one line.
 			note := memoryNote(killsBefore, killsAfter, killsKnown && killsKnownAfter)
-			status, vendorWhy, err := e.cfg.Store.LastAnswer(t.session, t.id)
+			status, vendorWhy, _, err := e.cfg.Store.LastAnswer(t.session, t.id)
 			if err != nil {
 				e.cfg.Logf("run.last_answer_unread session=%s turn=%s", t.session, t.id)
 			}
@@ -1824,7 +1865,6 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			if said {
 				own = line
 			}
-			on := credential{ownLogin: t.ownLogin, homeLogin: t.ownLogin && agentHome != "" && homeLoginOf(t.agentLogin) == ownHomeLogin, access: t.access}
 			if why = loginEnded(h.Info(), own, status, vendorWhy, runnerName, on); why != "" {
 				whose = &event.ErrorOf{Author: event.ErrorAgentBus, Kind: event.WhyLogin}
 				if said {
@@ -1845,6 +1885,19 @@ func (e *Engine) start(t turn) (*Turn, error) {
 				}
 				why = withMemoryNote(plain, note)
 			}
+		}
+		// Before the turn's end is stored: the session's next turn may start
+		// on it. The tool may have said why it failed well before it left
+		// (DoneGrace), on either output, while other turns went on.
+		if ids.Failed() != "" {
+			saidAt = min(saidAt, ids.failedAt)
+		}
+		if spot.seen {
+			saidAt = min(saidAt, spot.at)
+		}
+		e.noteLogin(held, holds, t.session, t.id, t.harness, whose != nil && whose.Kind == event.WhyLogin, saidAt)
+		if try {
+			e.endTry(held, t.id)
 		}
 		// A harness with no model: its result is the end of its output, kept
 		// on its run.ended so the record holds what it printed (a person's
@@ -2202,6 +2255,10 @@ type idScanner struct {
 	over    bool // the current line passed MaxStdoutLine
 	id      string
 	failed  string
+	// failedAt is where the record ended (end) as failed was first read. end
+	// nil: nobody asks.
+	failedAt int64
+	end      func() int64
 	// done hears, once, that the harness wrote the line that ends its turn
 	// (harness.Info.DoneEnd). Nil: nobody listens.
 	done     func()
@@ -2237,6 +2294,9 @@ func (s *idScanner) endLine() {
 		s.id = s.harness.ResumeID(s.line, s.id)
 		if end := s.harness.Info().ErrorEnd; end != nil {
 			if why, ok := end.Read(s.line); ok {
+				if why != s.failed && s.end != nil {
+					s.failedAt = s.end()
+				}
 				s.failed = why
 			}
 		}

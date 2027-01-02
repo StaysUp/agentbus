@@ -1112,7 +1112,9 @@ func fakeClaudeCallAfter(b string) {
 // fakeCodexCall is one model call as codex makes it: to the
 // openai_base_url its -c argument names, or the base_url of the provider
 // its -c arguments set, with the key its env_key names as the bearer, and
-// ABTEST_FAKE_THREAD as its Thread-Id header.
+// ABTEST_FAKE_THREAD as its Thread-Id header. With ABTEST_FAKE_FAIL_401=1 a
+// call answered 401 ends the turn as codex-cli 0.164.0 ends one: turn.failed with
+// the status, and exit 1.
 func fakeCodexCall(b string) {
 	var base, key string
 	for _, a := range os.Args[1:] {
@@ -1144,6 +1146,10 @@ func fakeCodexCall(b string) {
 		b, _ := io.ReadAll(resp.Body)
 		fakeAct(openai.Adapter{}, resp, b)
 		resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized && os.Getenv("ABTEST_FAKE_FAIL_401") == "1" {
+			fmt.Println(`{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: sign in again"}}`)
+			os.Exit(1)
+		}
 	}
 }
 

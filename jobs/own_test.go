@@ -197,22 +197,26 @@ func TestPlanTurnNotLoggedIn(t *testing.T) {
 		name    string
 		harness string
 		login   harness.LoginState
+		ended   bool
 		want    string
 	}{
-		{"codex, no", "codex", harness.LoginNo, "Codex isn't logged in on r. Run `codex login` there, or give this agent a key."},
-		{"claude, no", "claude", harness.LoginNo, "Claude Code isn't logged in on r. Run `claude auth login` there, or give this agent a key."},
-		{"codex, yes", "codex", harness.LoginYes, ""},
-		{"codex, unknown", "codex", harness.LoginUnknown, ""},
-		{"agy, unknown", "agy", harness.LoginUnknown, ""},
-		{"agy, no", "agy", harness.LoginNo, "Antigravity isn't logged in on r. Run `agy` there, or give this agent a key."},
-		{"agy, ineligible", "agy", harness.LoginIneligible, "Antigravity is logged in on r with an account it says is not eligible. Log in there with another account, or give this agent a key."},
+		{"codex, no", "codex", harness.LoginNo, false, "Codex isn't logged in on r. Run `codex login` there, or give this agent a key."},
+		{"claude, no", "claude", harness.LoginNo, false, "Claude Code isn't logged in on r. Run `claude auth login` there, or give this agent a key."},
+		// #989: the runner says that a login ended, by the login as the turn
+		// starts, so one made again since the report works at once.
+		{"codex, ended", "codex", harness.LoginNo, true, ""},
+		{"codex, yes", "codex", harness.LoginYes, false, ""},
+		{"codex, unknown", "codex", harness.LoginUnknown, false, ""},
+		{"agy, unknown", "agy", harness.LoginUnknown, false, ""},
+		{"agy, no", "agy", harness.LoginNo, false, "Antigravity isn't logged in on r. Run `agy` there, or give this agent a key."},
+		{"agy, ineligible", "agy", harness.LoginIneligible, false, "Antigravity is logged in on r with an account it says is not eligible. Log in there with another account, or give this agent a key."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, q := newServerQ(t)
 			e := enroll(t, srv, 1)
 			body, _ := json.Marshal(RunnerBeat{Protocol: ProtocolVersion, Capacity: 1, Probed: true, Generation: 1,
 				Capabilities: &queue.Capabilities{OS: "linux", Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: testConnector,
-					CLIs: []harness.Report{{Name: c.harness, Installed: true, Login: c.login}}}})
+					CLIs: []harness.Report{{Name: c.harness, Installed: true, Login: c.login, Ended: c.ended}}}})
 			if code, b := raw(t, srv.URL, e.Token, "/api/v0/runner/heartbeat", string(body)); code != 200 {
 				t.Fatalf("report: %d %s", code, b)
 			}

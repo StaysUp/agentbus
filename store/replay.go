@@ -589,26 +589,42 @@ func (s *Store) TurnCalls(session, turn string) ([]Call, error) {
 // model call or another to its vendor (vendor.called, such as agy's
 // loadCodeAssist): its HTTP status, and its words when it gave any. status is 0
 // for no call, one with no answer, and one AgentBus answered in the vendor's
-// place, such as control's relay for a turn that has ended.
-func (s *Store) LastAnswer(session, turn string) (status int, why string, err error) {
+// place, such as control's relay for a turn that has ended. seq is the answer's
+// place in the record, by which answers to two turns are put in order.
+func (s *Store) LastAnswer(session, turn string) (status int, why string, seq int64, err error) {
 	var author string
 	err = s.r.QueryRow(`WITH last AS (SELECT seq, kind, data FROM events WHERE session = ?1 AND turn = ?2
 			AND kind IN ('model.requested', 'vendor.called') ORDER BY seq DESC LIMIT 1),
-		answer AS (SELECT data FROM last WHERE kind = 'vendor.called'
-			UNION ALL SELECT r.data FROM last JOIN events r ON r.session = ?1 AND r.turn = ?2 AND r.kind = 'model.responded'
+		answer AS (SELECT seq, data FROM last WHERE kind = 'vendor.called'
+			UNION ALL SELECT r.seq, r.data FROM last JOIN events r ON r.session = ?1 AND r.turn = ?2 AND r.kind = 'model.responded'
 				AND COALESCE(json_extract(r.data, '$.exchange'), '') = COALESCE(json_extract(last.data, '$.exchange'), '')
 			WHERE last.kind = 'model.requested')
 		SELECT COALESCE(json_extract(data, '$.status'), 0), COALESCE(json_extract(data, '$.error'), ''),
-			COALESCE(json_extract(data, '$.error_of.author'), '') FROM answer LIMIT 1`, session, turn).Scan(&status, &why, &author)
+			COALESCE(json_extract(data, '$.error_of.author'), ''), seq FROM answer LIMIT 1`, session, turn).Scan(&status, &why, &author, &seq)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return 0, "", nil
+		return 0, "", 0, nil
 	case err != nil:
-		return 0, "", fmt.Errorf("store: read a turn's last answer: %w", err)
+		return 0, "", 0, fmt.Errorf("store: read a turn's last answer: %w", err)
 	case why != "" && author != event.ErrorService:
-		return 0, "", nil // AgentBus's own words
+		return 0, "", 0, nil // AgentBus's own words
 	}
-	return status, why, nil
+	return status, why, seq, nil
+}
+
+// LastTaken is the place in the record of the last answer to a turn's model calls
+// by which the vendor took its login or key, one of 2xx, or 0 when there is none. A
+// later call that got no answer, or failed of something else, does not hide it, as
+// it does in LastAnswer. AgentBus answers none of 2xx in the vendor's place. The
+// harness's other calls (vendor.called) do not count: one may go with no login at
+// all, such as Claude Code's HEAD /api/hello, and the record does not say which.
+func (s *Store) LastTaken(session, turn string) (seq int64, err error) {
+	err = s.r.QueryRow(`SELECT seq FROM events WHERE session = ? AND turn = ? AND kind = 'model.responded'
+			AND json_extract(data, '$.status') BETWEEN 200 AND 299 ORDER BY seq DESC LIMIT 1`, session, turn).Scan(&seq)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("store: read a turn's last call taken: %w", err)
+	}
+	return seq, nil
 }
 
 // FailedCalls is the model calls of a turn that failed the same way.

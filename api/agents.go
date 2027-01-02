@@ -541,7 +541,8 @@ func movesToPerson(old agents.Agent, f *AgentRequest) bool {
 // what login a turn of ag on its tool's own login would lack there now, in the
 // words that turn ends with: the machine's own login of the tool for home person
 // or login machine (jobs.LoginOn), and for a home with a login of its own, the
-// home's, signed out or never signed in. A home not reported yet reads as not
+// home's, signed out or never signed in. One that a turn found ended is named as not
+// logged in, as it is listed. A home not reported yet reads as not
 // signed in: the runner makes it and reports its line within seconds. None on a
 // key, and none where the caller may not list the machines. found is the reply's
 // own read of the machines, so the edit reads them once.

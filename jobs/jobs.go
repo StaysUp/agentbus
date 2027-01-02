@@ -333,6 +333,10 @@ const (
 // attempt names. One of 28 would run the turn and write none of them, so control
 // ends a turn of an agent that has files on it failed, saying to update AgentBus
 // there (OlderFiles), and still gives it every other job.
+// 29 also: a runner reports a login that a turn found ended (harness.Report.Ended,
+// queue.HomeLogin.Ended). A control of 28 knows neither field and would refuse every
+// report that has one, for its shape; it refuses the runner instead, as one of 27
+// does a runner of 28. A runner of 28 says nothing of it and is still given every job.
 // 29 also: a runner reports the waits of a turn's start as steps
 // (event.TurnStep): on its run.started, on the model.requested of its first call,
 // and, for a turn whose setup failed, in its finish's result (queue.Result
@@ -341,8 +345,8 @@ const (
 // result with no strict check of their fields, so a control of 28 would
 // drop them unread, and it gives a runner of 29 no turn anyway. A runner of
 // 26 to 28 sends none, and its turns show no steps.
-// No release spoke 29 without all five: the rules, the load, the history
-// reads, the files and the steps.
+// No release spoke 29 without all six: the rules, the load, the history
+// reads, the files, the steps and the logins that ended.
 const ProtocolVersion = 29
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is

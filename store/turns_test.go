@@ -703,6 +703,43 @@ func TestALoginThatEndedIsTheTurnsErrorOverTheRefusal(t *testing.T) {
 	}
 }
 
+// LastTaken is the last answer that took the turn's login or key, whatever came of
+// its calls after that, and never another turn's.
+func TestLastTaken(t *testing.T) {
+	s := newStore(t)
+	said := func(x string, status int) event.Event {
+		return event.Event{Kind: event.ModelResponded, Exchange: x, Status: status}
+	}
+	for name, c := range map[string]struct {
+		calls []event.Event
+		took  int // which of calls, from 1, 0 for none
+	}{
+		"no call":              {nil, 0},
+		"refused":              {[]event.Event{said("a", 401)}, 0},
+		"taken":                {[]event.Event{said("a", 200)}, 1},
+		"the last of two":      {[]event.Event{said("a", 200), said("b", 200)}, 2},
+		"then no answer":       {[]event.Event{said("a", 200), {Kind: event.ModelRequested, Exchange: "b"}}, 1},
+		"then a plan limit":    {[]event.Event{said("a", 200), said("b", 429)}, 1},
+		"then refused":         {[]event.Event{said("a", 200), said("b", 401)}, 1},
+		"a call with no login": {[]event.Event{said("a", 200), {Kind: event.VendorCalled, Call: "HEAD /api/hello", Status: 200}}, 1},
+	} {
+		turn, want := "t_"+name, int64(0)
+		for i, e := range c.calls {
+			in := inTurn(e.Kind, "s", turn)
+			e.ID, e.Session, e.Turn, e.Time = in.ID, in.Session, in.Turn, in.Time
+			if e.Exchange != "" {
+				e.Exchange += turn // an exchange is of one turn
+			}
+			if e = mustAppend(t, s, e); i+1 == c.took {
+				want = e.Seq
+			}
+		}
+		if seq, err := s.LastTaken("s", turn); err != nil || seq != want {
+			t.Errorf("%s: %d %v, want %d", name, seq, err, want)
+		}
+	}
+}
+
 // LastAnswer is of the last call tried, by the order of the requests, and only
 // what the vendor itself answered.
 func TestLastAnswer(t *testing.T) {
@@ -726,17 +763,19 @@ func TestLastAnswer(t *testing.T) {
 		"AgentBus answered":         {[]event.Event{req("a"), resp("a", 401, "no turn", nil)}, 0, ""},
 		"another call refused":      {[]event.Event{{Kind: event.VendorCalled, Call: "loadCodeAssist", Status: 401}}, 401, ""},
 	} {
-		turn := "t_" + name
+		turn, at := "t_"+name, int64(0) // at is the answer's place in the record
 		for _, e := range c.calls {
 			in := inTurn(e.Kind, "s", turn)
 			e.ID, e.Session, e.Turn, e.Time = in.ID, in.Session, in.Turn, in.Time
 			if e.Exchange != "" {
 				e.Exchange += turn // an exchange is of one turn
 			}
-			mustAppend(t, s, e)
+			if e = mustAppend(t, s, e); c.status != 0 && e.Status == c.status {
+				at = e.Seq
+			}
 		}
-		if status, why, err := s.LastAnswer("s", turn); err != nil || status != c.status || why != c.why {
-			t.Errorf("%s: %d %q %v, want %d %q", name, status, why, err, c.status, c.why)
+		if status, why, seq, err := s.LastAnswer("s", turn); err != nil || status != c.status || why != c.why || seq != at {
+			t.Errorf("%s: %d %q at %d, %v, want %d %q at %d", name, status, why, seq, err, c.status, c.why, at)
 		}
 	}
 }

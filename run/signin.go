@@ -60,6 +60,7 @@ func (e *Engine) runnerName() string {
 type credential struct {
 	ownLogin  bool   // the tool's own login (Request.OwnLogin)
 	homeLogin bool   // with ownLogin: the one in its agent's own home
+	loginEnv  string // with ownLogin: the variable of the runner's own environment that gives it (harness.Info.LoginEnv), "" for a stored one
 	access    string // with no ownLogin: the kind of key (harness.Access.Kind)
 }
 
@@ -92,14 +93,8 @@ func loginEnded(info harness.Info, line string, status int, why, machine string,
 	switch {
 	case on.ownLogin && (namesKey(line) || namesKey(why)):
 		return ""
-	case on.homeLogin:
-		ours = event.Named(machine, UnnamedMachine, func(machine string) string {
-			return info.Label + "'s login for this agent on " + machine + " no longer works. " + copyLoginLine
-		})
 	case on.ownLogin:
-		ours = event.Named(machine, UnnamedMachine, func(machine string) string {
-			return info.Label + "'s login on " + machine + " no longer works. " + LogInThere(info) + ", then send again."
-		})
+		ours = noLongerWorks(info, machine, on)
 	default:
 		i := slices.IndexFunc(info.Access, func(a harness.Access) bool { return a.Kind == on.access })
 		if i < 0 || on.access == harness.Subscription {
@@ -118,6 +113,27 @@ func loginEnded(info harness.Info, line string, status int, why, machine string,
 		return event.ErrorLine(ours + " The vendor said: " + why)
 	}
 	return ours
+}
+
+// noLongerWorks is the sentence for a login of info that ended, in its agent's
+// home or the machine's, and what puts it right: loginEnded's own, and the whole
+// of what a turn says that does not start on such a login (launch). The tool's
+// login command changes only a stored login, never one the runner's environment
+// gives, which the tool reads first.
+func noLongerWorks(info harness.Info, machine string, on credential) string {
+	if machine == "" {
+		machine = UnnamedMachine
+	}
+	return event.Named(machine, UnnamedMachine, func(machine string) string {
+		if on.homeLogin {
+			return info.Label + "'s login for this agent on " + machine + " no longer works. " + copyLoginLine
+		}
+		if on.loginEnv != "" {
+			return info.Label + "'s login on " + machine + " no longer works. The runner there takes it from " + on.loginEnv +
+				": set a new one, start the runner again, then send again."
+		}
+		return info.Label + "'s login on " + machine + " no longer works. " + LogInThere(info) + ", then send again."
+	})
 }
 
 // namesKey says s, a vendor's or a tool's error, is about an API key.

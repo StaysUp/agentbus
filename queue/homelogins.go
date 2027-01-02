@@ -30,6 +30,8 @@ type HomeLogin struct {
 	// read it signed in there, or the tool's login file is there. A login of
 	// no is then one that was signed out, else one never signed in.
 	Own bool `json:"own,omitempty" doc:"True when the home holds a login of its own for the tool: this machine's probe once read it signed in, or the tool's login file is there. A login of no then means it was signed out; false, that it was never signed in. Either way the agent's turns there on access subscription end failed, with a sentence naming line, until it is signed in. They never use your own login."`
+	// Ended is harness.Report.Ended, of the home's login.
+	Ended bool `json:"ended,omitempty" doc:"True when login is no because a turn of the agent found that its login no longer works, though the tool still says it is logged in. It stands until the login changes, such as by line, or works again."`
 	// Home and Line say where the home is on the machine and how the person
 	// signs it in there: the tool's own sign-in with its switch at the home
 	// (harness.HomeLoginLine). AgentBus runs no sign-in; the person does.
@@ -55,6 +57,9 @@ func checkLogins(ls []HomeLogin) string {
 		}
 		if l.Login != harness.LoginYes && l.Login != harness.LoginNo && l.Login != harness.LoginUnknown {
 			return "a logins row's login is yes, no or unknown"
+		}
+		if l.Ended && l.Login != harness.LoginNo {
+			return "a logins row's login is no when it is ended"
 		}
 		if (l.Home != "" && !strings.HasPrefix(l.Home, "/")) || len(l.Home) > 4096 || len(l.Line) > harness.MaxLoginLine ||
 			strings.ContainsAny(l.Home+l.Line, "\x00\n\r") {
@@ -88,7 +93,7 @@ func (r Runner) HomeLogin(agent ids.AgentID, harnessName string, now time.Time) 
 		return HomeLogin{}, false
 	}
 	if reason, _ := r.HomesState(now); reason != "" {
-		row.Login = harness.LoginUnknown
+		row.Login, row.Ended = harness.LoginUnknown, false
 	}
 	return row, true
 }

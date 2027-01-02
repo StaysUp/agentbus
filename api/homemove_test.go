@@ -98,6 +98,28 @@ func TestAHomeMoveSaysWhatLoginIsMissing(t *testing.T) {
 	}
 }
 
+// A login that a turn found ended is one a turn would lack, in the home the agent
+// moves to, though at a turn's start it is the runner that refuses it (#989).
+func TestAHomeMoveNamesALoginThatEnded(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	a := saveWorker(t, e, `{"name":"Worn","harness":"codex","access":"subscription","mode":"direct"}`)
+	codex, _ := harness.Get("codex")
+	reportOn(t, e, "vm", "con_0123456789abcdef", []harness.Report{{Name: "codex", Installed: true, Login: harness.LoginNo, Ended: true}},
+		[]queue.HomeLogin{{Agent: a.ID, Harness: "codex", Login: harness.LoginNo, Own: true, Ended: true, Home: "/w/homes/agents/" + string(a.ID), Line: "x"}})
+	for _, c := range []struct{ home, want string }{
+		{"person", jobs.NotLoggedIn(codex.Info(), "vm")},
+		{"agent", run.SignedOutHome(codex.Info(), "vm")},
+	} {
+		code, moved, raw := putHome(t, e, token, a, c.home)
+		if code != http.StatusOK || !slices.Equal(moved.Warnings, []string{c.want}) {
+			t.Errorf("to %s: %d, warnings %q, want %q\n%s", c.home, code, moved.Warnings, c.want, raw)
+		}
+		a = moved
+	}
+}
+
 // A move to home person is decided as a create of an agent of its name is: a
 // caller whose policy may not make one may not move one there, and is refused
 // as a create is, with nothing changed. A move to home agent, which gives the

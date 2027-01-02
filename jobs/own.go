@@ -84,17 +84,31 @@ func (s *Server) loginChoice(rn queue.Runner, j queue.Job) queue.LoginChoice {
 // On the person's login, rn's row for the tool says whether it is logged in
 // there; unknown lets it start, and the tool's own error then says what
 // happened.
+//
+// A login a turn found ended (its row says so) is the runner's to refuse, on
+// either: it looks at the login as the turn starts (run.Engine), so one the
+// person made again since the last probe works at once.
 func (s *Server) loginOf(rn queue.Runner, j queue.Job) (home bool, why string) {
 	sp, bad := s.agentOf(j)
 	if bad != "" {
 		return false, ""
 	}
-	return LoginOn(rn, sp, s.cfg.Queue.Now())
+	now := s.cfg.Queue.Now()
+	home, why = LoginOn(rn, sp, now)
+	ended := rn.ReadCLI(sp.Harness, now).Ended
+	if home {
+		row, _ := rn.HomeLogin(sp.AgentID, sp.Harness, now)
+		ended = row.Ended
+	}
+	if ended {
+		why = ""
+	}
+	return home, why
 }
 
 // LoginOn is loginOf's rule for a turn of sp on its tool's own login on rn, read
 // at now: the one rule a turn's start and the answer to an edit of its agent's
-// home (api's loginsMissing) both ask.
+// home (api's loginsMissing) both ask. A login a turn found ended is a no here.
 func LoginOn(rn queue.Runner, sp queue.Spec, now time.Time) (home bool, why string) {
 	h, ok := harness.Get(sp.Harness)
 	if !ok {

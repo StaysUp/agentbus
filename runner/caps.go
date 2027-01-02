@@ -154,6 +154,7 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 			env = r.cfg.Environ()
 		}
 		r.cfg.Engine.ReadOwnModels(env)
+		r.endedLogins(hs, env)
 		r.plansRead = stampPlans(hs, r.plansRead, time.Now())
 		r.measureLoad()
 		r.probeMu.Lock()
@@ -168,6 +169,19 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		// one then sends only a report that changed (beat).
 		r.beat(ctx)
 	})
+}
+
+// endedLogins sets each row of hs whose login a turn here found ended
+// (run.Engine.LoginEnded) to no, with what only a login of yes carries taken off.
+// A tool that says no itself stays as it says: the person logged out.
+func (r *Runner) endedLogins(hs []harness.Report, env []string) {
+	for i := range hs {
+		h, ok := harness.Get(hs[i].Name)
+		if !ok || (hs[i].Login != harness.LoginYes && hs[i].Login != harness.LoginUnknown) || !r.cfg.Engine.LoginEnded(h.Info(), "", env) {
+			continue
+		}
+		hs[i].Login, hs[i].Ended, hs[i].Account, hs[i].Plan = harness.LoginNo, true, "", nil
+	}
 }
 
 // probeGrace is how long what a probe's commands left running has after

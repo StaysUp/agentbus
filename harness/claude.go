@@ -124,7 +124,11 @@ func (claude) Info() Info {
 				"ANTHROPIC_PROFILE", "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID"}, claudeBackends...),
 			Stores:   map[string]string{"CLAUDE_SECURESTORAGE_CONFIG_DIR": ".claude", "ANTHROPIC_CONFIG_DIR": ".config/anthropic"},
 			Settings: claudeHomeSettings,
-			Files:    []string{".claude/.credentials.json"}},
+			// With a CLAUDE_CODE_OAUTH_TOKEN there and another in the environment,
+			// 2.1.358 sent the one from there (2027-01-01, macOS, made-up tokens,
+			// a stand-in model), and left the file as it was.
+			SettingsFile: "settings.json",
+			Files:        []string{".claude/.credentials.json"}},
 		ToolServer: true,
 		// "--dangerously-skip-permissions cannot be used with root/sudo
 		// privileges for security reasons": how -p --permission-mode
@@ -156,6 +160,9 @@ func (claude) Info() Info {
 		// per CLAUDE_CONFIG_DIR besides, so an own-login turn sets none of
 		// ours); on Linux in .credentials.json.
 		LoginCommand: "claude auth login",
+		// claude setup-token's, for a machine with no browser. It ranks above
+		// the stored login ("Authentication precedence", as HomeLogin's Clear).
+		LoginEnv: "CLAUDE_CODE_OAUTH_TOKEN", InKeychain: true,
 		// Its sign-in ran out: "OAuth access token has expired.
 		// Re-authenticate to continue." (seen 2026-12-28 on Linux, a boxed
 		// turn on the person's own login, which can read the login but not

@@ -152,6 +152,10 @@ type Report struct {
 	Version   string `json:"version,omitempty"`
 	// Login is set when Installed, and absent when not.
 	Login LoginState `json:"login,omitempty"`
+	// Ended: a turn on the login found that it no longer works, and it has not
+	// changed since (run.Engine.LoginEnded). The runner sets it, with Login no,
+	// whatever the status command said: that command does not ask the vendor.
+	Ended bool `json:"ended,omitempty"`
 	// Models are the model names the harness's own cache (Info.ModelsCache)
 	// held at the runner's latest read of it (after a turn, or in the
 	// machine's home on a probe), and ModelsAt since when it held them.

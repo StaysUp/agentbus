@@ -345,9 +345,17 @@ A turn on a subscription uses the tool's own login on the machine that runs it: 
 go through AgentBus, so every call is recorded. The Machines page shows each tool's login on each
 machine: Logged in, Not logged in, or Unknown. A turn on a machine where the tool is not logged in
 ends with a sentence that says how to log in. So does a turn whose login stops working while it
-runs: it names the tool, the machine and the command to log in with, then what the tool said. The rest of your setup comes along, since the turn
-runs in your real home: `CLAUDE.md`, hooks, plugins, skills, and logins such as `gh`, `aws`,
-`ssh` and `gitconfig`.
+runs: it names the tool, the machine and the command to log in with, then what the tool said. From
+then on that login reads Not logged in, and a turn that needs it says so before the tool starts,
+until you log in there again. In case the vendor refused it by mistake, one turn at a time is let
+through from 15 minutes after the last refusal: if it works, so does the login. A login that the
+runner takes from its own environment (`CLAUDE_CODE_OAUTH_TOKEN` or `CODEX_ACCESS_TOKEN`) changes
+only when you set a new one and start the runner again. For a login that Claude Code or Antigravity
+keeps in the macOS Keychain, or Antigravity in a Linux keyring, AgentBus goes by what the tool says
+of it: Claude Code removes a login that Anthropic no longer renews, and then says it is not logged
+in. The same goes when an API key for the tool is set where the runner starts. The rest of your
+setup comes along, since the turn runs in your real home: `CLAUDE.md`, hooks, plugins, skills, and
+logins such as `gh`, `aws`, `ssh` and `gitconfig`.
 
 From 0.7.8 a new agent gets a home of its own unless it is made with `home: person`. Its
 home holds nothing of yours: only what the agent writes there and the agent's files. AgentBus holds
