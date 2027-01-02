@@ -87,7 +87,7 @@ and every review checks against it. The rules below say how they apply to this c
   runner only as a one-way hash (`harness.AccountKey`). The gateways' own headers from a runner
   to control's relay are no sign-in: `X-Agentbus-Exchange` is read only as an exchange id's shape,
   `X-Agentbus-Edited` only as words of a fixed list and counts under such words
-  (`gateway.EditedOf`, `gateway.ChangedOf`), and `X-Agentbus-Line`
+  (`gateway.EditedOf`, `gateway.ChangedOf`, `gateway.StepsOf`), and `X-Agentbus-Line`
   only as its one word (`gateway.OffLineOf`). A vendor gets none of them. `X-Agentbus-Reply` on a
   reply says control itself wrote it, and is read only as its one word. The gateway also reads
   whether a request's `anthropic-beta` header names the inline-tools beta and the per-turn-control
