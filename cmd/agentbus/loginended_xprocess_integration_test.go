@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	engine "github.com/staysup/agentbus/run"
 )
 
 // #933, across processes: the vendor answers a turn on its tool's own login
@@ -72,7 +76,8 @@ func TestXProcALoginThatEndedSaysWhatToDo(t *testing.T) {
 // ends partway through a turn, though the tool's status command goes on saying it is
 // logged in. The turn's work so far is kept. The machine is no longer listed as
 // logged in, the session's next turn is told so before the tool starts, in the same
-// words, and once the person has logged in again the session goes on from there.
+// words, and once the person has logged in again the session goes on from there. One
+// that the vendor refused by mistake works again after a time, with no new login.
 func TestXProcAnEndedLoginIsKnownBeforeTheNextTurn(t *testing.T) {
 	t.Parallel()
 	codex := noteXCases()[1]
@@ -226,6 +231,19 @@ func TestXProcAnEndedLoginIsKnownBeforeTheNextTurn(t *testing.T) {
 		}
 		listed("yes", false)
 
+		// The vendor refuses the same login by mistake, and nobody logs in. After a
+		// time one turn is let through, and as it works, so does the login.
+		endLogin(true)
+		turn("one", "failed")
+		listed("no", true)
+		endLogin(false)
+		if _, why := turn("four", "failed"); why != c.says {
+			t.Errorf("%s: before the time the next turn says\n%q\nwant\n%q", c.name, why, c.says)
+		}
+		g.agedMark(t)
+		turn("five", "completed")
+		listed("yes", false)
+
 		_, events := g.x.get("/api/v0/sessions/" + session + "/events")
 		for what, text := range map[string]string{"the record": string(events), "the runner's log": g.x.runnerLogOf("r"), "control's log": g.x.logText()} {
 			for _, value := range []string{fakeSubscription, "stand_in"} {
@@ -234,5 +252,35 @@ func TestXProcAnEndedLoginIsKnownBeforeTheNextTurn(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// agedMark moves the last refusal of the one login the runner has marked ended back
+// by the time after which it is tried again (engine.LoginTryEvery).
+func (g *homeLoginRig) agedMark(t *testing.T) {
+	t.Helper()
+	var marks []string
+	_ = filepath.WalkDir(g.x.runnerHomes["r"], func(p string, d fs.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(p, ".ended") {
+			if b, err := os.ReadFile(p); err == nil && strings.Contains(string(b), "\n") {
+				marks = append(marks, p)
+			}
+		}
+		return nil
+	})
+	if len(marks) != 1 {
+		t.Fatalf("marks: %v, want one", marks)
+	}
+	b, err := os.ReadFile(marks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp, when, _ := strings.Cut(string(b), "\n")
+	at, err := time.Parse(time.RFC3339Nano, when)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marks[0], []byte(stamp+"\n"+at.Add(-engine.LoginTryEvery).Format(time.RFC3339Nano)), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

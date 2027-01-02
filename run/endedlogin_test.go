@@ -113,3 +113,33 @@ func TestLoginStampOfSettings(t *testing.T) {
 		})
 	}
 }
+
+// A text is found in whatever pieces it comes, once, and where the record ended then
+// is kept.
+func TestSpotter(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		pieces []string
+		at     int64 // the piece it is found in, 0 for none
+	}{
+		{"whole", []string{"a login has expired b"}, 1},
+		{"byte by byte", strings.Split("a login has expired", ""), 19},
+		{"over two, after another", []string{"login has", "nothing", "x login has ex", "pired", "login has expired"}, 4},
+		{"the second text", []string{"no", "no such login"}, 2},
+		{"another", []string{"login has", " not expired"}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var n int64
+			s := &spotter{texts: []string{"login has expired", "such login"}, end: func() int64 { return n }}
+			for _, p := range c.pieces {
+				n++
+				if got, err := s.Write([]byte(p)); got != len(p) || err != nil {
+					t.Fatalf("Write: %d, %v", got, err)
+				}
+			}
+			if s.seen != (c.at != 0) || s.at != c.at {
+				t.Errorf("seen %v at %d, want at %d", s.seen, s.at, c.at)
+			}
+		})
+	}
+}

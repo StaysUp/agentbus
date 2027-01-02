@@ -58,8 +58,12 @@ type loginRig struct {
 	st                       *store.Store
 	person, ran, meanwhile   string
 	homes, made, tool, codex string
-	calls                    int // the calls answered made up
+	calls                    int          // the calls answered made up
+	ahead                    atomic.Int64 // how far the engine's clock is ahead
 }
+
+// later moves the engine's clock on by d.
+func (g *loginRig) later(d time.Duration) { g.ahead.Add(int64(d)) }
 
 func newLoginRig(t *testing.T) *loginRig {
 	t.Helper()
@@ -85,6 +89,7 @@ func (g *loginRig) start() {
 		c.AgentHomes, c.HomesMade = g.homes, g.made
 		c.RunnerName = func() string { return "build-box" }
 		c.Logf = func(f string, a ...any) { g.t.Logf(f, a...) }
+		c.Now = func() time.Time { return time.Now().Add(time.Duration(g.ahead.Load())) }
 	})
 }
 
@@ -116,6 +121,15 @@ func (g *loginRig) home(agent ids.AgentID) string {
 		g.t.Fatal(why)
 	}
 	return filepath.Join(dir, ".codex", "auth.json")
+}
+
+func (g *loginRig) info() harness.Info {
+	g.t.Helper()
+	h, ok := harness.Get("codex")
+	if !ok {
+		g.t.Fatal("no codex")
+	}
+	return h.Info()
 }
 
 // starts is how often the tool was started.
@@ -380,10 +394,10 @@ func TestACallTakenBesideTheRefusedOneLeavesNoMark(t *testing.T) {
 	g.refused("the turn after one that was refused last", Request{OwnLogin: true})
 }
 
-// What only a turn's tool said of its login is as old as the tool's exit, though the
-// turn is settled later. Another turn the vendor took meanwhile says the login works.
+// What only a turn's tool said of its login is as old as its words, though the turn
+// is settled later. Another turn the vendor took meanwhile says the login works.
 // A call of its own from before, written down only then, does not.
-func TestAnEndedLoginIsAsOldAsItsToolsExit(t *testing.T) {
+func TestAnEndedLoginIsAsOldAsItsToolsWords(t *testing.T) {
 	for name, beside := range map[string]bool{"another turn is taken": true, "its own call is written down": false} {
 		t.Run(name, func(t *testing.T) {
 			g := newLoginRig(t)
@@ -419,6 +433,164 @@ func TestAnEndedLoginIsAsOldAsItsToolsExit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A tool can stay for a while after it said that its login ended. Another turn that
+// the vendor took meanwhile is the later word, whatever else was recorded before the
+// tool left. The same on either of its outputs.
+func TestAToolThatLeavesLateMarksNoLoginTakenMeanwhile(t *testing.T) {
+	const words = "Your access token could not be refreshed"
+	for name, says := range map[string]string{
+		"on its stdout": `echo '{"type":"turn.failed","error":{"message":"` + words + `"}}'`,
+		"on its stderr": `echo "ERROR: ` + words + `" >&2`,
+	} {
+		for _, beside := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, another turn taken %v", name, beside), func(t *testing.T) {
+				g := newLoginRig(t)
+				logIn(t, g.codex, endedLoginValue)
+				dir := realDir(t)
+				said, leave := filepath.Join(dir, "said"), filepath.Join(dir, "leave")
+				// More than a pipe holds goes out after the words, so once it is all
+				// written the runner has read them. They are said again at the end:
+				// of its stderr only the last lines are kept.
+				fill := "head -c 200000 /dev/zero | tr '\\0' '\\n'"
+				if strings.HasSuffix(says, ">&2") {
+					fill += " >&2"
+				}
+				script := `rm "$MEANWHILE"; ` + says + "; " + fill + "; : > " + said + "; while [ ! -f " + leave + " ]; do sleep 0.02; done; " + says + "; exit 1"
+				if err := os.WriteFile(g.meanwhile, []byte(script+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				failed, err := g.begin(Request{OwnLogin: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				testwait.Until(t, "the tool to say that its login ended", func() bool { _, err := os.Stat(said); return err == nil })
+				if beside {
+					taken, endTaken := g.waiting(freshLoginValue)
+					g.answered(taken, http.StatusOK)
+					if got := endTaken(); got.State != "completed" {
+						t.Fatalf("the turn beside it ended %s, %q", got.State, got.Error)
+					}
+				}
+				if err := os.WriteFile(leave, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if got := g.ended(failed); got.State != store.RunFailed || !strings.Contains(got.Error, "no longer works") {
+					t.Fatalf("the turn whose login ended: %s, %q", got.State, got.Error)
+				}
+				if beside {
+					g.ends(Request{OwnLogin: true})
+				} else {
+					g.refused("the next turn", Request{OwnLogin: true})
+				}
+			})
+		}
+	}
+}
+
+// A vendor can refuse a login by mistake, where nobody logs in again. So one turn at
+// a time is let through from LoginTryEvery after the last refusal, over a start of
+// the runner too. A new refusal starts the time again. A turn that works ends it.
+func TestALoginThatEndedIsTriedAgainByOneTurnAtATime(t *testing.T) {
+	g := newLoginRig(t)
+	req := Request{OwnLogin: true}
+	logIn(t, g.codex, endedLoginValue)
+	_, endOlder := g.waiting("")
+	if got := g.ends(req); got.State != store.RunFailed {
+		t.Fatalf("the turn whose login ended: %s", got.State)
+	}
+	g.later(LoginTryEvery / 2)
+	g.refused("before the time", req)
+	// A turn that ran already is refused too: a new refusal.
+	if got := endOlder(); got.State != store.RunFailed {
+		t.Fatalf("the older turn ended %s", got.State)
+	}
+	g.later(LoginTryEvery/2 + time.Minute)
+	g.refused("before the time after the newer refusal", req)
+	g.start()
+	g.refused("the same, after the runner started again", req)
+
+	g.later(LoginTryEvery / 2)
+	try, endTry := g.waiting("")
+	g.refused("beside the one let through", req)
+	g.answered(try, http.StatusUnauthorized)
+	g.refused("once that was refused", req)
+	if got := endTry(); got.State != store.RunFailed {
+		t.Fatalf("the turn let through ended %s", got.State)
+	}
+	g.refused("after it", req)
+
+	g.later(LoginTryEvery)
+	try, endTry = g.waiting(freshLoginValue)
+	g.refused("beside the second one let through", req)
+	info := g.info()
+	if !g.e.LoginEnded(info, "", os.Environ()) {
+		t.Error("with no answer yet, the login is not reported ended")
+	}
+	// It may run for hours: its first call taken says that the login works.
+	g.answered(try, http.StatusOK)
+	if g.e.LoginEnded(info, "", os.Environ()) {
+		t.Error("the login the vendor took is reported ended")
+	}
+	_, endBeside := g.waiting(freshLoginValue)
+	for what, end := range map[string]func() store.Turn{"the turn let through": endTry, "the one beside it": endBeside} {
+		if got := end(); got.State != "completed" {
+			t.Fatalf("%s ended %s, %q", what, got.State, got.Error)
+		}
+	}
+	if _, err := os.Stat(g.e.heldLogin(info, "", os.Environ()).mark); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the mark is still there: %v", err)
+	}
+	g.ends(req)
+}
+
+// A turn let through that says nothing of the login leaves its place to the next one,
+// at once: it ended by something else, or never started.
+func TestATryThatSaysNothingLeavesItsPlace(t *testing.T) {
+	g := newLoginRig(t)
+	req := Request{OwnLogin: true}
+	logIn(t, g.codex, endedLoginValue)
+	g.ends(req)
+	g.later(LoginTryEvery)
+
+	unrecorded := req
+	unrecorded.Recorded = func(string) error { return errors.New("control is away") }
+	var r *Refusal
+	if _, err := g.begin(unrecorded); !errors.As(err, &r) || r.Msg != startNotRecorded {
+		t.Fatalf("a turn whose start is not recorded: %v", err)
+	}
+	if err := os.WriteFile(g.meanwhile, []byte(`rm "$MEANWHILE"; echo '{"type":"turn.failed","error":{"message":"unexpected status 429 Too Many Requests"}}'; exit 1`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.ends(req); got.State != store.RunFailed || strings.Contains(got.Error, "no longer works") {
+		t.Fatalf("a plan limit: %s, %q", got.State, got.Error)
+	}
+	if got := g.ends(req); !strings.Contains(got.Error, "no longer works") {
+		t.Fatalf("the one after it: %s, %q", got.State, got.Error)
+	}
+	g.refused("after that refusal", req)
+
+	// The clock was set back: nobody waits until it is there again.
+	g.later(-24 * time.Hour)
+	g.ends(req)
+	g.refused("after a refusal by the new clock", req)
+}
+
+// An older refusal, known only once its turn ended, does not start the time again.
+func TestAnOlderRefusalDoesNotStartTheTimeAgain(t *testing.T) {
+	g := newLoginRig(t)
+	logIn(t, g.codex, endedLoginValue)
+	older, endOlder := g.waiting("")
+	newer, endNewer := g.waiting("")
+	g.answered(older, http.StatusUnauthorized)
+	g.answered(newer, http.StatusUnauthorized)
+	endNewer()
+	g.later(LoginTryEvery - time.Minute)
+	endOlder()
+	g.refused("before the time", Request{OwnLogin: true})
+	g.later(time.Minute)
+	g.ends(Request{OwnLogin: true})
 }
 
 // A turn that already ran when another found the login ended, and whose vendor

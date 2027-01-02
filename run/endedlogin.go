@@ -15,12 +15,17 @@ package run
 // another one, so nobody has to remove the mark, and a person who logged in
 // again while the turn still ran is not asked twice.
 //
+// A vendor can also refuse a login by mistake, and on a machine nobody sits at no
+// one logs in again. So the mark says when the login was last refused too, and from
+// LoginTryEvery after that one turn at a time is let through to see (letOn).
+//
 // Claude Code needs no mark once the renewal of its login was refused: 2.1.358 then
 // takes the login out of its Keychain item itself, and claude auth status, which a
 // failed turn makes the runner ask at once, says loggedIn false (2026-12-31, macOS
 // 26.7.1, a made-up login). So a login in the Keychain is left to what its tool says.
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"os"
@@ -28,6 +33,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
@@ -39,6 +45,13 @@ import (
 // (RemoveAgentHome). No session's record is ever named so, as with
 // agentHomesRecord.
 const loginsRecord = "logins"
+
+// LoginTryEvery is how long after its last refusal a login that ended is tried
+// again, by one turn. It is a choice, not a measurement. A login that did end costs
+// that turn a start of its tool, which then fails with the words it would have been
+// refused with, so at most four such starts an hour. One refused by mistake is back
+// within a quarter of an hour of the vendor taking it again, if a turn comes.
+const LoginTryEvery = 15 * time.Minute
 
 // heldLogin is one login as it stands: where its mark is kept, and its stamp,
 // "" for one whose change the runner could not tell, which is never marked.
@@ -113,28 +126,117 @@ func (e *Engine) loginStamp(info harness.Info, goos, dir string, env []string, i
 	return ""
 }
 
-// ended says a turn found l ended, and it stands as it did then.
-func (l heldLogin) ended() bool {
+// ended says a turn found l ended, and it stands as it did then, and when it was
+// last refused. A mark with no time that can be read was refused long ago.
+func (l heldLogin) ended() (is bool, at time.Time) {
 	if l.stamp == "" {
-		return false
+		return false, time.Time{}
 	}
 	b, err := os.ReadFile(l.mark)
-	return err == nil && string(b) == l.stamp
+	stamp, when, _ := strings.Cut(string(b), "\n")
+	if err != nil || stamp != l.stamp {
+		return false, time.Time{}
+	}
+	at, _ = time.Parse(time.RFC3339Nano, when)
+	return true, at
 }
 
 // LoginEnded says info's login, agent's own or, with no agent, the machine's by
 // the runner's environment env, is one a turn here found ended. The runner's
 // report asks it, whatever the tool's status command says.
 func (e *Engine) LoginEnded(info harness.Info, agent ids.AgentID, env []string) bool {
-	return e.heldLogin(info, agent, env).ended()
+	l := e.heldLogin(info, agent, env)
+	e.loginWords.mu.Lock()
+	defer e.loginWords.mu.Unlock()
+	is, _ := l.ended()
+	return is && !e.tryTaken(l)
+}
+
+// loginTry is a turn that was let through on a login marked ended.
+type loginTry struct{ session, turn string }
+
+// letOn says whether a turn may start on l: not on one that ended, but for one turn
+// at a time from LoginTryEvery after its last refusal. try says this turn is that
+// one, and endTry is called once it ended or did not start. Refused, it starts the
+// time again (noteLogin). Ended by something else, it says nothing of the login, and
+// the next turn is let through in its place.
+func (e *Engine) letOn(l heldLogin, session, turn string) (ok, try bool) {
+	e.loginWords.mu.Lock()
+	defer e.loginWords.mu.Unlock()
+	is, at := l.ended()
+	if !is {
+		return true, false
+	}
+	if _, on := e.loginWords.tries[l.mark]; on {
+		return e.tryTaken(l), false
+	}
+	// A time still to come is of a clock that was set back since: waiting for it
+	// could take any time.
+	if since := e.cfg.Now().Sub(at); since >= 0 && since < LoginTryEvery {
+		return false, false
+	}
+	if e.loginWords.tries == nil {
+		e.loginWords.tries = map[string]loginTry{}
+	}
+	e.loginWords.tries[l.mark] = loginTry{session, turn}
+	return true, true
+}
+
+// tryTaken says the vendor took a call of the turn that was let through on l, after
+// it last refused one. That turn may run for hours, and its end alone takes the mark
+// away (noteLogin), so until then this is what says that the login works. Called with
+// loginWords.mu held.
+func (e *Engine) tryTaken(l heldLogin) bool {
+	try, on := e.loginWords.tries[l.mark]
+	if !on {
+		return false
+	}
+	took, err := e.cfg.Store.LastTaken(try.session, try.turn)
+	word := e.loginWords.of[l.mark]
+	return err == nil && took > 0 && (word.stamp != l.stamp || took >= word.refused)
+}
+
+// endTry ends the try letOn let through on l.
+func (e *Engine) endTry(l heldLogin) {
+	e.loginWords.mu.Lock()
+	defer e.loginWords.mu.Unlock()
+	delete(e.loginWords.tries, l.mark)
+}
+
+// spotter notes where the record ended (end) as one of texts first went by in what
+// is written to it, in whatever pieces. It keeps less than the longest of them.
+type spotter struct {
+	texts []string
+	end   func() int64
+	last  []byte
+	seen  bool
+	at    int64
+}
+
+func (s *spotter) Write(p []byte) (int, error) {
+	if s.seen || len(s.texts) == 0 {
+		return len(p), nil
+	}
+	b, keep := append(s.last, p...), 0
+	for _, t := range s.texts {
+		if bytes.Contains(b, []byte(t)) {
+			s.seen, s.at, s.last = true, s.end(), nil
+			return len(p), nil
+		}
+		keep = max(keep, len(t)-1)
+	}
+	s.last = append([]byte(nil), b[max(0, len(b)-keep):]...)
+	return len(p), nil
 }
 
 // loginWords is the vendors' last word on each login this engine's turns ran on,
 // by its mark. Turns on one login run side by side and end in any order, so what
-// was answered last counts, not which turn ended last.
+// was answered last counts, not which turn ended last. tries are the turns that run
+// on a login marked ended (letOn). Its lock is held for each read and write of a mark.
 type loginWords struct {
-	mu sync.Mutex
-	of map[string]loginWord
+	mu    sync.Mutex
+	of    map[string]loginWord
+	tries map[string]loginTry
 }
 
 // loginWord is one login as it stood (stamp), and where in the record the last
@@ -147,14 +249,15 @@ type loginWord struct {
 // noteLogin keeps what a turn that ran on l found of it: a login refused last is
 // marked, and one taken last loses the mark of an earlier turn, or of one that ran
 // beside this one. holds answers the turn's login as it stands now: once the person
-// has logged in again, the turn's failure says nothing of the login that is there. left
-// is the record's end as the turn's tool exited, before the turn was settled.
+// has logged in again, the turn's failure says nothing of the login that is there. saidAt
+// is the record's end as the turn's tool first said that its login ended: it may leave
+// long after, and another turn the vendor took meanwhile is the later word.
 //
 // An answer is written down once its reply is over, so of two calls a turn made at
 // once it is not known which the vendor answered first. One taken that is written
 // down after the refusal leaves no mark: a login that did end costs one more turn,
 // and one that works, refused, would cost every turn until the person logs in.
-func (e *Engine) noteLogin(l heldLogin, holds func() heldLogin, session, turn, harnessName string, ended bool, left int64) {
+func (e *Engine) noteLogin(l heldLogin, holds func() heldLogin, session, turn, harnessName string, ended bool, saidAt int64) {
 	if l.stamp == "" {
 		return
 	}
@@ -162,7 +265,7 @@ func (e *Engine) noteLogin(l heldLogin, holds func() heldLogin, session, turn, h
 	if ended {
 		status, _, seq, err := e.cfg.Store.LastAnswer(session, turn)
 		if at = seq; err != nil || status != http.StatusUnauthorized {
-			at = left // only the tool said so
+			at = saidAt // only the tool said so
 		} else if took, err := e.cfg.Store.LastTaken(session, turn); err == nil && took > at {
 			ended, at = false, took
 		}
@@ -190,6 +293,7 @@ func (e *Engine) noteLogin(l heldLogin, holds func() heldLogin, session, turn, h
 	if word.stamp != l.stamp {
 		word = loginWord{stamp: l.stamp}
 	}
+	again := ended && at > word.refused // a new refusal: the time to the next try starts again
 	if ended {
 		word.refused = max(word.refused, at)
 	} else {
@@ -201,11 +305,12 @@ func (e *Engine) noteLogin(l heldLogin, holds func() heldLogin, session, turn, h
 	e.loginWords.of[l.mark] = word
 
 	log := func(what string) { e.cfg.Logf("%s session=%s turn=%s harness=%s", what, session, turn, harnessName) }
-	switch marked := l.ended(); {
-	case word.refused > word.took && !marked:
+	switch marked, _ := l.ended(); {
+	case word.refused > word.took && (!marked || again):
 		err := os.MkdirAll(filepath.Dir(l.mark), 0o700)
 		if err == nil {
-			err = os.WriteFile(l.mark, []byte(l.stamp), 0o600)
+			// Half a mark, of a runner that stopped here, is none: one more turn starts.
+			err = os.WriteFile(l.mark, []byte(l.stamp+"\n"+e.cfg.Now().UTC().Format(time.RFC3339Nano)), 0o600)
 		}
 		if err != nil {
 			log("run.login_mark_unwritten")
