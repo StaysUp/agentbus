@@ -28,7 +28,9 @@ type route struct {
 	// gets 404. The handler reads {call} and {n} with r.PathValue.
 	path  string
 	idDoc string // what {id} names, for the description; empty means a session id
-	op    string // the operationId
+	// pathDoc is what {path}, a path of several parts, names, for the description.
+	pathDoc string
+	op      string // the operationId
 	// level is what the route's action can do (policy.Level): read, write,
 	// delete, send or permissions, shown in the description as
 	// x-agentbus-level. Every route names one, public ones too; New refuses
@@ -84,7 +86,9 @@ type route struct {
 	headers []param
 	body    any  // a zero value of the request body's type; nil for none
 	bodyOpt bool // the body is optional (an empty request is valid)
-	replies []reply
+	// bodyBytes: the body is a file's bytes as they are, and no JSON.
+	bodyBytes bool
+	replies   []reply
 	// public routes need no token. The router skips them: public answers
 	// them before the token check.
 	public bool
@@ -132,6 +136,7 @@ type reply struct {
 	body    any    // a zero value of the JSON type; nil means Error
 	stream  bool   // text/event-stream
 	raw     bool   // application/json of any shape, sent as stored
+	bytes   bool   // application/octet-stream: a file's bytes
 	empty   bool   // no body, such as a 204
 	example string // for a stream: what it sends, so the docs show a sample
 }
@@ -632,7 +637,7 @@ var routes = slices.Concat([]route{
 		tag:     "Agents",
 		summary: "List agents",
 		doc: "The saved agents, in the order they were made. A turn names one in agent, by its id or its name. " + sightDoc + " " +
-			"Each carries its version, which an edit or a removal from this list sends back quoted in If-Match. " +
+			"An agent's files are not in the list: GET /api/v0/agents/{id} names them. Each carries its version, which an edit or a removal from this list sends back quoted in If-Match. " +
 			"ready says whether all that the package an agent was made from needs is met, and why names the first need that is not, with how to meet it. An agent that keeps from.needs, or has needs of its own, runs only on a machine that has all of both: cannot_run_on names each that lacks something, with why, and a turn or a new session there is refused. For an agent with neither, no turn is refused or held for it: one on a machine without its program ends failed, and says how to install it.\n\n" +
 			"A new data folder starts with none, under agentbus up as under agentbus server: make one from a package (GET /api/v0/packages?kind=agent lists them, claude and codex among them), or from a package file of your own. A harness's name alone is no agent. " +
 			"A data folder that already had agents keeps them.",
@@ -643,7 +648,7 @@ var routes = slices.Concat([]route{
 		tag:     "Agents",
 		summary: "Make an agent",
 		doc: "Make a new agent from a package, and only from one: from names a package GET /api/v0/packages?kind=agent lists, such as {\"from\": {\"package\": \"claude\"}}, and file sends the text of one of your own. A body with neither, or with both, is refused with 400, and nothing is saved. " +
-			"The package gives the agent's name, harness, access, model, mode, role and memory files, and what its turns need of a machine. It gets a new id.\n\n" +
+			"The package gives the agent's name, harness, access, model, mode, role and files, and what its turns need of a machine. It gets a new id.\n\n" +
 			"with gives the package's inputs. Every other field of the body goes over the package's, such as name, description, model, access and policy. harness does not: what a package needs belongs to its tool, so a body with another harness than the package gives is refused with 400, and error says which package or which input to use. The same harness is taken.\n\n" +
 			"file is a package of kind agent, YAML or JSON, at most 64 KiB, with the check of POST /api/v0/packages/check. A file that fails it is refused with 400 and the field named after file. It is used as a listed package is: its needs decide which machines take the agent's turns, its needs.policy is held to the same rule, and it gives nothing that a create by name with the same fields would not. It is not kept as a package. The agent's from then says source file, also when its name is a listed package's.\n\n" +
 			"It gets a key of its own too, made with it in one write: key_id names it. The key is made by the caller's: the API key that asks (through a cockpit sign-in of it too), or, for a turn, the key of that turn's agent. So it ends when that key does, and may do no more than it. policy takes away from it, as POST /api/v0/keys takes one, and is held to the same rule. PATCH /api/v0/keys/{key_id} changes it later. No request names or attaches a key for an agent.\n\n" +
@@ -660,7 +665,7 @@ var routes = slices.Concat([]route{
 			"Its key gets the lines the package lists under needs.policy (GET /api/v0/packages shows them), held to the same rule: a key above that does not cover one refuses the create with 403 and names the line. policy in the body takes their place, whole; the two are never joined. A package that lists none leaves the agent every line of its maker. " +
 			"The agent records once what it was made from: the reply and every later read carry from {package, version, needs}, with source file for one made from file, read-only, and the create's settings.changed event carries the same under package. " +
 			"Nothing compares it with a newer package, or updates the agent or its key from it; a newer package is a new agent to make.\n\n" +
-			"home agent, the default when the body sends none, gives the agent a home of its own on each machine, built from its own fields: its memory files (memory, from the body or the package's spec) and nothing of yours. The reply's login, read-only, says which login its turns use there: machine, home or none. memory is refused with 400 on an agent whose home is person.\n\n" +
+			"home agent, the default when the body sends none, gives the agent a home of its own on each machine, built from its own fields: its files and nothing of yours. Its first files are its package's (files in the package's spec); each later one is written with PUT /api/v0/agents/{id}/files/{path}, and no body of this route holds them. The reply's login, read-only, says which login its turns use there: machine, home or none. A package with files is refused with 400 for an agent whose home is person.\n\n" +
 			"The reply's ETag is the new agent's version, as GET /api/v0/agents/{id} sends it.",
 		body:    NewAgent{},
 		replies: []reply{ok(201, SavedAgent{}, "Made."), badRequest, fail(403, "The caller's policy refuses createAgent, or a key above does not cover a line of policy, or of the package's needs.policy: rule names it. Or the caller is a turn whose agent's key has ended: error names that key to a caller that may read it (getKey)."), fail(404, "This service keeps no saved agents."), fail(409, "Too many agents."), storeFailed},
@@ -669,7 +674,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Get an agent",
-		doc:     "One saved agent. ETag is its version, the version field quoted: send it back in If-Match to edit or remove the agent. It does not cover the policy of the agent's key, which has a version of its own (GET /api/v0/keys/{key_id}).",
+		doc:     "One saved agent, with its files by path, size and hash. ETag is its version, the version field quoted: send it back in If-Match to edit or remove the agent. It does not cover the policy of the agent's key, which has a version of its own (GET /api/v0/keys/{key_id}).",
 		replies: []reply{ok(200, SavedAgent{}, "The agent."), badRequest, fail(404, "No such agent.")},
 		serve:   (*API).getSaved},
 	{method: "PUT", path: "/api/v0/agents/{id}", op: "updateAgent", level: policy.Permissions, in: inNone, res: policy.Agent,
@@ -678,7 +683,7 @@ var routes = slices.Concat([]route{
 		summary: "Edit an agent",
 		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one, but mode may be left out: then the agent keeps its own. Its mode is never changed: another than its own is refused with 400. box is no field any more, as at a create. An agent whose key is neither the caller's own nor below it is refused with 403. " +
 			"Every session of the agent runs its next turn on the agent as edited. The record keeps what each past turn ran on. " +
-			"An edit that changes harness or access of an agent with login sets login again; an agent saved before 0.7.8 has none and never gets one, and memory is refused on it with 400. " +
+			"An edit that changes harness or access of an agent with login sets login again; an agent saved before 0.7.8 has none and never gets one, and may have no files. The agent keeps its files: each is written and removed by itself (PUT and DELETE /api/v0/agents/{id}/files/{path}). An edit to a harness that takes no file at one of their paths is refused with 400. " +
 			"An edit of needs places the agent's next turns by them: a queued turn whose machine lacks a need it adds waits, and says why in wait_why, a new turn there is refused with 409, and neither goes to another machine. A turn already running ends where it is.\n\n" +
 			agentVersionDoc + "The reply's ETag is the agent's new version.",
 		body:    AgentRequest{},
@@ -960,7 +965,7 @@ var routes = slices.Concat([]route{
 			"It trades for a sign-in of the key that makes the code, or, made by a turn, of that turn's agent's key. It is at permissions, for an API key and a turn alike. agentbus open does not call this: it asks the service through its socket in the data folder, which only the person's OS user can open, with a proof read from that folder, and which needs no key (an agent on the same machine runs as that user, so it can too), so the person gets back in with every key revoked. A turn whose agent's key forbids permissions gets 403, since the code trades for a sign-in that acts as a key; any other turn may make one, as it may make a key. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
 		replies: []reply{ok(200, SignInCode{}, "The new code."), badRequest},
 		serve:   plain((*API).newSignInCode)},
-}, packageRoutes, commandRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, automationRoutes, integrationRoutes, integrationHTTPRoutes, apiKeyRoutes, []route{modelsRoute})
+}, packageRoutes, commandRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), secretRoutes, automationRoutes, integrationRoutes, integrationHTTPRoutes, apiKeyRoutes, agentFileRoutes(), []route{modelsRoute})
 
 // wholePaths are the routes' paths that hold no parameter.
 var wholePaths = map[string]bool{}

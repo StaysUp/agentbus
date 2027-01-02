@@ -69,6 +69,8 @@ func (agy) Info() Info {
 		// $HOME/.gemini; no variable moves that folder. A home of its own
 		// starts signed out (agy then prints a login link and waits).
 		ConfigDir: ".gemini",
+		// agy 1.6.4 reads its instructions there, and its skills under config/.
+		Instructions: "GEMINI.md", Skills: "config/skills",
 		// --print=/help me answered "/help takes no arguments" and made no call; with
 		// text before it the same words reached the model (agy 1.6.4, 2027-01-01).
 		SlashCommands: true,

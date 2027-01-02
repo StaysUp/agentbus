@@ -22,8 +22,8 @@ func TestACreateFromAPackageTakesEveryField(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	servePackage(t, e, "1", "")
-	code, raw := with(t, e, token, "POST", "/api/v0/agents", `{"from":{"package":"test_role"},"memory":{"CLAUDE.md":"Mine."}}`)
-	if code != http.StatusCreated && code != http.StatusOK || !strings.Contains(raw, `"memory":{"CLAUDE.md":"Mine."}`) {
-		t.Errorf("memory sent beside from: %d %s", code, raw)
+	code, raw := with(t, e, token, "POST", "/api/v0/agents", `{"from":{"package":"test_role"},"description":"Mine."}`)
+	if code != http.StatusCreated && code != http.StatusOK || !strings.Contains(raw, `"description":"Mine."`) {
+		t.Errorf("a field sent beside from: %d %s", code, raw)
 	}
 }

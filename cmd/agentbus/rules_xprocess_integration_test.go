@@ -53,7 +53,7 @@ func TestXProcRulesFromTheKeysAbove(t *testing.T) {
 	make := func(harness, access, file string) (id, key string) {
 		t.Helper()
 		code, raw := doAs(t, x, lowKey, "POST", "/api/v0/agents", packagestest.Fields(map[string]any{"harness": harness, "name": harness + " builder",
-			"access": access, "mode": "direct", "home": "agent", "description": "Builds what is asked.", "memory": map[string]string{file: "Own text.\n"}}))
+			"access": access, "mode": "direct", "home": "agent", "description": "Builds what is asked.", "files": map[string]string{file: "Own text.\n"}}))
 		var a struct {
 			ID    string
 			KeyID string `json:"key_id"`

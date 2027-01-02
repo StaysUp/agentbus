@@ -917,14 +917,14 @@ type Event struct {
 	// 0.7.8 on: which login it ran on (harness.AgentLoginMachine,
 	// AgentLoginHome or AgentLoginNone).
 	Login string `json:"login,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on (agent_home): the login it ran on. machine: the tool's own login on the runner's machine, as its user logged it in, with the tool's config in the agent's home. home: a login kept in the agent's home. none: a key, with no login of the tool's. Absent for any other run."`
-	// HomeWritten, on run.started: the agent's memory files the runner
-	// wrote into its home for this run (homefiles.WriteTexts), relative to
-	// the tool's config folder. Names only, never their text.
-	HomeWritten []string `json:"home_written,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on: the agent's memory files written into its home for this run, as paths below the tool's config folder there, such as CLAUDE.md. A file the home holds as it was last written there is not written again. Absent when none was written."`
-	// HomeKept, on run.started: where the runner put what was at a memory
-	// file's place and was not its own (homefiles.Placed), relative to the
-	// home. HomeWritten names paths below the config folder, so it cannot.
-	HomeKept []string `json:"home_kept,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on: where the runner moved each memory file that was changed in the home, before it wrote the agent's own there, as paths below the home, such as memory-kept/3/.claude/CLAUDE.md. The home keeps the newest 100. Absent when none was moved."`
+	// HomeWritten, on run.started: the agent's files the runner wrote into its
+	// home for this run (homefiles.WriteFiles), relative to the tool's config
+	// folder. Names only, never what they hold.
+	HomeWritten []string `json:"home_written,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on: the agent's files written into its home for this run, as paths below the tool's config folder there, such as CLAUDE.md or skills/review/SKILL.md. A file the home holds as it was last written there is not written again. Absent when none was written."`
+	// HomeKept, on run.started: where the runner put what was at a file's place
+	// and was not its own (homefiles.Placed), relative to the home. HomeWritten
+	// names paths below the config folder, so it cannot.
+	HomeKept []string `json:"home_kept,omitempty" doc:"On run.started of a run in the home of an agent made from 0.7.8 on: where the runner moved each of the agent's files that was changed in the home, before it wrote the agent's own there, as paths below the home, such as memory-kept/3/.claude/CLAUDE.md. The home keeps the newest 100, and all that one start moved. Absent when none was moved."`
 	Hold     string   `json:"hold,omitempty" doc:"On run.started and run.ended: names one run's child."`
 	// ExitCode, only on run.ended from a run: the child's exit code, or
 	// 128 plus the signal that ended it. Nil for a child closed by a service
@@ -998,7 +998,7 @@ type Event struct {
 	// Continuity, on a next turn's turn.started: how it reaches the
 	// session's earlier turns, "replay", "resume" or "transcript"; "none" on
 	// the turn.started and run.started of any turn with no model.
-	Continuity string `json:"continuity,omitempty" doc:"On the turn.started of a session's next turn started by POST /api/v0/turns: replay (own replay, see replay_from), resume (the vendor's resume_id) or transcript (the turn's harness differs from the previous turn's, the previous turn's history cannot be rebuilt, the turn would resume a vendor conversation that lacks a turn with no model since, the instructions it would be given are not those the vendor's conversation began with (a key's rules, the agent's role or name, its memory files, where the turn works, or an AGENTS.md AgentBus gives it changed, or the record does not hold them), or the vendor's resume cannot carry on (no resume_id, or the session used own replay), so it got the earlier turns as plain text, see context). transcript is only on a turn that got some text: when the earlier turns have nothing to show as text, continuity is absent, as on a first turn. transcript is also on an agent's first turn in a session whose earlier turns all ran no model: it got those as text. none, on the turn.started and run.started of a turn with no model (agent shell), first or not: it ran its own command line and took no earlier turn. The session's next model turn continues from it and is shown its line, exit code and the end of its output; the session's agent stays the one its model turns ran on. Absent on any other first turn."`
+	Continuity string `json:"continuity,omitempty" doc:"On the turn.started of a session's next turn started by POST /api/v0/turns: replay (own replay, see replay_from), resume (the vendor's resume_id) or transcript (the turn's harness differs from the previous turn's, the previous turn's history cannot be rebuilt, the turn would resume a vendor conversation that lacks a turn with no model since, the instructions it would be given are not those the vendor's conversation began with (a key's rules, the agent's role or name, the names of its files, where the turn works, or an AGENTS.md AgentBus gives it changed, or the record does not hold them), or the vendor's resume cannot carry on (no resume_id, or the session used own replay), so it got the earlier turns as plain text, see context). transcript is only on a turn that got some text: when the earlier turns have nothing to show as text, continuity is absent, as on a first turn. transcript is also on an agent's first turn in a session whose earlier turns all ran no model: it got those as text. none, on the turn.started and run.started of a turn with no model (agent shell), first or not: it ran its own command line and took no earlier turn. The session's next model turn continues from it and is shown its line, exit code and the end of its output; the session's agent stays the one its model turns ran on. Absent on any other first turn."`
 	// Context, on a turn.started: what the turn is told before the person's words
 	// in its own message. The rules above its agent and its role, where the tool
 	// takes them nowhere else (run's toldFirst), then the earlier turns as

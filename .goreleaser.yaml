@@ -54,12 +54,30 @@ builds:
       - -trimpath
     ldflags:
       - -s -w
+  # The one-time step that makes files of the texts in agents' memory, from before
+  # 0.8.3. agentbus names it when it finds such a text.
+  - id: upgrade083
+    main: ./tools/upgrade083
+    binary: upgrade083
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
 
 archives:
   - id: agentbus
     ids:
       - agentbus
       - upgrade080
+      - upgrade083
     formats:
       - tar.gz
     # agentbus_0.1.0_darwin_arm64.tar.gz; install.sh builds the same name.
@@ -99,7 +117,7 @@ brews:
     description: Cross-vendor middleware framework for coding agents
     license: FSL-1.1-ALv2
     install: |
-      bin.install "agentbus", "upgrade080"
+      bin.install "agentbus", "upgrade080", "upgrade083"
     test: |
       assert_match "usage: agentbus up", shell_output("#{bin}/agentbus 2>&1", 2)
       assert_match version.to_s, shell_output("#{bin}/agentbus version")

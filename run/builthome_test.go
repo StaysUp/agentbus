@@ -1,12 +1,14 @@
 package run
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 )
 
@@ -24,7 +26,7 @@ func envOf(env []string) map[string]string {
 // A claude agent made from 0.7.8 on, on the tool's own login, runs in a
 // home of its own that holds no login: the tool reads the machine's login
 // (its store variable set and empty) with its config in the home, the
-// machine's credential variables gone, and its memory files are written.
+// machine's credential variables gone, and its files are written.
 // An agent saved before, in the same home, still needs a login of the
 // home's own.
 func TestBuiltHomeOnTheMachinesLogin(t *testing.T) {
@@ -33,9 +35,9 @@ func TestBuiltHomeOnTheMachinesLogin(t *testing.T) {
 	claude, _ := harness.Get("claude")
 	host := []string{"HOME=/u", "CLAUDE_SECURESTORAGE_CONFIG_DIR=/elsewhere", "CLAUDE_CODE_OAUTH_TOKEN=machine"}
 	set := e.setUpAgentHome(builtAgent, claude, host,
-		homeTurn{ownLogin: true, login: harness.AgentLoginMachine, memory: map[string]string{"CLAUDE.md": "rules"}}, nil)
-	if set.why != "" || set.signInWhy != "" || set.memoryWhy != "" {
-		t.Fatalf("refused: %q %q %q", set.why, set.signInWhy, set.memoryWhy)
+		withFiles(homeTurn{ownLogin: true, login: harness.AgentLoginMachine}, map[string]string{"CLAUDE.md": "rules"}), nil)
+	if set.why != "" || set.signInWhy != "" || set.filesWhy != "" {
+		t.Fatalf("refused: %q %q %q", set.why, set.signInWhy, set.filesWhy)
 	}
 	m := envOf(set.env)
 	if v, ok := m["CLAUDE_SECURESTORAGE_CONFIG_DIR"]; !ok || v != "" {
@@ -48,7 +50,7 @@ func TestBuiltHomeOnTheMachinesLogin(t *testing.T) {
 		t.Error("the machine's token variable reached the turn")
 	}
 	if b, _ := os.ReadFile(filepath.Join(set.dir, ".claude", "CLAUDE.md")); string(b) != "rules" || len(set.placed.Written) != 1 {
-		t.Errorf("memory file %q, written %v", b, set.placed.Written)
+		t.Errorf("file %q, written %v", b, set.placed.Written)
 	}
 	if _, err := os.Lstat(filepath.Join(set.dir, ".claude", ".credentials.json")); err == nil {
 		t.Error("a login file in the home")
@@ -118,13 +120,41 @@ func TestBuiltHomeTakesNoHomeFiles(t *testing.T) {
 	}
 }
 
-// Memory files that cannot be written stop the turn, in fixed words.
-func TestBuiltHomeMemoryRefused(t *testing.T) {
+// withFiles is ht of an agent that has texts as its files.
+func withFiles(ht homeTurn, texts map[string]string) homeTurn {
+	ht.files = map[string]homefiles.File{}
+	for p, text := range texts {
+		ht.files[p] = homefiles.FileOf([]byte(text))
+	}
+	ht.file = func(hash string) ([]byte, error) {
+		for _, text := range texts {
+			if homefiles.FileOf([]byte(text)).Hash == hash {
+				return []byte(text), nil
+			}
+		}
+		return nil, errors.New("no such file")
+	}
+	return ht
+}
+
+// Files that cannot be written stop the turn, in fixed words: one at a path its
+// tool takes none at, whatever control said, and one that cannot be had.
+func TestBuiltHomeFilesRefused(t *testing.T) {
 	e := homeLoginEngine(t)
 	claude, _ := harness.Get("claude")
-	set := e.setUpAgentHome(builtAgent, claude, nil, homeTurn{login: harness.AgentLoginNone, memory: map[string]string{"../x.md": "x"}}, nil)
-	if !strings.HasPrefix(set.memoryWhy, "the agent's memory files could not be written: ") || set.env != nil {
-		t.Errorf("memoryWhy %q env %v", set.memoryWhy, set.env)
+	for _, p := range []string{"../x.md", "settings.json", ".credentials.json"} {
+		set := e.setUpAgentHome(builtAgent, claude, nil, withFiles(homeTurn{login: harness.AgentLoginNone}, map[string]string{p: "x"}), nil)
+		if !strings.HasPrefix(set.filesWhy, "the agent's files could not be written: ") || set.env != nil {
+			t.Errorf("%s: filesWhy %q env %v", p, set.filesWhy, set.env)
+		}
+		if _, err := os.Lstat(filepath.Join(e.homes().Dir, string(builtAgent), ".claude", p)); err == nil {
+			t.Errorf("%s was written", p)
+		}
+	}
+	ht := withFiles(homeTurn{login: harness.AgentLoginNone}, map[string]string{"CLAUDE.md": "x"})
+	ht.file = func(string) ([]byte, error) { return nil, errors.New("one did not come") }
+	if set := e.setUpAgentHome(builtAgent, claude, nil, ht, nil); set.filesWhy != "the agent's files could not be written: one did not come" || set.env != nil {
+		t.Errorf("filesWhy %q env %v", set.filesWhy, set.env)
 	}
 }
 

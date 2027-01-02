@@ -173,6 +173,7 @@ var (
 	}
 	// integrationHTTPDoc says what the pass-through does, for its two
 	// routes.
+	integrationPathDoc = "A path of the integration's service, one or more parts with their slashes, such as octo/repo.git/info/refs. Only the paths the integration lists are passed."
 	integrationHTTPDoc = "A path of the integration's http form, a request/response API, passed through to its service as it is, with the integration's secret added by control. Never git's smart HTTP: that is the git form (/api/v0/integrations/{id}/git/{path}). " +
 		"Send the turn's own token as a bearer token. Only the paths the integration lists are passed, each decided by the caller's key: use on Integration::<name>, at the level of the path's kind. A key also needs getting here at all: integrationGet or integrationPost, at read. " +
 		"Only the request's Content-Type, Accept and Content-Encoding go on. Of the answer only a Content-Type of application/json or text/plain comes back, with Cache-Control: no-cache; the answer is read whole and passes the redactor, and one that holds a credential AgentBus handles, or is git's own, gets 502; a non-2xx answer gets its status with fixed words, which say when the service refused the token (401) or the request (403), never the service's body. " +
@@ -182,20 +183,20 @@ var (
 		fail(http.StatusNotFound, "No such integration, or it passes no such path."),
 		fail(http.StatusBadGateway, "The integration is not ready, such as with no secret set, and nothing was sent; or the service could not be reached. error says which.")}
 	integrationHTTPRoutes = []route{
-		{method: "GET", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationGet", level: policy.Read, in: inNone, open: openCarries, perCall: true,
+		{method: "GET", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationGet", level: policy.Read, in: inNone, open: openCarries, perCall: true, pathDoc: integrationPathDoc,
 			idDoc: "An integration's name, such as github. Another shape gets 404.",
 			tag:   "Service", summary: "Pass GET through an integration", doc: integrationHTTPDoc,
 			replies: integrationHTTPReplies, serve: (*API).integrationHTTP},
-		{method: "POST", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationPost", level: policy.Read, in: inNone, open: openCarries, perCall: true,
+		{method: "POST", path: "/api/v0/integrations/{id}/http/{path}", op: "integrationPost", level: policy.Read, in: inNone, open: openCarries, perCall: true, pathDoc: integrationPathDoc,
 			idDoc: "An integration's name, such as github. Another shape gets 404.",
 			tag:   "Service", summary: "Pass POST through an integration", doc: integrationHTTPDoc,
 			body: map[string]any{}, bodyOpt: true,
 			replies: integrationHTTPReplies, serve: (*API).integrationHTTP},
-		{method: "GET", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitGet", level: policy.Read, in: inNone, open: openCarries, perCall: true,
+		{method: "GET", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitGet", level: policy.Read, in: inNone, open: openCarries, perCall: true, pathDoc: integrationPathDoc,
 			idDoc: "An integration's name, such as github. Another shape gets 404.",
 			tag:   "Service", summary: "Read an integration's git repository", doc: integrationGitDoc,
 			replies: integrationGitReplies, serve: (*API).integrationGit},
-		{method: "POST", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitPost", level: policy.Read, in: inNone, open: openCarries, perCall: true,
+		{method: "POST", path: "/api/v0/integrations/{id}/git/{path}", op: "integrationGitPost", level: policy.Read, in: inNone, open: openCarries, perCall: true, pathDoc: integrationPathDoc,
 			idDoc: "An integration's name, such as github. Another shape gets 404.",
 			tag:   "Service", summary: "Fetch or push a repository", doc: integrationGitDoc,
 			body: map[string]any{}, bodyOpt: true,

@@ -1687,7 +1687,8 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		req.Settings, req.RulesError = at.settings, at.rulesErr
 	}
 	if at.agent != nil {
-		req.AgentName, req.AgentDescription, req.Install, req.Memory = at.agent.Name, at.agent.Description, at.agent.Install, at.agent.Memory
+		req.AgentName, req.AgentDescription, req.Install = at.agent.Name, at.agent.Description, at.agent.Install
+		req.Files, req.File = at.agent.Files, func(hash string) ([]byte, error) { return at.file(ctx, hash) }
 		req.Rules = jobs.RulesTold(at.agent.Rules)
 	}
 	// The turn's start is in control's record before its child starts: the
@@ -2137,7 +2138,9 @@ func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, 
 		return resp.StatusCode, errReplyUnread
 	}
 	if resp.StatusCode/100 == 2 {
-		if out != nil && len(b) > 0 {
+		if raw, ok := out.(*[]byte); ok {
+			*raw = b // a file's bytes (files.go), whatever they are
+		} else if out != nil && len(b) > 0 {
 			if err := json.Unmarshal(b, out); err != nil {
 				return resp.StatusCode, errReplyNotJSON
 			}

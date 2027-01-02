@@ -11,6 +11,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
@@ -18,7 +19,7 @@ import (
 
 // A turn of an agent made from 0.7.8 on, on the machine's login: control
 // pins it on the tool's own login but not the home's, so a home with no
-// login of its own still starts; its start carries the agent's memory
+// login of its own still starts; its start names the agent's
 // files. A runner of protocol 26 reads neither field and gets the turn
 // with the line that says to update AgentBus there. An agent saved before
 // keeps the home's own login.
@@ -35,8 +36,8 @@ func TestBuiltHomeStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mem := map[string]string{"CLAUDE.md": "rules"}
-	ag, err := saved.Create(agents.Fields{Mode: settings.ModeDirect, Name: "Builder", Harness: "claude", Access: agents.Subscription, Home: agents.HomeAgent, Memory: mem})
+	files := map[string]homefiles.File{"CLAUDE.md": homefiles.FileOf([]byte("rules"))}
+	ag, err := saved.Create(agents.Fields{Mode: settings.ModeDirect, Name: "Builder", Harness: "claude", Access: agents.Subscription, Home: agents.HomeAgent, Files: files})
 	if err != nil || ag.Login != harness.AgentLoginMachine {
 		t.Fatalf("%q %v", ag.Login, err)
 	}
@@ -65,8 +66,8 @@ func TestBuiltHomeStart(t *testing.T) {
 	if !st.Attempt.OwnLogin || st.Attempt.HomeLogin || st.Signin != "" {
 		t.Errorf("own %v home %v signin %q, want the machine's login and no refusal", st.Attempt.OwnLogin, st.Attempt.HomeLogin, st.Signin)
 	}
-	if st.Agent == nil || !reflect.DeepEqual(st.Agent.Memory, mem) {
-		t.Errorf("memory %+v", st.Agent)
+	if st.Agent == nil || !reflect.DeepEqual(st.Agent.Files, files) {
+		t.Errorf("files %+v", st.Agent)
 	}
 	if st := start(spec, 26); st.Signin != OlderBuilds("r") {
 		t.Errorf("a runner of 26: signin %q, want %q", st.Signin, OlderBuilds("r"))

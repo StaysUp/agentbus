@@ -439,15 +439,18 @@ type Request struct {
 	// 0.7.8 on (harness.AgentLoginMachine, AgentLoginHome or
 	// AgentLoginNone; queue.Spec.AgentLogin). Such a home holds nothing of
 	// the person's: no home_files go in, a claude turn loads no MCP server
-	// but the tool server (harness.Turn.OnlyTools), and its Memory is written
+	// but the tool server (harness.Turn.OnlyTools), and its Files are written
 	// there. On machine the tool uses the machine's login with its config in
 	// the home; on none every store it could find a login in points into the
 	// home. Empty: an agent saved before, run as before.
 	AgentLogin string
-	// Memory are the agent's memory files (jobs.TurnAgent.Memory), path to
-	// text, written into its home under the tool's config folder when
-	// AgentLogin is set (homefiles.WriteTexts).
-	Memory map[string]string
+	// Files are the agent's files (jobs.TurnAgent.Files), each at its path below
+	// the tool's config folder in its home, where they are written when
+	// AgentLogin is set (homefiles.WriteFiles). File answers the bytes of one of
+	// their hashes, and is asked only for those the home does not hold; its
+	// error's text is fixed wording, which the refused turn says.
+	Files map[string]homefiles.File
+	File  func(hash string) ([]byte, error)
 	// Origin, when set, is stored on turn.started: who started the turn
 	// when the person did not.
 	Origin *event.Origin
@@ -647,7 +650,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 	}
 	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, scratch: req.Scratch, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
-		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, rules: req.Rules, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, memory: req.Memory, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
+		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, rules: req.Rules, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, files: req.Files, file: req.File, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, recorded: req.Recorded, toolNames: req.ToolNames,
 		settings: req.Settings, rulesErr: req.RulesError})
 }
@@ -877,7 +880,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, scratch: req.Scratch, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
-		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, rules: req.Rules, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, memory: req.Memory, access: access, keyEnv: keyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
+		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, rules: req.Rules, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, files: req.Files, file: req.File, access: access, keyEnv: keyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, recorded: req.Recorded, toolNames: req.ToolNames,
 		settings: req.Settings, rulesErr: req.RulesError}
 	if said && continuity == ByTranscript {
@@ -1019,18 +1022,19 @@ type turn struct {
 	continuity               string // a next turn: ByReplay or ByResume; empty for a first
 	model                    string
 	prompt                   string
-	context                  string            // put before prompt: what the turn is told (toldFirst), then the earlier turns as text (ByTranscript)
-	key                      string            // the caller's idempotency key, or ""
-	agentID                  ids.AgentID       // the saved agent
-	agentName                string            // its name (Request.AgentName)
-	agentDescription         string            // its description (Request.AgentDescription)
-	rules                    []Rules           // those of the keys above its own (Request.Rules)
-	install                  string            // how to install its harness (Request.Install)
-	agentHome                bool              // its harness runs in the agent's own home (Request.AgentHome)
-	agentLogin               string            // that home's login, for an agent made from 0.7.8 on (Request.AgentLogin)
-	memory                   map[string]string // its memory files (Request.Memory)
-	access                   string            // how it reaches its model
-	keyEnv                   string            // for openrouter: the name of the key's variable
+	context                  string                            // put before prompt: what the turn is told (toldFirst), then the earlier turns as text (ByTranscript)
+	key                      string                            // the caller's idempotency key, or ""
+	agentID                  ids.AgentID                       // the saved agent
+	agentName                string                            // its name (Request.AgentName)
+	agentDescription         string                            // its description (Request.AgentDescription)
+	rules                    []Rules                           // those of the keys above its own (Request.Rules)
+	install                  string                            // how to install its harness (Request.Install)
+	agentHome                bool                              // its harness runs in the agent's own home (Request.AgentHome)
+	agentLogin               string                            // that home's login, for an agent made from 0.7.8 on (Request.AgentLogin)
+	files                    map[string]homefiles.File         // its files (Request.Files)
+	file                     func(hash string) ([]byte, error) // and their bytes (Request.File)
+	access                   string                            // how it reaches its model
+	keyEnv                   string                            // for openrouter: the name of the key's variable
 	origin                   *event.Origin
 	note                     func(text string) // Request.Note
 	missing, missingWhy      string            // the earlier turn whose history it lacks, and why (history.missing)
@@ -1220,21 +1224,19 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	}
 	var placed homefiles.Placed
 	if t.agentHome && !noModel {
-		set := e.setUpAgentHome(t.agentID, h, cmd.Env, homeTurn{ownLogin: t.ownLogin, login: t.agentLogin, memory: t.memory, wire: wireVars(l)}, perm.HomeFiles)
+		set := e.setUpAgentHome(t.agentID, h, cmd.Env, homeTurn{ownLogin: t.ownLogin, login: t.agentLogin, files: t.files, file: t.file, wire: wireVars(l)}, perm.HomeFiles)
 		placed = set.placed
-		for _, p := range placed.Written {
-			e.cfg.Logf("run.memory_written agent=%s path=%q", t.agentID, p)
-		}
-		for _, p := range placed.Kept {
-			e.cfg.Logf("run.memory_kept agent=%s at=%q", t.agentID, p)
+		if len(placed.Written)+len(placed.Kept) > 0 {
+			// Counts alone: run.started names them, and no log does.
+			e.cfg.Logf("run.agent_files agent=%s written=%d kept=%d", t.agentID, len(placed.Written), len(placed.Kept))
 		}
 		switch {
 		case set.why != "":
 			e.cfg.Logf("run.refused agent=%s reason=agent_home", t.harness)
 			return nil, refuse(http.StatusInternalServerError, set.why)
-		case set.memoryWhy != "":
-			e.cfg.Logf("run.refused agent=%s reason=agent_memory", t.harness)
-			return nil, refuse(http.StatusInternalServerError, set.memoryWhy)
+		case set.filesWhy != "":
+			e.cfg.Logf("run.refused agent=%s reason=agent_files", t.harness)
+			return nil, refuse(http.StatusInternalServerError, set.filesWhy)
 		case set.signInWhy != "":
 			e.cfg.Logf("run.refused agent=%s reason=home_not_signed_in", t.harness)
 			return nil, refuse(http.StatusBadRequest, set.signInWhy)
@@ -1292,13 +1294,13 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	}
 	runnerName := e.runnerName()
 	// The rules above its agent's key and its name and role come first, then
-	// what its memory files are, then the turn's own facts.
-	memory := ""
+	// what its files are, then the turn's own facts.
+	files := ""
 	if builtHome {
-		memory = memoryText(filepath.Join(agentHome, h.Info().ConfigDir), filepath.Join(agentHome, homefiles.KeptDir), t.memory)
+		files = filesText(h.Info(), agentHome, t.files)
 	}
 	told := toldText(t.rules, t.agentName, t.agentDescription)
-	facts := joinText(memory, turnText(t.session, placeText(place, runnerName), tools))
+	facts := joinText(files, turnText(t.session, placeText(place, runnerName), tools))
 	// Two pieces of one notice: the record holds the first alone (addedContext).
 	instructions := []string{contextText(told), facts}
 	if told == "" {

@@ -46,10 +46,10 @@ type SavedAgent struct {
 	Policy      *policy.Spec       `json:"policy,omitempty" doc:"On the reply to a create: the lines its key holds, sent or its package's. GET /api/v0/keys/{key_id} reads them later."`
 	From        *event.PackageRef  `json:"from,omitempty" doc:"The package the agent was made from: its name, its version and what that version needs of a machine, kept as made and read-only, with source file when the package's text came with the create. Absent for an agent made without one, as releases before 0.7.8 made some. The agent's own fields say how its turns run, and from.needs where they may."`
 	Mode        string             `json:"mode" doc:"Where the agent's edits land: direct (where it is pointed, the folder as it is too), or copy, which only an agent saved before 0.7.7 has. Set when the agent is created, and fixed after. In a session with no folder it changes nothing. What it may do is its key's lines' to say (key_id). A copy agent is refused on a folder with 409. Whoever opens a session never picks it."`
-	Home        string             `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions). An agent with home agent made from 0.7.8 on has login, which says the login its turns use, and a home that holds nothing of yours: only its own memory files and no home_files. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. The folder's own CLAUDE.md, AGENTS.md and .claude files still load. One saved before 0.7.8 has no login: on access subscription its turns run on a login of the home's own or end failed with the line that logs it in, and never use your own. Set when the agent is created, and fixed after."`
+	Home        string             `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions). An agent with home agent made from 0.7.8 on has login, which says the login its turns use, and a home that holds nothing of yours: only its own files and no home_files. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. The folder's own CLAUDE.md, AGENTS.md and .claude files still load. One saved before 0.7.8 has no login: on access subscription its turns run on a login of the home's own or end failed with the line that logs it in, and never use your own. Set when the agent is created, and fixed after."`
 	Login       string             `json:"login,omitempty" doc:"For an agent whose home is its own, made from 0.7.8 on: which login its turns use, read-only. machine: the tool's own login on the machine that runs the turn, the one its user logged in there, with the tool's settings in the agent's home (Claude Code). If the tool is not logged in there, the turn ends failed, naming the tool and the machine. home: a login kept in the agent's home on each machine, which you log in there (Codex and agy; GET /api/v0/runners lists each home's line under logins). none: a key, with no login of the tool's; the turn never uses one of the machine's. Set from harness and access when the agent is made, and again when an edit changes either. Absent: an agent saved before 0.7.8, whose turns run as they always did; it never gets one."`
 	Needs       []needs.RunnerNeed `json:"needs,omitempty" doc:"What a machine must have to run the agent's turns, beside from.needs, as whoever made or edited the agent said: each a thing by name, with a version range or not, or an operating system, with how a person gets it. Its turns run only on a machine that has all of from.needs and all of these, by the one rule from.needs is read by. Absent: none of its own."`
-	Memory      map[string]string  `json:"memory,omitempty" doc:"The agent's memory files, path to text, written into its home on each machine under the tool's config folder at each turn's start, read-only. A file changed in the home is moved to memory-kept there and this text written in its place. Only an agent with login has them. Absent: none."`
+	Files       []AgentFile        `json:"files,omitempty" doc:"The agent's files, by path: each written into its home on each machine, below the tool's config folder, at each turn's start, read-only. GET /api/v0/agents/{id}/files/{path} reads one, and PUT and DELETE there change it. A file changed in the home is moved to memory-kept there and this one written in its place. Only an agent with login has them. Absent: none, and in GET /api/v0/agents, which leaves them out."`
 	Ready       bool               `json:"ready" doc:"Its key, and every key above it, still works, and one machine seen in the last minute has all of from.needs and needs, and the agent's own harness; a harness that is not its own is not counted. For an agent with neither, whose turns are held to none: some machine has each name its package in this release needs. True for an agent made from no package, or from one that needs nothing. It does not say whether the harness is signed in: GET /api/v0/harnesses does."`
 	Why         string             `json:"why,omitempty" doc:"When not ready: why, in the words a turn on it is refused with when its key has ended, else the need that is not met, with how to meet it, in the package's own words."`
 	NeedsNote   string             `json:"needs_note,omitempty" doc:"For an agent made from an older version of its package, when the package now needs a system or a version of something and the agent is not held to it: what it needs now, and how to be held to it. One sentence or two of at most 300 bytes for a person. Absent otherwise."`
@@ -88,12 +88,16 @@ type newAgentBody struct {
 const (
 	noAgents    = "this service keeps no saved agents"
 	noAgent     = "no such agent"
-	badNewAgent = "the body must be one JSON object with from, a package's name, or file, a package's text, and optionally with, the package's inputs, and name, description, access, model, key_env, mode, home, memory, needs and policy"
+	badNewAgent = "the body must be one JSON object with from, a package's name, or file, a package's text, and optionally with, the package's inputs, and name, description, access, model, key_env, mode, home, needs and policy"
 	noPackageIn = `name the package to make the agent from, such as {"from": {"package": "claude"}}; GET /api/v0/packages?kind=agent lists them. For a package of your own, send its text in file`
 	twoPackages = "send from, a package's name, or file, a package's text, not both"
-	badAgent    = "the body must be one JSON object with name, harness and access, and optionally model, key_env, description, mode, home, memory and needs"
+	badAgent    = "the body must be one JSON object with name, harness and access, and optionally model, key_env, description, mode, home and needs"
 	tooManyAgs  = "too many agents; remove some first"
 )
+
+// filesApart is why an agent's body that names its files is refused. memory is
+// what they were called up to 0.8.2, where a body held their text.
+const filesApart = "an agent's files are written one at a time: PUT each one's bytes to /api/v0/agents/{id}/files/{path}"
 
 // saved is ag as c reads it. found is onRunners and known the keys asked
 // already, one of each for a whole list. An agent whose key, or one above it,
@@ -106,7 +110,7 @@ func (a *API) saved(c *caller, ag agents.Agent, found func() (machinesNow, error
 		why = a.endedWhy(c, ended) + keyEndedSo
 	}
 	return SavedAgent{Viewed: viewOf(ag.ID), Ready: why == "", Why: why, NeedsNote: note, CannotRunOn: cannotRunOn(c, ag, found), ID: ag.ID, Name: ag.Name, Description: ag.Description, Owner: ag.Owner, Harness: ag.Harness, Access: ag.Access, Model: ag.Model,
-		KeyEnv: ag.KeyEnv, KeyID: ag.KeyID, From: ag.From, Needs: ag.Needs, Mode: ag.Mode, Home: ag.Home, Login: ag.Login, Memory: ag.Memory, Created: ag.Created, Updated: ag.Updated, Version: string(ag.Tag())}
+		KeyEnv: ag.KeyEnv, KeyID: ag.KeyID, From: ag.From, Needs: ag.Needs, Mode: ag.Mode, Home: ag.Home, Login: ag.Login, Files: agentFilesOf(ag), Created: ag.Created, Updated: ag.Updated, Version: string(ag.Tag())}
 }
 
 // agentVersionDoc says how an agent's write names the version it read.
@@ -196,7 +200,9 @@ func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {
 	for _, ag := range list {
 		// One the caller's policy may not read is left out.
 		if c.keeps("listAgents", c.agent(ag.ID)) {
-			out = append(out, a.saved(c, ag, found, known))
+			one := a.saved(c, ag, found, known)
+			one.Files = nil // up to 2,000 for each agent: its own read names them
+			out = append(out, one)
 		}
 	}
 	a.writeShown(w, c, http.StatusOK, &AgentList{out}, "listAgents")
@@ -236,6 +242,10 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 	// which the override below would not see. Before the decode, so a field it
 	// does not know is named.
 	for k := range sent {
+		if k == "memory" || k == "files" {
+			writeError(w, http.StatusBadRequest, k+": "+filesApart)
+			return
+		}
 		if !newAgentKeys[k] {
 			writeError(w, http.StatusBadRequest, k+": is not a field of a new agent; the names are lowercase, such as name and key_env")
 			return
@@ -295,7 +305,7 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	a.createAgent(w, r, fields, p.Ref(), lines)
+	a.createAgent(w, r, fields, filled.Texts, p.Ref(), lines)
 }
 
 // agentPackage is the package f makes its agent from. An agent has one always:
@@ -346,19 +356,41 @@ func (a *API) otherHarness(p packages.Package, filled packages.Filled, asked str
 
 // createAgent saves f as a new agent, made from the package from, and writes
 // the reply. The door decided createAgent on every
-// agent; the caller's policy decides it here on the agent's name. lines are its
+// agent; the caller's policy decides it here on the agent's name. texts are its
+// package's files, whose bytes are kept before the agent names them. lines are its
 // key's own; with none, the key keeps every line of its maker.
-func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Fields, from *event.PackageRef, lines policy.Spec) {
+func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Fields, texts map[string]string, from *event.PackageRef, lines policy.Spec) {
 	if !callerOf(r).decide(a, w, "createAgent", callerOf(r).making(policy.Agent, strings.TrimSpace(f.Name))) {
 		return
 	}
-	ag, err := a.agentsAs(r).CreateFrom(f, from, lines)
-	var gap *policy.Gap
-	if errors.As(err, &gap) {
-		a.refuse(w, callerOf(r), question{do: "createAgent", of: callerOf(r).making(policy.Agent, strings.TrimSpace(f.Name))}, policy.Decision{Rule: gap.Error()})
-		return
+	failed := func(err error) bool {
+		var gap *policy.Gap
+		if errors.As(err, &gap) {
+			a.refuse(w, callerOf(r), question{do: "createAgent", of: callerOf(r).making(policy.Agent, strings.TrimSpace(f.Name))}, policy.Decision{Rule: gap.Error()})
+			return true
+		}
+		return a.agentFailed(w, r, err)
 	}
-	if a.agentFailed(w, r, err) {
+	// All that can be known is asked before a byte is kept: what the agent may be, then
+	// whether the caller's key may make it with these lines. The create asks it again.
+	// What can still refuse it then is another write in between, or a database that
+	// fails. The bytes stay in the store in that case, and that is accepted.
+	if len(f.Files) > 0 {
+		err := a.cfg.Agents.CheckNew(f)
+		if err == nil && a.cfg.Queue != nil {
+			err = a.cfg.Queue.MayAddAgent(askedBy(r), lines)
+		}
+		if failed(err) {
+			return
+		}
+	}
+	for p, f := range f.Files {
+		if !a.keepFile(w, r.Context(), f, []byte(texts[p])) {
+			return
+		}
+	}
+	ag, err := a.agentsAs(r).CreateFrom(f, from, lines)
+	if failed(err) {
 		return
 	}
 	out := a.saved(callerOf(r), ag, a.onRunners(callerOf(r)), map[string]error{})
@@ -370,7 +402,7 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 
 // newAgentKeys are the JSON names of NewAgent's fields.
 var newAgentKeys = map[string]bool{"name": true, "description": true, "harness": true, "access": true, "model": true,
-	"key_env": true, "mode": true, "home": true, "memory": true, "needs": true, "from": true, "with": true, "policy": true, "file": true}
+	"key_env": true, "mode": true, "home": true, "needs": true, "from": true, "with": true, "policy": true, "file": true}
 
 // over is base with every field the body sent laid over it, by its JSON
 // name in sent: a body's field wins over the package's, an empty string
@@ -403,9 +435,6 @@ func over(base, body agents.Fields, sent map[string]json.RawMessage) agents.Fiel
 	if given("home") {
 		out.Home = body.Home
 	}
-	if given("memory") {
-		out.Memory = body.Memory
-	}
 	if given("needs") {
 		out.Needs = body.Needs
 	}
@@ -420,6 +449,9 @@ func badAgentBody(data []byte) string {
 		return badAgent
 	}
 	for _, k := range slices.Sorted(maps.Keys(sent)) {
+		if k == "memory" || k == "files" {
+			return k + ": " + filesApart
+		}
 		var f AgentRequest
 		if one, err := json.Marshal(map[string]any{k: nil}); err == nil && !decodeObjectBytes(one, &f) {
 			return k + ": is not a field of an agent"

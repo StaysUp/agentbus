@@ -28,7 +28,7 @@ func localRelease(t *testing.T, version string) string {
 	sum := sha256.New()
 	z := gzip.NewWriter(f)
 	w := tar.NewWriter(z)
-	for _, bin := range []string{"agentbus", "upgrade080"} {
+	for _, bin := range []string{"agentbus", "upgrade080", "upgrade083"} {
 		body := "#!/bin/sh\necho " + bin + " " + version + "\n"
 		if err := w.WriteHeader(&tar.Header{Name: bin, Mode: 0o755, Size: int64(len(body))}); err != nil {
 			t.Fatal(err)
@@ -126,6 +126,11 @@ func TestInstallSaysWhenAnotherAgentbusComesFirst(t *testing.T) {
 			made, err := os.ReadDir(home)
 			if err != nil || len(made) != 2 {
 				t.Errorf("it left %v in the home folder (%v), want .local and old", made, err)
+			}
+			for _, bin := range []string{"agentbus", "upgrade080", "upgrade083"} {
+				if fi, err := os.Stat(filepath.Join(dir, bin)); err != nil || fi.Mode().Perm() != 0o755 {
+					t.Errorf("%s is not installed to run: %v", bin, err)
+				}
 			}
 		})
 	}

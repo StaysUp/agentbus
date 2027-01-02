@@ -68,6 +68,8 @@ func (opencode) Info() Info {
 		// fall back under its HOME. No variable of its own moves the config
 		// folder (OPENCODE_CONFIG_DIR adds one; it does not replace it).
 		ConfigDir: ".config/opencode",
+		// OpenCode 2.1.1 reads both there.
+		Instructions: "AGENTS.md", Skills: "skills",
 		// The tool server comes in as a remote MCP server of the run's own
 		// config (TurnEnv), its key read from ToolsKeyEnv.
 		ToolServer: true,

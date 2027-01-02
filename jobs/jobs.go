@@ -73,6 +73,7 @@ package jobs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/cipher"
 	"crypto/sha256"
@@ -94,8 +95,10 @@ import (
 	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/filestore"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/queue"
@@ -281,7 +284,7 @@ const (
 // runner sends no blob, and a turn's finish names no change. No release spoke 23 to 25.
 // 27: a turn's job may name its agent's login (queue.Spec.AgentLogin), for an
 // agent made from 0.7.8 on, and its attempt the agent's memory files
-// (TurnAgent.Memory): the runner builds the agent's home from them, with
+// (TurnAgent.Files since 29): the runner builds the agent's home from them, with
 // nothing of the person's in it. A runner of 26 reads neither and would run
 // such a turn as an agent saved before, so control ends such a turn on it
 // failed, saying to update AgentBus there (OlderBuilds), and still gives it
@@ -306,7 +309,14 @@ const (
 // 29 also: a report may carry load (queue.LoadReport), the machine's memory and CPU as
 // its runner measured them. A runner sends it only to a control whose answers name
 // 29 or more, so a control of 28 is sent no key it would refuse. Control still takes
-// runners of 26 to 28, which send none. No release spoke 29 without both.
+// runners of 26 to 28, which send none.
+// 29 also: an attempt's agent comes with its files as path, hash and size
+// (TurnAgent.Files), where it came with the texts of its memory files. A runner
+// fetches the bytes it does not hold by their hash (FileAsk), and only those its
+// attempt names. One of 28 would run the turn and write none of them, so control
+// ends a turn of an agent that has files on it failed, saying to update AgentBus
+// there (OlderFiles), and still gives it every other job.
+// No release spoke 29 without all three.
 const ProtocolVersion = 29
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is
@@ -341,6 +351,9 @@ type Config struct {
 	// Packages are those of this release: the one an agent was made from says
 	// how to install what it needs. Nil has none.
 	Packages *packages.Set
+	// Files is control's file store, which holds the bytes of every agent's
+	// files (attemptFile). Nil: no runner is given one.
+	Files filestore.Store
 	// Settings are the policy a runner reads for each
 	// turn (GET /api/v0/runner/settings). Nil sends the defaults.
 	Settings settings.Store
@@ -479,6 +492,7 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/calls/{call}", s.runner(s.whole(s.answerLocalCall)))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/record", s.runner(s.whole(s.record)))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/read", s.runner(s.read))
+	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/file", s.runner(s.attemptFile))
 	s.mux.HandleFunc("POST /api/v0/runner/record/held", s.runner(s.held))
 	if rec := cfg.Record; rec != nil {
 		// A delivery an on refused, such as one past a cap, is the record's
@@ -1366,11 +1380,11 @@ type TurnAgent struct {
 	// refusal on a machine without the program says it (run.Request.Install).
 	// Empty: the package says none, and the runner has the harness's own hint.
 	Install string `json:"install,omitempty"`
-	// Memory are the agent's memory files (agents.Agent.Memory), path to
-	// text, which a runner writes into the home of an agent made from
-	// 0.7.8 on (run.Request.Memory). Read at every start, so an edit
-	// reaches the next turn.
-	Memory map[string]string `json:"memory,omitempty" doc:"The agent's memory files, path to text, for an agent made from 0.7.8 on: at each start the runner makes the files in the agent's home, under the tool's config folder, what these are. Absent: none."`
+	// Files are the agent's files (agents.Agent.Files), each a path to its hash
+	// and size, which a runner writes into the home of an agent made from 0.7.8
+	// on (run.Request.Files). Read at the attempt's first start and pinned on it
+	// (queue.PinFiles), so an edit reaches the next turn.
+	Files map[string]homefiles.File `json:"files,omitempty" doc:"The agent's files, each path below the tool's config folder in the agent's home to its hash and size, for an agent made from 0.7.8 on: at each start the runner makes the files there what these are. It fetches the bytes the home does not hold with POST /api/v0/runner/attempts/{id}/file. Absent: none."`
 	// Rules are the rules of each key above the agent's own (queue.RulesAbove),
 	// told to the turn before its role (run.Request.Rules). Read at every
 	// start, so a change reaches the next turn.
@@ -1469,13 +1483,21 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 					st.AgentNames[string(ag.ID)] = ag.Name
 				}
 				if j.Spec.AgentID != "" {
-					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err == nil {
-						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Memory: ag.Memory, Rules: above}
+					// An agent removed since gets no turn: one told nothing of it would
+					// run without its rules, its role and its files.
+					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err != nil {
+						st.Signin = cmp.Or(st.Signin, queue.AgentRemovedWhy(ids.SessionID(j.Session)))
+					} else {
+						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description, Rules: above}
+						if st.Agent.Files, err = s.cfg.Queue.PinFiles(rn.ID, a.ID, a.Number, ag.Files); err != nil {
+							s.queueError(w, err)
+							return
+						}
 						if st.Signin == "" {
-							st.Signin = rulesWhy(st.Agent, rn.Name, b.Protocol)
+							st.Signin = cmp.Or(filesWhy(st.Agent, rn.Name, b.Protocol), rulesWhy(st.Agent, rn.Name, b.Protocol))
 						}
 						if st.Signin != "" {
-							st.Agent.Rules = nil // the turn does not start, and the answer stays small
+							st.Agent.Rules, st.Agent.Files = nil, nil // the turn does not start, and the answer stays small
 						}
 						// The record keeps these words for all who read the turn, so
 						// those of a person's own file are not among them.

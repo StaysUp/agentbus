@@ -13,7 +13,7 @@ only inside a turn starts "Inside a turn:".
 
 - **Key**: who may do what. A person, an assistant or a script asks with one; an agent acts with its own.
 - **Agent**: a saved worker: a role, a harness (claude, codex, agy, opencode), a model and one key. AgentBus
-  holds its memory files: an edit in its home is undone.
+  holds its files: an edit in its home is undone.
 - **Session**: one line of work with one agent: its turns, in order.
 - **Turn**: one message, its reply and what it did. Every action is on a turn.
 - **On**: a saved request: when a turn ends in one session, its reply goes to another.

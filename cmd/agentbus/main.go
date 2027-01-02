@@ -61,6 +61,7 @@ import (
 	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/filestore"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
@@ -662,6 +663,7 @@ type service struct {
 	remote   *settings.Remote  // a runner's settings: the server's
 	settings settings.Store    // the settings the built-in runner reads
 	sdb      *settings.DB      // control's settings database (up, server)
+	files    *os.Root          // control's file store's folder (up, server)
 	folders  *folders.Registry // the folders this machine owns (up, runner)
 	jobsSrv  *jobs.Server      // the runner protocol; its finisher ends jobs (up, server)
 	log      *logfile.Log      // logs/service.log
@@ -731,6 +733,12 @@ func start(c config) (*service, error) {
 	if err := recordsUpgraded(records...); err != nil {
 		return nil, err
 	}
+	// Last, the one step that reads jobs.db of this shape.
+	if c.hasQueue() {
+		if err := agentTextsMoved(c.home); err != nil {
+			return nil, err
+		}
+	}
 	if err := os.MkdirAll(c.home, 0o700); err != nil {
 		return nil, fmt.Errorf("data folder %s could not be made: %w", c.home, err)
 	}
@@ -793,14 +801,14 @@ func start(c config) (*service, error) {
 	if c.hasQueue() {
 		protect = append(protect, subscriptionsProtected(subs)...)
 		// The secret store's folder, whole: its names are an open set.
-		protect = append(protect, filepath.Join(c.home, secretsDir))
+		protect = append(protect, filepath.Join(c.home, secretsDir), filepath.Join(c.home, filesDir))
 	}
 	// A runner protects its own files in state/ (settings.Remote), and a
 	// folder it hides is a control's data folder beside it (up's built-in
 	// runner): its files and keys are protected too.
 	for _, h := range c.hide {
 		protect = append(append(protect, settings.DataFiles(h)...), subscriptionsProtected(subscriptionStore(h))...)
-		protect = append(protect, filepath.Join(h, secretsDir))
+		protect = append(protect, filepath.Join(h, secretsDir), filepath.Join(h, filesDir))
 	}
 	// The enrollment token adds the built-in runner of agentbus up, and no
 	// other: it is made new at each start, kept in memory and never written,
@@ -839,9 +847,16 @@ func start(c config) (*service, error) {
 	// service on this folder.
 	var q *queue.Queue
 	var runnerJobs *jobs.Server // nil without a queue
+	// Control's file store: the folder filesDir of its data folder, which
+	// nothing else of AgentBus reads or writes.
+	var filesRoot *os.Root
+	var agentFiles filestore.Store
 	closeQ := func() {
 		if q != nil {
 			q.Close()
+		}
+		if filesRoot != nil {
+			filesRoot.Close()
 		}
 	}
 	// The saved agents live with the queue: where turns are asked for, not
@@ -999,7 +1014,13 @@ func start(c config) (*service, error) {
 		for _, p := range harness.Providers {
 			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name, Key: modelKey(p.Key, "", p.KeyLabel)}, chatcompletions.Adapter{})
 		}
-		js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version, Control: jobs.ControlID(st.Owner()),
+		if filesRoot, err = openFiles(c.home); err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
+		agentFiles = filestore.NewDisk(filesRoot)
+		js, err := jobs.New(jobs.Config{Files: agentFiles, Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version, Control: jobs.ControlID(st.Owner()),
 			Heartbeat: c.heartbeat, ProbeEvery: c.probeEvery, Agents: saved, Packages: pkgs, Settings: cfgStore,
 			Record: st, History: st, Relay: relay, Secrets: secrets, TakeHold: holdTake(c.takeHold, c.logf)})
 		if err != nil {
@@ -1219,6 +1240,7 @@ func start(c config) (*service, error) {
 		Queue: q, Jobs: runnerJobs, Engine: eng, TurnWait: c.turnWait, Agents: saved, Settings: cfgStore,
 		Tools: toolReg, Packages: pkgs, Logf: svcLog.Printf}
 	if q != nil {
+		acfg.Files = agentFiles
 		acfg.Subscriptions = subs
 		acfg.Models = modelSources(c, secrets)
 		// Control's secret store: each change recorded before it answers
@@ -1429,7 +1451,7 @@ func start(c config) (*service, error) {
 	}
 	host, _, _ := net.SplitHostPort(c.listen)
 	s := &service{userHome: c.userHome, hist: hist, replays: []*replay.Replayer{claudeReplay, codexReplay, chatReplay}, addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, url: c.url, gws: append(gws, relayGws...), api: a, eng: eng, store: st, jobsSrv: runnerJobs,
-		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, notes: notes, gate: gate, versions: versions, done: make(chan error, 1),
+		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, files: filesRoot, folders: fr, log: svcLog, notes: notes, gate: gate, versions: versions, done: make(chan error, 1),
 		newKey: newKey}
 	sdbHanded = true
 	routed := vendors{anthropic: anth, openai: oai, openrouterAnth: orAnth, openrouterResps: orOAI, openrouterChat: orChat, gemini: handler(gem), keyed: keyed, relay: relayHandler}
@@ -1983,6 +2005,30 @@ const subscriptionsDir = "subscriptions"
 // per name (credentials.Files), in its data folder.
 const secretsDir = "secrets"
 
+// filesDir is where control's file store keeps the bytes of the agents' files,
+// each under its hash (filestore.Disk), in its data folder. It is not the blobs
+// folder an older release left there, which stays as it is.
+const filesDir = "files"
+
+// openFiles makes control's file store's folder in home, the data folder, where
+// there is none, and opens it.
+func openFiles(home string) (*os.Root, error) {
+	bad := fmt.Errorf("the folder %s of the data folder, where control keeps the agents' files, could not be opened", filesDir)
+	data, err := os.OpenRoot(home)
+	if err != nil {
+		return nil, bad
+	}
+	defer data.Close()
+	if err := data.Mkdir(filesDir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, bad
+	}
+	root, err := data.OpenRoot(filesDir)
+	if err != nil {
+		return nil, bad
+	}
+	return root, nil
+}
+
 // toolsFilesDir is where a runner keeps the tool server files of a turn
 // with no wall, in its state folder, which every wall hides whole
 // (engine.Config.ToolsFiles).
@@ -2312,6 +2358,9 @@ func (s *service) shutdown() {
 	}
 	if s.queue != nil {
 		_ = s.queue.Close()
+	}
+	if s.files != nil {
+		_ = s.files.Close()
 	}
 	if s.sdb != nil {
 		_ = s.sdb.Close()

@@ -224,6 +224,16 @@ var runnerRoutes = []route{
 		body:    jobs.HistoryRead{},
 		replies: []reply{ok(200, jobs.HistoryAnswer{}, "The read."), badRequest, fail(403, "Another session than the attempt's."), noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},
+	{method: "POST", path: "/api/v0/runner/attempts/{id}/file", op: "getAttemptFile",
+		idDoc:   "The attempt id, from take. Another shape gets 404.",
+		tag:     "Attempts",
+		summary: "Fetch an agent's file",
+		doc: "Protocol 29: the bytes of one file of the turn's agent, by the hash the attempt's start named in agent.files. The runner checks them against the hash, writes them into the agent's home, and asks only for what the home does not hold as control has it. " +
+			"Only the files this attempt's start named are given: any other hash gets 403 in the same words, held by control or not. " +
+			"410: control's file store does not hold the file whole any more, and no try again gives it; the turn ends failed before its agent starts.",
+		body:    jobs.FileAsk{},
+		replies: []reply{{status: http.StatusOK, doc: "The file's bytes.", bytes: true}, badRequest, fail(403, "The attempt's start named no file of that hash."), noAttempt, staleReply, fail(410, "Control's file store does not hold the file whole any more."), storeFailed},
+		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/record/held", op: "heldOfTurn",
 		tag:     "Attempts",
 		summary: "Ask what control lacks of a turn",

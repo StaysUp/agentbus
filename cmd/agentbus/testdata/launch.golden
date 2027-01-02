@@ -3636,7 +3636,7 @@ arg "--disallowedTools"
 arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "one"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"customHeadersHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.config/anthropic\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_FEDERATION_RULE_ID\":\"\",\"ANTHROPIC_ORGANIZATION_ID\":\"\",\"ANTHROPIC_PROFILE\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_OAUTH_REFRESH_TOKEN\":\"\",\"CLAUDE_CODE_OAUTH_SCOPES\":\"\",\"CLAUDE_CODE_OAUTH_TOKEN\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"CLAUDE_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.claude\",\"CLAUDE_SECURESTORAGE_CONFIG_DIR\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\nYour memory files CLAUDE.md, memory/MEMORY.md in <agenthomes>/agents/a_0123456789abcdef/.claude are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to <agenthomes>/agents/a_0123456789abcdef/memory-kept.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\nYour files CLAUDE.md, memory/MEMORY.md in <agenthomes>/agents/a_0123456789abcdef/.claude are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to <agenthomes>/agents/a_0123456789abcdef/memory-kept.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -3658,7 +3658,7 @@ env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=true login="machine" home_written=["CLAUDE.md" "memory/MEMORY.md"] home_kept=[]
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=80 instructions=654 mcp_instructions=101
+context.added instructions=80 instructions=647 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="" access="" model=""
 arg "--settings"
@@ -3682,7 +3682,7 @@ arg "--disallowedTools"
 arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
 stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"customHeadersHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2\",\"ANTHROPIC_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.config/anthropic\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_FEDERATION_RULE_ID\":\"\",\"ANTHROPIC_ORGANIZATION_ID\":\"\",\"ANTHROPIC_PROFILE\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_OAUTH_REFRESH_TOKEN\":\"\",\"CLAUDE_CODE_OAUTH_SCOPES\":\"\",\"CLAUDE_CODE_OAUTH_TOKEN\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"CLAUDE_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.claude\",\"CLAUDE_SECURESTORAGE_CONFIG_DIR\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
-file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\nYour memory files CLAUDE.md, memory/MEMORY.md in <agenthomes>/agents/a_0123456789abcdef/.claude are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to <agenthomes>/agents/a_0123456789abcdef/memory-kept.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Builder\".\n\nYour files CLAUDE.md, memory/MEMORY.md in <agenthomes>/agents/a_0123456789abcdef/.claude are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to <agenthomes>/agents/a_0123456789abcdef/memory-kept.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -3704,7 +3704,7 @@ env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=true login="machine" home_written=[] home_kept=[]
 turn.started agent="claude" continuity="resume" replay_from="" model="" context=""
-context.added instructions=80 instructions=654 mcp_instructions=101
+context.added instructions=80 instructions=647 mcp_instructions=101
 run.ended resume_id="sid-1"
 home <agenthomes>/agents/a_0123456789abcdef/.claude/CLAUDE.md "Package rules.\n"
 home <agenthomes>/agents/a_0123456789abcdef/.claude/memory/MEMORY.md "- notes\n"
@@ -3781,7 +3781,7 @@ arg "--json"
 arg "--sandbox"
 arg "danger-full-access"
 arg "-c"
-arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou are the AgentBus agent \\\"Builder\\\".\\n\\nYour memory files AGENTS.md in <agenthomes>/agents/a_0123456789abcdef/.codex are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to <agenthomes>/agents/a_0123456789abcdef/memory-kept.\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nYou are the AgentBus agent \\\"Builder\\\".\\n\\nYour files AGENTS.md in <agenthomes>/agents/a_0123456789abcdef/.codex are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to <agenthomes>/agents/a_0123456789abcdef/memory-kept.\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -3820,7 +3820,7 @@ env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=["AGENTS.md"] home_kept=[]
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=80 instructions=635 mcp_instructions=101
+context.added instructions=80 instructions=628 mcp_instructions=101
 run.ended resume_id="tid-0"
 home <agenthomes>/agents/a_0123456789abcdef/.codex/AGENTS.md "Package rules.\n"
 home <agenthomes>/made/agents/a_0123456789abcdef

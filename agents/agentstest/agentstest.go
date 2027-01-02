@@ -47,7 +47,7 @@ func SavedCopy(t testing.TB, b agents.Backend, s *agents.Store, id ids.AgentID) 
 }
 
 // SavedBefore makes the saved agent id of s, in b, one saved before 0.7.8,
-// which wrote no login and no memory, and answers the agents read again from
+// which wrote no login and no files, and answers the agents read again from
 // b, as a start of control reads them. An agent with home agent saved so runs
 // on a login of its home's own, as before. The test uses the answer in place
 // of s.
@@ -57,7 +57,7 @@ func SavedBefore(t testing.TB, b agents.Backend, s *agents.Store, id ids.AgentID
 	if err != nil {
 		t.Fatalf("agentstest: %v", err)
 	}
-	ag.Login, ag.Memory = "", nil
+	ag.Login, ag.Files = "", nil
 	data, err := json.Marshal(ag)
 	if err != nil {
 		t.Fatal(err)

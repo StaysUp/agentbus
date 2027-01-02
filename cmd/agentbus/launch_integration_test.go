@@ -26,6 +26,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/racetest"
@@ -151,10 +152,16 @@ func TestLaunchGolden(t *testing.T) {
 	apiKey := func(r *engine.Request) { relayed(r); r.Access = "api" }
 	// An agent whose home is its own (agents' home agent), made from 0.7.8
 	// on when login is set: its home is built from its own fields, with its
-	// memory files, and holds nothing of the person's.
-	agentHome := func(login string, memory map[string]string) func(*engine.Request) {
+	// files, and holds nothing of the person's.
+	agentHome := func(login string, texts map[string]string) func(*engine.Request) {
+		files, bytes := map[string]homefiles.File{}, map[string]string{}
+		for p, text := range texts {
+			files[p] = homefiles.FileOf([]byte(text))
+			bytes[files[p].Hash] = text
+		}
 		return func(r *engine.Request) {
-			r.AgentID, r.AgentName, r.AgentHome, r.AgentLogin, r.Memory = "a_0123456789abcdef", "Builder", true, login, memory
+			r.AgentID, r.AgentName, r.AgentHome, r.AgentLogin, r.Files = "a_0123456789abcdef", "Builder", true, login, files
+			r.File = func(hash string) ([]byte, error) { return []byte(bytes[hash]), nil }
 		}
 	}
 	both := func(fs ...func(*engine.Request)) func(*engine.Request) {
@@ -164,7 +171,7 @@ func TestLaunchGolden(t *testing.T) {
 			}
 		}
 	}
-	memory := map[string]string{"CLAUDE.md": "Package rules.\n", "memory/MEMORY.md": "- notes\n"}
+	files := map[string]string{"CLAUDE.md": "Package rules.\n", "memory/MEMORY.md": "- notes\n"}
 	var cases []launchCase
 	for _, h := range []string{"claude", "codex"} {
 		cases = append(cases,
@@ -281,7 +288,7 @@ func TestLaunchGolden(t *testing.T) {
 			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); saved("Reviews Go changes.")(r) })}},
 		launchCase{name: "claude agent made from 0.7.8, its home on the machine's login, then resume", agentHomes: true, claudeMD: "own",
 			env:   []string{"CLAUDE_SECURESTORAGE_CONFIG_DIR=/elsewhere", "CLAUDE_CODE_OAUTH_TOKEN=machine-token"},
-			turns: []engine.Request{with(first("claude"), both(ownLogin, agentHome("machine", memory))), with(next("t_2"), both(ownLogin, agentHome("machine", memory)))}},
+			turns: []engine.Request{with(first("claude"), both(ownLogin, agentHome("machine", files))), with(next("t_2"), both(ownLogin, agentHome("machine", files)))}},
 		launchCase{name: "claude agent made from 0.7.8, its home on a key", agentHomes: true,
 			env:   []string{"CLAUDE_SECURESTORAGE_CONFIG_DIR=", "CLAUDE_CODE_OAUTH_TOKEN=machine-token"},
 			turns: []engine.Request{with(first("claude"), both(apiKey, agentHome("none", nil)))}},
@@ -307,7 +314,7 @@ func TestLaunchGolden(t *testing.T) {
 			turns: []engine.Request{with(first("opencode"), both(relayed, ocOR, agentHome("none", nil)))}},
 		launchCase{name: "agy agent made from 0.7.8, no box, folder holds the data folder", agentHomes: true, dataInside: true,
 			turns: []engine.Request{with(first("agy"), both(apiKey, agentHome("none", nil)))}},
-		// Under rules, with a role, and a memory file of the tool's own. The next turn
+		// Under rules, with a role, and a file of the tool's own. The next turn
 		// is told those that hold then.
 		launchCase{name: "claude agent made from 0.7.8, under rules", agentHomes: true,
 			turns: []engine.Request{with(first("claude"), both(apiKey, agentHome("none", nil), ruled)), with(next("t_2"), both(apiKey, agentHome("none", nil), ruled, lastRule))}},
@@ -696,7 +703,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		mu.Unlock()
 	}
 	// What the runner left in the agents' homes and its records of them: each
-	// file's path, and a memory file's or record's text.
+	// file's path, and the text of an .md file or a record.
 	if c.agentHomes {
 		var files []string
 		filepath.WalkDir(agentHomes, func(p string, d os.DirEntry, err error) error {

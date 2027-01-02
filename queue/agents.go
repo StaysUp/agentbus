@@ -114,18 +114,11 @@ func (q *Queue) AddAgent(id string, data json.RawMessage, spec policy.Spec, c ag
 func (q *Queue) AddAgentAt(id string, data json.RawMessage, spec policy.Spec, c agentrow.Change) (key string, version int64, err error) {
 	now := q.now()
 	err = q.tx(func(tx *sql.Tx) error {
-		by, err := askerOf(c.Asker)
+		maker, err := q.agentMaker(tx, c.Asker)
 		if err != nil {
 			return err
 		}
-		if err := q.askerLive(tx, DefaultTeam, by); err != nil {
-			return err
-		}
-		maker, err := actingKey(tx, DefaultTeam, by.ref())
-		if err != nil {
-			return err
-		}
-		if key, err = agentKeyTx(tx, id, maker, spec, c.By, now); err != nil {
+		if key, err = valuelessKeyTx(tx, agentKeyName(id), id, maker, spec, c.By, now); err != nil {
 			return err
 		}
 		if err := putAgentTx(tx, id, data, agentrow.Saved, key, now); err != nil {
@@ -141,6 +134,38 @@ func (q *Queue) AddAgentAt(id string, data json.RawMessage, spec policy.Spec, c 
 	return key, version, nil
 }
 
+// agentMaker is the key that makes an agent for asker, which may make one still.
+func (q *Queue) agentMaker(tx *sql.Tx, asker agentrow.Asker) (string, error) {
+	by, err := askerOf(asker)
+	if err != nil {
+		return "", err
+	}
+	if err := q.askerLive(tx, DefaultTeam, by); err != nil {
+		return "", err
+	}
+	maker, err := actingKey(tx, DefaultTeam, by.ref())
+	if err != nil {
+		return "", err
+	}
+	if maker == "" {
+		return "", ErrMakerRevoked // no key is left to make it
+	}
+	return maker, live(tx, DefaultTeam, []string{maker})
+}
+
+// MayAddAgent says whether AddAgent would make an agent with the lines spec for by
+// now, as its error. It writes nothing.
+func (q *Queue) MayAddAgent(by *By, spec policy.Spec) error {
+	return q.tx(func(tx *sql.Tx) error {
+		maker, err := q.agentMaker(tx, by)
+		if err != nil {
+			return err
+		}
+		_, err = policyUnder(tx, DefaultTeam, maker, spec)
+		return err
+	})
+}
+
 // SetAgent replaces agent id's data. Its key stays as it is.
 func (q *Queue) SetAgent(id string, data json.RawMessage, c agentrow.Change) error {
 	_, err := q.SetAgentAt(id, data, c)
@@ -149,9 +174,40 @@ func (q *Queue) SetAgent(id string, data json.RawMessage, c agentrow.Change) err
 
 // SetAgentAt is SetAgent, answering the version the change made.
 func (q *Queue) SetAgentAt(id string, data json.RawMessage, c agentrow.Change) (version int64, err error) {
-	return q.changeAgent(id, c, func(tx *sql.Tx, now time.Time) error {
-		return oneRow(tx.Exec(`UPDATE agents SET data = ?, updated = ? WHERE id = ? AND state = ?`, string(data), nanos(now), id, agentrow.Saved))
+	return q.changeAgent(id, c, setData(id, data))
+}
+
+// AgentData is one agent's new data, and who changes it.
+type AgentData struct {
+	ID     string
+	Data   json.RawMessage
+	Change agentrow.Change
+}
+
+// SetAgents is SetAgentAt of each of list, in one transaction: all are changed, or
+// on an error none is.
+func (q *Queue) SetAgents(list []AgentData) error {
+	now := q.now()
+	err := q.tx(func(tx *sql.Tx) error {
+		for _, a := range list {
+			if _, err := q.changeAgentTx(tx, a.ID, a.Change, now, setData(a.ID, a.Data)); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	q.tell()
+	return nil
+}
+
+// setData is the write of agent id's data, for changeAgent.
+func setData(id string, data json.RawMessage) func(*sql.Tx, time.Time) error {
+	return func(tx *sql.Tx, now time.Time) error {
+		return oneRow(tx.Exec(`UPDATE agents SET data = ?, updated = ? WHERE id = ? AND state = ?`, string(data), nanos(now), id, agentrow.Saved))
+	}
 }
 
 // RemoveAgent removes agent id and ends its key, and with it every key made
@@ -192,30 +248,7 @@ func askerOf(a interface{ Asks() }) (*By, error) {
 func (q *Queue) changeAgent(id string, c agentrow.Change, f func(*sql.Tx, time.Time) error) (version int64, err error) {
 	now := q.now()
 	err = q.tx(func(tx *sql.Tx) error {
-		by, err := askerOf(c.Asker)
-		if err != nil {
-			return err
-		}
-		if err := q.askerLive(tx, DefaultTeam, by); err != nil {
-			return err
-		}
-		var key string
-		var at int64
-		if err := tx.QueryRow(`SELECT key, version FROM agents WHERE id = ? AND state = ?`, id, agentrow.Saved).Scan(&key, &at); errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		} else if err != nil {
-			return fmt.Errorf("queue: read agent: %w", err)
-		}
-		if err := rules(tx, DefaultTeam, by, []string{key}); err != nil {
-			return err
-		}
-		if c.If != agentrow.Any && c.If != agentrow.VersionOf(at) {
-			return agentrow.ErrChanged
-		}
-		if err := f(tx, now); err != nil {
-			return err
-		}
-		version, err = agentChangedTx(tx, id, c, now)
+		version, err = q.changeAgentTx(tx, id, c, now, f)
 		return err
 	})
 	if err != nil {
@@ -223,6 +256,33 @@ func (q *Queue) changeAgent(id string, c agentrow.Change, f func(*sql.Tx, time.T
 	}
 	q.tell()
 	return version, nil
+}
+
+func (q *Queue) changeAgentTx(tx *sql.Tx, id string, c agentrow.Change, now time.Time, f func(*sql.Tx, time.Time) error) (version int64, err error) {
+	by, err := askerOf(c.Asker)
+	if err != nil {
+		return 0, err
+	}
+	if err := q.askerLive(tx, DefaultTeam, by); err != nil {
+		return 0, err
+	}
+	var key string
+	var at int64
+	if err := tx.QueryRow(`SELECT key, version FROM agents WHERE id = ? AND state = ?`, id, agentrow.Saved).Scan(&key, &at); errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	} else if err != nil {
+		return 0, fmt.Errorf("queue: read agent: %w", err)
+	}
+	if err := rules(tx, DefaultTeam, by, []string{key}); err != nil {
+		return 0, err
+	}
+	if c.If != agentrow.Any && c.If != agentrow.VersionOf(at) {
+		return 0, agentrow.ErrChanged
+	}
+	if err := f(tx, now); err != nil {
+		return 0, err
+	}
+	return agentChangedTx(tx, id, c, now)
 }
 
 // oneRow is a write's error, or ErrNotFound when it changed no row.
@@ -269,18 +329,6 @@ func agentChangedTx(tx *sql.Tx, id string, c agentrow.Change, now time.Time) (ve
 		return 0, fmt.Errorf("queue: write agent: %w", err)
 	}
 	return version, nil
-}
-
-// agentKeyTx makes the key of agent id, made by key maker, with its own lines
-// spec: a row with no hash.
-func agentKeyTx(tx *sql.Tx, id, maker string, spec policy.Spec, by json.RawMessage, now time.Time) (string, error) {
-	if maker == "" {
-		return "", ErrMakerRevoked // no key is left to make it
-	}
-	if err := live(tx, DefaultTeam, []string{maker}); err != nil {
-		return "", err
-	}
-	return valuelessKeyTx(tx, agentKeyName(id), id, maker, spec, by, now)
 }
 
 // valuelessKeyTx inserts a key with no hash: an agent's, or a root nobody

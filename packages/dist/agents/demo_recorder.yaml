@@ -170,7 +170,7 @@ spec:
   harness: $inputs.harness
   access: subscription
   mode: direct
-  memory:
+  files:
     demo/common.mjs.md: |
       // common.mjs: what take.mjs and cut.mjs share: what is hidden, and Chrome.
       import { spawn } from 'node:child_process';
