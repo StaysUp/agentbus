@@ -12,6 +12,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -302,6 +303,63 @@ func TestAWaiterGetsItsOwnBuildOrItsEnd(t *testing.T) {
 	if rw := testwait.Recv(t, "the waiter", done); rw.Body != nil || rw.Refuse == nil {
 		t.Fatalf("the forgotten attempt's waiter went on with the next attempt's build")
 	}
+}
+
+// A call the turn's attempt ended under (Forget) keeps nothing, whenever it goes
+// on: at the vendor's answer, which gives its notes, or while it still reads
+// them. It holds the value it came in with, and looks up no new one.
+func TestACallThatOutlivesItsTurnKeepsNothing(t *testing.T) {
+	waiting := func() *fakeNotes {
+		text := notice.Of(notice.Note, "a note")
+		return &fakeNotes{waiting: []event.Added{{Kind: event.AddedNote, Text: text, Bytes: len(text), Note: 7}}}
+	}
+	t.Run("the vendor's answer", func(t *testing.T) {
+		_, r := twoTurns(t)
+		r.SetNotes(waiting())
+		rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas)
+		if rw.Body == nil || rw.Replied == nil {
+			t.Fatalf("the call took no note: %+v", rw)
+		}
+		r.Forget("s", "t2")
+		if evs := rw.Replied(200); len(evs) != 1 {
+			t.Errorf("the note the vendor took is not recorded: %+v", evs)
+		}
+		if n := r.heldCount(); n != 0 {
+			t.Errorf("%d turns' values stay after Forget", n)
+		}
+	})
+	t.Run("the notes' read", func(t *testing.T) {
+		src, _ := twoTurns(t)
+		g := &notesGate{fakeSource: src, entered: make(chan struct{}), release: make(chan struct{})}
+		r := New(g)
+		r.SetNotes(waiting())
+		done := make(chan gateway.Rewrite, 1)
+		go func() { done <- r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas) }()
+		testwait.Recv(t, "the call reads its notes", g.entered)
+		r.Forget("s", "t2")
+		close(g.release)
+		if rw := testwait.Recv(t, "the call", done); rw.Refuse == nil || rw.Refuse.Status != http.StatusServiceUnavailable {
+			t.Errorf("a call whose turn ended: %+v", rw.Refuse)
+		}
+		if n := r.heldCount(); n != 0 {
+			t.Errorf("%d turns' values stay after Forget", n)
+		}
+	})
+}
+
+// notesGate is a source whose first TurnNotes waits for release.
+type notesGate struct {
+	*fakeSource
+	entered, release chan struct{}
+	once             atomic.Bool
+}
+
+func (g *notesGate) TurnNotes(session, turn string) ([]store.GivenNote, error) {
+	if g.once.CompareAndSwap(false, true) {
+		close(g.entered)
+		<-g.release
+	}
+	return g.fakeSource.TurnNotes(session, turn)
 }
 
 // startsOnce is a source whose first TurnStarts fails, as a read of control

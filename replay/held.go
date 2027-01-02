@@ -5,7 +5,8 @@ import "github.com/staysup/agentbus/event"
 // held is what the replayer keeps for one attempt of a turn: one value, made
 // when the attempt first needs it (hold) and ended by Forget. A plan
 // (BaseFor), a build of the turn's history (fly) and a call that waits for
-// that build (fitted) each hold the value, never the key: whatever writes to
+// that build (fitted) each hold the value, never the key: a call takes it once,
+// as it comes in (Rewrite), to the vendor's answer (replied). Whatever writes to
 // an ended one keeps nothing, and a later attempt of the same turn gets a new
 // one. Its fields are read and written under state.mu.
 type held struct {
