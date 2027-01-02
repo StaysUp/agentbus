@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/jobs"
@@ -145,5 +146,35 @@ func TestAMoveToThePersonsHomeIsDecidedAsACreate(t *testing.T) {
 	}
 	if code, _, raw := putHome(t, e, boundTok, p, "agent"); code != http.StatusOK {
 		t.Errorf("a move to agent by a key that may not make one: %d %s", code, raw)
+	}
+}
+
+// Two edits at once: one names home person for an agent it read there, so nobody is
+// asked, and another moves the agent to its own home before the first is written.
+// The agent stays in its own home.
+func TestAnEditMovesNoAgentBackUnasked(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	a := saveWorker(t, e, `{"name":"Two","harness":"claude","access":"subscription","mode":"direct","home":"person"}`)
+	read, err := e.api.cfg.Agents.Get(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := "new"
+	f := AgentRequest{Name: "Two", Harness: "claude", Access: "subscription", Description: &said, Home: "person"}
+	if movesToPerson(read, &f) {
+		t.Error("an agent in the person's home is moved there")
+	}
+	if code, _, raw := putHome(t, e, token, a, "agent"); code != http.StatusOK {
+		t.Fatalf("the edit between: %d %s", code, raw)
+	}
+	got, err := e.api.cfg.Agents.Update(a.ID, agents.Fields(f))
+	if err != nil || got.Home != "agent" || got.Login == "" || got.Description != "new" {
+		t.Errorf("after both: %+v %v", got, err)
+	}
+	f.Home = "person"
+	if !movesToPerson(got, &f) || f.Home != "person" {
+		t.Error("a move to the person's home is not asked for")
 	}
 }

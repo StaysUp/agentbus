@@ -51,7 +51,7 @@ type SavedAgent struct {
 	From        *event.PackageRef  `json:"from,omitempty" doc:"The package the agent was made from: its name, its version and what that version needs of a machine, kept as made and read-only, with source file when the package's text came with the create. Absent for an agent made without one, as releases before 0.7.8 made some. The agent's own fields say how its turns run, and from.needs where they may."`
 	Mode        string             `json:"mode" doc:"Where the agent's edits land: direct (where it is pointed, the folder as it is too), or copy, which only an agent saved before 0.7.7 has. Set when the agent is created, and fixed after. In a session with no folder it changes nothing. What it may do is its key's lines' to say (key_id). A copy agent is refused on a folder with 409. Whoever opens a session never picks it."`
 	Home        string             `json:"home" doc:"Whose setup the agent's harness reads: person (the person's own config folder, as before) or agent (a config folder of the agent's own on each machine that runs it, kept across its sessions). An agent with home agent made from 0.7.8 on has login, which says the login its turns use, and a home that holds nothing of yours: only its own files and no home_files. Claude Code there loads no MCP server but AgentBus's tools, none of a folder's .mcp.json; Codex and agy still load what the folder's own files name. Add an integration for a server it needs. The folder's own CLAUDE.md, AGENTS.md and .claude files still load. One saved before 0.7.8 has no login: on access subscription its turns run on a login of the home's own or end failed with the line that logs it in, and never use your own. An edit may change it either way (PUT /api/v0/agents/{id}); the agent's own home stays on each machine, and is used again when it goes back."`
-	Login       string             `json:"login,omitempty" doc:"For an agent whose home is its own, made from 0.7.8 on: which login its turns use, read-only. machine: the tool's own login on the machine that runs the turn, the one its user logged in there, with the tool's settings in the agent's home (Claude Code). If the tool is not logged in there, the turn ends failed, naming the tool and the machine. home: a login kept in the agent's home on each machine, which you log in there (Codex and agy; GET /api/v0/runners lists each home's line under logins). none: a key, with no login of the tool's; the turn never uses one of the machine's. Set from harness and access when the agent is made, and again when an edit changes either. Absent: an agent saved before 0.7.8, whose turns run as they always did; it never gets one."`
+	Login       string             `json:"login,omitempty" doc:"For an agent whose home is its own, made from 0.7.8 on: which login its turns use, read-only. machine: the tool's own login on the machine that runs the turn, the one its user logged in there, with the tool's settings in the agent's home (Claude Code). If the tool is not logged in there, the turn ends failed, naming the tool and the machine. home: a login kept in the agent's home on each machine, which you log in there (Codex and agy; GET /api/v0/runners lists each home's line under logins). none: a key, with no login of the tool's; the turn never uses one of the machine's. Set from harness and access when the agent is made, and again when an edit changes either or moves its home to agent. Absent: home person, or an agent saved before 0.7.8, whose turns run as they always did; that one gets a login only when it is moved to person and back."`
 	Needs       []needs.RunnerNeed `json:"needs,omitempty" doc:"What a machine must have to run the agent's turns, beside from.needs, as whoever made or edited the agent said: each a thing by name, with a version range or not, or an operating system, with how a person gets it. Its turns run only on a machine that has all of from.needs and all of these, by the one rule from.needs is read by. Absent: none of its own."`
 	Files       []AgentFile        `json:"files,omitempty" doc:"The agent's files, by path: each written into its home on each machine, below the tool's config folder, at each turn's start, read-only. GET /api/v0/agents/{id}/files/{path} reads one, and PUT and DELETE there change it. A file changed in the home is moved to memory-kept there and this one written in its place. Only an agent with login is given one. One moved to home person keeps its files, unused: they are in no home of yours, none can be written, one can be removed, and they are written in its own home again when it goes back. Absent: none, and in GET /api/v0/agents, which leaves them out."`
 	Ready       bool               `json:"ready" doc:"Its key, and every key above it, still works, and one machine seen in the last minute has all of from.needs and needs, and the agent's own harness; a harness that is not its own is not counted. For an agent with neither, whose turns are held to none: some machine has each name its package in this release needs. True for an agent made from no package, or from one that needs nothing. It does not say whether the harness is signed in: GET /api/v0/harnesses does."`
@@ -498,7 +498,7 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 	// gives: the person's own config and login of its tool on each machine. So
 	// it is decided as that create is, on the name it will have, and a caller
 	// whose policy may not make such an agent may not move one there either.
-	if gerr == nil && f.Home == agents.HomePerson && old.Home != agents.HomePerson {
+	if gerr == nil && movesToPerson(old, &f) {
 		if !callerOf(r).decide(a, w, "createAgent", callerOf(r).making(policy.Agent, cmp.Or(name, old.Name))) {
 			return
 		}
@@ -518,6 +518,21 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	setAgentVersion(w, ag)
 	a.writeShown(w, callerOf(r), http.StatusOK, &out, "updateAgent")
+}
+
+// movesToPerson says f moves old, the agent as it was read, to the person's home.
+// For an agent read there already, f says nothing of its home from here on: should
+// another edit move it away before this one is written, it stays away, as if this
+// one had come first. Else this one would move it there with nobody asked.
+func movesToPerson(old agents.Agent, f *AgentRequest) bool {
+	if f.Home != agents.HomePerson {
+		return false
+	}
+	if old.Home == agents.HomePerson {
+		f.Home = ""
+		return false
+	}
+	return true
 }
 
 // loginsMissing says, for each connected machine c may name that has ag's tool,
