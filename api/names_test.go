@@ -74,7 +74,6 @@ var notNamed = map[string]string{
 	"SavedAgent.Home":        "a word of a fixed list",
 	"SavedAgent.Login":       "a word of a fixed list",
 	"AgentFile":              "the agent's own file",
-	"File.Hash":              "the agent's own file",
 	"SavedAgent.Needs":       "the agent's own words: what its machine must have",
 	"SavedAgent.Why":         "words of a machine, for who may list them (needsNow)",
 	"SavedAgent.NeedsNote":   "words of the agent's own package",
