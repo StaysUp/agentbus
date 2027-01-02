@@ -738,7 +738,8 @@ var routes = slices.Concat([]route{
 			"and the access and models each offers, for a form that saves an agent. Each also lists what of its own AgentBus turns off on every turn, in every mode, " +
 			"and says which of those it cannot turn off. Each runner probes its own machine when it starts " +
 			"and once a minute after, and reports it; this service never runs an agent's program to answer. " +
-			"Just after a runner starts, the answer waits for its first report, up to 15 seconds.",
+			"The answer comes at once with what is known and lists online machines that have not reported yet in not_reported; read it again on a runner.reported event. " +
+			"Each harness sets checked false until it is found or every online machine visible to the caller has reported, so a tool not checked yet never reads as missing.",
 		replies: []reply{ok(200, HarnessList{}, "The harnesses."), badRequest, storeFailed},
 		serve:   plain((*API).listHarnesses)},
 	{method: "GET", path: "/api/v0/runners", op: "listRunners", level: policy.Read, in: inNone, open: openShared, at: atMachine,

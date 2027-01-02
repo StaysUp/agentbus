@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/testwait"
@@ -81,6 +82,52 @@ func TestXProcFirstReport(t *testing.T) {
 	default:
 	}
 
+	// While its first probe runs, GET /api/v0/harnesses answers at once with
+	// first in not_reported and every tool marked unchecked (never missing).
+	readHarnesses := func() (struct {
+		Harnesses []struct {
+			Name    string `json:"name"`
+			Found   bool   `json:"found"`
+			Checked bool   `json:"checked"`
+		} `json:"harnesses"`
+		NotReported []struct {
+			Runner string `json:"runner"`
+			Name   string `json:"name"`
+		} `json:"not_reported"`
+	}, time.Duration) {
+		t.Helper()
+		start := time.Now()
+		code, b := x.get("/api/v0/harnesses")
+		d := time.Since(start)
+		var out struct {
+			Harnesses []struct {
+				Name    string `json:"name"`
+				Found   bool   `json:"found"`
+				Checked bool   `json:"checked"`
+			} `json:"harnesses"`
+			NotReported []struct {
+				Runner string `json:"runner"`
+				Name   string `json:"name"`
+			} `json:"not_reported"`
+		}
+		if code != 200 || json.Unmarshal(b, &out) != nil {
+			t.Fatalf("GET /api/v0/harnesses: %d %s", code, b)
+		}
+		return out, d
+	}
+	hs, elapsed := readHarnesses()
+	if elapsed >= 2*time.Second {
+		t.Fatalf("GET /api/v0/harnesses waited %v while first probe held, want immediate answer", elapsed)
+	}
+	if len(hs.NotReported) != 1 || hs.NotReported[0].Runner != r.ID || hs.NotReported[0].Name != "first" {
+		t.Fatalf("while probe held: not_reported = %+v, want %s", hs.NotReported, r.ID)
+	}
+	for _, h := range hs.Harnesses {
+		if h.Found || h.Checked {
+			t.Errorf("while probe held: %s found=%v checked=%v, want false/false", h.Name, h.Found, h.Checked)
+		}
+	}
+
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +136,15 @@ func TestXProcFirstReport(t *testing.T) {
 	r, _ = x.runnerNamed("first")
 	if id != r.ID || r.ReportedAt == nil {
 		t.Fatalf("runner.reported of %s; the runner reads %+v", id, r)
+	}
+	hs, _ = readHarnesses()
+	if len(hs.NotReported) != 0 {
+		t.Fatalf("after runner.reported: not_reported = %+v, want empty", hs.NotReported)
+	}
+	for _, h := range hs.Harnesses {
+		if h.Name == "claude" && (!h.Found || !h.Checked) {
+			t.Errorf("after runner.reported: claude = %+v, want found+checked", h)
+		}
 	}
 	for cli, want := range map[string][2]string{"claude": {"yes", ""}, "opencode": {"unknown", queue.ReasonNoLogin}} {
 		if login, reason := r.login(cli); login != want[0] || reason != want[1] {

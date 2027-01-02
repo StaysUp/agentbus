@@ -242,14 +242,12 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 	t.Cleanup(svc.stop)
 	tok := readToken(t, home)
 
-	code, raw := getAPI(t, svc, tok, "/api/v0/harnesses")
-	if code != http.StatusOK {
-		t.Fatalf("%d %s", code, raw)
-	}
+	var raw string
 	var got struct {
 		Harnesses []struct {
 			Name     string `json:"name"`
 			Found    bool   `json:"found"`
+			Checked  bool   `json:"checked"`
 			Version  string `json:"version"`
 			SignedIn *bool  `json:"signed_in"`
 			Disabled bool   `json:"disabled"`
@@ -258,10 +256,21 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 				Disabled bool   `json:"disabled"`
 			} `json:"access"`
 		} `json:"harnesses"`
+		NotReported []struct {
+			Runner string `json:"runner"`
+		} `json:"not_reported"`
 	}
-	if err := json.Unmarshal([]byte(raw), &got); err != nil || len(got.Harnesses) != 5 {
-		t.Fatalf("got %s (%v)", raw, err)
-	}
+	waitFor(t, "the built-in runner to report harnesses", func() bool {
+		code, body := getAPI(t, svc, tok, "/api/v0/harnesses")
+		if code != http.StatusOK || json.Unmarshal([]byte(body), &got) != nil || len(got.Harnesses) != 5 {
+			return false
+		}
+		if len(got.NotReported) != 0 || !got.Harnesses[0].Checked {
+			return false
+		}
+		raw = body
+		return true
+	})
 	cl, cx, ag, oc, sh := got.Harnesses[0], got.Harnesses[1], got.Harnesses[2], got.Harnesses[3], got.Harnesses[4]
 	// The shell has no model: found at its own program, never on PATH, with
 	// access none only.
