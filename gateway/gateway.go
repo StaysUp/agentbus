@@ -1696,7 +1696,8 @@ func (g *Gateway) lineOf(session, turn string, evs []event.Event, body []byte, r
 }
 
 // onLine compares line with turn k's line, when it is known: off says it is
-// another. A call on the line takes what is owed on it (turnLine). Each call of the turn makes its line new again, so the bound lets
+// another. A call on the line takes what is owed on it (turnLine). Each call of
+// the turn makes its line new again, so the bound lets
 // go of the lines least recently used.
 func (g *Gateway) onLine(k turnKey, line [sha256.Size]byte) (off bool, owed *waited, known bool) {
 	g.openMu.Lock()
