@@ -91,7 +91,7 @@ func TestNoFileOfAToolIsAnAgentsFolder(t *testing.T) {
 		}
 		// What is no file of the tool's stays the agent's to have.
 		for _, p := range []string{i.Skills + "/my.skill/SKILL.md", i.Skills + "/my.skill/ref.v2/auth.json/a.md", i.Skills + "/my.skill/data.json",
-			"memory/notes.md", "memory/v1.2.md", "team-notes/deep/er/a.md", "agents/reviewer.md", "auth/notes.md", "settings/a.md", i.Instructions + "/note.md"} {
+			"memory/notes.md", "memory/v1.2.md", "v1.2.md/notes.md", "team-notes/deep/er/a.md", "agents/reviewer.md", "auth/notes.md", "settings/a.md", i.Instructions + "/note.md"} {
 			if !i.TakesFile(p) {
 				t.Errorf("%s: %s refused", i.Name, p)
 			}
