@@ -240,7 +240,7 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 		resumes            string // the conversation the turn goes on with, "" for a fresh one
 		compacts           bool   // the tool compacts the conversation itself as the turn ends
 		turn               string // the turn's id, when two runs have one
-		memory             string // the name of the agent's one memory file, or ""
+		file               string // the path of the agent's one file, or ""
 		doc                string // the folder's AGENTS.md, which AgentBus gives Claude Code beside a CLAUDE.md
 	}
 	wide := strings.Repeat("<", 24000) // each "<" is six bytes in codex's argument
@@ -260,13 +260,13 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 		"a restart":                     {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", restarted: true, resumes: "conv-1"}, {rule: "Rule two.", restarted: true}, {rule: "Rule two.", restarted: true, resumes: "conv-2"}}},
 		"a command, the last rule gone": {steps: []step{{rule: "Rule one."}, {prompt: "/review it"}}},
 		"a command, nothing changed":    {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", prompt: "/review it", resumes: "conv-1"}}},
-		"it compacts itself": {steps: []step{{rule: "Rule one.", memory: "a.md"}, {rule: "Rule one.", memory: "a.md", compacts: true, resumes: "conv-1"}, {rule: "Rule one.", memory: "a.md", resumes: "conv-1"},
-			{rule: "Rule one.", memory: "a.md", asked: true, resumes: "conv-1"}, {rule: "Rule one.", memory: "a.md", compacts: true, resumes: "conv-1"}, {rule: "Rule two.", memory: "a.md"}}},
-		"/compact": {steps: []step{{rule: "Rule one.", memory: "a.md"}, {rule: "Rule one.", memory: "a.md", prompt: "/compact", resumes: "conv-1"}, {rule: "Rule one.", memory: "a.md", resumes: "conv-1"},
-			{rule: "Rule one.", memory: "a.md", resumes: "conv-1"}, {memory: "a.md"}}},
-		"a local command first": {steps: []step{{rule: "Rule one.", memory: "a.md", prompt: "/cost"}, {rule: "Rule one.", memory: "a.md", resumes: "conv-1"}, {rule: "Rule one.", memory: "a.md", resumes: "conv-1"}, {rule: "Rule two.", memory: "a.md"}}},
-		"cleared": {steps: []step{{rule: "Rule one.", memory: "a.md"}, {rule: "Rule one.", memory: "a.md", prompt: "/clear", resumes: "conv-1"}, {rule: "Rule one.", memory: "a.md", resumes: "conv-2"},
-			{rule: "Rule one.", memory: "a.md", resumes: "conv-2", asked: true}, {rule: "Rule two.", memory: "a.md"}, {rule: "Rule two.", memory: "a.md", resumes: "conv-3"}}},
+		"it compacts itself": {steps: []step{{rule: "Rule one.", file: "a.md"}, {rule: "Rule one.", file: "a.md", compacts: true, resumes: "conv-1"}, {rule: "Rule one.", file: "a.md", resumes: "conv-1"},
+			{rule: "Rule one.", file: "a.md", asked: true, resumes: "conv-1"}, {rule: "Rule one.", file: "a.md", compacts: true, resumes: "conv-1"}, {rule: "Rule two.", file: "a.md"}}},
+		"/compact": {steps: []step{{rule: "Rule one.", file: "a.md"}, {rule: "Rule one.", file: "a.md", prompt: "/compact", resumes: "conv-1"}, {rule: "Rule one.", file: "a.md", resumes: "conv-1"},
+			{rule: "Rule one.", file: "a.md", resumes: "conv-1"}, {file: "a.md"}}},
+		"a local command first": {steps: []step{{rule: "Rule one.", file: "a.md", prompt: "/cost"}, {rule: "Rule one.", file: "a.md", resumes: "conv-1"}, {rule: "Rule one.", file: "a.md", resumes: "conv-1"}, {rule: "Rule two.", file: "a.md"}}},
+		"cleared": {steps: []step{{rule: "Rule one.", file: "a.md"}, {rule: "Rule one.", file: "a.md", prompt: "/clear", resumes: "conv-1"}, {rule: "Rule one.", file: "a.md", resumes: "conv-2"},
+			{rule: "Rule one.", file: "a.md", resumes: "conv-2", asked: true}, {rule: "Rule two.", file: "a.md"}, {rule: "Rule two.", file: "a.md", resumes: "conv-3"}}},
 		"cleared, then changed": {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", prompt: "/clear", resumes: "conv-1"}, {rule: "Rule two."}}},
 		"its AGENTS.md": {only: "claude", steps: []step{{rule: "Rule one.", doc: "Doc one."}, {rule: "Rule one.", doc: "Doc one.", compacts: true, resumes: "conv-1"}, {rule: "Rule one.", doc: "Doc one.", resumes: "conv-1"},
 			{rule: "Rule one.", doc: "Doc two."}, {rule: "Rule one.", doc: "Doc two.", resumes: "conv-2"}}},
@@ -279,10 +279,10 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 		"begun in a terminal, then cleared": {begun: "terminal", only: "claude", steps: []step{{rule: "Rule one.", resumes: "conv-1"},
 			{prompt: "/clear", resumes: "conv-1"}, {resumes: "conv-2"}, {rule: "Rule one.", resumes: "conv-2"}}},
 		"an incomplete record":           {begun: "unrecorded", steps: []step{{rule: "Rule two."}, {rule: "Rule two.", resumes: "conv-2"}}},
-		"a memory file renamed":          {steps: []step{{rule: "Rule one.", memory: "old.md"}, {rule: "Rule one.", memory: "new.md"}, {rule: "Rule one.", memory: "new.md", resumes: "conv-2"}}},
-		"a memory file added":            {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", memory: "new.md"}}},
-		"a memory file removed":          {steps: []step{{rule: "Rule one.", memory: "old.md"}, {rule: "Rule one."}}},
-		"the same facts after a restart": {steps: []step{{rule: "Rule one.", memory: "old.md"}, {rule: "Rule one.", memory: "old.md", restarted: true, resumes: "conv-1"}}},
+		"a file of the agent's renamed":  {steps: []step{{rule: "Rule one.", file: "old.md"}, {rule: "Rule one.", file: "new.md"}, {rule: "Rule one.", file: "new.md", resumes: "conv-2"}}},
+		"a file of the agent's added":    {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", file: "new.md"}}},
+		"a file of the agent's removed":  {steps: []step{{rule: "Rule one.", file: "old.md"}, {rule: "Rule one."}}},
+		"the same facts after a restart": {steps: []step{{rule: "Rule one.", file: "old.md"}, {rule: "Rule one.", file: "old.md", restarted: true, resumes: "conv-1"}}},
 		"its config has its own": {config: "developer_instructions = \"mine\"\n", only: "codex", steps: []step{
 			{rule: "Rule one."}, {rule: "Rule one.", asked: true, resumes: "conv-1"}, {rule: "Rule two."}, {rule: "Rule two.", resumes: "conv-2"}, {}, {resumes: "conv-3"}}},
 		"its config has its own, compacted": {config: "developer_instructions = \"mine\"\n", only: "codex", steps: []step{
@@ -363,8 +363,8 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 						t.Cleanup(e.StopAll)
 					}
 					r.AgentDescription, r.Prompt, r.Rules, r.Origin, r.Turn, r.Files = "Builds.", "work "+strconv.Itoa(i), nil, nil, s.turn, nil
-					if s.memory != "" {
-						ht := withFiles(homeTurn{}, map[string]string{s.memory: "x"})
+					if s.file != "" {
+						ht := withFiles(homeTurn{}, map[string]string{s.file: "x"})
 						r.Files, r.File = ht.files, ht.file
 					}
 					files := map[string]string{}
@@ -456,7 +456,7 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 						strings.Contains(text, "Old.") != strings.Contains(s.role, "Old.") {
 						t.Errorf("%s: %s does not hold what holds now, once and alone: %.2000q", at, where, text)
 					}
-					if strings.Count(call, "Your files") != len(r.Files) || !strings.Contains(call, s.memory) || strings.Count(call, "Doc ") != kinds[event.AddedAgentsMD] || !strings.Contains(call, s.doc) {
+					if strings.Count(call, "Your files") != len(r.Files) || !strings.Contains(call, s.file) || strings.Count(call, "Doc ") != kinds[event.AddedAgentsMD] || !strings.Contains(call, s.doc) {
 						t.Errorf("%s: its call does not name the files it has: %.2000q", at, call)
 					}
 					if !byMessage && strings.Count(call, "You run in AgentBus, in session s1. Your") != 1 || terminal && read("flag") != "" {
@@ -558,7 +558,7 @@ func TestAntigravityNotToldThatRulesEnded(t *testing.T) {
 	}
 }
 
-// With no rules no turn stops for what it is told: an agent whose memory has a file
+// With no rules no turn stops for what it is told: an agent with a file
 // below AGENTS.md or GEMINI.md runs, its home holds its own files only, and a prompt
 // that leaves no room for the role in agy's one argument, or is a command of agy's own,
 // goes without it, which its record says.
