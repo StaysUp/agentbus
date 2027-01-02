@@ -47,7 +47,7 @@ func TestListOns(t *testing.T) {
 	if err := q.RemoveOn(queue.DefaultTeam, gone); err != nil {
 		t.Fatal(err)
 	}
-	oldPutAwayOn(t, path) // not listed
+	builtin := oldPutAwayOn(t, path) // not listed
 	list := func(tok, query string, want ...string) {
 		t.Helper()
 		code, out := callAs(t, e, tok, "GET", "/api/v0/ons"+query, "")
@@ -88,6 +88,10 @@ func TestListOns(t *testing.T) {
 		}
 	}
 	list("abr_copy", "", own)
+	// Control's own is no agent's to remove.
+	if code, out := callAs(t, e, "abr_copy", "DELETE", "/api/v0/ons/"+builtin, ""); code != http.StatusNotFound {
+		t.Errorf("a turn token removes the built-in on: %d %s, want 404", code, out)
+	}
 }
 
 // oldPutAwayOn writes, in the jobs.db at path, one of the ons a release before
