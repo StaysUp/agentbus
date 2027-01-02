@@ -15,11 +15,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/staysup/agentbus/agentrow"
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/filestore"
 	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/queue"
 )
 
 // AgentFile is one of an agent's files, as a read of the agent lists it.
@@ -154,6 +156,12 @@ func (a *API) putAgentFile(w http.ResponseWriter, r *http.Request, id string) {
 	if !ok {
 		return
 	}
+	path := r.PathValue("path")
+	// Asked before the body is read, of a file with no bytes: a caller who may not
+	// write, and a write no bytes could put right, send and keep nothing.
+	if a.fileRefused(w, r, id, path, homefiles.FileOf(nil), match) {
+		return
+	}
 	data, err := io.ReadAll(r.Body)
 	var big *http.MaxBytesError
 	if errors.As(err, &big) || len(data) > homefiles.MaxFileBytes {
@@ -164,10 +172,10 @@ func (a *API) putAgentFile(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusBadRequest, "the body, the file's bytes, did not arrive whole")
 		return
 	}
-	path, f := r.PathValue("path"), homefiles.FileOf(data)
-	// Asked first, so a write that is refused keeps no bytes. The write asks it
-	// all again, and the caller's key with it.
-	if a.agentFailed(w, r, a.cfg.Agents.CheckFile(ids.AgentID(id), path, f, match)) {
+	f := homefiles.FileOf(data)
+	// Asked again now that the file is known, and much may have changed while the
+	// body came. The write asks it all once more.
+	if a.fileRefused(w, r, id, path, f, match) {
 		return
 	}
 	if !a.keepFile(w, r.Context(), f, data) {
@@ -180,6 +188,23 @@ func (a *API) putAgentFile(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	setAgentVersion(w, ag)
 	writeJSON(w, http.StatusOK, AgentFile{Path: path, File: f, Version: string(ag.Tag())})
+}
+
+// fileRefused answers why the caller may not give agent id the file f at path, if
+// it may not, and says whether it did. Who may is asked first, as the write asks it
+// (queue.Rules), so another learns nothing of the agent's version or files. It
+// changes nothing.
+func (a *API) fileRefused(w http.ResponseWriter, r *http.Request, id, path string, f homefiles.File, match agentrow.Version) bool {
+	ag, err := a.cfg.Agents.Get(ids.AgentID(id))
+	if err != nil {
+		writeError(w, http.StatusNotFound, noAgent)
+		return true
+	}
+	if a.cfg.Queue != nil {
+		err = a.cfg.Queue.Rules(queue.DefaultTeam, askedBy(r), []string{ag.KeyID})
+	}
+	return a.notAbove(w, r, question{do: "updateAgent", of: callerOf(r).agent(ag.ID)}, err) || a.agentFailed(w, r, err) ||
+		a.agentFailed(w, r, a.cfg.Agents.CheckFile(ag.ID, path, f, match))
 }
 
 // keepFile keeps data, the bytes of f, in the store, or answers why it could not.

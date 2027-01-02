@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/filestore"
 	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/packages/packagestest"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -273,6 +276,100 @@ func TestAnAgentsFileIsChangedByWhoMayChangeIt(t *testing.T) {
 	}
 	if resp, raw := x.file(t, "GET", "CLAUDE.md", "", ""); resp.StatusCode != 200 || raw != "one" {
 		t.Errorf("after them: %d %q", resp.StatusCode, raw)
+	}
+}
+
+// readBody is a body that says how much of it was read.
+type readBody struct {
+	io.Reader
+	n int
+}
+
+func (b *readBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	b.n += n
+	return n, err
+}
+
+// Who may write a file is asked before its body is read, and so before its bytes
+// are kept: the store holds nothing new after a refusal, whatever its size. A key
+// that may not see the agent gets the answer an agent that is not there gets. One
+// that sees it and is not above it learns nothing of its version or its files.
+func TestAnAgentsFileIsRefusedBeforeItIsRead(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	dir := t.TempDir()
+	x.api.cfg.Files = fileStoreIn(t, dir)
+	id, bob := string(x.agentBy(t, token, "Drawer")), x.bob.key.Key
+	if code, raw := with(t, x.env, token, "PUT", "/api/v0/agents/"+id+"/files/CLAUDE.md", "one"); code != 200 {
+		t.Fatal(code, raw)
+	}
+	entries := func() (out []string) {
+		t.Helper()
+		err := filepath.WalkDir(dir, func(p string, _ os.DirEntry, err error) error {
+			out = append(out, p)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	was := entries()
+	put := func(key, id, path, match, body string) (int, string, int) {
+		t.Helper()
+		b := &readBody{Reader: strings.NewReader(body)}
+		r := httptest.NewRequest("PUT", x.srv.URL+"/api/v0/agents/"+id+"/files/"+path, b)
+		r.ContentLength = int64(len(body))
+		r.Header.Set("Authorization", "Bearer "+key)
+		if match != "" {
+			r.Header.Set("If-Match", match)
+		}
+		w := httptest.NewRecorder()
+		x.api.ServeHTTP(w, r)
+		return w.Code, w.Body.String(), b.n
+	}
+	big := strings.Repeat("x", 1<<20+1)
+	type refused struct {
+		name, key, path, match, body string
+		code                         int
+		raw                          string
+	}
+	check := func(cases ...refused) {
+		t.Helper()
+		for _, c := range cases {
+			code, raw, read := put(c.key, id, c.path, c.match, c.body)
+			if code != c.code || c.raw != "" && raw != c.raw {
+				t.Errorf("%s: %d %s, want %d %s", c.name, code, raw, c.code, c.raw)
+			}
+			if read != 0 {
+				t.Errorf("%s: %d bytes of the body were read", c.name, read)
+			}
+		}
+	}
+	// Bob does not see it.
+	code, none, _ := put(bob, "a_0123456789abcdef", "CLAUDE.md", "", "two")
+	if code != http.StatusNotFound {
+		t.Fatalf("an agent that is not there: %d %s", code, none)
+	}
+	check(refused{"hidden", bob, "CLAUDE.md", "", "two", 404, none},
+		refused{"hidden, too big", bob, "CLAUDE.md", "", big, 404, none},
+		refused{"hidden, a stale If-Match", bob, "CLAUDE.md", `"0"`, "two", 404, none},
+		refused{"hidden, no such path", bob, "settings.json", "", "two", 404, none},
+		refused{"its owner, a stale If-Match", token, "CLAUDE.md", `"0"`, "two", http.StatusPreconditionFailed, ""},
+		refused{"its owner, no such path", token, "settings.json", "", "two", http.StatusBadRequest, ""})
+	// Shared with him, to change too: his key is still not above its.
+	x.lines(t, x.keyID(t), allowing(policy.Rule{Action: "read", On: "Agent::Drawer"}, policy.Rule{Action: "permissions", On: "Agent::Drawer"}))
+	if code, raw := with(t, x.env, bob, "GET", "/api/v0/agents/"+id, ""); code != 200 {
+		t.Fatalf("the agent shared: %d %s", code, raw)
+	}
+	_, above, _ := put(bob, id, "CLAUDE.md", "", "two")
+	check(refused{"not above it", bob, "CLAUDE.md", "", "two", 403, above},
+		refused{"not above it, too big", bob, "CLAUDE.md", "", big, 403, above},
+		refused{"not above it, a stale If-Match", bob, "CLAUDE.md", `"0"`, "two", 403, above},
+		refused{"not above it, no such path", bob, "settings.json", "", "two", 403, above})
+	if now := entries(); !slices.Equal(now, was) {
+		t.Errorf("the store holds %q after the refusals, want %q", now, was)
 	}
 }
 

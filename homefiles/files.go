@@ -159,7 +159,7 @@ type Placed struct{ Written, Kept []string }
 // was there, a link or a folder too, or a link or file where a folder on its way
 // belongs, is moved to KeptDir, unless it is the runner's own file, unchanged. A
 // file the runner wrote that files no longer name leaves the config folder by the
-// same rule. A file it has no record of is not looked at. Files under another
+// same rule, and each folder that is empty without it goes too. A file it has no record of is not looked at. Files under another
 // tool's config folder are left to that tool's turns.
 //
 // A record's line proves the runner wrote a file, so one that is not a hash
@@ -209,6 +209,7 @@ func WriteFiles(home, dir, record string, files map[string]File, get func(hash s
 			why = "the record of the files written could not be kept"
 		}
 	}
+	w.unfold()
 	w.tidy(remove)
 	if why != "" {
 		return w.did, &FilesError{Why: why}
@@ -225,6 +226,7 @@ type writer struct {
 	get  func(hash string) ([]byte, error)
 	got  map[string][]byte // what get gave, by hash
 	did  Placed
+	gone []string // the files taken out of the config folder, control having none there now
 }
 
 // fetch gets every file the home does not hold as control has it, and answers
@@ -277,6 +279,7 @@ func (w *writer) all(files map[string]File) string {
 			if err := w.take(name); err != nil {
 				return "a file control no longer has could not be moved to " + KeptDir
 			}
+			w.gone = append(w.gone, name)
 		}
 		delete(w.ours, name)
 	}
@@ -290,6 +293,23 @@ func (w *writer) all(files map[string]File) string {
 		}
 	}
 	return ""
+}
+
+// unfold removes the folders that held the files taken out, each only when it is
+// empty now, up to the config folder: a tool may list an empty skill's folder as a
+// skill. A folder that holds anything stays, and so does a link.
+func (w *writer) unfold() {
+	for _, name := range w.gone {
+		for d := filepath.Dir(name); d != w.dir && d != "."; d = filepath.Dir(d) {
+			fi, err := w.root.Lstat(d)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil || !fi.IsDir() || w.root.Remove(d) != nil {
+				break
+			}
+		}
+	}
 }
 
 // put makes the file at name control's, and says whether it had to. It is

@@ -233,6 +233,40 @@ func TestWriteFilesRemovedOnControl(t *testing.T) {
 	}
 }
 
+// TestWriteFilesEmptiedFolderGoes: a skill's folder goes with its last file, and
+// the folders above it that are empty then. One that still holds a file, of
+// control's or of the agent's own, stays, and so does the config folder.
+func TestWriteFilesEmptiedFolderGoes(t *testing.T) {
+	h := newFileHome(t)
+	h.write(map[string]string{"skills/one/SKILL.md": "v1", "skills/one/bin/run.sh": "v1", "skills/two/SKILL.md": "v1", "skills/three/SKILL.md": "v1", "skills/three/b/c.md": "v1"})
+	h.put("skills/two/own.txt", "the agent's")
+	h.write(map[string]string{"skills/three/SKILL.md": "v1"})
+	there := func(p string) bool {
+		_, err := os.Lstat(filepath.Join(h.home, ".claude", p))
+		return err == nil
+	}
+	for p, want := range map[string]bool{"skills/one": false, "skills/two": true, "skills/three": true, "skills/three/b": false} {
+		if there(p) != want {
+			t.Errorf("%s is there: %v, want %v", p, !want, want)
+		}
+	}
+	if got := h.read("skills/two/own.txt"); got != "the agent's" {
+		t.Errorf("the agent's own file is %q", got)
+	}
+	// Its last file, changed in the home: kept, and the folder goes.
+	h.put("skills/three/SKILL.md", "changed")
+	if err := os.Remove(filepath.Join(h.home, ".claude", "skills/two/own.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(h.home, ".claude", "skills/two")); err != nil {
+		t.Fatal(err)
+	}
+	h.kept(h.turn(nil), [2]string{".claude/skills/three/SKILL.md", "changed"})
+	if there("skills") || !there(".") {
+		t.Error("the empty skills folder stayed, or the config folder went")
+	}
+}
+
 // TestWriteFilesKeepsTheNewest: past MaxKept the oldest kept go, by the
 // remove it is handed, and nothing else in the folder does.
 func TestWriteFilesKeepsTheNewest(t *testing.T) {
