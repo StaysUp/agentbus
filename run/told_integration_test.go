@@ -472,6 +472,24 @@ func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
 						t.Errorf("%s: its call does not hold its own facts once, or a terminal's got the flag: %.2000q", at, call)
 					}
 					if s.resumes == "" {
+						clearedHere := false
+						if h == "claude" {
+							for j := i - 1; j >= 0; j-- {
+								if c.steps[j].prompt == "/clear" {
+									clearedHere = j == i-1
+									if strings.Contains(message, "work 0") || strings.Contains(message, "/clear") {
+										t.Errorf("%s: cleared turns came back in message: %.300q", at, message)
+									}
+									break
+								}
+							}
+						}
+						if clearedHere {
+							if began.Continuity != "" {
+								t.Errorf("%s: after /clear with no turns since, continuity %q, want empty", at, began.Continuity)
+							}
+							continue
+						}
 						if i > 0 && (began.Continuity != ByTranscript || !strings.Contains(message, "Turn 1, the person to")) {
 							t.Errorf("%s: the earlier turns are not in its message, by %q: %.300q", at, began.Continuity, message)
 						}

@@ -420,7 +420,7 @@ func TestPendingReplyIsNotPassedOver(t *testing.T) {
 	src.order = []string{"t1"} // Base is read before t2 starts
 	r := New(src)
 	if got, err := r.Base("s"); !errors.Is(err, ErrPending) {
-		t.Errorf("base %q %v, want ErrPending", got, err)
+		t.Errorf("base %+v %v, want ErrPending", got, err)
 	}
 	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas); rw.Refuse == nil {
 		t.Errorf("spliced with an older reply while the newest was pending: %s", rw.Body)

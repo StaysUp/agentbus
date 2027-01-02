@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 )
 
 // TurnStart reads the turn.started of (session, turn): the prompt its agent
@@ -345,6 +346,11 @@ type TranscriptTurn struct {
 	Prompt, Reply        string
 	// PromptCut and ReplyCut say the text was cut to TranscriptTextMax.
 	PromptCut, ReplyCut bool
+	// CleanNoCall is true when the turn had no text ahead of its prompt, made no
+	// non-side model call, had no replay.failed event, and ended cleanly with
+	// exit code 0 (no error, stop, unsettled, or failed state). Fail-closed
+	// (false) when read from an older control that does not set it.
+	CleanNoCall bool
 	// Ran is the turn's run when it ran no model (Ran.NoModel), as TurnRan
 	// reads it.
 	Ran Ran
@@ -361,17 +367,29 @@ const TranscriptTurns = 50
 // Transcript reads the session's newest turns, oldest first, as plain text.
 // A turn's reply pairs with its last model call as in Turns. The prompt is
 // the person's own words, never an earlier turn's transcript (context). A
-// turn that ran no model has Ran, and its prompt is the line it ran.
+// turn that ran no model has Ran, and its prompt is the line it ran. It starts
+// after the last turn that cleared the session's conversation (a standalone
+// harness ClearCommand that made no model call and exited cleanly), so
+// pre-clear turns, including command lines, do not leak past TranscriptTurns.
 func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
-	rows, err := s.r.Query(`WITH t AS (
+	clearFilter, clearArgs := clearCommandFilter(4)
+	args := append([]any{session, TranscriptTurns, TranscriptTextMax}, clearArgs...)
+	rows, err := s.r.Query(`WITH clear AS (
+			SELECT COALESCE((SELECT e.seq FROM events e
+				WHERE e.session = ?1 AND e.kind = 'turn.started' AND e.turn <> ''
+					AND `+withModel+`
+					AND `+clearFilter+`
+					AND `+cleanNoCallSQL("e", lastCall(""))+`
+				ORDER BY e.seq DESC LIMIT 1), 0) AS seq
+		), t AS (
 			SELECT e.seq, e.session, e.turn,
 				`+lastCall("")+` AS last_call
 			FROM events e WHERE e.seq IN (
 				SELECT seq FROM (SELECT seq FROM events WHERE session = ?1 AND kind = 'turn.started' AND turn <> ''
-					AND `+withModel+` ORDER BY seq DESC LIMIT ?2)
+					AND seq > (SELECT seq FROM clear) AND `+withModel+` ORDER BY seq DESC LIMIT ?2)
 				UNION ALL
 				SELECT seq FROM (SELECT seq FROM events WHERE session = ?1 AND kind = 'turn.started' AND turn <> ''
-					AND NOT (`+withModel+`) ORDER BY seq DESC LIMIT ?2))
+					AND seq > (SELECT seq FROM clear) AND NOT (`+withModel+`) ORDER BY seq DESC LIMIT ?2))
 		), u AS (
 			SELECT t.seq, t.last_call,
 				(SELECT p.seq FROM events p
@@ -387,11 +405,12 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 			substr(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB), 1, ?3),
 			length(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB)),
 			substr(CAST(COALESCE(json_extract(r.data, '$.text'), '') AS BLOB), 1, ?3),
-			length(CAST(COALESCE(json_extract(r.data, '$.text'), '') AS BLOB))
+			length(CAST(COALESCE(json_extract(r.data, '$.text'), '') AS BLOB)),
+			`+cleanNoCallSQL("s", "u.last_call")+`
 		FROM u JOIN events s ON s.seq = u.seq
 			LEFT JOIN events q ON q.seq = u.last_call
 			LEFT JOIN events r ON r.seq = u.reply
-		ORDER BY s.seq`, session, TranscriptTurns, TranscriptTextMax)
+		ORDER BY s.seq`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: read a transcript: %w", err)
 	}
@@ -401,7 +420,7 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 		var t TranscriptTurn
 		var prompt, reply []byte
 		var seq, promptLen, replyLen int64
-		if err := rows.Scan(&seq, &t.Turn, &t.Agent, &t.AgentID, &t.Model, &prompt, &promptLen, &reply, &replyLen); err != nil {
+		if err := rows.Scan(&seq, &t.Turn, &t.Agent, &t.AgentID, &t.Model, &prompt, &promptLen, &reply, &replyLen, &t.CleanNoCall); err != nil {
 			return nil, fmt.Errorf("store: read a transcript: %w", err)
 		}
 		t.Prompt, t.PromptCut = cutText(prompt, promptLen)
@@ -417,6 +436,42 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 		}
 	}
 	return out, nil
+}
+
+// cleanNoCallSQL is the SQL predicate for TranscriptTurn.CleanNoCall on row
+// (a turn.started alias) whose last non-side model call is lastCallExpr.
+func cleanNoCallSQL(row, lastCallExpr string) string {
+	return `COALESCE(json_extract(` + row + `.data, '$.context'), '') = ''
+				AND ` + lastCallExpr + ` IS NULL
+				AND NOT EXISTS(SELECT 1 FROM events f WHERE f.session = ` + row + `.session AND f.turn = ` + row + `.turn AND f.kind = 'replay.failed')
+				AND COALESCE((SELECT COALESCE(json_extract(re.data, '$.error'), '') = ''
+					AND COALESCE(json_extract(re.data, '$.stopped'), 0) = 0
+					AND COALESCE(json_extract(re.data, '$.unsettled'), 0) = 0
+					AND COALESCE(json_extract(re.data, '$.state'), '') <> 'failed'
+					AND json_extract(re.data, '$.exit_code') = 0
+					FROM events re WHERE re.session = ` + row + `.session AND re.turn = ` + row + `.turn AND re.kind = 'run.ended'
+					ORDER BY re.seq DESC LIMIT 1), 0)`
+}
+
+// clearCommandFilter matches turn.started rows (alias e) whose agent defines a
+// ClearCommand and whose trimmed text equals it, starting SQLite parameter
+// indices at argStart.
+func clearCommandFilter(argStart int) (string, []any) {
+	var parts []string
+	var args []any
+	for _, h := range harness.All() {
+		info := h.Info()
+		if info.ClearCommand == "" {
+			continue
+		}
+		a1, a2 := argStart+len(args), argStart+len(args)+1
+		parts = append(parts, fmt.Sprintf("(COALESCE(json_extract(e.data, '$.agent'), '') = ?%d AND rtrim(COALESCE(json_extract(e.data, '$.text'), ''), ' ' || char(9) || char(13) || char(10)) = ?%d)", a1, a2))
+		args = append(args, info.Name, info.ClearCommand)
+	}
+	if len(parts) == 0 {
+		return "0", nil
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", args
 }
 
 // cutText is head as text, without a rune the byte cap cut in two, and

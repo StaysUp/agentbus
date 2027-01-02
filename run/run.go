@@ -123,8 +123,12 @@ var (
 // replay.
 type ReplayPlan struct {
 	// Turn is the earlier turn whose history is replayed: the session's
-	// newest. Empty when the session cannot be continued by replay.
+	// newest. Empty when the session cannot be continued by replay, or when
+	// Cleared is true.
 	Turn string
+	// Cleared says the conversation was cleared (such as by /clear) with no
+	// messages after it, so the next turn starts fresh with no history.
+	Cleared bool
 	// Failed, with Turn, says how that turn ended without finishing, as the
 	// history's note tells the model. Empty when it finished.
 	Failed string
@@ -743,7 +747,11 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		if err != nil {
 			return fail(readFailed(err))
 		}
-		if plan.Turn != "" {
+		if plan.Cleared {
+			// The conversation was cleared (such as by /clear) with nothing
+			// after it, so the next turn starts fresh with no earlier history.
+			continuity = ""
+		} else if plan.Turn != "" {
 			from = plan.Turn
 			if plan.Failed != "" {
 				// A model turn did not finish (the newest, or the last before

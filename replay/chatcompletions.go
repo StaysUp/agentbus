@@ -161,6 +161,7 @@ func chatToolIDs(m json.RawMessage) ([]string, error) {
 }
 
 func (chatCompletions) prompt(text string) json.RawMessage { return chatUserMessage(text) }
+func (chatCompletions) clears(string) bool                 { return false }
 
 func (chatCompletions) note(text string) json.RawMessage { return chatUserMessage(text) }
 
