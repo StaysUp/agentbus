@@ -655,7 +655,8 @@ func (r *Runner) Token() string { return r.token }
 func (r *Runner) Run(ctx context.Context) {
 	r.runCtx = ctx
 	// The reports go on while any job runs, and stop with the take loops:
-	// when ctx ends, or once a retiring runner's last job ended.
+	// when ctx ends, or once a retiring runner's last job ended. Only the
+	// report that the runner retires outlasts them (below).
 	reportCtx, stopReports := context.WithCancel(ctx)
 	var reports sync.WaitGroup
 	reports.Add(1)
@@ -678,15 +679,20 @@ func (r *Runner) Run(ctx context.Context) {
 	defer stopReports()
 	// A runner told to retire says so in its report at once (caps,
 	// Capabilities.Finishing): control then hands it no job and answers its
-	// takes under way, so it leaves at once when none runs.
+	// takes under way, so it leaves at once when none runs. It goes under ctx,
+	// not reportCtx: the take loops can end by themselves before it is sent,
+	// and the other reports' end must not cut it, since control would never
+	// hear of it (#1046). Run waits for it (reports), for as long as beat's
+	// calls may take (CallLimit), and ctx's end cuts it. The take loops end
+	// only once the runner retires or ctx ends, so this always ends too.
 	if r.cfg.Retire != nil {
 		reports.Add(1)
 		go func() {
 			defer reports.Done()
 			select {
 			case <-r.cfg.Retire:
-				r.beat(reportCtx)
-			case <-reportCtx.Done():
+				r.beat(ctx)
+			case <-ctx.Done():
 			}
 		}()
 	}
