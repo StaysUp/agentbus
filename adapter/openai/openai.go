@@ -539,10 +539,37 @@ type response struct {
 	IncompleteDetails *struct {
 		Reason string `json:"reason"`
 	} `json:"incomplete_details"`
-	Error *struct {
-		Code    string `json:"code"`
+	Error json.RawMessage `json:"error"`
+}
+
+func hasError(raw json.RawMessage) bool {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) || bytes.Equal(b, []byte("false")) {
+		return false
+	}
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		return strings.TrimSpace(s) != ""
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(b, &obj) == nil {
+		return len(obj) > 0
+	}
+	return true
+}
+
+func errorMessage(raw json.RawMessage) string {
+	var nested struct {
 		Message string `json:"message"`
-	} `json:"error"`
+	}
+	var text string
+	if json.Unmarshal(raw, &nested) == nil && nested.Message != "" {
+		return nested.Message
+	}
+	if json.Unmarshal(raw, &text) == nil && text != "" {
+		return text
+	}
+	return ""
 }
 
 // maxError bounds a vendor error message kept in an event.
@@ -611,13 +638,15 @@ func fromResponse(r response, problem string) []event.Event {
 		stop = "incomplete:" + r.IncompleteDetails.Reason
 	}
 	if problem == "" {
-		switch r.Status {
-		case "failed":
+		switch {
+		case hasError(r.Error):
 			problem = "the response failed"
-			if r.Error != nil && r.Error.Message != "" {
-				problem = shortError(r.Error.Message)
+			if msg := errorMessage(r.Error); msg != "" {
+				problem = shortError(msg)
 			}
-		case "":
+		case r.Status == "failed":
+			problem = "the response failed"
+		case r.Status == "":
 			problem = "the reply has no status"
 		}
 	}
@@ -659,8 +688,8 @@ func fromResponse(r response, problem string) []event.Event {
 			OutputAt: []string{"output_tokens"},
 		})
 	}
-	if r.Status == "failed" && r.Error != nil {
-		b, _ := json.Marshal(map[string]any{"error": r.Error})
+	if hasError(r.Error) {
+		b, _ := json.Marshal(map[string]json.RawMessage{"error": r.Error})
 		adapter.Fault(&resp, b)
 	}
 	evs := []event.Event{resp}
@@ -831,6 +860,7 @@ func readStream(body []byte) ([]event.Event, error) {
 			OutputIndex int             `json:"output_index"`
 			Delta       json.RawMessage `json:"delta"` // text for text deltas; other events carry objects
 			Message     string          `json:"message"`
+			Error       json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
 			// The names seen before the error are still reported.
@@ -855,7 +885,11 @@ func readStream(body []byte) ([]event.Event, error) {
 		case "response.completed", "response.incomplete", "response.failed":
 			final = ev.Response
 		case "error":
-			streamErr = shortError(ev.Message)
+			msg := ev.Message
+			if msg == "" && hasError(ev.Error) {
+				msg = errorMessage(ev.Error)
+			}
+			streamErr = shortError(msg)
 			fault = []byte(data)
 			if streamErr == "" {
 				streamErr = "the stream reported an error"
