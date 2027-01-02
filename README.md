@@ -378,6 +378,8 @@ The runner's `service.log` has a `turn.step` line for each step, and
   runner runs as root.
 - **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
   AgentBus yet.
+- **Claude Code on Bedrock, Vertex or Foundry is not supported.** AgentBus routes Claude Code
+  through the Anthropic API, so use its Anthropic login or an Anthropic/OpenRouter key.
 - **After an upgrade, new turns wait for the running ones.** The runner on the old build finishes
   the turns it is running, takes no new ones, then hands over to the new build. Upgrade when no
   long turn is running.
