@@ -71,6 +71,9 @@ func TestXProcCommandHasItsReply(t *testing.T) {
 	t.Parallel()
 	own := strings.Replace(xFresh(), `"text":"@PROMPT@"`, `"text":"<command-message>hello</command-message>\n<command-name>/hello</command-name>\n`+
 		`<command-args>world</command-args>\n"},{"type":"text","text":"Say hello to world.\n"`, 1)
+	if !strings.Contains(own, "<command-name>/hello</command-name>") {
+		t.Fatalf("the agent's request holds no command block: %s", own)
+	}
 	for name, first := range map[string]bool{"hook first": true, "hook last": false} {
 		t.Run(name, func(t *testing.T) {
 			xSideCallIsNotTheReplyIn(t, "/hello world", own, first, xNested, "Reply with the single word OK.", "claude-haiku-5-5",

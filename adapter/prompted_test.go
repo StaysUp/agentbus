@@ -109,8 +109,11 @@ func TestPromptedByACommand(t *testing.T) {
 	}{
 		{"/hello world", hello, true},
 		{"/hello\n world ", hello, true},
+		{"/hello\tworld", hello, true},
+		{"/plug:phello world", "<command-message>plug:phello</command-message>\n<command-name>/plug:phello</command-name>\n<command-args>world</command-args>\n", true},
 		{" /hello\n world ", hello, false},
 		{"/hello", named, true},
+		{"/hello ", named, true},
 		{"/hello", hello, false},
 		{"/hello mars", hello, false},
 		{"/other world", hello, false},
