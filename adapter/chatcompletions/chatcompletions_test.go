@@ -512,6 +512,64 @@ func TestXAICostTicks(t *testing.T) {
 	}
 }
 
+// xAI counts reasoning tokens beside completion_tokens, and OpenAI inside
+// them; the output holds them once either way. The xAI usage is the example
+// reply of its Chat Completions reference (read 2026-12-23), not a captured
+// reply. Without a total that says they are beside it, completion_tokens stand
+// as they are.
+func TestReasoningTokensInOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name, usage string
+		want        event.Usage
+	}{
+		{"beside completion_tokens (xAI)",
+			`{"prompt_tokens":32,"completion_tokens":9,"total_tokens":135,` +
+				`"prompt_tokens_details":{"text_tokens":32,"audio_tokens":0,"image_tokens":0,"cached_tokens":6},` +
+				`"completion_tokens_details":{"reasoning_tokens":94,"audio_tokens":0,"accepted_prediction_tokens":0,"rejected_prediction_tokens":0},` +
+				`"num_sources_used":0}`,
+			event.Usage{InputTokens: 26, OutputTokens: 103, CacheReadTokens: 6}},
+		{"inside completion_tokens (OpenAI)",
+			`{"prompt_tokens":32,"completion_tokens":103,"total_tokens":135,"completion_tokens_details":{"reasoning_tokens":94}}`,
+			event.Usage{InputTokens: 32, OutputTokens: 103}},
+		{"no total",
+			`{"prompt_tokens":32,"completion_tokens":103,"completion_tokens_details":{"reasoning_tokens":94}}`,
+			event.Usage{InputTokens: 32, OutputTokens: 103}},
+		{"a reasoning count that cannot be read",
+			`{"prompt_tokens":32,"completion_tokens":9,"total_tokens":135,"completion_tokens_details":{"reasoning_tokens":"94"}}`,
+			event.Usage{InputTokens: 32, OutputTokens: 9, OutputIncomplete: true, CostPartial: true}},
+		// The prompt count that cannot be read is 94, as many as the reasoning:
+		// read as zero, it would make the total say the reasoning is beside.
+		{"inside completion_tokens, a prompt count that cannot be read",
+			`{"prompt_tokens":"94","completion_tokens":103,"total_tokens":197,"completion_tokens_details":{"reasoning_tokens":94}}`,
+			event.Usage{OutputTokens: 103, OutputIncomplete: true, CostPartial: true}},
+		{"inside completion_tokens, no prompt count",
+			`{"completion_tokens":103,"total_tokens":197,"completion_tokens_details":{"reasoning_tokens":94}}`,
+			event.Usage{OutputTokens: 103}},
+		{"inside completion_tokens, a null prompt count",
+			`{"prompt_tokens":null,"completion_tokens":103,"total_tokens":197,"completion_tokens_details":{"reasoning_tokens":94}}`,
+			event.Usage{OutputTokens: 103}},
+		{"beside completion_tokens, a total that cannot be read",
+			`{"prompt_tokens":32,"completion_tokens":9,"total_tokens":"135","completion_tokens_details":{"reasoning_tokens":94}}`,
+			event.Usage{InputTokens: 32, OutputTokens: 9, OutputIncomplete: true, CostPartial: true}},
+		{"no reasoning, a total that cannot be read",
+			`{"prompt_tokens":32,"completion_tokens":9,"total_tokens":"41"}`,
+			event.Usage{InputTokens: 32, OutputTokens: 9, CostPartial: true}},
+		{"counts whose sum overflows",
+			`{"prompt_tokens":1,"completion_tokens":9223372036854775807,"total_tokens":-1,"completion_tokens_details":{"reasoning_tokens":9223372036854775807}}`,
+			event.Usage{InputTokens: 1, OutputTokens: 9223372036854775807}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			whole := reply(t, 200, "application/json", []byte(`{"model":"grok-4.7","choices":[{"index":0,"finish_reason":"stop",`+
+				`"message":{"role":"assistant","content":"x"}}],"usage":`+tc.usage+`}`))
+			stream := reply(t, 200, "text/event-stream", []byte(
+				`data: {"model":"grok-4.7","choices":[{"index":0,"delta":{"content":"x"},"finish_reason":"stop"}]}`+"\n\n"+
+					`data: {"model":"grok-4.7","choices":[],"usage":`+tc.usage+`}`+"\n\ndata: [DONE]\n\n"))
+			wantUsage(t, whole[0].Usage, tc.want)
+			wantUsage(t, stream[0].Usage, tc.want)
+		})
+	}
+}
+
 func ptr(f float64) *float64 { return &f }
 
 // An OpenRouter call on the person's own provider key (BYOK) reports only
