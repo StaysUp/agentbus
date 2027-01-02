@@ -68,8 +68,10 @@ type statusRecorder struct {
 	local  string // the router's own error text
 }
 
+// WriteHeader notes the reply's own status. A 1xx but 101 is an interim reply,
+// which net/http sends on at once: the reply's own is still to come.
 func (r *statusRecorder) WriteHeader(code int) {
-	if r.status == 0 {
+	if r.status == 0 && (code >= 200 || code == http.StatusSwitchingProtocols) {
 		r.status = code
 	}
 	r.ResponseWriter.WriteHeader(code)
