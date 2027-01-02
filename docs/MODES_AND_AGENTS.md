@@ -212,18 +212,23 @@ An agent's description is its role, up to 16 KiB, and a turn is told all of it. 
 told the [rules](#rules-for-the-keys-below) of the keys above the agent's. A Claude Code or Codex turn
 gets both by the tool's own flag. OpenCode and Antigravity have no such flag, so their turns get both at
 the head of the message, before your words. So does a Codex turn when your `config.toml` sets
-`developer_instructions`, or when the text is too long for the flag. And so does a Claude Code or Codex
-turn that its tool resumes by itself, as with `-replay=false`: the tool keeps the instructions the
-conversation began with and drops new ones. In the record your prompt stays as you wrote it.
+`developer_instructions`, or when the text is too long for the flag. In the record your prompt stays as
+you wrote it.
 
-What is told in a message opens by saying that only these rules and this role hold now, in place of any
-told earlier. It says so too when the last rule was taken away.
+What an OpenCode or Antigravity turn is told opens by saying that only these rules and this role hold
+now, in place of any told earlier. It says so too when the last rule was taken away.
 
-Antigravity and Claude Code run a message that starts with `/` as their own command, and text before it
-would stop that. So with no rules, an Antigravity turn with such a line goes without its role, and so
-does a Claude Code turn that is resumed. So does an Antigravity turn whose prompt leaves no room for the
-role. The turn's `turn.started` says so in `unkept`. Under rules such a turn is always told them, and the
-line is then plain text to the tool.
+With `-replay=false` Claude Code and Codex resume a conversation themselves, and keep the instructions it
+began with. So they resume it only while its rules and role still hold. After a change, the next turn
+starts a new conversation with the earlier turns as text: your messages and the final replies, without
+the tool calls. A session begun in a terminal always goes on by the tool's resume, and is told its rules
+and role in each message.
+
+Antigravity runs a message that starts with `/` as its own command, and text before it would stop that.
+So with no rules, such a turn goes without its role. So does one whose prompt leaves no room for the
+role. The turn's `turn.started` says so in `unkept`, and that the model was not told that earlier rules
+have ended. Under rules the turn is always told them, and the line is then plain text to the tool. When
+Claude Code resumes a conversation for such a line, it is not told who asked, and `unkept` says so.
 
 ## What limits an agent
 
@@ -505,11 +510,12 @@ curl -X PATCH -H "Authorization: Bearer $KEY" "$AGENTBUS/api/v0/keys/{id}" \
 - A change names the `version` it read. If the key changed since, it is refused with 409.
 - A change reaches each agent at its next turn. A Claude Code or Codex turn of an open session then
   reads the whole conversation once without the vendor's prompt cache, since its start has changed.
-  A turn its tool resumes does not: its start stays, and its message tells it the rules.
+  Where the tool itself would resume the conversation (`-replay=false`), that turn gets the earlier turns
+  as text instead, once.
 - A key holds at most 16 KiB. One turn is told at most 64 KiB, its role included. Over that the turn
   ends failed and says so. Nothing is cut.
-- Where rules are told in the message (OpenCode, Antigravity, and a turn its tool resumes), a long
-  session with long rules carries them once for every turn it still remembers. Keep rules short there.
+- OpenCode and Antigravity turns hold the rules in each message, so a long session with long rules
+  carries them once for every turn it still remembers. Keep rules short there.
 - Antigravity takes its message as one argument, and Linux allows 128 KiB for one. When the rules, the
   role, the earlier turns and the prompt are longer, the turn ends failed and says it is the size.
 - **Put nothing secret in rules.** Whoever may read a session reads the rules its turns were told, also

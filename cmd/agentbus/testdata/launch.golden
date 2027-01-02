@@ -57,7 +57,7 @@ arg "<data>/tools/agentbus-tools-<n>/mcp.json"
 arg "--no-chrome"
 arg "--disallowedTools"
 arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
@@ -77,8 +77,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-turn.started agent="claude" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=608
+turn.started agent="claude" continuity="resume" replay_from="" model="" context=""
 run.ended resume_id="sid-1"
 === claude model
 --- turn t_1 harness="claude" access="" model="opus"
@@ -627,7 +626,7 @@ arg "<data>/tools/agentbus-tools-<n>/mcp.json"
 arg "--no-chrome"
 arg "--disallowedTools"
 arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"abs_test-standin\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2/key/claude\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
@@ -647,8 +646,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-turn.started agent="claude" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=608
+turn.started agent="claude" continuity="resume" replay_from="" model="" context=""
 run.ended resume_id="sid-1"
 === claude subscription, own login on a runner, then resume
 --- turn t_1 harness="claude" access="" model=""
@@ -709,7 +707,7 @@ arg "<data>/tools/agentbus-tools-<n>/mcp.json"
 arg "--no-chrome"
 arg "--disallowedTools"
 arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
@@ -729,8 +727,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-turn.started agent="claude" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=608
+turn.started agent="claude" continuity="resume" replay_from="" model="" context=""
 run.ended resume_id="sid-1"
 === claude api key, relayed, with a model
 --- turn t_1 harness="claude" access="api" model="opus"
@@ -837,7 +834,7 @@ arg "<data>/tools/agentbus-tools-<n>/mcp.json"
 arg "--no-chrome"
 arg "--disallowedTools"
 arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
@@ -859,8 +856,7 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-turn.started agent="claude" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=608
+turn.started agent="claude" continuity="resume" replay_from="" model="" context=""
 run.ended resume_id="sid-1"
 === claude folder with AGENTS.md only, asked by another agent
 --- turn t_1 harness="claude" access="" model=""
@@ -1068,7 +1064,7 @@ arg "--json"
 arg "--"
 arg "tid-0"
 arg "-"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+stdin "next t_2"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
 env "AGENTBUS_TURN=t_2"
@@ -1084,8 +1080,8 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-turn.started agent="codex" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=608 mcp_instructions=101
+turn.started agent="codex" continuity="resume" replay_from="" model="" context=""
+context.added mcp_instructions=101
 run.ended resume_id="tid-1"
 === codex model
 --- turn t_1 harness="codex" access="" model="opus"
@@ -1793,7 +1789,7 @@ arg "--json"
 arg "--"
 arg "tid-0"
 arg "-"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+stdin "next t_2"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_OPENAI_TOKEN=abs_test-standin"
 env "AGENTBUS_TOKEN=<token>
@@ -1810,8 +1806,8 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-turn.started agent="codex" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=608 mcp_instructions=101
+turn.started agent="codex" continuity="resume" replay_from="" model="" context=""
+context.added mcp_instructions=101
 run.ended resume_id="tid-1"
 === codex subscription, own login on a runner, then resume
 --- turn t_1 harness="codex" access="" model=""
@@ -1893,7 +1889,7 @@ arg "--json"
 arg "--"
 arg "tid-0"
 arg "-"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+stdin "next t_2"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
 env "AGENTBUS_TURN=t_2"
@@ -1909,8 +1905,8 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-turn.started agent="codex" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=608 mcp_instructions=101
+turn.started agent="codex" continuity="resume" replay_from="" model="" context=""
+context.added mcp_instructions=101
 run.ended resume_id="tid-1"
 === codex api key, relayed, with a model
 --- turn t_1 harness="codex" access="api" model="opus"
@@ -2055,7 +2051,7 @@ arg "--json"
 arg "--"
 arg "tid-0"
 arg "-"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+stdin "next t_2"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
 env "AGENTBUS_TURN=t_2"
@@ -2073,8 +2069,8 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-turn.started agent="codex" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=608 mcp_instructions=101
+turn.started agent="codex" continuity="resume" replay_from="" model="" context=""
+context.added mcp_instructions=101
 run.ended resume_id="tid-1"
 === codex folder with AGENTS.md only, asked by another agent
 --- turn t_1 harness="codex" access="" model=""
@@ -3350,7 +3346,7 @@ env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=484 mcp_instructions=101
+context.added instructions=119 instructions=363 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="" access="" model=""
 arg "--settings"
@@ -3360,8 +3356,8 @@ arg "--output-format"
 arg "json"
 arg "--permission-mode"
 arg "bypassPermissions"
-arg "--resume"
-arg "sid-0"
+arg "--append-system-prompt-file"
+arg "<data>/tools/agentbus-tools-<n>/instructions.md"
 arg "--allowedTools"
 arg "Bash,mcp__agentbus"
 arg "--mcp-config"
@@ -3369,8 +3365,9 @@ arg "<data>/tools/agentbus-tools-<n>/mcp.json"
 arg "--no-chrome"
 arg "--disallowedTools"
 arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go and SQL changes.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+stdin "[AgentBus: this conversation's earlier turns follow as text, oldest first: each message the person sent and the final reply the agent gave, and each command line that ran in the folder, with its exit code and output. Tool calls are left out. Any files changed are in your current folder.]\n\n--- Turn 1, the person to Claude Code ---\none\n\n--- Turn 1, Claude Code replied ---\n(no reply: the turn ended without one)\n\n[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\nnext t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go and SQL changes.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -3389,8 +3386,8 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-turn.started agent="claude" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go and SQL changes.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=694
+turn.started agent="claude" continuity="transcript" replay_from="" model="" context="[AgentBus: this conversation's earlier turns follow as text, oldest first: each message the person sent and the final reply the agent gave, and each command line that ran in the folder, with its exit code and output. Tool calls are left out. Any files changed are in your current folder.]\n\n--- Turn 1, the person to Claude Code ---\none\n\n--- Turn 1, Claude Code replied ---\n(no reply: the turn ended without one)\n\n[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
+context.added instructions=127 instructions=363 mcp_instructions=101
 run.ended resume_id="sid-1"
 === claude saved agent, no description
 --- turn t_1 harness="claude" access="" model=""
@@ -3432,7 +3429,7 @@ env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=446 mcp_instructions=101
+context.added instructions=81 instructions=363 mcp_instructions=101
 run.ended resume_id="sid-0"
 === codex saved agent
 --- turn t_1 harness="codex" access="" model=""
@@ -3482,7 +3479,7 @@ env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=484 mcp_instructions=101
+context.added instructions=119 instructions=363 mcp_instructions=101
 run.ended resume_id="tid-0"
 === codex saved agent, codex config sets developer_instructions
 --- turn t_1 harness="codex" access="" model=""
@@ -3513,7 +3510,7 @@ arg "--disable"
 arg "multi_agent_v2"
 arg "--"
 arg "-"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\none"
+stdin "[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\none"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
 env "AGENTBUS_TURN=t_1"
@@ -3529,8 +3526,8 @@ env "TMP=<turntemps>/<turn>/"
 env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
-turn.started agent="codex" continuity="" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=321 mcp_instructions=101
+turn.started agent="codex" continuity="" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nYou are the AgentBus agent \"Reviewer\". What you are for: Reviews Go changes.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
+context.added instructions=176 mcp_instructions=101
 run.ended resume_id="tid-0"
 log run.hint session=s1 turn=t_1 left_out=codex_developer_instructions_set
 === agy saved agent
@@ -3637,7 +3634,7 @@ env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=true login="machine" home_written=["CLAUDE.md" "memory/MEMORY.md"] home_kept=[]
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=736 mcp_instructions=101
+context.added instructions=80 instructions=654 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="" access="" model=""
 arg "--settings"
@@ -3657,7 +3654,7 @@ arg "--strict-mcp-config"
 arg "--no-chrome"
 arg "--disallowedTools"
 arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou are the AgentBus agent \"Builder\".\n\nYour memory files CLAUDE.md, memory/MEMORY.md in <agenthomes>/agents/a_0123456789abcdef/.claude are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to <agenthomes>/agents/a_0123456789abcdef/memory-kept.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+stdin "next t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"customHeadersHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2\",\"ANTHROPIC_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.config/anthropic\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_FEDERATION_RULE_ID\":\"\",\"ANTHROPIC_ORGANIZATION_ID\":\"\",\"ANTHROPIC_PROFILE\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_OAUTH_REFRESH_TOKEN\":\"\",\"CLAUDE_CODE_OAUTH_SCOPES\":\"\",\"CLAUDE_CODE_OAUTH_TOKEN\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"CLAUDE_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.claude\",\"CLAUDE_SECURESTORAGE_CONFIG_DIR\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
@@ -3679,8 +3676,7 @@ env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=true login="machine" home_written=[] home_kept=[]
-turn.started agent="claude" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou are the AgentBus agent \"Builder\".\n\nYour memory files CLAUDE.md, memory/MEMORY.md in <agenthomes>/agents/a_0123456789abcdef/.claude are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to <agenthomes>/agents/a_0123456789abcdef/memory-kept.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=938
+turn.started agent="claude" continuity="resume" replay_from="" model="" context=""
 run.ended resume_id="sid-1"
 home <agenthomes>/agents/a_0123456789abcdef/.claude/CLAUDE.md "Package rules.\n"
 home <agenthomes>/agents/a_0123456789abcdef/.claude/memory/MEMORY.md "- notes\n"
@@ -3731,7 +3727,7 @@ env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=445 mcp_instructions=101
+context.added instructions=80 instructions=363 mcp_instructions=101
 run.ended resume_id="sid-0"
 home <agenthomes>/made/agents/a_0123456789abcdef
 home <agenthomes>/made/agents/a_0123456789abcdef.memory ""
@@ -3796,7 +3792,7 @@ env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=["AGENTS.md"] home_kept=[]
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=717 mcp_instructions=101
+context.added instructions=80 instructions=635 mcp_instructions=101
 run.ended resume_id="tid-0"
 home <agenthomes>/agents/a_0123456789abcdef/.codex/AGENTS.md "Package rules.\n"
 home <agenthomes>/made/agents/a_0123456789abcdef
@@ -3843,7 +3839,7 @@ env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="" home_written=[] home_kept=[]
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=445 mcp_instructions=101
+context.added instructions=80 instructions=363 mcp_instructions=101
 run.ended resume_id="sid-0"
 home <agenthomes>/made/agents/a_0123456789abcdef
 home <agenthomes>/made/agents/a_0123456789abcdef.memory ""
@@ -3908,7 +3904,7 @@ env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=445 mcp_instructions=101
+context.added instructions=80 instructions=363 mcp_instructions=101
 run.ended resume_id="tid-0"
 --- turn t_2 harness="" access="api" model=""
 arg "-c"
@@ -3950,7 +3946,7 @@ arg "--json"
 arg "--"
 arg "tid-0"
 arg "-"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou are the AgentBus agent \"Builder\".\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+stdin "next t_2"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_OPENAI_TOKEN=abs_test-standin"
 env "AGENTBUS_TOKEN=<token>
@@ -3969,8 +3965,8 @@ env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
-turn.started agent="codex" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nNo key above yours has rules now.\n\nYou are the AgentBus agent \"Builder\".\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=647 mcp_instructions=101
+turn.started agent="codex" continuity="resume" replay_from="" model="" context=""
+context.added mcp_instructions=101
 run.ended resume_id="tid-1"
 home <agenthomes>/made/agents/a_0123456789abcdef
 home <agenthomes>/made/agents/a_0123456789abcdef.memory ""
@@ -4086,7 +4082,7 @@ env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=445 mcp_instructions=101
+context.added instructions=80 instructions=363 mcp_instructions=101
 run.ended resume_id="sid-0"
 home <agenthomes>/made/agents/a_0123456789abcdef
 home <agenthomes>/made/agents/a_0123456789abcdef.memory ""
@@ -4151,7 +4147,7 @@ env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=445 mcp_instructions=101
+context.added instructions=80 instructions=363 mcp_instructions=101
 run.ended resume_id="tid-0"
 log run.edit session=s1 turn=t_1 left_out=data_folder_inside
 home <agenthomes>/made/agents/a_0123456789abcdef
@@ -4270,7 +4266,7 @@ env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
-context.added instructions=653 mcp_instructions=101
+context.added instructions=288 instructions=363 mcp_instructions=101
 run.ended resume_id="sid-0"
 --- turn t_2 harness="" access="api" model=""
 arg "--settings"
@@ -4280,8 +4276,8 @@ arg "--output-format"
 arg "json"
 arg "--permission-mode"
 arg "bypassPermissions"
-arg "--resume"
-arg "sid-0"
+arg "--append-system-prompt-file"
+arg "<data>/tools/agentbus-tools-<n>/instructions.md"
 arg "--allowedTools"
 arg "Bash,mcp__agentbus"
 arg "--mcp-config"
@@ -4290,8 +4286,9 @@ arg "--strict-mcp-config"
 arg "--no-chrome"
 arg "--disallowedTools"
 arg "Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+stdin "[AgentBus: this conversation's earlier turns follow as text, oldest first: each message the person sent and the final reply the agent gave, and each command line that ran in the folder, with its exit code and output. Tool calls are left out. Any files changed are in your current folder.]\n\n--- Turn 1, the person to Claude Code ---\none\n\n--- Turn 1, Claude Code replied ---\n(no reply: the turn ended without one)\n\n[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\nnext t_2"
 file <data>/tools/agentbus-tools-<n>/settings.json "{\"apiKeyHelper\":\"\",\"customHeadersHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"abs_test-standin\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_2/key/claude\",\"ANTHROPIC_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.config/anthropic\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_FEDERATION_RULE_ID\":\"\",\"ANTHROPIC_ORGANIZATION_ID\":\"\",\"ANTHROPIC_PROFILE\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_OAUTH_REFRESH_TOKEN\":\"\",\"CLAUDE_CODE_OAUTH_SCOPES\":\"\",\"CLAUDE_CODE_OAUTH_TOKEN\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"CLAUDE_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.claude\",\"CLAUDE_SECURESTORAGE_CONFIG_DIR\":\"<agenthomes>/agents/a_0123456789abcdef/.claude\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
+file <data>/tools/agentbus-tools-<n>/instructions.md "[AgentBus notice: context, from AgentBus]\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it."
 file <data>/tools/agentbus-tools-<n>/mcp.json "{\"mcpServers\":{\"agentbus\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_TOKEN=<token>
@@ -4314,8 +4311,8 @@ env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
-turn.started agent="claude" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=737
+turn.started agent="claude" continuity="transcript" replay_from="" model="" context="[AgentBus: this conversation's earlier turns follow as text, oldest first: each message the person sent and the final reply the agent gave, and each command line that ran in the folder, with its exit code and output. Tool calls are left out. Any files changed are in your current folder.]\n\n--- Turn 1, the person to Claude Code ---\none\n\n--- Turn 1, Claude Code replied ---\n(no reply: the turn ended without one)\n\n[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
+context.added instructions=205 instructions=363 mcp_instructions=101
 run.ended resume_id="sid-1"
 home <agenthomes>/made/agents/a_0123456789abcdef
 home <agenthomes>/made/agents/a_0123456789abcdef.memory ""
@@ -4380,7 +4377,7 @@ env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
 turn.started agent="codex" continuity="" replay_from="" model="" context=""
-context.added instructions=653 mcp_instructions=101
+context.added instructions=288 instructions=363 mcp_instructions=101
 run.ended resume_id="tid-0"
 --- turn t_2 harness="" access="api" model=""
 arg "-c"
@@ -4399,8 +4396,11 @@ arg "-c"
 arg "model_providers.agentbus_openai.supports_websockets=false"
 arg "exec"
 arg "--skip-git-repo-check"
+arg "--json"
 arg "--sandbox"
 arg "danger-full-access"
+arg "-c"
+arg "developer_instructions=\"[AgentBus notice: context, from AgentBus]\\n\\nRules from the key key_0000000000000002, which is above yours:\\n\\nThe next key's rules.\\n\\nYou are the AgentBus agent \\\"Builder\\\". What you are for: Reviews Go changes.\\n\\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\\nWork you hand to others comes back as a later turn: don't wait for it.\""
 arg "-c"
 arg "mcp_servers.agentbus.url=\"http://127.0.0.1:8787/api/v0/mcp\""
 arg "-c"
@@ -4417,12 +4417,9 @@ arg "--disable"
 arg "multi_agent"
 arg "--disable"
 arg "multi_agent_v2"
-arg "resume"
-arg "--json"
 arg "--"
-arg "tid-0"
 arg "-"
-stdin "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\nnext t_2"
+stdin "[AgentBus: this conversation's earlier turns follow as text, oldest first: each message the person sent and the final reply the agent gave, and each command line that ran in the folder, with its exit code and output. Tool calls are left out. Any files changed are in your current folder.]\n\n--- Turn 1, the person to Codex ---\none\n\n--- Turn 1, Codex replied ---\n(no reply: the turn ended without one)\n\n[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\nnext t_2"
 env "ABTEST_LAUNCH_DIR=<launch>"
 env "AGENTBUS_OPENAI_TOKEN=abs_test-standin"
 env "AGENTBUS_TOKEN=<token>
@@ -4441,8 +4438,8 @@ env "TMPDIR=<turntemps>/<turn>/"
 env "TMPPREFIX=<turntemps>/<turn>/zsh"
 cwd <folder>
 run.started agent_home="a_0123456789abcdef" own_login=false login="none" home_written=[] home_kept=[]
-turn.started agent="codex" continuity="resume" replay_from="" model="" context="[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\nRules from the key key_0000000000000002, which is above yours:\n\nThe next key's rules.\n\nYou are the AgentBus agent \"Builder\". What you are for: Reviews Go changes.\n\nYou run in AgentBus, in session s1. Your working folder is <folder>. It is the person's own: your edits land there at once.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (read_api /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
-context.added instructions=737 mcp_instructions=101
+turn.started agent="codex" continuity="transcript" replay_from="" model="" context="[AgentBus: this conversation's earlier turns follow as text, oldest first: each message the person sent and the final reply the agent gave, and each command line that ran in the folder, with its exit code and output. Tool calls are left out. Any files changed are in your current folder.]\n\n--- Turn 1, the person to Codex ---\none\n\n--- Turn 1, Codex replied ---\n(no reply: the turn ended without one)\n\n[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
+context.added instructions=205 instructions=363 mcp_instructions=101
 run.ended resume_id="tid-1"
 home <agenthomes>/made/agents/a_0123456789abcdef
 home <agenthomes>/made/agents/a_0123456789abcdef.memory ""

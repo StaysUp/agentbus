@@ -135,12 +135,15 @@ func TestEveryTurnIsToldItsRules(t *testing.T) {
 				t.Errorf("the record's prompt is %q", began.Text)
 			}
 			if !c.message {
-				if began.Context != "" || !strings.Contains(given, "developer_instructions=") || len(added) != 1 || !strings.Contains(added[0].Text, told) {
+				if began.Context != "" || !strings.Contains(given, "developer_instructions=") || len(added) != 2 || added[0].Text != contextText(told) || !strings.Contains(given, strings.Trim(strconv.Quote(added[0].Text+"\n\n"+added[1].Text), `"`)) {
 					t.Errorf("not by the flag: context %q, added %+v", began.Context, added)
 				}
 				return
 			}
 			first := notice.Told(toldNow + "\n\n" + told)
+			if c.turn.harness == "codex" {
+				first = notice.Told(told) // a change starts a fresh child: nothing told earlier stands beside it
+			}
 			if began.Context != first || !strings.Contains(given, first+"do the work") {
 				t.Errorf("the message is not what it is told, then the prompt: context %.200q, given %.400q", began.Context, given)
 			}
@@ -192,132 +195,252 @@ func TestTwoSessionsAtOnceAreToldTheirOwn(t *testing.T) {
 	}
 }
 
-// resumeScript is a tool that resumes a conversation as the real ones do: it keeps the
-// instructions the conversation began with and drops the flag's (Claude Code 2.1.330 to
-// 2.1.358, codex-cli 0.164.0, 2027-01-01). kept and messages are what a model call then
-// holds.
+// resumeScript is a tool that resumes its conversations as the real ones do: each keeps
+// the instructions it began with, and a resume drops the flag's (Claude Code 2.1.330 to
+// 2.1.358, codex-cli 0.164.0, 2027-01-01). call is what the turn's model call holds, and
+// resumed the conversation it went on with.
 const resumeScript = `#!/bin/sh
-resumed=; last=; : > flag
+id=; last=; : > flag; : > resumed
 for a in "$@"; do
   if [ "$last" = --append-system-prompt-file ]; then cat "$a" > flag; fi
-  case "$a" in developer_instructions=*) printf %s "$a" > flag;; --resume|resume) resumed=1;; esac
+  case "$a" in developer_instructions=*) printf %s "$a" > flag;; conv-*) id=$a; printf %s "$a" > resumed;; esac
   last=$a
 done
-if [ -z "$resumed" ]; then cat flag > kept; : > messages; fi
-cat > message; cat message >> messages
-echo '{"type":"thread.started","thread_id":"conv-1"}'
-echo '{"type":"result","session_id":"conv-1"}'`
+if [ -z "$id" ]; then
+  n=$(ls | grep -c '^kept-'); id=conv-$((n+1)); cat flag > "kept-$id"; : > "said-$id"
+fi
+cat > message; cat message >> "said-$id"
+cat "kept-$id" "said-$id" > call
+echo '{"type":"thread.started","thread_id":"'$id'"}'
+echo '{"type":"result","session_id":"'$id'"}'`
 
-// A turn continued by its tool's own resume is told the rules that hold then, whether
-// one was added, changed or taken away since the conversation began: its model call
-// holds them after all it held before, with the role, where the turn works and who
-// asked, and says that nothing told earlier holds. context.added names what that call
-// holds and nothing else.
-func TestAResumedTurnIsToldItsRules(t *testing.T) {
-	for _, name := range []string{"claude", "codex"} {
-		t.Run(name, func(t *testing.T) {
-			homes := t.TempDir()
-			tool := filepath.Join(homes, "tool")
-			if err := os.WriteFile(tool, []byte(resumeScript), 0o700); err != nil {
-				t.Fatal(err)
+// A tool that keeps the instructions its conversation began with resumes it only while
+// the rules and the role it began with are what holds now. It is then told nothing
+// twice. Else the turn starts a fresh child, told as a first turn is, with the earlier
+// turns as text. Either way the model call holds what holds now, once, and no rule or
+// role of before, at any level, and context.added names what the call holds.
+func TestAConversationIsResumedOnlyWhileItsRulesHold(t *testing.T) {
+	type step struct {
+		rule, role, prompt string
+		asked, restarted   bool
+		resumes            string // the conversation the turn goes on with, "" for a fresh one
+	}
+	wide := strings.Repeat("<", 24000) // each "<" is six bytes in codex's argument
+	for name, c := range map[string]struct {
+		config string // the folder's .codex/config.toml
+		only   string // the one harness it is for
+		steps  []step
+	}{
+		"added":                         {steps: []step{{}, {rule: "Rule one."}}},
+		"changed":                       {steps: []step{{rule: "Rule one."}, {rule: "Rule two.", asked: true}}},
+		"removed":                       {steps: []step{{rule: "Rule one."}, {}}},
+		"role edited":                   {steps: []step{{rule: "Rule one.", role: "Builds.\n\nYou run in AgentBus, in session s1. Old."}, {rule: "Rule one."}}},
+		"changed back":                  {steps: []step{{rule: "Rule one."}, {rule: "Rule two."}, {rule: "Rule one."}}},
+		"kept":                          {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", resumes: "conv-1"}, {rule: "Rule one.", asked: true, resumes: "conv-1"}, {rule: "Rule one.", resumes: "conv-1"}}},
+		"changed once":                  {steps: []step{{rule: "Rule one."}, {rule: "Rule two."}, {rule: "Rule two.", resumes: "conv-2"}, {rule: "Rule two.", resumes: "conv-2"}, {}}},
+		"a restart":                     {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", restarted: true, resumes: "conv-1"}, {rule: "Rule two.", restarted: true}, {rule: "Rule two.", restarted: true, resumes: "conv-2"}}},
+		"a command, the last rule gone": {steps: []step{{rule: "Rule one."}, {prompt: "/review it"}}},
+		"a command, nothing changed":    {steps: []step{{rule: "Rule one."}, {rule: "Rule one.", prompt: "/review it", resumes: "conv-1"}}},
+		"its config has its own": {config: "developer_instructions = \"mine\"\n", only: "codex", steps: []step{
+			{rule: "Rule one."}, {rule: "Rule one.", asked: true, resumes: "conv-1"}, {rule: "Rule two."}, {rule: "Rule two.", resumes: "conv-2"}, {}, {resumes: "conv-3"}}},
+		"too wide for an argument": {only: "codex", steps: []step{
+			{rule: "Rule one." + wide}, {rule: "Rule one." + wide, resumes: "conv-1"}, {rule: "Rule two." + wide}, {rule: "Rule three."}}},
+	} {
+		for _, h := range []string{"claude", "codex"} {
+			if c.only != "" && c.only != h {
+				continue
 			}
-			e, st := scriptEngine(t, "", func(c *Config) {
-				c.Wire = func(string, string, Access) (Launch, error) { return Launch{Path: tool}, nil }
-				c.Personal, c.AgentHomes, c.HomesMade = true, filepath.Join(homes, "agents"), filepath.Join(homes, "made")
+			t.Run(name+"/"+h, func(t *testing.T) {
+				homes := t.TempDir()
+				tool := filepath.Join(homes, "tool")
+				if err := os.WriteFile(tool, []byte(resumeScript), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				var cfg Config
+				e, st := scriptEngine(t, "", func(c *Config) {
+					c.Wire = func(string, string, Access) (Launch, error) { return Launch{Path: tool}, nil }
+					c.Personal, c.AgentHomes, c.HomesMade = true, filepath.Join(homes, "agents"), filepath.Join(homes, "made")
+					cfg = *c
+				})
+				folder := realDir(t)
+				read := func(f string) string {
+					t.Helper()
+					b, err := os.ReadFile(filepath.Join(folder, f))
+					if err != nil {
+						t.Fatalf("%v: %s", err, turnRecord(t, st, ""))
+					}
+					return string(b)
+				}
+				if c.config != "" {
+					if err := os.MkdirAll(filepath.Join(folder, ".codex"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(folder, ".codex", "config.toml"), []byte(c.config), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r := Request{NewSession: "s1", Made: true, Harness: h, Folder: folder, Access: harness.API, StandIn: "abs_test", Token: "abr_test-token", APIURL: "http://127.0.0.1:1",
+					AgentID: "a_0123456789abcdef", AgentName: "B", AgentHome: true, AgentLogin: harness.AgentLoginNone}
+				for i, s := range c.steps {
+					if i > 0 {
+						r.NewSession, r.Session, r.Folder = "", "s1", ""
+					}
+					if s.restarted {
+						e.StopAll()
+						var err error
+						if e, err = New(cfg); err != nil {
+							t.Fatal(err)
+						}
+						t.Cleanup(e.StopAll)
+					}
+					r.AgentDescription, r.Prompt, r.Rules, r.Origin = "Builds.", "work "+strconv.Itoa(i), nil, nil
+					if s.role != "" {
+						r.AgentDescription = s.role
+					}
+					if s.prompt != "" {
+						r.Prompt = s.prompt
+					}
+					if s.rule != "" {
+						r.Rules = []Rules{{"key_a", s.rule}}
+					}
+					if s.asked {
+						r.Origin = &event.Origin{Kind: event.OriginAsked, Session: "s0", Turn: "t_0"}
+					}
+					turn, err := e.Start(r)
+					if err != nil {
+						t.Fatal(err)
+					}
+					turn.Ended()
+					_, began, added := record(t, st, turn.ID)
+					message, call := read("message"), read("call")
+					if v, ok := strings.CutPrefix(call, "developer_instructions="); ok {
+						q, err := strconv.QuotedPrefix(v)
+						if err != nil {
+							t.Fatal(err)
+						}
+						text, _ := strconv.Unquote(q)
+						call = text + "\n" + v[len(q):]
+					}
+					at := "turn " + strconv.Itoa(i+1)
+					if got := read("resumed"); got != s.resumes || (began.Continuity == ByResume) != (s.resumes != "") {
+						t.Fatalf("%s: goes on with %q by %q, want %q", at, got, began.Continuity, s.resumes)
+					}
+					if began.Text != r.Prompt || message != began.Context+r.Prompt {
+						t.Errorf("%s: text %q, message %.300q", at, began.Text, message)
+					}
+					told := toldText(r.Rules, "B", r.AgentDescription)
+					if strings.Count(call, told) != 1 || strings.Count(call, "You are the AgentBus agent") != 1 || strings.Count(call, "Rule ") != len(r.Rules) ||
+						strings.Contains(call, "Old.") != strings.Contains(s.role, "Old.") {
+						t.Errorf("%s: its call does not hold what holds now, once and alone: %.2000q", at, call)
+					}
+					kinds := map[string]int{}
+					for _, p := range added {
+						kinds[p.Kind]++
+						if p.Kind != event.AddedMCPInstructions && !strings.Contains(call, p.Text) {
+							t.Errorf("%s: context.added names what its call does not hold: %q", at, p.Text)
+						}
+					}
+					if s.resumes == "" {
+						if kinds[event.AddedInstructions] == 0 {
+							t.Errorf("%s: a fresh child, told nothing: %+v", at, added)
+						}
+						if i > 0 && (began.Continuity != ByTranscript || !strings.Contains(message, "work 0")) {
+							t.Errorf("%s: the earlier turns are not in its message, by %q: %.300q", at, began.Continuity, message)
+						}
+						continue
+					}
+					if kinds[event.AddedInstructions] != 0 || (kinds[event.AddedAskedBy] == 1) != s.asked || (began.Context == "") == s.asked ||
+						s.asked && (!strings.Contains(began.Context, "session s0") || !strings.HasSuffix(began.Context, notice.Told(""))) {
+						t.Errorf("%s: resumed, its message tells %q, added %+v", at, began.Context, added)
+					}
+					// codex reads the tool server's instructions anew; Claude Code keeps them.
+					if (kinds[event.AddedMCPInstructions] == 1) != (h == "codex") {
+						t.Errorf("%s: resumed, added %+v", at, added)
+					}
+				}
 			})
+		}
+	}
+}
+
+// A session begun in a terminal holds its conversation in the tool's own resume alone,
+// and AgentBus told it nothing as it began. So it goes on by that resume, and each turn
+// is told what holds now in its message, also after a change.
+func TestASessionBegunOutsideGoesOnAndIsTold(t *testing.T) {
+	for _, h := range []string{"claude", "codex"} {
+		t.Run(h, func(t *testing.T) {
+			e, st := scriptEngine(t, `cat > message; echo "$@" > args`, func(c *Config) { c.Personal = true })
 			folder := realDir(t)
-			if err := os.WriteFile(filepath.Join(folder, "AGENTS.md"), []byte("Run the tests."), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			// With a CLAUDE.md there Claude Code does not read AGENTS.md, so it is told it.
-			if err := os.WriteFile(filepath.Join(folder, "CLAUDE.md"), []byte("Be brief."), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			read := func(f string) string {
-				t.Helper()
-				b, err := os.ReadFile(filepath.Join(folder, f))
-				if err != nil {
-					t.Fatalf("%v: %s", err, turnRecord(t, st, ""))
+			for _, ev := range []event.Event{
+				{ID: "e1", Kind: event.RunStarted, Session: "term", Hold: "hold_1", Harness: h, Folder: folder},
+				{ID: "e2", Kind: event.RunEnded, Session: "term", Hold: "hold_1", ResumeID: "conv-1"},
+			} {
+				if _, _, err := st.Append(ev); err != nil {
+					t.Fatal(err)
 				}
-				return string(b)
 			}
-			r := Request{NewSession: "s1", Harness: name, Folder: folder, Access: harness.API, StandIn: "abs_test", Token: "abr_test-token", APIURL: "http://127.0.0.1:1",
-				AgentID: "a_0123456789abcdef", AgentName: "B", AgentDescription: "Builds.", AgentHome: true, AgentLogin: harness.AgentLoginNone,
-				Memory: map[string]string{"notes.md": "x"}}
-			for i, rule := range []string{"", "Rule one.", "Rule two.", ""} {
-				if i > 0 {
-					r.NewSession, r.Session, r.Folder = "", "s1", ""
-					r.Origin = &event.Origin{Kind: event.OriginAsked, Session: "s0", Turn: "t_0"}
-				}
-				r.Rules, r.Prompt = nil, "work "+string(rune('0'+i))
+			for _, rule := range []string{"Rule one.", "Rule two.", ""} {
+				r := Request{Session: "term", Harness: h, Prompt: "go on", AgentID: "a_0123456789abcdef", AgentName: "B", AgentDescription: "Builds."}
+				held := noRulesNow
 				if rule != "" {
-					r.Rules = []Rules{{"key_a", rule}}
+					r.Rules, held = []Rules{{"key_a", rule}}, rule
 				}
 				turn, err := e.Start(r)
 				if err != nil {
 					t.Fatal(err)
 				}
 				turn.Ended()
-				kept, message := read("kept"), read("message")
-				if v, ok := strings.CutPrefix(kept, "developer_instructions="); ok {
-					if kept, err = strconv.Unquote(v); err != nil {
-						t.Fatal(err)
-					}
-				}
 				_, began, added := record(t, st, turn.ID)
-				call := kept + "\n" + read("messages")
-				for _, p := range added {
-					if p.Kind != event.AddedMCPInstructions && !strings.Contains(call, p.Text) {
-						t.Errorf("turn %d: context.added says it was told what its model call does not hold: %q", i+1, p.Text)
-					}
+				message, _ := os.ReadFile(filepath.Join(folder, "message"))
+				args, _ := os.ReadFile(filepath.Join(folder, "args"))
+				if began.Continuity != ByResume || !strings.Contains(string(args), "conv-1") || string(message) != began.Context+"go on" {
+					t.Fatalf("%q: by %q, args %s, message %q", rule, began.Continuity, args, message)
 				}
-				if i == 0 {
-					if began.Context != "" || !strings.Contains(kept, "Builds.") || strings.Contains(kept, "Run the tests.") != (name == "claude") {
-						t.Errorf("turn 1 is not told by the flag: context %q, %d pieces", began.Context, len(added))
-					}
-					continue
-				}
-				if began.Continuity != ByResume || began.Text != r.Prompt || message != began.Context+r.Prompt {
-					t.Fatalf("turn %d: continuity %q, text %q, message %q", i+1, began.Continuity, began.Text, message)
-				}
-				want := []string{toldNow, noRulesNow, "Builds.", "notes.md", folder, "session s0"}
-				if rule != "" {
-					want[1] = rule
-				}
-				for _, w := range want {
+				for _, w := range []string{toldNow, held, "Builds.", folder} {
 					if !strings.Contains(began.Context, w) {
-						t.Errorf("turn %d: its message does not hold %q: %q", i+1, w, began.Context)
+						t.Errorf("%q: not told %q: %q", rule, w, began.Context)
 					}
 				}
-				if strings.Count(began.Context, "Rule ") != len(r.Rules) || strings.Contains(began.Context, "Run the tests.") {
-					t.Errorf("turn %d: told more than it needs: %q", i+1, began.Context)
+				if len(added) != 1 || added[0].Text != began.Context {
+					t.Errorf("%q: context.added is %+v", rule, added)
 				}
-				// Claude Code is not given the tool server's instructions again; codex is.
-				kinds := []string{event.AddedInstructions}
-				if name == "codex" {
-					kinds = append(kinds, event.AddedMCPInstructions)
-				}
-				var got []string
-				for _, p := range added {
-					got = append(got, p.Kind)
-				}
-				if !slices.Equal(got, kinds) || added[0].Text != began.Context {
-					t.Errorf("turn %d: context.added holds %q, want %q: %+v", i+1, got, kinds, added)
-				}
-			}
-			// A line that is a command of Claude Code's own goes as it is when no rule
-			// holds, and the record says what the turn was not told.
-			r.Prompt = "/review it"
-			turn, err := e.Start(r)
-			if err != nil {
-				t.Fatal(err)
-			}
-			turn.Ended()
-			_, began, _ := record(t, st, turn.ID)
-			if plain := read("message") == "/review it"; plain != (name == "claude") || plain != (len(began.Unkept) == 1) {
-				t.Errorf("a line with /: message %q, unkept %q", read("message"), began.Unkept)
 			}
 		})
+	}
+}
+
+// A line that is a command of Claude Code's own stays one on a resume: who asked is
+// not put before it, and the record says so.
+func TestAnAskedCommandOnAResume(t *testing.T) {
+	c, _ := harness.Get("claude")
+	if first, why := askedFirst(c, "Another agent asked.", "/review it"); first != "" || !strings.Contains(why, "not told who asked") {
+		t.Errorf("first %q, why %q", first, why)
+	}
+	if first, why := askedFirst(c, "", "/review it"); first != "" || why != "" {
+		t.Errorf("with nothing to tell: first %q, why %q", first, why)
+	}
+}
+
+// An Antigravity turn that goes without its role says too that rules told earlier may
+// seem to hold still, when its conversation had earlier turns.
+func TestAntigravityNotToldThatRulesEnded(t *testing.T) {
+	e, st := scriptEngine(t, `echo '{"conversation_id":"cid-1","status":"SUCCESS"}'`, func(c *Config) { c.Personal = true })
+	r := Request{NewSession: "s1", Harness: "agy", Folder: realDir(t), Access: harness.API, StandIn: "abs_test",
+		AgentID: "a_0123456789abcdef", AgentName: "B", AgentDescription: "Builds.", Prompt: "/plan it"}
+	const ended = "nor that any rules it was told earlier in this conversation have ended"
+	for i, rules := range [][]Rules{nil, {{"key_a", "Rule one."}}, nil} {
+		r.Rules = rules
+		turn, err := e.Start(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn.Ended()
+		_, began, _ := record(t, st, turn.ID)
+		said := strings.Join(began.Unkept, "\n")
+		if strings.Contains(said, "not told its agent's role") != (rules == nil) || strings.Contains(said, ended) != (i == 2) {
+			t.Errorf("turn %d, continuity %q: unkept %q", i+1, began.Continuity, began.Unkept)
+		}
+		r.NewSession, r.Session, r.Folder = "", "s1", ""
 	}
 }
 

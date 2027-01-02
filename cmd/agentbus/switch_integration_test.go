@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/packages/packagestest"
 	"github.com/staysup/agentbus/store"
 )
@@ -101,13 +99,13 @@ func TestSwitchAgentPerMessage(t *testing.T) {
 	edit(map[string]any{"name": "DeepSeek", "harness": "claude", "access": "subscription"})
 	r, ts := next(2, map[string]any{"prompt": "second"})
 	args := strings.Join(r.Args, " ")
-	if !strings.Contains(args, "--resume sess-1") || !strings.Contains(args, "-- "+toldOpens) || !strings.HasSuffix(args, notice.Told("")+"second") || real(r.Cwd) != real(folder) {
+	if !strings.Contains(args, "--resume sess-1") || !strings.HasSuffix(args, "-- second") || real(r.Cwd) != real(folder) {
 		t.Errorf("turn 2 args %q in %s", args, r.Cwd)
 	}
 	if v, ok := envValue(r.Env, "ANTHROPIC_AUTH_TOKEN"); ok && v != "" {
 		t.Error("turn 2 on the subscription still got the OpenRouter key")
 	}
-	if ts["agent"] != "claude" || ts["agent_id"] != ds || ts["access"] != "subscription" || ts["continuity"] != "resume" || !strings.HasPrefix(fmt.Sprint(ts["context"]), toldOpens) || ts["text"] != "second" {
+	if ts["agent"] != "claude" || ts["agent_id"] != ds || ts["access"] != "subscription" || ts["continuity"] != "resume" || ts["context"] != nil {
 		t.Errorf("turn 2 started %v", ts)
 	}
 

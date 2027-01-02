@@ -993,6 +993,10 @@ type Continuation struct {
 	// does not hold it, so a turn that would resume gets the earlier turns
 	// as text instead, where it is shown.
 	RanSinceResume bool
+	// ResumeTold are the instructions the conversation ResumeID names was given as
+	// it began, each piece as its turn's context.added holds it (resumeTold). None
+	// when the record does not tell.
+	ResumeTold []string
 }
 
 // withModel passes over the events of a turn that ran no model (continuity
@@ -1064,6 +1068,11 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 	c.Harness, c.Folder, c.FolderRef, c.ResumeID = agent.String, folder.String, folderRef.String, resume.String
 	c.AgentID, c.Access, c.KeyEnv, c.Model = ids.AgentID(agentID.String), access.String, keyEnv.String, model.String
 	c.ResumeAgentHome = ids.AgentID(resumeAgentHome)
+	if c.ResumeID != "" {
+		if c.ResumeTold, err = s.resumeTold(id); err != nil {
+			return c, err
+		}
+	}
 	holds, err := s.OpenHolds(s.Last())
 	if err != nil {
 		return c, err
@@ -1074,6 +1083,37 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 		}
 	}
 	return c, nil
+}
+
+// resumeTold are the instructions that began the conversation of the session's latest
+// resume id. It began with the newest run that gave a resume id and did not itself
+// resume: a run that gave none began nothing a later turn can resume. What that run
+// was told is in the context.added between its start and its end.
+func (s *Store) resumeTold(session string) ([]string, error) {
+	rows, err := s.r.Query(`WITH began AS (
+			SELECT r.seq AS start, g.seq AS end, g.turn AS turn
+			FROM events g JOIN events r ON r.session = g.session AND r.kind = 'run.started'
+				AND json_extract(r.data, '$.hold') = json_extract(g.data, '$.hold')
+			WHERE g.session = ?1 AND g.kind = 'run.ended' AND json_extract(g.data, '$.resume_id') IS NOT NULL
+				AND NOT EXISTS(SELECT 1 FROM events t WHERE t.session = ?1 AND t.turn = g.turn AND t.kind = 'turn.started'
+					AND json_extract(t.data, '$.continuity') = 'resume')
+			ORDER BY g.seq DESC LIMIT 1)
+		SELECT json_extract(p.value, '$.text') FROM began JOIN events a ON a.session = ?1 AND a.turn = began.turn
+			AND a.kind = 'context.added' AND a.seq > began.start AND a.seq < began.end, json_each(a.data, '$.added') p
+		WHERE json_extract(p.value, '$.kind') = '`+event.AddedInstructions+`' ORDER BY a.seq, p.key`, session)
+	if err != nil {
+		return nil, fmt.Errorf("store: read what a conversation was told: %w", err)
+	}
+	defer rows.Close()
+	var told []string
+	for rows.Next() {
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			return nil, fmt.Errorf("store: read what a conversation was told: %w", err)
+		}
+		told = append(told, text)
+	}
+	return told, rows.Err()
 }
 
 // madeHere is a session.created that names a workspace, or for a session with no

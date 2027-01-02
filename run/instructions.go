@@ -12,9 +12,12 @@ package run
 //
 // The rules and the role reach every turn of a model. Where the tool has no such
 // flag, the person's own config holds its place, or the text does not fit in it, they
-// go at the head of the turn's own message (toldFirst), and the rest is left out. So
-// they do where the tool's own resume drops the flag (harness.Info.ResumeKeepsHint),
-// and the turn's facts with them.
+// go at the head of the turn's own message (toldFirst), and the rest is left out.
+//
+// A tool whose own resume keeps the instructions a conversation began with
+// (harness.Info.ResumeKeepsHint) resumes it only while the rules and the role it
+// began with are what holds now (holdsTold). Else the turn starts a fresh child, told
+// as any first turn is, with the earlier turns as text (next).
 //
 // Keep the text the same across a session's turns: own replay and the
 // vendor's prompt cache rely on it. A session's working folder and runner never
@@ -81,38 +84,74 @@ func argsFit(h harness.Harness, t harness.Turn) bool {
 	return !slices.ContainsFunc(h.Args(t), func(a string) bool { return len(a) >= maxArg })
 }
 
-// toldNow opens what a turn's message tells it, and noRulesNow stands for the rules
-// when there are none. What an earlier turn was told stays in the conversation, so
-// each message says that only its own text holds, also once the last rule is gone.
+// holdsTold says a conversation that began with these instructions
+// (store.Continuation's ResumeTold) was told told, by the flag or in its message.
+// told is "" for a turn with no saved agent, which is told its own facts alone.
+func holdsTold(began []string, told string) bool {
+	if told == "" {
+		return slices.ContainsFunc(began, func(p string) bool { return strings.HasPrefix(p, contextText(turnTextOpens)) })
+	}
+	return slices.Contains(began, contextText(told)) || slices.Contains(began, notice.Told(told))
+}
+
+// toldNow opens each message that tells the rules and the role where earlier ones may
+// have: for a tool with no instruction flag, and in a conversation begun outside
+// AgentBus. noRulesNow stands for the rules when there are none. What an earlier message
+// told stays in the conversation, so each says that only its own text holds.
 const (
 	toldNow    = "Only these rules and this role hold for you now, in place of any you were told earlier in this conversation."
 	noRulesNow = "No key above yours has rules now."
 )
 
-// toldFirst is what goes before the rest of a turn's message: the rules, the role and
-// facts, the turn's own, "" where they are left out. When the turn is under no rules
-// and this would stop what message does without it, first is "" and leftOut says why,
-// for the record (turn.started's unkept): the message would no longer start with a
-// command of h's own (harness.Info.SlashCommands), or would be longer than h can be
-// given. A turn under rules is always told.
-func toldFirst(h harness.Harness, rules []Rules, name, description, facts, message string) (first, leftOut string) {
-	held := rulesText(rules)
-	none := ""
-	if held == "" {
-		none = noRulesNow
+// toldFirst is the rules and the role as they go before the rest of a turn's message,
+// and more, what else it must tell.
+// When the turn is under no rules and this would stop what message does without it,
+// first is "" and leftOut says why, for the record (turn.started's unkept): the message
+// would no longer start with a command of h's own (harness.Info.SlashCommands), or
+// would be longer than h can be given. A turn under rules is always told. resumed says
+// its conversation may hold rules of an earlier turn.
+func toldFirst(h harness.Harness, rules []Rules, name, description, more, message string, resumed bool) (first, leftOut string) {
+	i, held := h.Info(), rulesText(rules)
+	if i.ResumeKeepsHint && !resumed {
+		first = notice.Told(toldText(rules, name, description)) // a change starts a fresh child
+	} else {
+		now := held
+		if now == "" {
+			now = noRulesNow
+		}
+		first = notice.Told(joinText(toldNow, now, agentText(name, description), more))
 	}
-	first = notice.Told(joinText(toldNow, held, none, agentText(name, description), facts))
 	if held != "" {
 		return first, ""
 	}
-	i := h.Info()
+	untold := "this turn was not told its agent's role"
+	if resumed {
+		untold += ", nor that any rules it was told earlier in this conversation have ended"
+	}
 	if i.SlashCommands && strings.HasPrefix(message, "/") {
-		return "", i.Label + " runs a message that starts with / as its own command, so AgentBus put nothing before it: this turn was not told its agent's role."
+		return "", ownCommand(i) + untold + "."
 	}
 	if !argsFit(h, harness.Turn{Prompt: first + message}) {
-		return "", "The message leaves no room for more in the one argument " + i.Label + " takes it in: this turn was not told its agent's role."
+		return "", "The message leaves no room for more in the one argument " + i.Label + " takes it in: " + untold + "."
 	}
 	return first, ""
+}
+
+// askedFirst is asks, who asked for the turn, as it goes before the message of a turn
+// its tool resumes, whose instructions are those of its conversation's start. leftOut
+// is as toldFirst's.
+func askedFirst(h harness.Harness, asks, message string) (first, leftOut string) {
+	if i := h.Info(); asks != "" && i.SlashCommands && strings.HasPrefix(message, "/") {
+		return "", ownCommand(i) + "this turn was not told who asked for it."
+	}
+	if asks == "" {
+		return "", ""
+	}
+	return notice.Told(asks), ""
+}
+
+func ownCommand(i harness.Info) string {
+	return i.Label + " runs a message that starts with / as its own command, so AgentBus put nothing before it: "
 }
 
 // agentText is what a turn is told of its saved agent: its name, and its
@@ -142,6 +181,9 @@ func memoryText(config, kept string, memory map[string]string) string {
 		" are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to " + kept + "."
 }
 
+// turnTextOpens opens turnText.
+const turnTextOpens = "You run in AgentBus, in session "
+
 // turnText is what a turn cannot learn elsewhere: the session it is in, where
 // it works (placeText), and how it reaches AgentBus. tools says the turn has
 // the agentbus MCP tools. It names few facts and points to the tools' own
@@ -152,7 +194,7 @@ func turnText(session, place string, tools bool) string {
 	if tools {
 		how = toolsText
 	}
-	return "You run in AgentBus, in session " + session + ". " + place + "\n" + how
+	return turnTextOpens + session + ". " + place + "\n" + how
 }
 
 // placeText is where the turn works: folder, its working folder, and runner,

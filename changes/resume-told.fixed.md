@@ -1,6 +1,6 @@
-- **A Claude Code or Codex turn that its tool resumes is told what holds now.**
-  Both tools keep the instructions a conversation began with, so a changed role
-  did not reach such a turn, and the record said it did. It is now told at the
-  head of the message. This is for sessions without own replay, as with
-  `-replay=false`. With no rules, a line that starts with `/` still runs as
-  Claude Code's own command.
+- **A changed role or rule now reaches a session that its tool resumes.** Claude
+  Code and Codex keep the instructions a conversation began with, so with
+  `-replay=false` a changed role did not reach the next turn, and the record said
+  it did. Such a turn now starts a new conversation, with the earlier turns as
+  text. While nothing changed, the tool resumes as before. A session from 0.8.2
+  or before starts a new conversation once, at its next turn.

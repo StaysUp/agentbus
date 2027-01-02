@@ -16,7 +16,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/jobs"
-	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -786,15 +785,6 @@ func argsOf(t *testing.T, args []string, session string) string {
 			// dynamic. TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode
 			// checks them directly.
 			out[i] = "SETTINGS"
-		case i == len(out)-1 && strings.HasPrefix(a, toldOpens):
-			// What a turn is told before its prompt: on its tool's own resume its
-			// session too.
-			resumed := strings.Contains(strings.Join(out[:i], " "), "resume ")
-			if resumed != strings.Contains(a, search) {
-				t.Errorf("the message does not name session %s: %q", session, a)
-			}
-			end := notice.Told("")
-			out[i] = "TOLD " + a[strings.LastIndex(a, end)+len(end):]
 		case i > 0 && out[i-1] == "--append-system-prompt":
 			if !strings.Contains(a, search) {
 				t.Errorf("claude's hint does not name session %s: %q", session, a)
