@@ -1267,9 +1267,15 @@ func (at *attempt) deliver(run context.Context, f queue.Finish) bool {
 		return noAnswer
 	}
 	if end := waitAs(forOutcome, func() verdict {
-		status, err := at.post(ctx, "heartbeat", jobs.AttemptCall{Number: at.a.Number}, &jobs.AttemptBeat{}, nil)
+		var e jobs.JobError
+		status, err := at.post(ctx, "heartbeat", jobs.AttemptCall{Number: at.a.Number}, &jobs.AttemptBeat{}, &e)
+		if err == nil && (e.Stale || status == http.StatusNotFound) {
+			// Control decided the attempt's end (lease.go): nothing of it
+			// is this runner's to send, as the heartbeats loop reads it.
+			at.staleOnce.Do(func() { close(at.stale) })
+		}
 		return verdictOf(status, err)
-	}); end != awaitHeard {
+	}); end != awaitHeard || at.gone() {
 		at.endUnreached(end, "its heartbeat")
 		return false
 	}
