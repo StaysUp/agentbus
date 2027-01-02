@@ -11,6 +11,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,13 +58,18 @@ func isAgentFile(p string) bool {
 	return ok && in && strings.HasPrefix(after, "files/")
 }
 
-// LoggedPath is the path of a request as a log may have it: p, an escaped path,
-// but for an agent's file, whose own path is left out.
-func LoggedPath(p string) string {
+// LoggedPath is the path of r as a log may have it: as it came, but for an agent's
+// file, whose own path is left out. Which it is, is read from the parsed path, as the
+// router reads it, so no spelling of the address hides one. Doubled slashes and dot
+// parts, which no route takes, are read as the address they stand for: what the
+// person wrote is in such a request too.
+func LoggedPath(r *http.Request) string {
+	p := path.Clean(r.URL.Path)
 	if !isAgentFile(p) {
-		return p
+		return r.URL.EscapedPath()
 	}
-	return p[:strings.Index(p, "/files/")] + "/files/..."
+	id, _, _ := strings.Cut(p[len(agentsPath)+1:], "/")
+	return agentsPath + "/" + url.PathEscape(id) + "/files/..."
 }
 
 // agentFileRoutes are the routes of one file. The actions are the agent's own.
@@ -156,10 +163,11 @@ func (a *API) putAgentFile(w http.ResponseWriter, r *http.Request, id string) {
 	if !ok {
 		return
 	}
-	path := r.PathValue("path")
+	at := r.PathValue("path")
+	none := homefiles.FileOf(nil)
 	// Asked before the body is read, of a file with no bytes: a caller who may not
 	// write, and a write no bytes could put right, send and keep nothing.
-	if a.fileRefused(w, r, ids.AgentID(id), path, homefiles.FileOf(nil), match) {
+	if a.fileRefused(w, r, ids.AgentID(id), at, &none, match) {
 		return
 	}
 	data, err := io.ReadAll(r.Body)
@@ -175,36 +183,45 @@ func (a *API) putAgentFile(w http.ResponseWriter, r *http.Request, id string) {
 	f := homefiles.FileOf(data)
 	// Asked again now that the file is known, and much may have changed while the
 	// body came. The write asks it all once more.
-	if a.fileRefused(w, r, ids.AgentID(id), path, f, match) {
+	if a.fileRefused(w, r, ids.AgentID(id), at, &f, match) {
 		return
 	}
 	if !a.keepFile(w, r.Context(), f, data) {
 		return
 	}
-	of := callerOf(r).agent(ids.AgentID(id))
-	ag, err := a.agentsAs(r).SetFile(ids.AgentID(id), path, f, match)
-	if a.notAbove(w, r, question{do: "updateAgent", of: of}, err) || a.agentFailed(w, r, err) {
+	ag, err := a.agentsAs(r).SetFile(ids.AgentID(id), at, f, match)
+	if a.fileFailed(w, r, ids.AgentID(id), err) {
 		return
 	}
 	setAgentVersion(w, ag)
-	writeJSON(w, http.StatusOK, AgentFile{Path: path, File: f, Version: string(ag.Tag())})
+	writeJSON(w, http.StatusOK, AgentFile{Path: at, File: f, Version: string(ag.Tag())})
 }
 
-// fileRefused answers why the caller may not give agent id the file f at path, if
-// it may not, and says whether it did. Who may is asked first, as the write asks it
-// (queue.Rules), so another learns nothing of the agent's version or files. It
-// changes nothing.
-func (a *API) fileRefused(w http.ResponseWriter, r *http.Request, id ids.AgentID, path string, f homefiles.File, match agentrow.Version) bool {
+// fileRefused answers why the caller may not give agent id the file f at path at, or,
+// with no f, take out the one there, if it may not, and says whether it did. Every
+// write of a file asks it, in one order: the door has asked whether the caller sees
+// the agent, then comes whether its key is above the agent's (queue.Rules), then the
+// version, the path and the file (agents.Store.CheckFile). So a caller who may not
+// write learns nothing of the last three. It changes nothing.
+func (a *API) fileRefused(w http.ResponseWriter, r *http.Request, id ids.AgentID, at string, f *homefiles.File, match agentrow.Version) bool {
 	ag, err := a.cfg.Agents.Get(id)
-	if err != nil {
-		writeError(w, http.StatusNotFound, noAgent)
-		return true
-	}
-	if a.cfg.Queue != nil {
+	if err == nil && a.cfg.Queue != nil {
 		err = a.cfg.Queue.Rules(queue.DefaultTeam, askedBy(r), []string{ag.KeyID})
 	}
-	return a.notAbove(w, r, question{do: "updateAgent", of: callerOf(r).agent(ag.ID)}, err) || a.agentFailed(w, r, err) ||
-		a.agentFailed(w, r, a.cfg.Agents.CheckFile(ag.ID, path, f, match))
+	if err == nil {
+		err = a.cfg.Agents.CheckFile(id, at, f, match)
+	}
+	return a.fileFailed(w, r, id, err)
+}
+
+// fileFailed answers err, of a write of agent id's file or of its check, if there is
+// one, and says whether it did.
+func (a *API) fileFailed(w http.ResponseWriter, r *http.Request, id ids.AgentID, err error) bool {
+	if errors.Is(err, agents.ErrNoFile) {
+		writeError(w, http.StatusNotFound, noAgentFile)
+		return true
+	}
+	return a.notAbove(w, r, question{do: "updateAgent", of: callerOf(r).agent(id)}, err) || a.agentFailed(w, r, err)
 }
 
 // keepFile keeps data, the bytes of f, in the store, or answers why it could not.
@@ -228,13 +245,12 @@ func (a *API) removeAgentFile(w http.ResponseWriter, r *http.Request, id string)
 	if !ok {
 		return
 	}
-	of := callerOf(r).agent(ids.AgentID(id))
-	ag, err := a.agentsAs(r).RemoveFile(ids.AgentID(id), r.PathValue("path"), match)
-	if errors.Is(err, agents.ErrNoFile) {
-		writeError(w, http.StatusNotFound, noAgentFile)
+	at := r.PathValue("path")
+	if a.fileRefused(w, r, ids.AgentID(id), at, nil, match) {
 		return
 	}
-	if a.notAbove(w, r, question{do: "updateAgent", of: of}, err) || a.agentFailed(w, r, err) {
+	ag, err := a.agentsAs(r).RemoveFile(ids.AgentID(id), at, match)
+	if a.fileFailed(w, r, ids.AgentID(id), err) {
 		return
 	}
 	setAgentVersion(w, ag)

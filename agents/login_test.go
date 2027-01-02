@@ -141,7 +141,7 @@ func TestAgentFiles(t *testing.T) {
 	}
 	for what, err := range map[string]error{
 		"a write":   func() error { _, err := e.SetFile(a.ID, "x.md", file("x"), stale); return err }(),
-		"its check": s.CheckFile(a.ID, "x.md", file("x"), stale),
+		"its check": func() error { f := file("x"); return s.CheckFile(a.ID, "x.md", &f, stale) }(),
 		"a removal": func() error { _, err := e.RemoveFile(a.ID, "CLAUDE.md", stale); return err }(),
 	} {
 		if !errors.Is(err, agentrow.ErrChanged) {
@@ -174,7 +174,8 @@ func TestAgentFiles(t *testing.T) {
 		t.Errorf("files in the person's home: %v", err)
 	}
 	for _, p := range []string{".credentials.json", "settings.json", "../x.md", "config/skills/a/run.sh", "CLAUDE.MD.txt", "claude.md"} {
-		if err := s.CheckFile(a.ID, p, file("x"), agentrow.Any); !errors.As(err, &bad) {
+		f := file("x")
+		if err := s.CheckFile(a.ID, p, &f, agentrow.Any); !errors.As(err, &bad) {
 			t.Errorf("a file at %s: %v", p, err)
 		}
 	}

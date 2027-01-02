@@ -468,6 +468,44 @@ func (e Editor) Create(f Fields) (Agent, error) { return e.CreateFrom(f, nil, po
 // (*policy.Gap); an empty one narrows nothing.
 func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) (Agent, error) {
 	s := e.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, err := s.made(f, from)
+	if err != nil {
+		return Agent{}, err
+	}
+	data, err := json.Marshal(a)
+	if err != nil {
+		return Agent{}, err
+	}
+	// Only the create's event names the package: a later edit keeps from
+	// in the agent, and its event names the fields it changed.
+	c := e.change(string(a.ID))
+	if from != nil {
+		if c.Package, err = json.Marshal(from); err != nil {
+			return Agent{}, err
+		}
+	}
+	if a.KeyID, a.Version, err = s.b.AddAgentAt(string(a.ID), data, lines, c); err != nil {
+		return Agent{}, fmt.Errorf("agents: the agent could not be saved: %w", err)
+	}
+	s.list = append(append([]Agent(nil), s.list...), a)
+	return a, nil
+}
+
+// CheckNew says whether CreateFrom would take f now, as its error, but for what its
+// key is asked (queue.MayAddAgent). It is asked before the bytes of f's files are
+// kept.
+func (s *Store) CheckNew(f Fields) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.made(f, nil)
+	return err
+}
+
+// made is the new agent of f, not saved, or why there can be none. The store's lock
+// is held.
+func (s *Store) made(f Fields, from *event.PackageRef) (Agent, error) {
 	if f.Mode != settings.ModeDirect {
 		return Agent{}, &Invalid{BadMode}
 	}
@@ -480,8 +518,6 @@ func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) 
 	if why := Check(&f); why != "" {
 		return Agent{}, &Invalid{why}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if len(s.list) >= MaxAgents {
 		return Agent{}, ErrFull
 	}
@@ -508,22 +544,6 @@ func (e Editor) CreateFrom(f Fields, from *event.PackageRef, lines policy.Spec) 
 	if a.Home == HomeAgent {
 		a.Login = loginOf(a)
 	}
-	data, err := json.Marshal(a)
-	if err != nil {
-		return Agent{}, err
-	}
-	// Only the create's event names the package: a later edit keeps from
-	// in the agent, and its event names the fields it changed.
-	c := e.change(string(a.ID))
-	if from != nil {
-		if c.Package, err = json.Marshal(from); err != nil {
-			return Agent{}, err
-		}
-	}
-	if a.KeyID, a.Version, err = s.b.AddAgentAt(string(a.ID), data, lines, c); err != nil {
-		return Agent{}, fmt.Errorf("agents: the agent could not be saved: %w", err)
-	}
-	s.list = append(append([]Agent(nil), s.list...), a)
 	return a, nil
 }
 
@@ -607,18 +627,20 @@ const FilesOfAnother = "harness: the agent has files at paths that tool does not
 // ErrNoFile is a path the agent has no file at.
 var ErrNoFile = errors.New("agents: the agent has no such file")
 
-// CheckFile says whether SetFile would take f at path now, as its error: it is
-// asked before the bytes are kept, so a write that is refused keeps none.
-func (s *Store) CheckFile(id ids.AgentID, path string, f homefiles.File, match agentrow.Version) error {
+// CheckFile says whether agent id may be given f at path now, or, with no f, have
+// the file there taken out, as the error the write would answer. It is asked before
+// the bytes are kept, so a write that is refused keeps none.
+func (s *Store) CheckFile(id ids.AgentID, path string, f *homefiles.File, match agentrow.Version) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, _, err := s.withFile(id, path, f, match)
 	return err
 }
 
-// withFile is agent id, at its place in the list, with f at path, or why it
-// cannot be.
-func (s *Store) withFile(id ids.AgentID, path string, f homefiles.File, match agentrow.Version) (int, Agent, error) {
+// withFile is agent id, at its place in the list, with f at path, or with none there
+// for no f, or why it cannot be. It is the one check of every write of a file, and
+// asks in one order: the version, the path, then the file.
+func (s *Store) withFile(id ids.AgentID, path string, f *homefiles.File, match agentrow.Version) (int, Agent, error) {
 	i := s.index(id)
 	if i < 0 {
 		return 0, Agent{}, ErrNotFound
@@ -630,13 +652,27 @@ func (s *Store) withFile(id ids.AgentID, path string, f homefiles.File, match ag
 	if a.Login == "" {
 		return 0, Agent{}, &Invalid{FilesNeedHome}
 	}
-	files := maps.Clone(a.Files)
-	if files == nil {
-		files = map[string]homefiles.File{}
+	// A file that is there can be taken out, whatever its tool takes now.
+	_, there := a.Files[path]
+	if f != nil || !there {
+		if why := FilesWhy(a.Harness, map[string]homefiles.File{path: homefiles.FileOf(nil)}); why != "" {
+			return 0, Agent{}, &Invalid{why}
+		}
 	}
-	files[path] = f
-	if why := FilesWhy(a.Harness, files); why != "" {
-		return 0, Agent{}, &Invalid{why}
+	files := maps.Clone(a.Files)
+	switch {
+	case f != nil:
+		if files == nil {
+			files = map[string]homefiles.File{}
+		}
+		files[path] = *f
+		if why := FilesWhy(a.Harness, files); why != "" {
+			return 0, Agent{}, &Invalid{why}
+		}
+	case !there:
+		return 0, Agent{}, ErrNoFile
+	default:
+		delete(files, path)
 	}
 	a.Files = files
 	return i, a, nil
@@ -646,34 +682,22 @@ func (s *Store) withFile(id ids.AgentID, path string, f homefiles.File, match ag
 // are in control's file store before this is called, so a row never names a file
 // nobody kept. match is UpdateIf's.
 func (e Editor) SetFile(id ids.AgentID, path string, f homefiles.File, match agentrow.Version) (Agent, error) {
+	return e.writeFile(id, path, &f, match)
+}
+
+// RemoveFile takes the file at path out of the agent: ErrNoFile when it has
+// none there. Its bytes stay in the store. match is UpdateIf's.
+func (e Editor) RemoveFile(id ids.AgentID, path string, match agentrow.Version) (Agent, error) {
+	return e.writeFile(id, path, nil, match)
+}
+
+func (e Editor) writeFile(id ids.AgentID, path string, f *homefiles.File, match agentrow.Version) (Agent, error) {
 	e.s.mu.Lock()
 	defer e.s.mu.Unlock()
 	i, a, err := e.s.withFile(id, path, f, match)
 	if err != nil {
 		return Agent{}, err
 	}
-	return e.put(i, a, match)
-}
-
-// RemoveFile takes the file at path out of the agent: ErrNoFile when it has
-// none there. Its bytes stay in the store. match is UpdateIf's.
-func (e Editor) RemoveFile(id ids.AgentID, path string, match agentrow.Version) (Agent, error) {
-	s := e.s
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	i := s.index(id)
-	if i < 0 {
-		return Agent{}, ErrNotFound
-	}
-	a := s.list[i]
-	if match != agentrow.Any && match != a.Tag() {
-		return Agent{}, agentrow.ErrChanged
-	}
-	if _, ok := a.Files[path]; !ok {
-		return Agent{}, ErrNoFile
-	}
-	a.Files = maps.Clone(a.Files)
-	delete(a.Files, path)
 	return e.put(i, a, match)
 }
 

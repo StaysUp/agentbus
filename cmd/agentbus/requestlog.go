@@ -44,7 +44,7 @@ func logRequest(l *logfile.Log, rw *statusRecorder, r *http.Request, who *api.Ca
 	if status == 0 {
 		status = http.StatusOK
 	}
-	line := "request method=" + r.Method + " path=" + api.LoggedPath(r.URL.EscapedPath()) + " status=" + strconv.Itoa(status) +
+	line := "request method=" + r.Method + " path=" + api.LoggedPath(r) + " status=" + strconv.Itoa(status) +
 		" duration=" + took.Round(time.Microsecond).String()
 	if who.Kind != "" {
 		line += " by=" + who.Kind

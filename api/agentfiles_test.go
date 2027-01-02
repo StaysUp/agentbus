@@ -417,16 +417,145 @@ func TestAnAgentsFileThroughAToolCall(t *testing.T) {
 	}
 }
 
-// LoggedPath leaves an agent's file's own path out, and no other.
+// LoggedPath leaves an agent's file's own path out however the address is written,
+// and no other path.
 func TestLoggedPath(t *testing.T) {
 	t.Parallel()
+	const hidden = "/api/v0/agents/a_1/files/..."
 	for in, want := range map[string]string{
-		"/api/v0/agents/a_1/files/skills/a/b%20c.md": "/api/v0/agents/a_1/files/...",
-		"/api/v0/agents/a_1":                         "/api/v0/agents/a_1",
-		"/api/v0/sessions/s/files/x":                 "/api/v0/sessions/s/files/x",
+		"/api/v0/agents/a_1/files/skills/a/b%20c.md":   hidden,
+		"/api/v0/agents/a_1/%66iles/MARK.md":           hidden,
+		"/api/v0/%61gents/a_1/files/MARK.md":           hidden,
+		"/%61pi/v0/agents/%61_1/files/%4dARK.md":       hidden,
+		"/api/v0/agents/a_1/files%2fMARK.md":           hidden,
+		"/api/v0/agents/a_1%2Ffiles/MARK.md":           hidden,
+		"/api//v0/agents///a_1//files//MARK.md":        hidden,
+		"/api/v0/agents/a_1/./files/x/../MARK.md":      hidden,
+		"/api/v0/agents/a%0a1/files/MARK.md":           "/api/v0/agents/a%0A1/files/...",
+		"/api/v0/agents/a_1":                           "/api/v0/agents/a_1",
+		"/api/v0/sessions/s/files/x":                   "/api/v0/sessions/s/files/x",
+		"/api/v0/integrations/x%20y/http/files/%66oo/": "/api/v0/integrations/x%20y/http/files/%66oo/",
 	} {
-		if got := LoggedPath(in); got != want {
+		if got := LoggedPath(httptest.NewRequest("GET", in, nil)); got != want {
 			t.Errorf("LoggedPath(%s) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+// Both writes of a file ask the same things in the same order: whether the caller sees
+// the agent, whether its key is above the agent's, the version, the path, then the
+// file. One who may not write gets one answer whatever it sends, so it learns none
+// of the last three.
+func TestAnAgentsFileWritesAskOneOrder(t *testing.T) {
+	t.Parallel()
+	x := newSightEnv(t)
+	x.api.cfg.Files = fileStoreIn(t, t.TempDir())
+	id, hidden := string(x.agentBy(t, token, "Drawer")), string(x.agentBy(t, token, "Secret"))
+	own := "tok_" + x.turnBy(t, token, `{"agent":"Drawer","prompt":"hi"`+`}`).Turn
+	x.lines(t, x.keyID(t), allowing(policy.Rule{Action: "read", On: "Agent::Drawer"}, policy.Rule{Action: "permissions", On: "Agent::Drawer"}))
+	beside := x.bob.key.Key
+	below := makeKeyAs(t, x.env, own, "below").Key
+	for _, agent := range []string{id, hidden} {
+		if code, raw := with(t, x.env, token, "PUT", "/api/v0/agents/"+agent+"/files/CLAUDE.md", "one"); code != 200 {
+			t.Fatal(code, raw)
+		}
+	}
+	send := func(key, agent, method, path, match string) (int, string) {
+		t.Helper()
+		var body io.Reader
+		if method == "PUT" {
+			body = strings.NewReader("two")
+		}
+		r := x.req(t, method, "/api/v0/agents/"+agent+"/files/"+path, body)
+		r.Header.Set("Authorization", "Bearer "+key)
+		if match != "" {
+			r.Header.Set("If-Match", match)
+		}
+		resp, raw := do(t, r)
+		return resp.StatusCode, raw
+	}
+	const stale = `"0"`
+	asks := []struct {
+		name, path, match string
+		put, remove       int // for who may write
+	}{
+		{"a stale version", "CLAUDE.md", stale, 412, 412},
+		{"a stale version, and a path not taken", "settings.json", stale, 412, 412},
+		{"a stale version, and no such file", "other.md", stale, 412, 412},
+		{"a path not taken", "settings.json", "", 400, 400},
+		{"no such file", "other.md", "", 200, 404},
+		{"the file", "CLAUDE.md", "", 200, 204},
+	}
+	for _, who := range []struct {
+		name, key, agent string
+		code             int // 0: may write
+	}{
+		{"a key beside", beside, id, 403}, {"a key below", below, id, 403}, {"a key that cannot see it", beside, hidden, 404},
+		{"the agent's own key", own, id, 0}, {"the key above", token, id, 0},
+	} {
+		one := ""
+		for _, method := range []string{"PUT", "DELETE"} {
+			for _, ask := range asks {
+				want := who.code
+				if want == 0 {
+					if want = ask.put; method == "DELETE" {
+						want = ask.remove
+					}
+				}
+				code, raw := send(who.key, who.agent, method, ask.path, ask.match)
+				if code != want {
+					t.Errorf("%s, %s, %s: %d %s, want %d", who.name, method, ask.name, code, raw, want)
+				}
+				if who.code == 0 {
+					continue
+				}
+				if one == "" {
+					one = raw
+				}
+				if raw != one {
+					t.Errorf("%s, %s, %s: %s, and before %s", who.name, method, ask.name, raw, one)
+				}
+			}
+			if who.code == 0 { // each call finds the same files
+				send(token, id, "DELETE", "other.md", "")
+				send(token, id, "PUT", "CLAUDE.md", "")
+			}
+		}
+	}
+}
+
+// An agent from a package is refused before the bytes of its files are kept, for all
+// that can be known from the request: the store holds nothing new.
+func TestAnAgentRefusedKeepsNoFiles(t *testing.T) {
+	t.Parallel()
+	x := newAgentFilesEnv(t)
+	none := keyWith(t, x.env, token, "makes none", `"policy":{"allow":[{"action":"read"},{"action":"permissions"}],"forbid":[{"action":"createAgent"}]}`).Key
+	narrow := keyWith(t, x.env, token, "narrow", `"policy":{"allow":[{"action":"read"},{"action":"permissions"}]}`).Key
+	body := func(more string) string {
+		file, _ := json.Marshal(`{"package":"p","kind":"agent","version":1,"title":"P","description":"P.","spec":{"name":"Packed","harness":"claude","access":"subscription","mode":"direct","files":{"CLAUDE.md":"kept?\n"}}}`)
+		return `{"file":` + string(file) + more + `}`
+	}
+	kept := homefiles.FileOf([]byte("kept?\n")).Hash
+	for _, c := range []struct {
+		name, key, more string
+		code            int
+		why             string
+	}{
+		{"the person's home", token, `,"home":"person"`, 400, agents.FilesNeedHome},
+		{"a name taken", token, `,"name":"builder"`, 400, ""},
+		{"a name of a command", token, `,"name":"*"`, 400, ""},
+		{"no right to make one", none, ``, 403, ""},
+		{"lines its maker has not", narrow, `,"policy":{"allow":[{"action":"delete"}]}`, 403, ""},
+	} {
+		code, raw := with(t, x.env, c.key, "POST", "/api/v0/agents", body(c.more))
+		if code != c.code || !strings.Contains(raw, c.why) {
+			t.Errorf("%s: %d %s, want %d %s", c.name, code, raw, c.code, c.why)
+		}
+		if x.held(kept) {
+			t.Fatalf("%s: the refused agent's file is in the store", c.name)
+		}
+	}
+	if code, raw := with(t, x.env, narrow, "POST", "/api/v0/agents", body("")); code != 201 || !x.held(kept) {
+		t.Errorf("one that is taken: %d %s, its file held %v", code, raw, x.held(kept))
 	}
 }

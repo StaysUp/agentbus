@@ -363,18 +363,34 @@ func (a *API) createAgent(w http.ResponseWriter, r *http.Request, f agents.Field
 	if !callerOf(r).decide(a, w, "createAgent", callerOf(r).making(policy.Agent, strings.TrimSpace(f.Name))) {
 		return
 	}
+	failed := func(err error) bool {
+		var gap *policy.Gap
+		if errors.As(err, &gap) {
+			a.refuse(w, callerOf(r), question{do: "createAgent", of: callerOf(r).making(policy.Agent, strings.TrimSpace(f.Name))}, policy.Decision{Rule: gap.Error()})
+			return true
+		}
+		return a.agentFailed(w, r, err)
+	}
+	// All that can be known is asked before a byte is kept: what the agent may be, then
+	// whether the caller's key may make it with these lines. The create asks it again.
+	// What can still refuse it then is another write in between, or a database that
+	// fails. The bytes stay in the store in that case, and that is accepted.
+	if len(f.Files) > 0 {
+		err := a.cfg.Agents.CheckNew(f)
+		if err == nil && a.cfg.Queue != nil {
+			err = a.cfg.Queue.MayAddAgent(askedBy(r), lines)
+		}
+		if failed(err) {
+			return
+		}
+	}
 	for p, f := range f.Files {
 		if !a.keepFile(w, r.Context(), f, []byte(texts[p])) {
 			return
 		}
 	}
 	ag, err := a.agentsAs(r).CreateFrom(f, from, lines)
-	var gap *policy.Gap
-	if errors.As(err, &gap) {
-		a.refuse(w, callerOf(r), question{do: "createAgent", of: callerOf(r).making(policy.Agent, strings.TrimSpace(f.Name))}, policy.Decision{Rule: gap.Error()})
-		return
-	}
-	if a.agentFailed(w, r, err) {
+	if failed(err) {
 		return
 	}
 	out := a.saved(callerOf(r), ag, a.onRunners(callerOf(r)), map[string]error{})
