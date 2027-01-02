@@ -7,8 +7,9 @@ package runner
 // A number that cannot be read is left out, never 0 and never worked out from
 // something else. What a system gives:
 //   - Linux: all of it, where the kernel keeps its pressure files (PSI).
-//     Under a cgroup v2 memory limit, memory and stalls are the cgroup's, but
-//     no more is available than the machine itself has left.
+//     Under cgroup v2 memory limits, the limit and the stalls are the smallest
+//     limit's, and what is available is the least left over every limit on
+//     the path and the machine's own.
 //   - macOS: memory and CPU (load_darwin.go). It keeps no stall time.
 //
 // The Linux readings are parsed here, from a reader of files, so their tests
@@ -95,34 +96,68 @@ func readLinux(at time.Time, read func(name string) (string, bool)) machineReadi
 	}
 	meminfo, _ := read("/proc/meminfo")
 	m.limit, m.available = kilobytes(meminfo, "MemTotal:"), kilobytes(meminfo, "MemAvailable:")
-	dir, limit := memoryLimit(read)
 	// A limit of all the machine's memory or more limits nothing.
-	if dir == "" || (m.limit != nil && limit >= *m.limit) {
+	var groups []memoryGroup
+	for _, g := range memoryLimits(read) {
+		if m.limit == nil || g.limit < *m.limit {
+			groups = append(groups, g)
+		}
+	}
+	if len(groups) == 0 {
 		m.memStalled, m.cpuStalled = stalledIn(read, "/proc/pressure/memory"), stalledIn(read, "/proc/pressure/cpu")
 		return m
 	}
+	// The limit shown, and the stalls, are the smallest limit's: its own
+	// cgroup's on a tie, the nearest.
+	small := groups[0]
+	for _, g := range groups[1:] {
+		if g.limit < small.limit {
+			small = g
+		}
+	}
 	host := m.available
-	m.scope, m.group, m.limit, m.available = queue.LoadCgroup, dir, &limit, nil
-	current, _ := read(dir + "/memory.current")
-	stat, _ := read(dir + "/memory.stat")
-	if used, cache := number(current), field(stat, "inactive_file"); used != nil && cache != nil {
+	m.scope, m.group, m.limit, m.available = queue.LoadCgroup, small.dir, &small.limit, nil
+	// What is available is the least left over every limit on the path, and
+	// the machine's own: a larger limit above that is nearly full leaves less
+	// than the smallest one's room. A limit whose use cannot be read could
+	// leave less still, so available is then left out.
+	left, known := int64(0), true
+	for i, g := range groups {
+		current, _ := read(g.dir + "/memory.current")
+		stat, _ := read(g.dir + "/memory.stat")
+		used, cache := number(current), field(stat, "inactive_file")
+		if used == nil || cache == nil {
+			known = false
+			break
+		}
 		// The working set: what is used, less the file cache the kernel gives
 		// back first. Kubernetes counts a container's memory the same way.
-		left := max(limit-max(*used-*cache, 0), 0)
-		// The limit promises nothing the machine no longer has.
+		room := max(g.limit-max(*used-*cache, 0), 0)
+		if i == 0 || room < left {
+			left = room
+		}
+	}
+	if known {
+		// No limit promises what the machine no longer has.
 		if host != nil {
 			left = min(left, *host)
 		}
 		m.available = &left
 	}
-	m.memStalled, m.cpuStalled = stalledIn(read, dir+"/memory.pressure"), stalledIn(read, dir+"/cpu.pressure")
+	m.memStalled, m.cpuStalled = stalledIn(read, small.dir+"/memory.pressure"), stalledIn(read, small.dir+"/cpu.pressure")
 	return m
 }
 
-// memoryLimit is the smallest cgroup v2 memory limit this process is under,
-// its own cgroup's or one above it, and that cgroup's folder; "" when there is
-// none. A machine on cgroup v1 has no such file, so it reads as none.
-func memoryLimit(read func(name string) (string, bool)) (dir string, limit int64) {
+// memoryGroup is a cgroup v2 memory limit: the cgroup's folder and its limit.
+type memoryGroup struct {
+	dir   string
+	limit int64
+}
+
+// memoryLimits is every cgroup v2 memory limit this process is under, its own
+// cgroup's and those above it, its own first; none when there is none. A
+// machine on cgroup v1 has no such file, so it reads as none.
+func memoryLimits(read func(name string) (string, bool)) []memoryGroup {
 	const root = "/sys/fs/cgroup"
 	self, _ := read("/proc/self/cgroup")
 	own := ""
@@ -134,17 +169,18 @@ func memoryLimit(read func(name string) (string, bool)) (dir string, limit int64
 	// A cgroup outside this process's own view reads "/../..." and names no
 	// folder under root.
 	if !strings.HasPrefix(own, "/") || strings.Contains(own, "/..") {
-		return "", 0
+		return nil
 	}
+	var out []memoryGroup
 	for p := path.Clean(own); ; p = path.Dir(p) {
 		at := path.Join(root, p)
 		s, _ := read(at + "/memory.max")
 		// "max", no limit, is no number.
-		if n := number(s); n != nil && (dir == "" || *n < limit) {
-			dir, limit = at, *n
+		if n := number(s); n != nil {
+			out = append(out, memoryGroup{dir: at, limit: *n})
 		}
 		if p == "/" {
-			return dir, limit
+			return out
 		}
 	}
 }
