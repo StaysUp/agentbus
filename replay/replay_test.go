@@ -459,6 +459,43 @@ func TestBase(t *testing.T) {
 	}
 }
 
+// A /clear command that ran no model begins another conversation: own
+// replay continues from it with an empty history, never the turns before it.
+func TestClearStartsAnotherConversation(t *testing.T) {
+	src, _ := twoTurns(t)
+	clear := src.turns["t2"]
+	clear.prompt, clear.exchanges = "/clear", nil
+	src.turns["t2"] = clear
+	src.setEnd("t2", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+	r := New(src)
+	if plan, err := r.Base("s"); err != nil || plan.Turn != "t2" || plan.Failed != "" {
+		t.Fatalf("base after /clear %+v %v, want t2 and no failure", plan, err)
+	}
+	src.addTurn("t3", "new question", "t2")
+	rw := r.Rewrite("s", "t3", []byte(t2First("new question")), allBetas)
+	if rw.Refuse != nil || rw.Body == nil {
+		t.Fatalf("refused or unchanged: %+v", rw.Events)
+	}
+	if rw.Replayed != 0 || strings.Contains(string(rw.Body), "kiwi") || strings.Contains(string(rw.Body), "Noted") {
+		t.Errorf("history before /clear came back: replayed %d, body %s", rw.Replayed, rw.Body)
+	}
+	// A prompt /clear the model answered did not clear the conversation: its
+	// own history is not empty.
+	src2 := newSource()
+	src2.addTurn("t1", "remember the word kiwi", "")
+	src2.addCall(t, "t1", "x-1", t1Last, t1Reply, "end_turn")
+	src2.addTurn("t2", "/clear", "t1")
+	src2.addCall(t, "t2", "x-2", t2First("/clear"), t1Reply, "end_turn")
+	src2.setEnd("t2", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+	r = New(src2)
+	if plan, err := r.Base("s2"); err != nil || plan.Turn != "t2" {
+		t.Fatalf("base before an answered /clear %+v %v, want t2", plan, err)
+	}
+	if h, err := r.history("s2", "t2", false); err != nil || len(h.messages) == 0 {
+		t.Errorf("an answered /clear left no history: %d %v", len(h.messages), err)
+	}
+}
+
 func intp(n int) *int { return &n }
 
 func (f *fakeSource) setEnd(turn string, e store.TurnEnd) {

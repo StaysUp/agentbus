@@ -70,6 +70,42 @@ func TestTranscript(t *testing.T) {
 	}
 }
 
+// After /clear the earlier turns are gone: a turn that starts from text gets
+// only the turns after the last /clear, numbered afresh. A "/clear" the model
+// answered did not clear the conversation.
+func TestTranscriptAfterClear(t *testing.T) {
+	e, st := transcriptEngine(t, nil)
+	turnWith(t, st, 1, "", "claude", "m", "remember OSPREY-9", "OK")
+	turnWith(t, st, 2, "", "claude", "", "/clear", "")
+	turnWith(t, st, 3, "", "claude", "m", "after first", "A")
+	turnWith(t, st, 4, "", "claude", "", "/clear", "")
+	turnWith(t, st, 5, "", "claude", "m", "after second", "B")
+	turns, err := st.Transcript("s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(turns) != 1 || turns[0].Turn != "t5" || turns[0].Prompt != "after second" {
+		t.Fatalf("transcript %+v, want only the turn after the last /clear", turns)
+	}
+	_, ctx, err := e.asText("s", 10, transcriptHead, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := transcriptHead + transcriptTurn(1, e.agentLabel("", "claude", "m"), "after second", false, "B", false) + transcriptFoot
+	if ctx != want {
+		t.Errorf("transcript\n got %q\nwant %q", ctx, want)
+	}
+	// A prompt /clear that reached the model did not clear the conversation.
+	turnWith(t, st, 6, "", "claude", "m", "/clear", "Sure")
+	turns, err = st.Transcript("s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(turns) != 2 || turns[0].Turn != "t5" || turns[1].Turn != "t6" {
+		t.Errorf("transcript after an answered /clear %+v, want turns 5 and 6", turns)
+	}
+}
+
 // Past its budget the transcript keeps the newest turns and says how many
 // it left out; a long reply is cut and marked; and a prompt near MaxPrompt
 // leaves no room, so there is no transcript.
