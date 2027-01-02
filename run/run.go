@@ -942,10 +942,14 @@ func (e *Engine) next(req Request, endHistory func()) (*Turn, error) {
 // when no earlier turn fits beside its prompt; with no room for that
 // either, it does not start (Codex review, 2026-12-14: a prompt near
 // MaxPrompt dropped both the notice and history.missing).
+// The head says the person sent each message only when that is so.
 func (e *Engine) asText(session string, promptLen int, head string, lost bool) (continuity, context string, err error) {
 	turns, err := e.cfg.History.Transcript(session)
 	if err != nil {
 		return "", "", err
+	}
+	if slices.ContainsFunc(turns, func(t store.TranscriptTurn) bool { return t.Origin != nil }) {
+		head = strings.Replace(head, "each message the person sent", "each message sent", 1)
 	}
 	context = e.transcript(turns, promptLen, head)
 	if context == "" && lost {
@@ -1424,6 +1428,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		// harness will not start as root without them.
 		e.cfg.Logf("run.limits session=%s turn=%s on=true root=%v", t.session, t.id, os.Geteuid() == 0)
 	}
+	// The foot says the person's message follows. Here it is another's.
+	if c, ok := strings.CutSuffix(t.context, transcriptFoot); ok && t.origin != nil {
+		t.context = c + transcriptFootOther
+	}
 	// A harness with no model runs its prompt as a command line: its own
 	// prompt alone, never what t.context holds ahead of it.
 	prompt := t.context + t.prompt
@@ -1620,7 +1628,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.HistoryMissing,
 			Time: e.cfg.Now().UTC(), Session: t.session, Turn: t.id, Missing: []string{t.missing},
 			Text: "This turn did not get the whole history of its session: " + t.missingWhy +
-				". It got the earlier turns as text instead, each message the person sent and the agent's final reply."}); err != nil {
+				". It got the earlier turns as text instead, each message sent and the agent's final reply."}); err != nil {
 			closeHold()
 			return nil, storeFailed
 		}
