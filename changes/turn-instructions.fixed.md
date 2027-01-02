@@ -2,7 +2,9 @@
   Codex session still followed a rule, a role or an `AGENTS.md` after you changed
   or removed it: the old text stayed in the conversation. A Claude Code session
   never got a changed `CLAUDE.md` or memory index, nor an OpenCode session a
-  changed `AGENTS.md` or skill. Now each turn gets them as they are when it
-  starts, and no older copy is sent. Claude Code is told of new and changed
-  skills too. Open sessions follow this at their next turn. While nothing
-  changes, requests stay as they were and the prompt cache holds.
+  changed `AGENTS.md` or skill, and OpenCode was sent its rules and role again
+  for every earlier turn. Now each turn gets them once, as they are when it
+  starts, and no older copy. Only Claude Code's skills differ: it is told of new
+  and changed ones, and the older text stays. Open sessions follow this at their
+  next turn. Your own words stay, whatever they look like. While nothing
+  changes, the prompt cache holds.

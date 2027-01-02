@@ -158,11 +158,6 @@ type segment struct {
 	start               int
 }
 
-// budgetTokens is the history budget on model, in tokens.
-func budgetTokens(model string, share float64) int {
-	return int(share * float64(settings.ModelWindow(model)))
-}
-
 // fit is h within the budget for a turn on model, share of its window, and
 // the step it took, if any. h is never changed.
 //
@@ -185,7 +180,11 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 		model = h.model
 	}
 	window := settings.ModelWindow(model)
-	budget := budgetTokens(model, share)
+	full := int(share * float64(window))
+	budget := full
+	if full > 0 {
+		budget = max(full-h.beside, 1)
+	}
 	msgs := append([]json.RawMessage{}, h.messages...)
 	est := make([]int, len(msgs))
 	total := 0
@@ -196,7 +195,7 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 	if budget <= 0 || total <= budget {
 		return h, nil, nil
 	}
-	step := &event.HistoryStep{From: from, Model: model, WindowTokens: window, BudgetTokens: budget, BeforeTokens: total}
+	step := &event.HistoryStep{From: from, Model: model, WindowTokens: window, BudgetTokens: full, BeforeTokens: total}
 	// A read that fails is an error, never a history found to hold no turn:
 	// sent on whole, it would be over the budget (#1036).
 	segs, err := r.segments(session, from, msgs)

@@ -161,7 +161,7 @@ func TestClaudeContextMissingOrChanged(t *testing.T) {
 				if n := strings.Count(whole, "A later process's copy."); n != 1 || strings.Contains(whole, "the person's rules") {
 					t.Fatalf("%s t%d: the context is in the request %d times, turn 1's %v", name, i, n, strings.Contains(whole, "the person's rules"))
 				}
-				if at := claudeStands(req[:1]); at != stepped {
+				if at := strings.Contains(string(req[0]), "A later process's copy."); at != stepped {
 					t.Fatalf("%s t%d: the context is at the head %v, after a step %v", name, i, at, stepped)
 				}
 			}
@@ -356,14 +356,16 @@ func TestRestoredContextIsWithinTheBudget(t *testing.T) {
 			}
 		}
 		sent -= approxTokens(json.RawMessage(`{"type":"text","text":` + jsonQuote(turnPrompt(i)) + `}`))
-		// What build adds besides the history is the person's words, and the
-		// context when the history has none; the rest is what fit counted,
-		// give or take a message's wrapping.
-		if !claudeStands(ps[i].first[:1]) && i == 2 {
-			sent -= approxTokens(json.RawMessage(big))
+		// What build adds besides the history is the person's words, and, in
+		// turn 2, the context the history lacks: the two together are within
+		// the budget, and are what was counted, give or take a message's
+		// wrapping.
+		counted := ps[i].fitted
+		if i == 2 {
+			counted += approxTokens(json.RawMessage(big))
 		}
-		if d := sent - ps[i].fitted; d > 50 || sent > budget {
-			t.Fatalf("t%d: %d tokens of history sent, fit counted %d (budget %d)", i, sent, ps[i].fitted, budget)
+		if d := sent - counted; d > 50 || sent > budget {
+			t.Fatalf("t%d: %d tokens of history sent, fit counted %d (budget %d)", i, sent, counted, budget)
 		}
 		if n := strings.Count(string(joinArray(ps[i].first)), "BIG-CONTEXT"); n != 1 {
 			t.Fatalf("t%d: the context is in the request %d times, want 1", i, n)

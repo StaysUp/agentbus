@@ -4,7 +4,7 @@ package replay
 // splice, the notes, the verdict on a compaction, the history built from a
 // stored call, the budget's standing context) reads it from request, which
 // format.parts makes, and from nothing else. Before it, each caller had its
-// own check of the request's shape (personsMessage, personEnd, mainLayout,
+// own check of the request's shape (personsMessage, mainLayout,
 // freshLayout, hasPrompt, read, parse), and review found a new case one of
 // them missed, round after round (CodeRabbit, 2026-12-01 to 12-14: the
 // "@path" layout, the reminder layout, a note between the person's message
@@ -59,12 +59,8 @@ type request struct {
 	// compacted.
 	prompted, main, fresh, summarised bool
 	// at is where a fresh request has its parts (Claude Code's freshLayout;
-	// for the others only at.at, the prompt's message). person is where the
-	// person's message ends, without AgentBus's notes after it, in either of
-	// Claude Code's layouts, fresh or not; 0 when the request opens with no
-	// user message.
-	at     freshAt
-	person int
+	// for the others only at.at, the prompt's message).
+	at freshAt
 }
 
 // side says the request is a side call that offers the model no tools: the
@@ -183,7 +179,6 @@ func (claude) parts(in input, prompt string) request {
 	req := request{fields: in.fields, system: in.system, msgs: in.msgs, tools: len(in.tools), id: identityOf(in.system)}
 	req.prompted = hasPromptBy(in.msgs, prompt, claudePrompt)
 	req.at, req.fresh = freshLayout(in.msgs, prompt)
-	req.person = personEnd(in.msgs)
 	if req.prompted {
 		for _, m := range in.msgs {
 			switch role(m) {
@@ -411,8 +406,8 @@ func freshLayout(msgs []json.RawMessage, prompt string) (freshAt, bool) {
 	if sys < 0 {
 		// The prompt's block, then reminders only; and a reminder of
 		// Claude Code's somewhere in the person's message, which no side
-		// call carries.
-		for p >= 0 && isReminder(blocks[p]) {
+		// call carries. A prompt may read like one.
+		for p >= 0 && isReminder(blocks[p]) && !claudePrompt(textOf(field(blocks[p], "text")), prompt) {
 			p--
 		}
 		reminded := p < len(blocks)-1
@@ -478,25 +473,6 @@ func personsMessage(msgs []json.RawMessage) int {
 	return -1
 }
 
-// personEnd is where a fresh request's person's message ends, in either of
-// Claude Code's layouts (freshLayout), without AgentBus's notes after it; 0
-// when the request opens with no user message.
-func personEnd(msgs []json.RawMessage) int {
-	end := personsMessage(msgs)
-	if end < 1 {
-		for _, m := range msgs {
-			if role(m) == "system" {
-				return 0
-			}
-		}
-		end = leadingUser(msgs)
-	}
-	for end > 0 && isClaudeNote(msgs[end-1]) {
-		end--
-	}
-	return end
-}
-
 // promptTexts, for each format: the texts isPrompt compares with a prompt,
 // read as isPrompt reads them (segments).
 
@@ -504,8 +480,10 @@ func (claude) promptTexts(m json.RawMessage) []string { return userTexts(m) }
 
 func (chatCompletions) promptTexts(m json.RawMessage) []string { return userTexts(m) }
 
+// codex's also hold a user message of no kinds, as AgentBus writes the prompt of
+// a turn that never reached the model (prompt).
 func (codex) promptTexts(m json.RawMessage) []string {
-	if !openai.IsPrompt(m) {
+	if !openai.IsPrompt(m) && (role(m) != "user" || openai.Kinds(m) != nil) {
 		return nil
 	}
 	if s, ok := openai.PromptText(m); ok {

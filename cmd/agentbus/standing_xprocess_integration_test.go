@@ -303,7 +303,9 @@ func TestXProcEachTurnIsInstructedByItsOwnAlone(t *testing.T) {
 					for _, k := range kinds {
 						ours := k == "Rule" || k == "Role"
 						where := sent[0]
-						if h.told && ours { // what its newest message tells
+						if h.told && ours && !replay {
+							// The tool's own conversation holds what each message
+							// told: the newest says it alone holds now.
 							where = where[strings.LastIndex(where, "Only these rules"):]
 						}
 						for _, v := range []string{" one.", " two."} {

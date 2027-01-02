@@ -38,12 +38,16 @@ type Starts interface {
 
 // PromptKeys are the keys of a turn's prompt: a message carries the prompt
 // (format.isPrompt) only in a text whose key (promptKey) is one of them. The
-// prompt's own, and that of the block Claude Code sends in place of a prompt
-// that runs a command (commandBlock).
+// prompt's own, that of the block Claude Code sends in place of a prompt
+// that runs a command (commandBlock), and that of the prompt without what it
+// was told at its head (untold).
 func PromptKeys(prompt string) []string {
 	keys := []string{promptKey(prompt)}
 	if cmd := commandBlock(prompt); cmd != "" {
 		keys = append(keys, promptKey(cmd))
+	}
+	if rest := untold(prompt); rest != prompt {
+		keys = append(keys, promptKey(rest))
 	}
 	return keys
 }
