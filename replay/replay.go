@@ -215,11 +215,12 @@ type format interface {
 	// message of the oldest turn kept, with ctx (from context) kept in
 	// front of it, byte for byte.
 	withSummary(ctx []json.RawMessage, first json.RawMessage, text string) []json.RawMessage
-	// withStanding is h with the standing context of req, a fresh request,
-	// put in where h lacks it (Claude Code: a first message whose context a
-	// step before 0.6.8 summarised away), before the budget fits h. h itself
-	// is never changed.
-	withStanding(h *history, req request) *history
+	// standing is h without what instructs the agent in it that is not what
+	// req, this turn's fresh request, carries (standing.go). What is missing
+	// then goes with the turn's prompt (build). front puts it at the head of
+	// the history instead, where the budget's step keeps it. h itself is
+	// never changed, and is the answer when nothing in it does.
+	standing(h *history, req request, front bool) *history
 	// withoutRefused is msgs, a history, without what an earlier process sent
 	// under a beta the request does not carry, which the API refuses (Claude
 	// Code: tool_addition and tool_removal blocks, a message's output_config).
@@ -295,6 +296,9 @@ type history struct {
 	// the history holds after the budget's step, and what went from the turns
 	// the step kept when the standing context was put back.
 	held event.ReplayChanged
+	// cut is the first message standing changed, 0 when none: the vendor's
+	// cache still holds what stands before it (Claude Code's build).
+	cut int
 	// src is where each message's full bytes are in the record, for the
 	// stubs the budget writes; shorter than messages when the last ones
 	// are AgentBus's own (a note, a result that never came).
@@ -1621,7 +1625,7 @@ func (r *Replayer) splice(session string, ti turnInfo, hd *held, data []byte, be
 			return gateway.Rewrite{}, errors.New("the history of turn " + ti.from + " cannot be laid out for another model: " + err.Error())
 		}
 		other := *h
-		other.messages = msgs
+		other.messages, other.cut = msgs, 0
 		h = &other
 	} else if h, err = r.sameModel(hd, h, betas); err != nil {
 		return gateway.Rewrite{}, errors.New("the history of turn " + ti.from + " cannot be laid out without its earlier tools: " + err.Error())
@@ -1652,8 +1656,10 @@ func (r *Replayer) splice(session string, ti turnInfo, hd *held, data []byte, be
 // bytes, so the cache holds inside the turn, but for what sameModel takes
 // out; the memo drops only closed turns. evs, on the first request that
 // carries it only, record the step it took, if any.
-// The harness's standing context the history lacks is put in before the fit
-// (withStanding), so the budget counts it.
+// An instruction of an earlier turn that no longer holds goes out before the
+// fit (standing). When the history with this turn's own in it is over the
+// budget, those are put at its head first, so the budget counts and keeps
+// them: the step changes the head anyway.
 //
 // Two calls of the turn that need it before it is fitted make one build:
 // the second waits for the first's (fly), and gets it even when the first
@@ -1726,15 +1732,24 @@ func (r *Replayer) fit1(session string, ti turnInfo, req request, hd *held) (*fi
 			return nil, err
 		}
 	}
-	bare := full
-	full = r.f.withStanding(bare, req)
-	stood := full != bare // it was put back
 	// The budget the turn recorded at its start; a turn that recorded none
 	// (one the gateway saw start, or from before 0.6.14) takes the setting.
 	share := ti.budget
 	if share <= 0 {
 		share = r.budgetShare()
 	}
+	bare := full
+	full = r.f.standing(bare, req, false)
+	if front := r.f.standing(bare, req, true); front != bare {
+		size := 0
+		for _, m := range front.messages {
+			size += approxTokens(m)
+		}
+		if b := budgetTokens(cmp.Or(model, front.model), share); b > 0 && size > b {
+			full = front
+		}
+	}
+	stood := full != bare
 	h, step, err := r.fit(session, ti.from, full, model, share)
 	if err != nil {
 		return nil, err
@@ -1743,22 +1758,29 @@ func (r *Replayer) fit1(session string, ti turnInfo, req request, hd *held) (*fi
 	own.sent = new(sentHistory)
 	own.held = tally(own.messages)
 	if stood {
-		// The thinking that went to put the standing context back is left
-		// out by this turn too. Only that of the turns the step kept:
+		// The thinking that went with a changed instruction is left out by
+		// this turn too. Only that of the turns the step kept:
 		// history.shortened says which went into the summary, always the
 		// oldest.
-		kept := 0
-		if step != nil && step.TurnsSummarised > 0 {
-			kept = len(bare.messages)
-			segs, err := r.segments(session, ti.from, full.messages)
-			if err != nil {
-				return nil, err
+		kept := func(msgs []json.RawMessage) (event.ReplayChanged, error) {
+			if step == nil || step.TurnsSummarised == 0 {
+				return tally(msgs), nil
 			}
-			if step.TurnsSummarised < len(segs) {
-				kept = segs[step.TurnsSummarised].start
+			segs, err := r.segments(session, ti.from, msgs)
+			if err != nil || step.TurnsSummarised >= len(segs) {
+				return event.ReplayChanged{}, err
 			}
+			return tally(msgs[segs[step.TurnsSummarised].start:]), nil
 		}
-		if lost := missingFrom(tally(full.messages[kept:]), tally(bare.messages[kept:])); lost != nil {
+		now, err := kept(full.messages)
+		if err != nil {
+			return nil, err
+		}
+		had, err := kept(bare.messages)
+		if err != nil {
+			return nil, err
+		}
+		if lost := missingFrom(now, had); lost != nil {
 			own.held = plus(own.held, *lost)
 		}
 	}
@@ -1817,7 +1839,7 @@ func (r *Replayer) sameModel(hd *held, h *history, betas gateway.Betas) (*histor
 		// The copy keeps h.sent, so build sees that the history changed inside
 		// the turn, and leaves out the thinking the turn made before it.
 		out := *h
-		out.messages = staleThinking(r.f, h.messages, msgs)
+		out.messages, out.cut = staleThinking(r.f, h.messages, msgs), 0
 		r.mu.Lock()
 		now, ended := hd.fit, hd.ended
 		if now == h && !ended {
@@ -2062,14 +2084,14 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	if h.sent.differs(hist) {
 		rest = staleThinking(claude{}, nil, rest)
 	}
-	// Claude Code's standing context (CLAUDE.md, memory, AGENTS.md: context)
-	// rides in the history's first message (withStanding put it there before
-	// the fit when it was missing), so the fresh process's own copy in the
-	// person's message (msgs[:fl.at+1]) does not go in again. Nor does a file
-	// read Claude Code put there for an "@path" in the prompt: only the
-	// prompt goes in, and the model reads the file if it needs it. Claude
-	// Code 2.1.333 answers that Read with the whole file, not a stub for a
-	// file it already read (checked 2026-12-01 against a local listener).
+	// What instructs the agent (CLAUDE.md, the memory index, AGENTS.md:
+	// claudeStanding) stands in the history once, as this turn's own copy, or
+	// not at all: then it goes in front of the prompt, where Claude Code put
+	// it, without its cache_control. A file read Claude Code put there for an
+	// "@path" in the prompt does not go in: only the prompt does, and the
+	// model reads the file if it needs it. Claude Code 2.1.333 answers that
+	// Read with the whole file, not a stub for a file it already read
+	// (checked 2026-12-01 against a local listener).
 	// A history the budget made AgentBus's summary alone ends with that
 	// summary, a user message after the context: the context and the
 	// summary's block go first in the new prompt's message, where a later
@@ -2081,6 +2103,11 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 		return body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: v}})
 	}
 	var blocks []json.RawMessage
+	if !claudeStands(hist) {
+		if blocks, err = claudeStanding(req.msgs[:req.person]); err != nil {
+			return nil, nil, err
+		}
+	}
 	if n := len(hist); n > 0 {
 		if text, rest, ok := (claude{}).summaryIn(hist[n-1]); ok && rest == nil {
 			ctx, _ := claude{}.context(hist[n-1])
@@ -2105,6 +2132,10 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	// last message, the earlier turn's reply. That is where a resumed
 	// process puts one, so the whole history is read from cache from then on.
 	// Its cache_control is copied from Claude Code's own (breakpointValue).
+	// When an instruction changed (h.cut), what the vendor still has in its
+	// cache ends before that place, and it looks for it only a few blocks
+	// back from a breakpoint. So one goes there first: Claude Code's own
+	// three leave room for one (2.1.358, 2027-01-02).
 	addBP := len(msgs) == fl.end && len(hist) > 0
 	var newMsgs []json.RawMessage
 	newMsgs = append(newMsgs, hist...)
@@ -2116,15 +2147,20 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	}
 	newMsgs = append(newMsgs, rest...)
 	if addBP {
-		last := len(hist) - 1
-		withBP, err := breakpointOnLast(hist[last], breakpointValue(fields, newMsgs, last))
-		if err != nil {
-			return nil, nil, err
+		at := []int{len(hist) - 1}
+		if h.cut > 0 && h.cut < len(hist) {
+			at = []int{h.cut - 1, len(hist) - 1}
 		}
-		trial := append([]json.RawMessage{}, newMsgs...)
-		trial[last] = withBP
-		if countBreakpoints(fields, trial) <= maxBreakpoints {
-			newMsgs = trial
+		for _, last := range at {
+			withBP, err := breakpointOnLast(hist[last], breakpointValue(fields, newMsgs, last))
+			if err != nil {
+				return nil, nil, err
+			}
+			trial := append([]json.RawMessage{}, newMsgs...)
+			trial[last] = withBP
+			if countBreakpoints(fields, trial) <= maxBreakpoints {
+				newMsgs = trial
+			}
 		}
 	}
 
