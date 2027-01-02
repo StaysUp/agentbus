@@ -449,6 +449,7 @@ func (a *API) neverStarted(tq store.TurnQuery, list store.TurnList) ([]queue.Job
 // session's turn: the same turn id can be in two. Without it the newest is
 // answered. wait holds the read until the turn ends (turnwait.go).
 func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !a.waitForTurn(w, r, id) {
 		return
 	}

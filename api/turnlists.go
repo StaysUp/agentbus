@@ -46,6 +46,7 @@ func (a *API) turnByID(w http.ResponseWriter, r *http.Request, id string) (store
 
 // GET /api/v0/turns/{id}/calls: a page of the turn's model calls.
 func (a *API) turnCalls(w http.ResponseWriter, r *http.Request, id string) {
+	w.Header().Set("Cache-Control", "no-store")
 	t, ok := a.turnByID(w, r, id)
 	if !ok {
 		return

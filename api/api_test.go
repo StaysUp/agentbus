@@ -832,6 +832,9 @@ func TestSessionEventsPaged(t *testing.T) {
 		if resp.StatusCode != 200 {
 			t.Fatalf("%s: %d %s", q, resp.StatusCode, body)
 		}
+		if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s: Cache-Control %q, want no-store", q, got)
+		}
 		var out struct {
 			Store     string        `json:"store"`
 			Events    []event.Event `json:"events"`

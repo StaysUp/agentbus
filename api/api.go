@@ -1080,6 +1080,7 @@ const (
 // GET /api/v0/sessions/<id>/events: one session's events, oldest first, a page
 // at a time. turn keeps one turn's.
 func (a *API) sessionEvents(w http.ResponseWriter, r *http.Request, session string) {
+	w.Header().Set("Cache-Control", "no-store")
 	if q := r.URL.Query(); q.Has("turn") {
 		turn := q.Get("turn")
 		if !sessionID.MatchString(turn) {

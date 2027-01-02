@@ -309,7 +309,7 @@ var routes = slices.Concat([]route{
 			"A turn that has ended answers at once. " +
 			"A turn just sent is submitted, and is waited for like any other. A message offered to a working turn as a note (state pending when it was sent) is no turn, so it is 404 at once, with or without wait: GET /api/v0/sessions/{id}/messages/{message} says where it is. " +
 			"A turn stopped before it started, or whose runner was lost, can take some seconds more to end a wait. One key may have 64 waits open at once (a turn's own token counts as a key), and the service 512: past either, a read that would wait is 429, and its error says which limit it was. A wait that runs out can answer a second late, and a service that stops answers its waits early. The caller is checked again before the answer. Or stream from the turn's store and seq.\n\n" +
-			"Once its agent exits, resources holds what the turn's own processes used, beside its cost and times: CPU time in user and kernel mode (cpu_user_ms, cpu_system_ms) and the peak memory of its largest single process (peak_memory_bytes), as its runner's OS reported them for the agent's process and the processes under it that ended and were waited for. Commands run with run_command are not in it, nor is a process still running when the agent exited. Its run.ended carries the same numbers. A turn whose runner was lost has no resources: unknown, never zero. AgentBus only records these numbers; no limit, scheduling or placement reads them.",
+			"Once its agent exits, resources holds what the turn's own processes used, beside its cost and times: CPU time in user and kernel mode (cpu_user_ms, cpu_system_ms) and the peak memory of its largest single process (peak_memory_bytes), as its runner's OS reported them for the agent's process and the processes under it that ended and were waited for. Commands run with run_command are not in it, nor is a process still running when the agent exited. Its run.ended carries the same numbers. A turn whose runner was lost has no resources: unknown, never zero. AgentBus only records these numbers; no limit, scheduling or placement reads them. The reply carries Cache-Control: no-store.",
 		query: []param{{name: "session", doc: turnSessionDoc},
 			{name: "wait", doc: "Seconds to wait for the turn to end, at most 25; more is refused (400). 0 or absent answers at once.", integer: true, max: MaxTurnWait}},
 		replies: []reply{ok(200, OneTurn{}, "The turn."), badRequest, fail(404, "No such turn."),
@@ -394,7 +394,7 @@ var routes = slices.Concat([]route{
 			"This one read says why calls failed and what changed between them. A failed call has error, in the vendor's words, with the vendor's error_type and request_id when it gave them. " +
 			"changed says how a call's model or tools differ from the main call before it, so a harness that went on another way after an error shows it on its next call. " +
 			"replay_changed counts what AgentBus left out of the request itself. The harness never says why it changed its model.\n\n" +
-			"Page older calls with before set to the next_before of the page before.",
+			"Page older calls with before set to the next_before of the page before. The reply carries Cache-Control: no-store.",
 		query: []param{
 			{name: "session", doc: turnSessionDoc},
 			{name: "before", doc: "Only calls before this position: the next_before of the previous page.", integer: true, min: 1},
@@ -600,7 +600,8 @@ var routes = slices.Concat([]route{
 		summary: "Read a session's events",
 		doc: "One session's stored events, oldest first, a page at a time. With turn, only that turn's events. " +
 			"With kind and no turn, only the session's events of those kinds, such as a session's turn.started events.\n\n" +
-			"Without turn or kind, the page also holds each events.dropped that names the session. An event of an on or an automation is of no session: GET /api/v0/events sends it. " + byDoc,
+			"Without turn or kind, the page also holds each events.dropped that names the session. An event of an on or an automation is of no session: GET /api/v0/events sends it. " + byDoc +
+			"The reply carries Cache-Control: no-store.",
 		query: []param{qStore, qAfter,
 			{name: "turn", doc: "Only this turn's events."},
 			{name: "kind", doc: "Only events of these kinds, comma separated, such as turn.started,turn.completed. Ignored with turn."},
