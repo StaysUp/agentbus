@@ -28,7 +28,7 @@ type Turn struct {
 	// (the single turn), read from the record at request time. The turn list
 	// leaves them empty: it carries facts only.
 	Prompt string `json:"prompt,omitempty" doc:"Only on GET /api/v0/turns/{id}: the person's whole words from the turn's turn.started. Absent on the turn list, and absent here when the turn has no prompt text. For a queued turn it is the prompt it was asked with."`
-	Output string `json:"output,omitempty" doc:"Only on GET /api/v0/turns/{id}, for a turn with no model (agent shell) once it ended: the end of what its command line wrote to stdout and stderr together, at most 16 KiB, from its run.ended. output_bytes says how much it wrote in all. Absent on the turn list, and for any other turn."`
+	Output string `json:"output,omitempty" doc:"Only on GET /api/v0/turns/{id}, for a turn with no model (agent shell) once it ended: the end of what its command line wrote to stdout and stderr together, at most 16 KiB, as valid UTF-8 (invalid bytes replaced with U+FFFD), from its run.ended. output_bytes says how many bytes were read in all and truncated says whether output was cut at capture. Older records have no truncated flag (its absence does not prove historical output is complete) and may have removed invalid UTF-8 rather than replacing it with U+FFFD. Absent on the turn list, and for any other turn."`
 	Reply  string `json:"reply,omitempty" doc:"Only on GET /api/v0/turns/{id}: the whole text of the reply to the turn's last model call, read from the record. A side call (side on its events, such as a harness's check of a command) is never that call, so its text is never the reply. Absent on the turn list, and absent here while that reply has not come, when it carried no text, or when the turn has no calls."`
 	// Replies are every answer the turn gave, oldest first (store.TurnAnswers).
 	Replies []store.Answer `json:"replies,omitempty" doc:"Only on GET /api/v0/turns/{id}: every answer the turn gave, oldest first, each with its whole text and the time of its turn.completed. A side call ends nothing, so it gives no answer. A turn can answer more than once, as when Claude Code resumes after its own background command ends; reply is the last answer's text once the turn has ended. Absent on the turn list, and absent here until the turn has answered."`
@@ -452,7 +452,7 @@ func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
 	if !a.waitForTurn(w, r, id) {
 		return
 	}
-	t, found, err := a.oneTurn(w, r, id)
+	t, seq, found, err := a.oneTurn(w, r, id)
 	if err != nil || !found {
 		return
 	}
@@ -461,23 +461,22 @@ func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
 		a.internal(w)
 		return
 	}
-	list := a.cfg.Store
-	writeJSON(w, http.StatusOK, OneTurn{list.ID(), list.Last(), one[0]})
+	writeJSON(w, http.StatusOK, OneTurn{a.cfg.Store.ID(), seq, one[0]})
 }
 
 // oneTurn reads turn id, as its session query picks it. It has answered when
 // err is set or found is false.
-func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, bool, error) {
-	rec, j, ok := a.findTurn(w, r, id)
+func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, int64, bool, error) {
+	rec, j, seq, ok := a.findTurnAt(w, r, id)
 	if !ok {
-		return Turn{}, false, nil
+		return Turn{}, 0, false, nil
 	}
 	if rec == nil {
 		v := a.waiting(*j)
 		// A queued turn has no record yet: its whole prompt is the one it was
 		// asked with, from the job's spec.
 		v.Prompt = j.Spec.Prompt
-		return v, true, nil
+		return v, seq, true, nil
 	}
 	v := a.view(*rec, j)
 	// The single turn carries the whole prompt and reply, read from the
@@ -485,28 +484,30 @@ func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, 
 	prompt, reply, found, err := a.cfg.Store.TurnText(v.Session, v.ID)
 	if err != nil {
 		a.internal(w)
-		return Turn{}, false, err
+		return Turn{}, 0, false, err
 	}
 	if found {
 		v.Prompt, v.Reply = prompt, reply
 	}
-	if v.Output, err = a.cfg.Store.TurnOutput(v.Session, v.ID); err != nil {
+	var cut bool
+	if v.Output, cut, err = a.cfg.Store.TurnOutputAt(v.Session, v.ID, seq); err != nil {
 		a.internal(w)
-		return Turn{}, false, err
+		return Turn{}, 0, false, err
 	}
+	v.Truncated = cut
 	if v.Replies, err = a.cfg.Store.TurnAnswers(v.Session, v.ID); err != nil {
 		a.internal(w)
-		return Turn{}, false, err
+		return Turn{}, 0, false, err
 	}
 	if v.FailedCalls, err = a.cfg.Store.FailedCalls(v.Session, v.ID); err != nil {
 		a.internal(w)
-		return Turn{}, false, err
+		return Turn{}, 0, false, err
 	}
 	// A call the agent closed, as when its turn was stopped, did not fail.
 	v.FailedCalls = slices.DeleteFunc(v.FailedCalls, func(f store.FailedCalls) bool {
 		return f.Status == 0 && f.Error == gateway.AgentClosed
 	})
-	return v, true, nil
+	return v, seq, true, nil
 }
 
 // findTurn finds turn id, as its session query picks it: rec is the record's
@@ -516,12 +517,17 @@ func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, 
 // under it find a turn here, so a turn one of them answers the others know.
 // It has answered when ok is false.
 func (a *API) findTurn(w http.ResponseWriter, r *http.Request, id string) (rec *store.Turn, j *queue.Job, ok bool) {
+	rec, j, _, ok = a.findTurnAt(w, r, id)
+	return rec, j, ok
+}
+
+func (a *API) findTurnAt(w http.ResponseWriter, r *http.Request, id string) (rec *store.Turn, j *queue.Job, seq int64, ok bool) {
 	tq := store.TurnQuery{Turn: id, Limit: 1}
 	if q := r.URL.Query(); q.Has("session") {
 		tq.Session = q.Get("session")
 		if !sessionID.MatchString(tq.Session) {
 			writeError(w, http.StatusBadRequest, "session must match "+sessionID.String())
-			return nil, nil, false
+			return nil, nil, 0, false
 		}
 	}
 	// The job first, then the record: a turn that starts between the two
@@ -535,26 +541,26 @@ func (a *API) findTurn(w http.ResponseWriter, r *http.Request, id string) (rec *
 			}
 		case !errors.Is(err, queue.ErrNotFound):
 			a.internal(w)
-			return nil, nil, false
+			return nil, nil, 0, false
 		}
 	}
 	list, err := a.cfg.Store.Turns(tq)
 	if err != nil {
 		a.internal(w)
-		return nil, nil, false
+		return nil, nil, 0, false
 	}
 	if len(list.Turns) > 0 {
 		if j != nil && turnSession(*j) != list.Turns[0].Session {
 			j = nil
 		}
-		return &list.Turns[0], j, true
+		return &list.Turns[0], j, list.Seq, true
 	}
 	// A message offered as a note is no turn until it runs (queue.Job.Hidden).
 	if j != nil && !j.Hidden() {
-		return nil, j, true
+		return nil, j, list.Seq, true
 	}
 	writeError(w, http.StatusNotFound, noTurn)
-	return nil, nil, false
+	return nil, nil, 0, false
 }
 
 // sessionOfTurn is the session of turn id that a request picks: the session

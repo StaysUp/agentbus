@@ -1951,7 +1951,7 @@ wait:
 	noModel := false
 	if h, ok := harness.Get(at.job.Spec.Harness); ok && h.Info().NoModel {
 		noModel = true
-		res.Output, res.OutputBytes = end.Output, end.OutputBytes
+		res.Output, res.OutputBytes, res.Truncated = end.Output, end.OutputBytes, end.Truncated
 		// Its error line is its own stderr, already at the end of its output.
 		res.Error, res.ErrorOf = "", nil
 	}

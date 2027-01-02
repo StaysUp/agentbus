@@ -77,6 +77,26 @@ func TestRanText(t *testing.T) {
 	if !strings.Contains(got, "its last 5 of 99999 bytes. GET /api/v0/turns/t_a gives its last 5 bytes, all the record keeps.") {
 		t.Errorf("record cut:\n%s", got)
 	}
+	// Cut at capture and expanded by U+FFFD past OutputBytes, then shortened by RanCut:
+	// replay must keep raw and UTF-8 byte counts separate and say the record holds only the kept tail.
+	expanded := strings.Repeat("\uFFFDA", RanCut/4+10)
+	rawBytes := int64(len(expanded) - 10)
+	got = RanText("t_a", Ran{NoModel: true, Started: true, Line: "x", ExitCode: &code, Output: expanded, OutputBytes: rawBytes, Truncated: true})
+	if !strings.Contains(got, "kept UTF-8 bytes (truncated; "+strconv.FormatInt(rawBytes, 10)+" raw bytes read)") ||
+		!strings.Contains(got, "all the record keeps.]\n") || strings.Contains(got, "the whole of it") {
+		t.Errorf("truncated expanded replay:\n%s", got[len(got)-240:])
+	}
+	// Cut at capture and shorter than RanCut: still flagged as truncated.
+	got = RanText("t_a", Ran{NoModel: true, Started: true, Line: "x", ExitCode: &code, Output: "\uFFFD\n", OutputBytes: 2, Truncated: true})
+	if !strings.Contains(got, "was truncated; 2 bytes were read in all, and this is all the record keeps.") {
+		t.Errorf("short truncated replay:\n%s", got)
+	}
+	// Truncated with empty retained output (e.g. grace expiry before any bytes arrived):
+	// must warn instead of reporting complete silence.
+	got = RanText("t_a", Ran{NoModel: true, Started: true, Line: "x", ExitCode: &code, Output: "", OutputBytes: 0, Truncated: true})
+	if !strings.Contains(got, "output: (none retained)") || !strings.Contains(got, "was truncated; 0 bytes were read in all") {
+		t.Errorf("empty truncated replay:\n%s", got)
+	}
 }
 
 // An entry ends with a line naming its turn, cut or not, so output shaped

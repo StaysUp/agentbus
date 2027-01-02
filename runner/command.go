@@ -62,7 +62,7 @@ func (r *Runner) execWork(ctx context.Context, at *attempt) (f queue.Finish, ok 
 		r.cfg.Logf("job %s attempt %d is no longer current; its command was stopped", at.job.ID, at.a.Number)
 		return queue.Finish{}, false
 	}
-	res := queue.Result{ExitCode: &end.ExitCode, Output: end.Output, OutputBytes: end.OutputBytes,
+	res := queue.Result{ExitCode: &end.ExitCode, Output: end.Output, OutputBytes: end.OutputBytes, Truncated: end.Truncated,
 		TimedOut: end.TimedOut, Stopped: end.Stopped, DurationMS: end.Duration.Milliseconds(), State: queue.Failed}
 	if !end.Started {
 		res.ExitCode = nil

@@ -938,10 +938,11 @@ type Event struct {
 	// ErrorTail, only on a run's run.ended of a child that exited with
 	// an error and was not stopped: the last lines it wrote to stderr, and
 	// the error of its stdout that Error does not hold whole, bounded, with every credential AgentBus handled hidden.
-	// Output and OutputBytes, only on the run.ended of a turn with no model
-	// (agent shell): the end of what its command line wrote.
-	Output      string `json:"output,omitempty" doc:"On the run.ended of a turn with no model (agent shell): the end of what its command line wrote to stdout and stderr together, at most 16 KiB, as valid UTF-8."`
-	OutputBytes int64  `json:"output_bytes,omitempty" doc:"With output: all the bytes the command line wrote, kept or not."`
+	// Output, OutputBytes and Truncated, only on the run.ended of a turn with
+	// no model (agent shell): the end of what its command line wrote.
+	Output      string `json:"output,omitempty" doc:"On the run.ended of a turn with no model (agent shell): the end of what its command line wrote to stdout and stderr together, at most 16 KiB, as valid UTF-8 (invalid bytes replaced with U+FFFD). Older records may have removed invalid UTF-8 instead."`
+	OutputBytes int64  `json:"output_bytes,omitempty" doc:"With output: all the bytes read from stdout and stderr, kept or not."`
+	Truncated   bool   `json:"truncated,omitempty" doc:"With output on a turn with no model (agent shell): some output was cut before the kept end (or unread after OutputGrace). Absent when kept whole and on older records."`
 	ErrorTail   string `json:"error_tail,omitempty" doc:"On a run's run.ended of an agent that exited with an error: the last lines it wrote to stderr, at most 20 lines and 2 KiB, with every credential AgentBus handled replaced by [hidden]. When error does not hold all of an error the agent wrote on its stdout (such as claude's result with is_error), because plain words stand in its place or it is longer than error's one line of 300 bytes, all of it is the last here, within the same bounds. Absent when it exited 0, was stopped, or wrote nothing there, and when all it kept is one line whose start was cut (it may begin inside a secret)."`
 	// State, only on a run's run.ended: how the turn ended, as the
 	// turn list says it (finished, failed or stopped). With failed, Error

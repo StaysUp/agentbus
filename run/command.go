@@ -61,6 +61,7 @@ type CommandEnd struct {
 	// bytes; OutputBytes is all it wrote.
 	Output      string
 	OutputBytes int64
+	Truncated   bool
 	// TimedOut: it ran past Timeout and was stopped. Stopped: stop closed.
 	// Interrupted: ctx ended (the runner is stopping).
 	TimedOut, Stopped, Interrupted bool
@@ -163,6 +164,7 @@ wait:
 	// A start cut inside a line may be the end of a key: its first word goes.
 	b, cut := out.tail.Lines()
 	end.Output, end.OutputBytes = redact.CutStart(strings.ToValidUTF8(string(b), ""), cut), out.n.Load()
+	end.Truncated = cut || end.OutputBytes > int64(len(b))
 	return end
 }
 

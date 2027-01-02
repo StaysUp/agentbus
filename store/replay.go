@@ -130,16 +130,25 @@ func (s *Store) TurnText(session, turn string) (prompt, reply string, found bool
 // TurnOutput reads the end of what a turn with no model wrote, from its
 // run.ended (at most 16 KiB): "" for any other turn, and before it ended.
 func (s *Store) TurnOutput(session, turn string) (string, error) {
+	out, _, err := s.TurnOutputAt(session, turn, s.Last())
+	return out, err
+}
+
+// TurnOutputAt reads output and truncated from the latest run.ended of
+// (session, turn) at or before seq hi, so callers keep both fields in step
+// with a turn metadata snapshot.
+func (s *Store) TurnOutputAt(session, turn string, hi int64) (output string, truncated bool, err error) {
 	var out sql.NullString
-	err := s.r.QueryRow(`SELECT json_extract(data, '$.output') FROM events
-		WHERE session = ? AND turn = ? AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1`, session, turn).Scan(&out)
+	var cut sql.NullBool
+	err = s.r.QueryRow(`SELECT json_extract(data, '$.output'), COALESCE(json_extract(data, '$.truncated'), 0) FROM events
+		WHERE session = ? AND turn = ? AND kind = 'run.ended' AND seq <= ? ORDER BY seq DESC LIMIT 1`, session, turn, hi).Scan(&out, &cut)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return "", false, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("store: read a turn's output: %w", err)
+		return "", false, fmt.Errorf("store: read a turn's output: %w", err)
 	}
-	return out.String, nil
+	return out.String, cut.Bool, nil
 }
 
 // Ran is what the record holds of a turn that ran no model (its turn.started's
@@ -159,9 +168,11 @@ type Ran struct {
 	ExitCode *int
 	Stopped  bool
 	// Output is the end of what it wrote (at most 16 KiB, run.NoModelOutput),
-	// and OutputBytes all it wrote, kept or not.
+	// OutputBytes all bytes read from it (kept or not), and Truncated whether
+	// bytes were cut at capture.
 	Output      string
 	OutputBytes int64
+	Truncated   bool
 }
 
 // TurnRan reads the turn.started and run.ended of (session, turn) as a turn
@@ -185,8 +196,10 @@ func (s *Store) TurnRan(session, turn string) (Ran, error) {
 		(SELECT json_extract(data, '$.output') FROM events
 			WHERE session = ?1 AND turn = ?2 AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1),
 		(SELECT json_extract(data, '$.output_bytes') FROM events
-			WHERE session = ?1 AND turn = ?2 AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1)`,
-		session, turn).Scan(&none, &line, &started, &code, &r.Stopped, &out, &n)
+			WHERE session = ?1 AND turn = ?2 AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1),
+		COALESCE((SELECT json_extract(data, '$.truncated') FROM events
+			WHERE session = ?1 AND turn = ?2 AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1), 0)`,
+		session, turn).Scan(&none, &line, &started, &code, &r.Stopped, &out, &n, &r.Truncated)
 	if err != nil {
 		return Ran{}, fmt.Errorf("store: read a turn's run: %w", err)
 	}
@@ -250,23 +263,40 @@ func RanText(turn string, r Ran) string {
 		}
 		out = out[n:]
 	}
-	if r.OutputBytes == 0 && out == "" {
+	if !r.Truncated && r.OutputBytes == 0 && out == "" {
 		b.WriteString("output: (none)\n")
 		b.WriteString(ranEnd(turn))
 		return b.String()
 	}
-	b.WriteString("output:\n" + out)
-	if !strings.HasSuffix(out, "\n") {
-		b.WriteString("\n")
-	}
-	if total := max(r.OutputBytes, kept); int64(len(out)) < total {
-		b.WriteString("[AgentBus: the output above is its last " + strconv.Itoa(len(out)) + " of " +
-			strconv.FormatInt(total, 10) + " bytes. GET /api/v0/turns/" + turn + " gives ")
-		if kept < total {
-			b.WriteString("its last " + strconv.FormatInt(kept, 10) + " bytes, all the record keeps.]\n")
-		} else {
-			b.WriteString("the whole of it.]\n")
+	if out == "" {
+		b.WriteString("output: (none retained)\n")
+	} else {
+		b.WriteString("output:\n" + out)
+		if !strings.HasSuffix(out, "\n") {
+			b.WriteString("\n")
 		}
+	}
+	capturedCut := r.Truncated || kept < r.OutputBytes
+	switch {
+	case int64(len(out)) < kept && capturedCut && kept < r.OutputBytes:
+		b.WriteString("[AgentBus: the output above is its last " + strconv.Itoa(len(out)) + " of " +
+			strconv.FormatInt(r.OutputBytes, 10) + " bytes. GET /api/v0/turns/" + turn + " gives its last " +
+			strconv.FormatInt(kept, 10) + " bytes, all the record keeps.]\n")
+	case int64(len(out)) < kept && capturedCut:
+		b.WriteString("[AgentBus: the output above is the last " + strconv.Itoa(len(out)) + " of " +
+			strconv.FormatInt(kept, 10) + " kept UTF-8 bytes (truncated; " + strconv.FormatInt(r.OutputBytes, 10) +
+			" raw bytes read). GET /api/v0/turns/" + turn + " gives all " + strconv.FormatInt(kept, 10) +
+			" kept bytes, all the record keeps.]\n")
+	case int64(len(out)) < kept:
+		b.WriteString("[AgentBus: the output above is its last " + strconv.Itoa(len(out)) + " of " +
+			strconv.FormatInt(kept, 10) + " bytes. GET /api/v0/turns/" + turn + " gives the whole of it.]\n")
+	case capturedCut && kept < r.OutputBytes:
+		b.WriteString("[AgentBus: the output above is its last " + strconv.Itoa(len(out)) + " of " +
+			strconv.FormatInt(r.OutputBytes, 10) + " bytes. GET /api/v0/turns/" + turn + " gives its last " +
+			strconv.FormatInt(kept, 10) + " bytes, all the record keeps.]\n")
+	case capturedCut:
+		b.WriteString("[AgentBus: the output above was truncated; " + strconv.FormatInt(r.OutputBytes, 10) +
+			" bytes were read in all, and this is all the record keeps.]\n")
 	}
 	b.WriteString(ranEnd(turn))
 	return b.String()

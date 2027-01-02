@@ -37,6 +37,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
@@ -524,16 +525,45 @@ type Ended struct {
 	ExitCode  int
 	Stopped   bool // a stop came while it ran
 	Unsettled bool // the gateway's writes could not be confirmed
-	// Output and OutputBytes, for a harness with no model (Info.NoModel):
-	// the end of what it wrote to stdout and stderr together, at most
-	// NoModelOutput bytes, and all the bytes it wrote. Its result.
+	// Output, OutputBytes and Truncated, for a harness with no model
+	// (Info.NoModel): the end of what it wrote to stdout and stderr together,
+	// at most NoModelOutput bytes, all the bytes it wrote, and whether any
+	// bytes were cut before the kept end. Its result.
 	Output      string
 	OutputBytes int64
+	Truncated   bool
 }
 
 // NoModelOutput bounds the end of a no-model turn's output its result keeps,
 // as a command's was (16 KiB).
 const NoModelOutput = 16 << 10
+
+// keepNoModelOutput keeps the end of a no-model turn's output (at most
+// NoModelOutput bytes after UTF-8 replacement), replacing invalid UTF-8 bytes
+// with U+FFFD as error tails do, dropping a cut first word that may be part of
+// a secret, and reporting whether any bytes were dropped.
+func keepNoModelOutput(b []byte, total int64) (output string, outputBytes int64, truncated bool) {
+	over := len(b) > NoModelOutput
+	cut := over && b[len(b)-NoModelOutput-1] != '\n'
+	if over {
+		b = b[len(b)-NoModelOutput:]
+	}
+	dropped := total > int64(len(b))
+	s := strings.ToValidUTF8(string(b), "\uFFFD")
+	// Replacement can expand invalid bytes up to 3x, so enforce NoModelOutput
+	// on the final UTF-8 string too (on a rune boundary).
+	if len(s) > NoModelOutput {
+		n := len(s) - NoModelOutput
+		for n < len(s) && !utf8.RuneStart(s[n]) {
+			n++
+		}
+		cut = s[n-1] != '\n'
+		s = s[n:]
+		dropped = true
+	}
+	output = redact.CutStart(s, cut)
+	return output, total, dropped || len(output) < len(s)
+}
 
 // Done is closed once the turn's run.ended is stored.
 func (t *Turn) Done() <-chan struct{} { return t.done }
@@ -1724,7 +1754,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		lt.end.finish()
 		// A process the child left behind can keep its output open; the
 		// output is given up on that long after the child exits.
-		copied(e.cfg.OutputGrace)
+		outputCutOff := copied(e.cfg.OutputGrace)
 		// The prompt is the last argument, unless the harness reads it on
 		// stdin; the log never holds it.
 		logged := all
@@ -1818,20 +1848,16 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		// "!" line reads it there; an asked one's result carries it too).
 		var output string
 		var outputBytes int64
+		var outputTruncated bool
 		if noModel {
 			b, _ := out.Bytes()
-			// A start cut inside a line may be the end of a key: its first
-			// word goes.
-			cut := len(b) > NoModelOutput && b[len(b)-NoModelOutput-1] != '\n'
-			if len(b) > NoModelOutput {
-				b = b[len(b)-NoModelOutput:]
-			}
-			output, outputBytes = redact.CutStart(strings.ToValidUTF8(string(b), ""), cut), wrote.n.Load()
+			output, outputBytes, outputTruncated = keepNoModelOutput(b, wrote.n.Load())
+			outputTruncated = outputTruncated || outputCutOff
 		}
 		if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunEnded,
 			Time: ended.UTC(), Session: t.session, Turn: t.id, Hold: holdID, ExitCode: &code, ResumeID: ids.ID(),
 			Unsettled: unsettled, Stopped: stopped, Lingered: lingered && !stopped, ErrorTail: tail, State: state, Error: why, ErrorOf: whose,
-			Output: output, OutputBytes: outputBytes, Resources: ResourcesOf(cmd.ProcessState)}); err != nil {
+			Output: output, OutputBytes: outputBytes, Truncated: outputTruncated, Resources: ResourcesOf(cmd.ProcessState)}); err != nil {
 			// The session reads open until the next start.
 			e.cfg.Logf("run.unclosed session=%s turn=%s hold=%s reason=store", t.session, t.id, holdID)
 		}
@@ -1848,7 +1874,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.endTurnTemp(turnTemp)
 		e.runs.release(cmd, t.session)
 		res.end = Ended{ExitCode: code, Stopped: stopped, Unsettled: unsettled}
-		res.end.Output, res.end.OutputBytes = output, outputBytes
+		res.end.Output, res.end.OutputBytes, res.end.Truncated = output, outputBytes, outputTruncated
 		close(res.done)
 	}()
 	return res, nil
@@ -2092,26 +2118,31 @@ func (p *outputPipes) closeReaders() { p.outR.Close(); p.errR.Close() }
 
 // copy copies the child's stdout to stdout and its stderr to stderr. The
 // function it returns waits up to grace for both to end, then closes the
-// pipes, and returns once nothing more is written.
-func (p *outputPipes) copy(stdout, stderr io.Writer) func(grace time.Duration) {
-	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(stdout, p.outR); done <- struct{}{} }()
-	go func() { _, _ = io.Copy(stderr, p.errR); done <- struct{}{} }()
-	return func(grace time.Duration) {
+// pipes, returns once nothing more is written, and reports whether grace
+// expired before a reader finished cleanly.
+func (p *outputPipes) copy(stdout, stderr io.Writer) func(grace time.Duration) bool {
+	done := make(chan error, 2)
+	go func() { _, err := io.Copy(stdout, p.outR); done <- err }()
+	go func() { _, err := io.Copy(stderr, p.errR); done <- err }()
+	return func(grace time.Duration) bool {
 		timer := time.NewTimer(grace)
 		defer timer.Stop()
 		for n := 0; n < 2; n++ {
 			select {
 			case <-done:
 			case <-timer.C:
-				p.closeReaders() // each copy then ends with an error
+				p.closeReaders() // each copy still running then ends with an error
+				cutOff := false
 				for ; n < 2; n++ {
-					<-done
+					if err := <-done; err != nil {
+						cutOff = true
+					}
 				}
-				return
+				return cutOff
 			}
 		}
 		p.closeReaders()
+		return false
 	}
 }
 

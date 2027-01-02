@@ -740,3 +740,31 @@ func TestLastAnswer(t *testing.T) {
 		}
 	}
 }
+
+func TestTurnOutputTruncatedFromRunEnded(t *testing.T) {
+	s := newStore(t)
+	zero := 0
+	mustAppend(t, s, started("s1", "t_cut", "big"))
+	mustAppend(t, s, runOpened("s1", "t_cut", "h1"))
+	endCut := runClosed("s1", "t_cut", "h1", &zero)
+	endCut.Output, endCut.OutputBytes, endCut.Truncated = "tail\n", 99999, true
+	mustAppend(t, s, endCut)
+
+	mustAppend(t, s, started("s1", "t_whole", "utf8"))
+	mustAppend(t, s, runOpened("s1", "t_whole", "h2"))
+	endWhole := runClosed("s1", "t_whole", "h2", &zero)
+	endWhole.Output, endWhole.OutputBytes = "caf\uFFFD 42\n", 8
+	mustAppend(t, s, endWhole)
+
+	l, err := s.Turns(TurnQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := byID(l)
+	if !m["t_cut"].Truncated || m["t_cut"].OutputBytes != 99999 {
+		t.Errorf("cut turn: truncated=%v output_bytes=%d, want true and 99999", m["t_cut"].Truncated, m["t_cut"].OutputBytes)
+	}
+	if m["t_whole"].Truncated || m["t_whole"].OutputBytes != 8 {
+		t.Errorf("whole turn: truncated=%v output_bytes=%d, want false and 8", m["t_whole"].Truncated, m["t_whole"].OutputBytes)
+	}
+}

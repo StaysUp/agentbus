@@ -668,8 +668,14 @@ func CommandPrompt(j Job) string {
 // result r keeps it, and, when it wrote more, how much of it that is. The notice
 // to its asker and its turn's last reply (replyOf) both take it from here.
 func commandOutput(r Result) (out, cut string) {
-	if r.OutputBytes > int64(len(r.Output)) {
+	switch {
+	case r.OutputBytes > int64(len(r.Output)) && !(!r.Truncated && r.OutputBytes <= MaxCommandOutput && strings.ContainsRune(r.Output, '\uFFFD')):
+		// Keep the plain cut sentence whenever bytes were cut. Only skip it
+		// for untruncated results within MaxCommandOutput containing U+FFFD,
+		// where replacing invalid UTF-8 bytes can shorten Output below OutputBytes.
 		cut = fmt.Sprintf("the last %d of %d bytes", len(r.Output), r.OutputBytes)
+	case r.Truncated:
+		cut = fmt.Sprintf("truncated; %d bytes read in all", r.OutputBytes)
 	}
 	return strings.ReplaceAll(strings.ToValidUTF8(r.Output, ""), "\x00", ""), cut
 }
@@ -705,6 +711,10 @@ func commandPrompt(j Job, line, path string, ran time.Duration) string {
 			b.WriteString("\nIts output:\n\n")
 		}
 		b.WriteString(quoteBlock(out))
+	} else if r.Truncated {
+		fmt.Fprintf(&b, "\nIts output was truncated and no output was retained (%d bytes read in all).\n", r.OutputBytes)
+	} else if r.OutputBytes > 0 {
+		fmt.Fprintf(&b, "\nIts output was not retained (%d bytes read in all).\n", r.OutputBytes)
 	} else if r.ExitCode != nil {
 		b.WriteString("\nIt wrote no output.\n")
 	}

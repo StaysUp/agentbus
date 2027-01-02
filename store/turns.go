@@ -72,10 +72,12 @@ type Turn struct {
 	// ErrorOf is who wrote Error, for a runner's finish.
 	ErrorOf   *event.ErrorOf `json:"-"`
 	ErrorTail string         `json:"error_tail,omitempty" doc:"A run's turn whose agent exited with an error: the last lines it wrote to stderr, from its run.ended (at most 20 lines and 2 KiB, every credential AgentBus handled hidden). An error it wrote on its stdout instead (claude's result with is_error) is the last here, within the same bounds, when error does not hold it whole."`
-	// OutputBytes: how much a turn with no model's command line wrote, from
-	// its run.ended. The output itself is text, which the list never carries:
+	// OutputBytes and Truncated: how much a turn with no model's command line
+	// wrote, and whether bytes were cut before the kept end, from its
+	// run.ended. The output itself is text, which the list never carries:
 	// the single turn reads it (TurnOutput).
-	OutputBytes int64 `json:"output_bytes,omitempty" doc:"A turn with no model (agent shell), once it ended: all the bytes its command line wrote to stdout and stderr, kept or not. GET /api/v0/turns/{id} gives the end of it in output. Absent for any other turn, and for one that wrote nothing."`
+	OutputBytes int64 `json:"output_bytes,omitempty" doc:"A turn with no model (agent shell), once it ended: all the bytes read from stdout and stderr, kept or not. GET /api/v0/turns/{id} gives the end of it in output. Absent for any other turn, and for one that wrote nothing."`
+	Truncated   bool  `json:"truncated,omitempty" doc:"A turn with no model (agent shell), once it ended: some output was cut before the kept end in output (or unread after OutputGrace). Absent when kept whole, on older records (which does not prove completeness), and for any other turn."`
 	// Resources, from its run.ended: what the turn's own processes used, as
 	// its runner read it (run.ResourcesOf). Nil when no run.ended carries it.
 	Resources *event.Resources `json:"resources,omitempty" doc:"A run's turn, once its agent exited: the CPU time and peak memory of its agent's own processes, from its run.ended (see that event's resources for exactly what is counted). It appears once the agent exits. Absent while it works, and when its runner never had the agent's process state, as for a turn whose runner was lost: unknown, never zero. Recorded only: nothing limits, schedules or places a turn by it."`
@@ -325,7 +327,7 @@ func turnTotalsSQL(n int) string {
 			json_extract(e.data, '$.usage.output_incomplete') AS output_incomplete,
 			json_extract(e.data, '$.cost_usd') AS cost_usd,
 			COALESCE(json_extract(e.data, '$.cost_complete'), 0) AS cost_complete,
-			NULL AS exit_code, NULL AS error, NULL AS error_tail, NULL AS output_bytes, NULL AS stopped, NULL AS unsettled, NULL AS resources
+			NULL AS exit_code, NULL AS error, NULL AS error_tail, NULL AS output_bytes, NULL AS truncated, NULL AS stopped, NULL AS unsettled, NULL AS resources
 			FROM pick CROSS JOIN events e INDEXED BY events_replies ON e.kind = 'model.responded'
 				AND e.session = pick.session AND e.turn = pick.turn AND e.seq <= (SELECT hi FROM bound)
 		UNION ALL
@@ -335,6 +337,7 @@ func turnTotalsSQL(n int) string {
 			CASE WHEN e.kind = 'run.ended' THEN ` + errorSQL("e") + ` END AS error,
 			CASE WHEN e.kind = 'run.ended' THEN COALESCE(json_extract(e.data, '$.error_tail'), '') END AS error_tail,
 			CASE WHEN e.kind = 'run.ended' THEN json_extract(e.data, '$.output_bytes') END AS output_bytes,
+			CASE WHEN e.kind = 'run.ended' THEN json_extract(e.data, '$.truncated') END AS truncated,
 			CASE WHEN e.kind = 'run.ended' THEN json_extract(e.data, '$.stopped') END AS stopped,
 			CASE WHEN e.kind = 'run.ended' THEN json_extract(e.data, '$.unsettled') END AS unsettled,
 			CASE WHEN e.kind = 'run.ended' THEN json_extract(e.data, '$.resources') END AS resources
@@ -353,7 +356,7 @@ func turnTotalsSQL(n int) string {
 			SUM(kind = 'run.started'),
 			SUM(kind = 'run.ended'),
 			MAX(CASE WHEN kind = 'run.ended' THEN time END),
-			MAX(exit_code), MAX(error), MAX(error_tail), MAX(output_bytes),
+			MAX(exit_code), MAX(error), MAX(error_tail), MAX(output_bytes), COALESCE(MAX(truncated), 0),
 			COALESCE(MAX(stopped), 0), COALESCE(MAX(unsettled), 0), MAX(resources),
 			MAX(CASE WHEN kind = 'turn.completed' THEN time END),
 			(SELECT json_extract(e2.data, '$.outcome') FROM events e2 INDEXED BY events_turn_kind
@@ -490,7 +493,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 	for rows.Next() {
 		var session, turn string
 		var withUsage, usageMissing, costMissing, opened, closed int
-		var outputIncomplete, stopped, unsettled bool
+		var outputIncomplete, outputTruncated, stopped, unsettled bool
 		var u event.Usage
 		var cost float64
 		var closedAt, exitCode, completedAt sql.NullInt64
@@ -501,7 +504,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 			&u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheWriteTokens,
 			&u.CacheWrite5mTokens, &u.CacheWrite1hTokens, &u.CacheWrite30mTokens, &u.CacheWrite12hTokens,
 			&outputIncomplete, &cost, &costMissing,
-			&opened, &closed, &closedAt, &exitCode, &closeErr, &errTail, &outputBytes, &stopped, &unsettled, &resources, &completedAt, &outcome); err != nil {
+			&opened, &closed, &closedAt, &exitCode, &closeErr, &errTail, &outputBytes, &outputTruncated, &stopped, &unsettled, &resources, &completedAt, &outcome); err != nil {
 			return list, fmt.Errorf("store: read turns: %w", err)
 		}
 		i, ok := at[key{session, turn}]
@@ -529,6 +532,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 			t.errorIn(closeErr)
 			t.ErrorTail = errTail.String
 			t.OutputBytes = outputBytes.Int64
+			t.Truncated = outputTruncated
 			if resources.Valid {
 				var r event.Resources
 				if json.Unmarshal([]byte(resources.String), &r) == nil {

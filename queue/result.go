@@ -31,6 +31,7 @@ type Result struct {
 	// person or an agent stopped it.
 	Output      string `json:"output,omitempty"`
 	OutputBytes int64  `json:"output_bytes,omitempty"`
+	Truncated   bool   `json:"truncated,omitempty"`
 	TimedOut    bool   `json:"timed_out,omitempty"`
 	DurationMS  int64  `json:"duration_ms,omitempty"`
 	// Refused: why the turn did not start, and the status that says what
