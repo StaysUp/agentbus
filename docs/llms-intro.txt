@@ -88,11 +88,11 @@ Inside a turn: never wait for a turn you asked for. Its result comes to you.
 
 ## Ask another agent
 
-Inside a turn: you have more tools for this; each describes itself. `ask_agent` asks one. With no
-place named, it works in an empty scratch and sees none of your files: send
-`folder` or `scratch: asker` to share them, or push a branch.
-`start_agent` starts one on work of its own, which never holds up your session. To have work checked, ask a reviewer with `ask_agent` and name what to review, such as
-"review PR #12 at commit abc123", best another vendor's model. Say what you started, then end your turn.
+Inside a turn: `ask_agent` with no place uses empty scratch without your files.
+For independent review ask a reviewer there, naming a pushed commit; a different vendor is best.
+`folder` or `scratch: asker` shares live files. `start_agent` runs beside you in the same folder; edits land there.
+For separate edits the person prepares a Git worktree, starts a session on its folder and reviews its diff
+before merging. A separate folder is not a security boundary. Set `timeout_minutes` and end your turn.
 **Each result comes back to your session as a later turn**, once. These are not your harness's own
 subagents. When you need an answer from the person, ask it in your reply.
 
