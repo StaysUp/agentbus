@@ -47,6 +47,30 @@ const (
 	FormatGemini = "gemini"
 )
 
+// TakesFile says an agent of this harness may be given a file at p, a relative
+// path below ConfigDir with no part that is empty or starts with a dot
+// (homefiles.CheckFiles): any .md file, as its instructions and its memory are,
+// and any file in a skill's own folder.
+func (i Info) TakesFile(p string) bool {
+	if i.Instructions == "" {
+		return false
+	}
+	if strings.HasSuffix(p, ".md") {
+		return true
+	}
+	rest, ok := strings.CutPrefix(p, i.Skills+"/")
+	skill, file, in := strings.Cut(rest, "/")
+	return ok && in && skill != "" && file != ""
+}
+
+// FilesTaken says in words which files TakesFile takes.
+func (i Info) FilesTaken() string {
+	if i.Instructions == "" {
+		return i.Label + " takes no files"
+	}
+	return i.Label + " takes " + i.Instructions + ", other .md files, and any file in " + i.Skills + "/<name>/"
+}
+
 // InstallHint is what to install and how, for a reply: Product, then the
 // vendor's command in brackets when there is one.
 func (i Info) InstallHint() string {
@@ -131,6 +155,12 @@ type Info struct {
 	// settings, memory, plugins and transcripts there only, whatever the
 	// runner's own environment says.
 	ConfigEnv, ConfigDir string
+	// Instructions is the file the harness reads its standing instructions from,
+	// and Skills the folder that holds its skills, each in a folder of its own.
+	// Both are below ConfigDir. An agent's files may be these and .md files
+	// (TakesFile), and nothing else there, so a login or a setting is never
+	// written.
+	Instructions, Skills string
 	// SlashCommands says the harness runs a prompt that starts with "/" as a
 	// command of its own, so what is put before such a prompt makes it plain text.
 	SlashCommands bool

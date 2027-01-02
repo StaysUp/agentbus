@@ -46,6 +46,8 @@ func (claude) Info() Info {
 		// Claude Code keeps its settings, memory, plugins, transcripts and
 		// .claude.json under CLAUDE_CONFIG_DIR when it is set.
 		ConfigEnv: "CLAUDE_CONFIG_DIR", ConfigDir: ".claude",
+		// Claude Code 2.1.358 reads both there.
+		Instructions: "CLAUDE.md", Skills: "skills",
 		// A resumed conversation keeps the appended system prompt it began with: with
 		// another file in --append-system-prompt-file, or none, the model still got
 		// the first, or none when it began with none. It is given the tool server's

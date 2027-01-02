@@ -73,6 +73,8 @@ func (codex) Info() Info {
 		// codex keeps its config.toml, sign-in, sessions and memories
 		// under CODEX_HOME, which must exist.
 		ConfigEnv: "CODEX_HOME", ConfigDir: ".codex",
+		// codex-cli 0.164.0 reads both there.
+		Instructions: "AGENTS.md", Skills: "skills",
 		// A resumed conversation keeps the developer_instructions it began with and
 		// drops the ones of -c: another text, or none, changed nothing in the model's
 		// input. The tool server's instructions are read anew on each run. codex exec
