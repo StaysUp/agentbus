@@ -22,6 +22,13 @@ func (m *Meter) Read(n int64) {
 	m.bytes.Add(n)
 }
 
+// Add counts reads reads of bytes bytes in all, as of a build a call
+// waited for (replay's shared build).
+func (m *Meter) Add(reads, bytes int64) {
+	m.reads.Add(reads)
+	m.bytes.Add(bytes)
+}
+
 // Reads is the reads counted and their bytes.
 func (m *Meter) Reads() (reads, bytes int64) { return m.reads.Load(), m.bytes.Load() }
 
