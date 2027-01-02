@@ -14,6 +14,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/clock"
@@ -43,26 +45,29 @@ func (s *Server) NewJoinCode(by *queue.By, machine string) string {
 // enroll or a sign-in (checkEnroll).
 const MaxRunnerName = 128
 
-// RunnerNameOK says name passes control's checks of a machine's name: an
-// enroll's 1 to MaxRunnerName bytes (checkEnroll), and a join's no ASCII
-// control character (checkName). It must be UTF-8 too: the runner sends it
-// in JSON, which writes each invalid byte as U+FFFD, three bytes, so control
-// would read another name, or a longer one (found in review on #813: 43
-// bytes of 0xff arrived as 129). up and join check a -name with it before
-// they send it.
+// RunnerNameOK says name passes control's checks of a machine's name:
+// 1 to MaxRunnerName bytes of non-blank valid UTF-8 with no control,
+// line-break, direction, or zero-width characters (checkEnroll, checkName).
+// up and join check a -name with it before they send it, and control checks it
+// on both enroll and join.
 func RunnerNameOK(name string) bool {
 	return name != "" && len(name) <= MaxRunnerName && utf8.ValidString(name) && checkName(name)
 }
 
-// checkName refuses a name with a control character: the Machines page
-// shows it.
+// checkName refuses invalid UTF-8, blank names, control characters (C0, DEL,
+// C1), line/paragraph separators, bidirectional formatting controls, and
+// zero-width characters: the Machines page shows it.
 func checkName(name string) bool {
-	for _, r := range name {
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
+	if !utf8.ValidString(name) || strings.TrimSpace(name) == "" {
+		return false
 	}
-	return true
+	return !strings.ContainsFunc(name, func(r rune) bool {
+		return unicode.IsControl(r) ||
+			(r >= 0x2028 && r <= 0x202E) ||
+			(r >= 0x2066 && r <= 0x2069) ||
+			r == 0x061C || r == 0x200B || r == 0x200E || r == 0x200F || r == 0x2060 || r == 0xFEFF ||
+			r == utf8.RuneError // what JSON decoding makes of an invalid byte
+	})
 }
 
 // join lets in the machine that brings a join code. The code is used up first,
@@ -82,9 +87,6 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case !checkName(b.Name):
-		fail(w, http.StatusBadRequest, "name must have no control characters")
-		return
 	case b.Capabilities == nil || b.Capabilities.Machine == "":
 		fail(w, http.StatusBadRequest, "a machine that joins must name itself (capabilities.machine)")
 		return

@@ -2,6 +2,8 @@ package jobs
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -170,5 +172,54 @@ func TestEnrollTokenStillWorks(t *testing.T) {
 	var tw TakenWork
 	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &tw); code != 200 || tw.Job == nil {
 		t.Fatalf("take: %d", code)
+	}
+}
+
+// A name that could hide or forge text on the Machines page is refused on both
+// ways in, before the join code or the enrollment token is used up.
+func TestRunnerNameCharacters(t *testing.T) {
+	srv, s, _ := loginEnv(t, filepath.Join(t.TempDir(), "jobs.db"), newClock())
+	join := s.NewJoinCode(nil, "")
+	for _, name := range []string{
+		"bad\nname", "bell\x07", "esc\x1b[31m", "nul\x00", "del\x7f", "tab\tname",
+		"c1\u009b31m", "nel\u0085line", "osc\u009d0;fake",
+		"ls\u2028line", "ps\u2029para",
+		"rlo\u202efake", "lre\u202afake\u202c", "iso\u2066fake\u2069", "alm\u061c", "lrm\u200e", "rlm\u200f",
+		"   ", "\u00a0",
+		"zwsp\u200bname", "\u2060", "wj\u2060name", "bom\ufeffname",
+		"b\xff", // sent as U+FFFD
+	} {
+		b := joinBody(join)
+		b.Name = name
+		if code := send(t, srv, "", "POST", "/api/v0/runner/join", b, nil); code != 400 {
+			t.Errorf("join as %q: %d, want 400", name, code)
+		}
+		if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: name, Protocol: ProtocolVersion}, nil); code != 400 {
+			t.Errorf("register as %q: %d, want 400", name, code)
+		}
+	}
+	// The raw byte, which json.Marshal never sends.
+	resp, err := http.Post(srv.URL+"/api/v0/runner/join", "application/json", strings.NewReader(
+		fmt.Sprintf("{\"name\":\"b\xff\",\"protocol\":%d,\"join_code\":%q,\"capabilities\":{\"machine\":%q}}", ProtocolVersion, join, testConnector)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Errorf("join with a raw invalid byte: %d, want 400", resp.StatusCode)
+	}
+
+	for i, name := range []string{"laptop-01", "studio mac", "🖥️-mac", "👨\u200d👩\u200d👧-mac", "خادم-1"} {
+		b := joinBody(join)
+		if i > 0 {
+			b.JoinCode = s.NewJoinCode(nil, "")
+		}
+		b.Name, b.Capabilities.Machine = name, fmt.Sprintf("con_%016x", i+1)
+		if code := send(t, srv, "", "POST", "/api/v0/runner/join", b, nil); code != 201 {
+			t.Errorf("join as %q: %d, want 201", name, code)
+		}
+	}
+	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "studio mac", Protocol: ProtocolVersion}, nil); code != 201 {
+		t.Errorf("register after the refused names: %d, want 201", code)
 	}
 }

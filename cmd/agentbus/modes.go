@@ -71,7 +71,7 @@ func (c config) modeName() string {
 }
 
 // nameRule is what up and join say of a -name jobs.RunnerNameOK refuses.
-var nameRule = "-name must be 1 to " + strconv.Itoa(jobs.MaxRunnerName) + " bytes of UTF-8 with no ASCII control characters"
+var nameRule = "-name must be 1 to " + strconv.Itoa(jobs.MaxRunnerName) + " bytes of non-blank UTF-8 with no control or direction characters"
 
 // nameOK says a -name is left out (the host name) or passes
 // jobs.RunnerNameOK.
