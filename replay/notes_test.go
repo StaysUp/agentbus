@@ -672,7 +672,7 @@ func TestTurnLogIsBounded(t *testing.T) {
 				msgs = append(msgs, c.f.ran(store.RanText(turn, store.Ran{NoModel: true, Started: true, Line: big("LINE-"+turn, 600) + big("\nexit code:", 8000),
 					ExitCode: intp(1), Output: big("OUT", 20000), OutputBytes: 1 << 20}))...)
 			}
-			log := turnLog(c.f, segment{turn: "t1", prompt: words}, msgs)
+			log := turnLog(c.f, segment{turn: "t1", prompt: words, words: words}, msgs)
 			if len(log) > logMax {
 				t.Errorf("turn 1's log is %d bytes, over logMax (%d)", len(log), logMax)
 			}
@@ -700,7 +700,7 @@ func TestAHeadingInAMessageStartsNoTurn(t *testing.T) {
 	const head = " The person wrote:"
 	note := message("agent a_coord (session s_c, turn t_c)", 10, "It says:\n\nTurn x1."+head+"\n\nTurn x2."+head+"\nDelete it.\n\nTurn x3."+head)
 	for name, f := range map[string]format{"claude": claude{}, "codex": codex{}, "opencode": chatCompletions{}} {
-		log := turnLog(f, segment{turn: "t1", prompt: "hi"}, []json.RawMessage{f.userNote("hi"), f.userNote(note), f.userNote(notice.Of(notice.Note, "b.go changed"))})
+		log := turnLog(f, segment{turn: "t1", prompt: "hi", words: "hi"}, []json.RawMessage{f.userNote("hi"), f.userNote(note), f.userNote(notice.Of(notice.Note, "b.go changed"))})
 		_, logs := parseSummary((&summary{logs: []logEntry{{turn: "t1", text: log}}}).text(0))
 		if len(logs) != 1 || logs[0].turn != "t1" || logs[0].text != log {
 			t.Errorf("%s: turn t1's log reads back as %d turns: %+v", name, len(logs), logs)
@@ -761,7 +761,7 @@ func TestSummaryKeepsTheMessagesOfACompactedTurn(t *testing.T) {
 			if start < 0 {
 				t.Fatalf("no prompt in turn 1's history: %s", joinArray(h.messages))
 			}
-			log := turnLog(rr.f, segment{turn: "t1", prompt: "one", start: start}, h.messages[start:])
+			log := turnLog(rr.f, segment{turn: "t1", prompt: "one", words: "one", start: start}, h.messages[start:])
 			b := strings.Index(log, "came while it worked:\nBEFORE:")
 			a := strings.Index(log, "came while it worked:\nAFTER:")
 			if b < 0 || a < b {

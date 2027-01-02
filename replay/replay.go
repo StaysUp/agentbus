@@ -52,7 +52,7 @@ import (
 
 // Source is what a Replayer reads: the store.
 type Source interface {
-	TurnStart(session, turn string) (prompt, replayFrom string, transcript, found bool, err error)
+	TurnStart(session, turn string) (prompt string, context int, replayFrom string, transcript, found bool, err error)
 	TurnBudget(session, turn string) (share float64, found bool, err error)
 	SessionTurns(session string) ([]string, error)
 	TurnCalls(session, turn string) ([]store.Call, error)
@@ -246,6 +246,9 @@ const notFinished = "Not finished: the turn was interrupted before this tool's r
 
 type turnInfo struct {
 	turn, prompt, from string
+	// words is the end of prompt that the person wrote: what the turn was told
+	// comes before it (turn.started's context).
+	words string
 	// transcript: the turn got the earlier turns as text in its prompt, so
 	// no earlier history stands behind it (another harness's, perhaps).
 	transcript bool
@@ -399,11 +402,11 @@ func (r *Replayer) turn(session, turn string) (turnInfo, error) {
 	if ok {
 		return ti, nil
 	}
-	p, from, transcript, found, err := r.src.TurnStart(session, turn)
+	p, context, from, transcript, found, err := r.src.TurnStart(session, turn)
 	if err != nil {
 		return ti, err
 	}
-	ti = turnInfo{turn: turn, prompt: p, from: from, transcript: transcript, found: found}
+	ti = turnInfo{turn: turn, prompt: p, words: p[min(max(context, 0), len(p)):], from: from, transcript: transcript, found: found}
 	if found {
 		b, ok, err := r.src.TurnBudget(session, turn)
 		if err != nil {

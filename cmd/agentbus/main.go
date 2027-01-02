@@ -1394,7 +1394,7 @@ func start(c config) (*service, error) {
 	// gateway its agent calls (gateway offLine): own replay reads it the
 	// same way.
 	turnPrompt := func(session, turn string) (string, bool) {
-		p, _, _, found, err := replaySrc.TurnStart(session, turn)
+		p, _, _, _, found, err := replaySrc.TurnStart(session, turn)
 		return p, found && err == nil
 	}
 	for _, g := range gws {

@@ -1,7 +1,6 @@
 package replay
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -49,12 +48,33 @@ func TestToldTurnsAreReplayed(t *testing.T) {
 	})
 }
 
-// The log of an older turn holds the person's words, not the rules before them:
-// those could fill all the log keeps, and the person did not write them.
-func TestTheLogHoldsThePersonsWords(t *testing.T) {
-	words := notice.Told(strings.Repeat("A long rule. ", 1000)) + "List the files."
-	log := turnLog(chatCompletions{}, segment{turn: "t1", prompt: words}, []json.RawMessage{json.RawMessage(chatUser(words)), json.RawMessage(chatAsst)})
-	if !strings.Contains(log, "The person wrote:\nList the files.") || strings.Contains(log, "A long rule") {
-		t.Errorf("%.300s", log)
+// A shortened history shows the person's words of an older turn, whatever the texts
+// around them hold: a role with the line that ends what a turn is told, and a prompt
+// that quotes a whole notice. The record says where the words begin.
+func TestAShortenedHistoryShowsThePersonsWords(t *testing.T) {
+	told := notice.Told("You are the agent. " + strings.TrimSpace(notice.Told("A quoted notice.")) + "\n\nThis is still the role.")
+	for _, c := range []struct{ name, told, quoted string }{
+		{"the closing line in a role", told, ""},
+		{"a quoted notice in a prompt", "", notice.Told("Quoted by the person.")},
+		{"both", told, notice.Told("Quoted by the person.")},
+	} {
+		for _, s := range []session{claudeSession, codexSession, chatSession} {
+			t.Run(c.name+"/"+s.name, func(t *testing.T) {
+				s.told, s.quoted = c.told, c.quoted
+				ps := s.run(t, 16, 12000)
+				var b strings.Builder
+				for _, m := range ps[len(ps)-1].first {
+					b.Write(m)
+				}
+				raw := b.String()
+				in := func(x string) string { q := jsonQuote(x); return q[1 : len(q)-1] }
+				if !strings.Contains(raw, in("The person wrote:\n"+c.quoted+turnPrompt(8))) {
+					t.Errorf("turn 8's words are not in its log: %.3000s", raw)
+				}
+				if strings.Contains(raw, in("The person wrote:\nThis is still the role.")) || c.told != "" && strings.Contains(raw, in("The person wrote:\n"+c.told)) {
+					t.Error("the log takes what the turn was told for the person's words")
+				}
+			})
+		}
 	}
 }

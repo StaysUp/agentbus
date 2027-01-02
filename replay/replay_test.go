@@ -19,6 +19,7 @@ import (
 
 type fakeTurn struct {
 	prompt, from string
+	context      int // how many bytes of prompt come before the person's words
 	transcript   bool
 	exchanges    []store.Call // newest first
 	incomplete   bool
@@ -40,9 +41,9 @@ func newSource() *fakeSource {
 	return &fakeSource{turns: map[string]fakeTurn{}, calls: map[string]store.CallContext{}, replies: map[string]body.Reply{}}
 }
 
-func (f *fakeSource) TurnStart(_, turn string) (string, string, bool, bool, error) {
+func (f *fakeSource) TurnStart(_, turn string) (string, int, string, bool, bool, error) {
 	t, ok := f.turns[turn]
-	return t.prompt, t.from, t.transcript, ok, nil
+	return t.prompt, t.context, t.from, t.transcript, ok, nil
 }
 func (f *fakeSource) TurnBudget(_, turn string) (float64, bool, error) {
 	t, ok := f.turns[turn]

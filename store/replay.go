@@ -17,21 +17,21 @@ import (
 
 // TurnStart reads the turn.started of (session, turn): the prompt its agent
 // got and the earlier turn it replays, if any. The prompt is the person's
-// words, after the earlier turns' transcript when the turn got one (its
-// context; transcript says its continuity is transcript). found is false
-// when there is none.
-func (s *Store) TurnStart(session, turn string) (prompt, replayFrom string, transcript, found bool, err error) {
+// words, after what the turn was told and the earlier turns' transcript when it
+// got them (its context, the first context bytes of prompt; transcript says its
+// continuity is transcript). found is false when there is none.
+func (s *Store) TurnStart(session, turn string) (prompt string, context int, replayFrom string, transcript, found bool, err error) {
 	var p, r, c, k sql.NullString
 	err = s.r.QueryRow(`SELECT json_extract(data, '$.text'), json_extract(data, '$.replay_from'), json_extract(data, '$.context'),
 		json_extract(data, '$.continuity')
 		FROM events WHERE session = ? AND turn = ? AND kind = 'turn.started' ORDER BY seq LIMIT 1`, session, turn).Scan(&p, &r, &c, &k)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", false, false, nil
+		return "", 0, "", false, false, nil
 	}
 	if err != nil {
-		return "", "", false, false, fmt.Errorf("store: read a turn: %w", err)
+		return "", 0, "", false, false, fmt.Errorf("store: read a turn: %w", err)
 	}
-	return c.String + p.String, r.String, k.String == "transcript", true, nil
+	return c.String + p.String, len(c.String), r.String, k.String == "transcript", true, nil
 }
 
 // TurnBudget reads the history budget (session, turn) started under, from its

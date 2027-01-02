@@ -152,8 +152,9 @@ func (r *Replayer) budgetShare() float64 {
 
 // segment is one turn's part of a history: from the person's message on.
 type segment struct {
-	turn, prompt string
-	start        int
+	// prompt is the turn's whole message, and words the person's own in it.
+	turn, prompt, words string
+	start               int
 }
 
 // fit is h within the budget for a turn on model, share of its window, and
@@ -403,7 +404,7 @@ func (r *Replayer) segments(session, from string, msgs []json.RawMessage) []segm
 		}
 		for i := end - 1; i >= 0; i-- {
 			if r.f.isPrompt(msgs[i], ti.prompt) {
-				segs = append(segs, segment{turn: t, prompt: ti.prompt, start: i})
+				segs = append(segs, segment{turn: t, prompt: ti.prompt, words: ti.words, start: i})
 				end = i
 				break
 			}
@@ -724,7 +725,7 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 		calls = append(calls, c...)
 	}
 	var b strings.Builder
-	b.WriteString("Turn " + s.turn + ". The person wrote:\n" + clipLong(strings.TrimSpace(notice.AfterTold(s.prompt))))
+	b.WriteString("Turn " + s.turn + ". The person wrote:\n" + clipLong(strings.TrimSpace(s.words)))
 	if len(calls) > 0 {
 		shown := calls
 		if len(shown) > summaryCalls {

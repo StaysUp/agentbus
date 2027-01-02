@@ -29,7 +29,7 @@ import (
 // HistoryReader is the record a runner's reads are answered from: control's
 // store.
 type HistoryReader interface {
-	TurnStart(session, turn string) (prompt, replayFrom string, transcript, found bool, err error)
+	TurnStart(session, turn string) (prompt string, context int, replayFrom string, transcript, found bool, err error)
 	TurnBudget(session, turn string) (share float64, found bool, err error)
 	SessionTurns(session string) ([]string, error)
 	TurnCalls(session, turn string) ([]store.Call, error)
@@ -122,7 +122,9 @@ type HistoryAnswer struct {
 
 // TurnStartValue is turn_start's value.
 type TurnStartValue struct {
-	Prompt     string `json:"prompt"`
+	Prompt string `json:"prompt"`
+	// Context is how many bytes of Prompt come before the person's own words.
+	Context    int    `json:"context,omitempty"`
 	ReplayFrom string `json:"replay_from,omitempty"`
 	Transcript bool   `json:"transcript,omitempty"`
 }
@@ -220,7 +222,7 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 	switch b.Op {
 	case ReadTurnStart:
 		var t TurnStartValue
-		t.Prompt, t.ReplayFrom, t.Transcript, a.Found, err = h.TurnStart(sess, turn)
+		t.Prompt, t.Context, t.ReplayFrom, t.Transcript, a.Found, err = h.TurnStart(sess, turn)
 		v = t
 	case ReadTurnBudget:
 		var share float64

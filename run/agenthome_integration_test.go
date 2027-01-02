@@ -77,7 +77,7 @@ func TestAgyResumesOnlyFromTheHomeItRanIn(t *testing.T) {
 			if resumed := slices.Contains(args, "--conversation"); resumed != c.wantResume {
 				t.Fatalf("--conversation in %q is %v, want %v", args, resumed, c.wantResume)
 			}
-			_, _, transcript, found, err := e.cfg.Store.TurnStart(session, turn.ID)
+			_, _, _, transcript, found, err := e.cfg.Store.TurnStart(session, turn.ID)
 			if err != nil || !found {
 				t.Fatalf("no turn.started: %v", err)
 			}

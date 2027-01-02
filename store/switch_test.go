@@ -64,7 +64,7 @@ func TestSessionAcrossAgents(t *testing.T) {
 		t.Errorf("transcript %+v", tr)
 	}
 
-	if p, _, tr, found, err := s.TurnStart("s", "t2"); err != nil || !found || !tr || p != "[earlier turns]\n\nwhich word?" {
+	if p, before, _, tr, found, err := s.TurnStart("s", "t2"); err != nil || !found || !tr || p != "[earlier turns]\n\nwhich word?" || p[before:] != "which word?" {
 		t.Errorf("turn start %q %v %v %v, want a transcript turn: the context then the words", p, tr, found, err)
 	}
 
