@@ -1523,7 +1523,7 @@ func replayPlan(p replay.Plan, err error) (engine.ReplayPlan, error) {
 	if err != nil {
 		return engine.ReplayPlan{}, err
 	}
-	return engine.ReplayPlan{Turn: p.Turn, Failed: p.Failed, FailedTurn: p.FailedTurn}, nil
+	return engine.ReplayPlan{Turn: p.Turn, Cleared: p.Cleared, Failed: p.Failed, FailedTurn: p.FailedTurn}, nil
 }
 
 // sweep settles expired leases, and delivers the results of asked work, every

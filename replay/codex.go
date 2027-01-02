@@ -108,6 +108,7 @@ func (codex) reply(rep body.Reply, _, unanswered string) ([]json.RawMessage, end
 }
 
 func (codex) prompt(text string) json.RawMessage { return openai.UserMessage(text) }
+func (codex) clears(string) bool                 { return false }
 
 // note is a developer message: the Responses API has no turn order to keep,
 // and a developer message is never taken for the model's own words.

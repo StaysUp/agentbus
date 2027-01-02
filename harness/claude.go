@@ -58,6 +58,7 @@ func (claude) Info() Info {
 		// "/name" runs a command or a skill, also with -p; with text before it the
 		// same words reached the model as they are (2.1.358, 2027-01-01).
 		SlashCommands: true,
+		ClearCommand:  "/clear",
 		// A login of the agent's own (Info.HomeLogin): with
 		// CLAUDE_CONFIG_DIR at the home's config folder, claude keeps its
 		// claude.ai login there, "its own settings, session history, and

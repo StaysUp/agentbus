@@ -50,4 +50,7 @@ func TestReplayPlanSaysWhenAHistoryIsLostForGood(t *testing.T) {
 	if p, err = replayPlan(replay.Plan{Turn: "t1", Failed: "it stopped"}, nil); err != nil || p != (engine.ReplayPlan{Turn: "t1", Failed: "it stopped"}) {
 		t.Errorf("a plan: %+v %v", p, err)
 	}
+	if p, err = replayPlan(replay.Plan{Cleared: true}, nil); err != nil || p != (engine.ReplayPlan{Cleared: true}) {
+		t.Errorf("a cleared plan: %+v %v", p, err)
+	}
 }

@@ -120,3 +120,116 @@ func TestAsTextLostAlwaysSaid(t *testing.T) {
 		t.Errorf("lost, no room for the notice: err %v, want a 413 refusal", err)
 	}
 }
+
+// After /clear on a harness with a verified ClearCommand (Claude Code),
+// asText starts after the last turn that cleared the conversation (#1051).
+// A /clear that failed, crashed/unsettled, had replay.failed, carried text
+// ahead of it, made a main model call (even with empty model), had leading
+// whitespace, or ran on a harness without ClearCommand does not clear earlier turns.
+func TestTranscriptStartsAfterClear(t *testing.T) {
+	t.Parallel()
+	appendEv := func(t *testing.T, st *store.Store, ev event.Event) {
+		t.Helper()
+		if _, _, err := st.Append(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	endClean := func(t *testing.T, st *store.Store, turn string) {
+		t.Helper()
+		zero := 0
+		appendEv(t, st, event.Event{ID: turn + "e", Kind: event.RunEnded, Session: "s", Turn: turn, ExitCode: &zero})
+	}
+	t.Run("nothing after clear gives no continuity", func(t *testing.T) {
+		e, st := transcriptEngine(t, nil)
+		turnWith(t, st, 1, "", "claude", "claude-haiku", "remember PINEAPPLE", "OK")
+		turnWith(t, st, 2, "", "claude", "", "/clear", "")
+		endClean(t, st, "t2")
+		cont, ctx, err := e.asText("s", 10, transcriptRanHead, false)
+		if err != nil || cont != "" || ctx != "" {
+			t.Fatalf("after /clear: continuity %q err %v context %q, want empty", cont, err, ctx)
+		}
+	})
+	t.Run("only turns after the last clear are included", func(t *testing.T) {
+		e, st := transcriptEngine(t, nil)
+		turnWith(t, st, 1, "", "claude", "claude-haiku", "remember PINEAPPLE", "OK")
+		turnWith(t, st, 2, "", "claude", "", "/clear", "")
+		endClean(t, st, "t2")
+		turnWith(t, st, 3, "", "claude", "claude-haiku", "remember MANGO", "OK MANGO")
+		turnWith(t, st, 4, "", "claude", "", "/clear\n", "")
+		endClean(t, st, "t4")
+		turnWith(t, st, 5, "", "claude", "claude-haiku", "remember KIWI", "OK KIWI")
+		cont, ctx, err := e.asText("s", 10, transcriptRanHead, false)
+		if err != nil || cont != ByTranscript {
+			t.Fatalf("continuity %q err %v, want %q", cont, err, ByTranscript)
+		}
+		if strings.Contains(ctx, "PINEAPPLE") || strings.Contains(ctx, "MANGO") || strings.Contains(ctx, "/clear") {
+			t.Errorf("transcript kept cleared turns:\n%s", ctx)
+		}
+		if !strings.Contains(ctx, "remember KIWI") || !strings.Contains(ctx, "OK KIWI") {
+			t.Errorf("transcript missed post-clear turn:\n%s", ctx)
+		}
+		if strings.Contains(ctx, "earlier turns are left out") {
+			t.Errorf("transcript counted cleared turns as left out:\n%s", ctx)
+		}
+	})
+	t.Run("non-clearing /clear variants preserve earlier turns", func(t *testing.T) {
+		for name, setup := range map[string]func(t *testing.T, st *store.Store){
+			"unclosed": func(t *testing.T, st *store.Store) {
+				turnWith(t, st, 2, "", "claude", "", "/clear", "")
+			},
+			"nonzero exit": func(t *testing.T, st *store.Store) {
+				turnWith(t, st, 2, "", "claude", "", "/clear", "")
+				one := 1
+				appendEv(t, st, event.Event{ID: "t2e", Kind: event.RunEnded, Session: "s", Turn: "t2", ExitCode: &one})
+			},
+			"unsettled crash": func(t *testing.T, st *store.Store) {
+				turnWith(t, st, 2, "", "claude", "", "/clear", "")
+				appendEv(t, st, event.Event{ID: "t2e", Kind: event.RunEnded, Session: "s", Turn: "t2", Unsettled: true, State: store.TurnFailed})
+			},
+			"replay failed": func(t *testing.T, st *store.Store) {
+				turnWith(t, st, 2, "", "claude", "", "/clear", "")
+				appendEv(t, st, event.Event{ID: "t2rf", Kind: event.ReplayFailed, Session: "s", Turn: "t2", Error: "bad"})
+				endClean(t, st, "t2")
+			},
+			"prefixed": func(t *testing.T, st *store.Store) {
+				appendEv(t, st, event.Event{ID: "t2a", Kind: event.TurnStarted, Session: "s", Turn: "t2", Text: "/clear", Context: "[AgentBus: rules]\n\n", Harness: "claude"})
+				endClean(t, st, "t2")
+			},
+			"leading whitespace": func(t *testing.T, st *store.Store) {
+				turnWith(t, st, 2, "", "claude", "", " /clear", "")
+				endClean(t, st, "t2")
+			},
+			"reached model": func(t *testing.T, st *store.Store) {
+				turnWith(t, st, 2, "", "claude", "claude-haiku", "/clear", "I cannot clear")
+				endClean(t, st, "t2")
+			},
+			"main call with empty model": func(t *testing.T, st *store.Store) {
+				turnWith(t, st, 2, "", "claude", "", "/clear", "")
+				appendEv(t, st, event.Event{ID: "t2q", Kind: event.ModelRequested, Session: "s", Turn: "t2", Exchange: "x-t2"})
+				endClean(t, st, "t2")
+			},
+			"codex harness": func(t *testing.T, st *store.Store) {
+				turnWith(t, st, 2, "", "codex", "", "/clear", "")
+				endClean(t, st, "t2")
+			},
+			"agy harness": func(t *testing.T, st *store.Store) {
+				turnWith(t, st, 2, "", "agy", "", "/clear", "")
+				endClean(t, st, "t2")
+			},
+			"no-model shell": func(t *testing.T, st *store.Store) {
+				appendEv(t, st, event.Event{ID: "t2a", Kind: event.TurnStarted, Session: "s", Turn: "t2", Text: "/clear", Harness: "shell", Continuity: ByNone})
+				endClean(t, st, "t2")
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				e, st := transcriptEngine(t, nil)
+				turnWith(t, st, 1, "", "claude", "claude-haiku", "remember PINEAPPLE", "OK")
+				setup(t, st)
+				cont, ctx, err := e.asText("s", 10, transcriptRanHead, false)
+				if err != nil || cont != ByTranscript || !strings.Contains(ctx, "PINEAPPLE") {
+					t.Errorf("%s: continuity %q err %v context %q, want PINEAPPLE kept", name, cont, err, ctx)
+				}
+			})
+		}
+	})
+}

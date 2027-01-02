@@ -345,6 +345,11 @@ type TranscriptTurn struct {
 	Prompt, Reply        string
 	// PromptCut and ReplyCut say the text was cut to TranscriptTextMax.
 	PromptCut, ReplyCut bool
+	// CleanNoCall is true when the turn had no text ahead of its prompt, made no
+	// non-side model call, had no replay.failed event, and ended cleanly with
+	// exit code 0 (no error, stop, unsettled, or failed state). Fail-closed
+	// (false) when read from an older control that does not set it.
+	CleanNoCall bool
 	// Ran is the turn's run when it ran no model (Ran.NoModel), as TurnRan
 	// reads it.
 	Ran Ran
@@ -387,7 +392,17 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 			substr(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB), 1, ?3),
 			length(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB)),
 			substr(CAST(COALESCE(json_extract(r.data, '$.text'), '') AS BLOB), 1, ?3),
-			length(CAST(COALESCE(json_extract(r.data, '$.text'), '') AS BLOB))
+			length(CAST(COALESCE(json_extract(r.data, '$.text'), '') AS BLOB)),
+			COALESCE(json_extract(s.data, '$.context'), '') = ''
+				AND u.last_call IS NULL
+				AND NOT EXISTS(SELECT 1 FROM events f WHERE f.session = s.session AND f.turn = s.turn AND f.kind = 'replay.failed')
+				AND COALESCE((SELECT COALESCE(json_extract(e.data, '$.error'), '') = ''
+					AND COALESCE(json_extract(e.data, '$.stopped'), 0) = 0
+					AND COALESCE(json_extract(e.data, '$.unsettled'), 0) = 0
+					AND COALESCE(json_extract(e.data, '$.state'), '') <> 'failed'
+					AND json_extract(e.data, '$.exit_code') = 0
+					FROM events e WHERE e.session = s.session AND e.turn = s.turn AND e.kind = 'run.ended'
+					ORDER BY e.seq DESC LIMIT 1), 0)
 		FROM u JOIN events s ON s.seq = u.seq
 			LEFT JOIN events q ON q.seq = u.last_call
 			LEFT JOIN events r ON r.seq = u.reply
@@ -401,7 +416,7 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 		var t TranscriptTurn
 		var prompt, reply []byte
 		var seq, promptLen, replyLen int64
-		if err := rows.Scan(&seq, &t.Turn, &t.Agent, &t.AgentID, &t.Model, &prompt, &promptLen, &reply, &replyLen); err != nil {
+		if err := rows.Scan(&seq, &t.Turn, &t.Agent, &t.AgentID, &t.Model, &prompt, &promptLen, &reply, &replyLen, &t.CleanNoCall); err != nil {
 			return nil, fmt.Errorf("store: read a transcript: %w", err)
 		}
 		t.Prompt, t.PromptCut = cutText(prompt, promptLen)

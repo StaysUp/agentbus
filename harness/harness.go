@@ -134,6 +134,10 @@ type Info struct {
 	// SlashCommands says the harness runs a prompt that starts with "/" as a
 	// command of its own, so what is put before such a prompt makes it plain text.
 	SlashCommands bool
+	// ClearCommand is the standalone slash command (such as "/clear") that starts
+	// a fresh conversation locally with no model call. Empty when the harness has
+	// no verified clear command.
+	ClearCommand string
 	// ResumeKeepsHint says a conversation the harness resumes (Turn.ResumeID) keeps
 	// the instructions it began with and ignores Turn.Hint while it holds them, so a
 	// turn resumes it only while they are what it would be given, and is given them

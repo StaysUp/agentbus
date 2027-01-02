@@ -60,9 +60,12 @@ const (
 )
 
 // transcript is the context for a turn that gets turns, its session's earlier
-// ones, as text, for a prompt of promptLen bytes, opening with head. It is ""
-// when none of them has words in it, or none fits.
+// ones, as text, for a prompt of promptLen bytes, opening with head. It starts
+// after the last turn that cleared the conversation (such as /clear on a
+// harness with slash commands), and is "" when none of the remaining turns has
+// words in it, or none fits.
 func (e *Engine) transcript(turns []store.TranscriptTurn, promptLen int, head string) string {
+	turns = afterClear(turns)
 	budget := TranscriptMax
 	if room := MaxPrompt - promptLen; room < budget {
 		budget = room
@@ -102,6 +105,33 @@ func (e *Engine) transcript(turns []store.TranscriptTurn, promptLen int, head st
 	}
 	b.WriteString(transcriptFoot)
 	return b.String()
+}
+
+// afterClear returns the turns after the last turn that cleared the
+// conversation, or turns unchanged when none did.
+func afterClear(turns []store.TranscriptTurn) []store.TranscriptTurn {
+	for i := len(turns) - 1; i >= 0; i-- {
+		if clearedConversation(turns[i]) {
+			return turns[i+1:]
+		}
+	}
+	return turns
+}
+
+// clearedConversation says t cleared its harness's conversation locally (such
+// as /clear in Claude Code): a standalone clear command on a harness that
+// defines one, with no text ahead of it, no model call or reply, and a clean
+// exit 0.
+func clearedConversation(t store.TranscriptTurn) bool {
+	if t.Ran.NoModel || !t.CleanNoCall || t.PromptCut || t.Model != "" || t.Reply != "" {
+		return false
+	}
+	h, ok := harness.Get(t.Agent)
+	if !ok {
+		return false
+	}
+	cmd := h.Info().ClearCommand
+	return cmd != "" && strings.TrimRight(t.Prompt, " \t\r\n") == cmd
 }
 
 // countWords counts the turns with words in them.

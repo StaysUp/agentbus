@@ -156,6 +156,9 @@ type format interface {
 	// prompt is the person's message; note is AgentBus's note.
 	prompt(text string) json.RawMessage
 	note(text string) json.RawMessage
+	// clears says a standalone prompt that ended normally with no model call
+	// cleared the conversation (such as /clear in Claude Code).
+	clears(prompt string) bool
 	// ran lays out what a turn that ran no model ran (store.RanText) as
 	// history: messages with no tool call, so no pairing rule applies.
 	ran(text string) []json.RawMessage
@@ -272,6 +275,9 @@ type history struct {
 	// failed, when set, says how the turn ended without finishing: the
 	// history then ends with a note saying so (endUnfinished).
 	failed string
+	// cleared says the history starts empty after a turn that cleared the
+	// conversation (such as /clear in Claude Code).
+	cleared bool
 	// failedTurn: in the history of a turn that ran no model, the model
 	// turn before it that did not finish; failed then says how it ended.
 	failedTurn string
@@ -335,8 +341,11 @@ func (e *NoBase) Unwrap() error { return e.err }
 // failed. Failed, when set, says how it ended without finishing, in the
 // words its history's note tells the model.
 type Plan struct {
-	Turn   string
-	Failed string
+	Turn string
+	// Cleared says the conversation was cleared (such as by /clear) with no
+	// messages after it, so the next turn starts fresh with no history.
+	Cleared bool
+	Failed  string
 	// FailedTurn names the turn that did not finish when it is not Turn:
 	// the last model turn before turns that ran no model (ranHistory).
 	FailedTurn string
@@ -373,6 +382,9 @@ func (r *Replayer) Base(session string) (Plan, error) {
 			sentinel = ErrPending
 		}
 		return Plan{}, &NoBase{Why: miss.why, Turn: miss.turn, err: sentinel}
+	}
+	if h.cleared && len(h.messages) == 0 && h.failed == "" {
+		return Plan{Cleared: true}, nil
 	}
 	return Plan{Turn: turns[0], Failed: h.failed, FailedTurn: h.failedTurn}, nil
 }
@@ -962,6 +974,9 @@ func (r *Replayer) notReached(session, turn string, ti turnInfo, keep bool, refu
 	// A turn whose calls the vendor refused (refused) made them: its end
 	// says nothing of whether they are stored.
 	if len(refused) == 0 && end.Error == "" && end.ExitCode != nil && *end.ExitCode == 0 && !end.ReplayFailed && !end.Stopped {
+		if ti.prompt == ti.words && r.f.clears(ti.prompt) {
+			return &history{cleared: true}, nil
+		}
 		return nil, &missing{why: "turn " + turn + " ended normally but none of its model calls are stored", kind: unusableCall}
 	}
 	if len(refused) == 0 && end.ExitCode == nil && end.Error == "" && !end.ReplayFailed {
@@ -989,7 +1004,7 @@ func (r *Replayer) notReached(session, turn string, ti turnInfo, keep bool, refu
 		}
 		h.messages = append(h.messages, ph.messages...)
 		h.src = append(h.src, ph.src...)
-		h.prior, h.thread, h.model, h.tools, h.header = ph.prior, ph.thread, ph.model, ph.tools, ph.header
+		h.prior, h.thread, h.model, h.tools, h.header, h.cleared = ph.prior, ph.thread, ph.model, ph.tools, ph.header, ph.cleared
 	}
 	why := "it ended before the model was called"
 	if len(refused) > 0 {
@@ -1036,7 +1051,7 @@ func (r *Replayer) ranHistory(session, turn string, ran store.Ran, keep bool) (*
 		}
 		h.messages = append(h.messages, ph.messages...)
 		h.src = append(h.src, ph.src...)
-		h.prior, h.thread, h.model, h.tools, h.header = ph.prior, ph.thread, ph.model, ph.tools, ph.header
+		h.prior, h.thread, h.model, h.tools, h.header, h.cleared = ph.prior, ph.thread, ph.model, ph.tools, ph.header, ph.cleared
 		if h.failed = ph.failed; h.failed != "" {
 			h.failedTurn = cmp.Or(ph.failedTurn, turns[i+1])
 		}
@@ -1918,6 +1933,8 @@ func (claude) prompt(text string) json.RawMessage {
 }
 
 func (claude) note(text string) json.RawMessage { return noteMessage(text) }
+
+func (claude) clears(prompt string) bool { return strings.TrimRight(prompt, " \t\r\n") == "/clear" }
 
 // ran: a user message, then AgentBus's note as an assistant message, so the
 // history alternates as Claude Code's own does and the next turn's message
