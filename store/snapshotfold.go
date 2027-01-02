@@ -125,23 +125,23 @@ type sessionFold struct {
 	// The activity bounds: activity is every event but a rename, a stored
 	// preview, an archive and the session's agent; all is every event. A session with no activity
 	// takes all's.
-	firstAct, firstAll, lastAct, lastAll sql.NullInt64 // times
-	lastActSeq, lastAllSeq               sql.NullInt64
-	turns                                int
-	withUsage, usageMissing, costMissing int
-	usage                                event.Usage
-	outputIncomplete                     bool
-	cost                                 float64
-	client                               atSeq[string]            // the latest that named one
-	agent                                atSeq[[2]string]         // the latest model turn's harness and folder; only the folder is read
-	own                                  atSeq[[2]string]         // the session's agent (session.agent): its id, its harness
-	ran                                  map[string]atSeq[string] // by saved agent id: the harness of the latest turn on it
-	turnOrigin                           atSeq[string]            // the first turn.started's
-	createdOrigin                        atSeq[*event.Origin]
-	owners                               atSeq[[]string] // the first session.created's
-	opener                               atSeq[string]   // the same one's key_id
-	firstText, createdTitle, rename      atSeq[string]
-	archived                             atSeq[[2]int64] // archived flag, time
+	firstAct, firstAll, lastAct, lastAll       sql.NullInt64 // times
+	lastActSeq, lastAllSeq                     sql.NullInt64
+	turns                                      int
+	withUsage, usageMissing, costMissing       int
+	usage                                      event.Usage
+	outputIncomplete                           bool
+	cost                                       float64
+	client                                     atSeq[string]            // the latest that named one
+	agent                                      atSeq[[2]string]         // the latest model turn's harness and folder; only the folder is read
+	own                                        atSeq[[2]string]         // the session's agent (session.agent): its id, its harness
+	ran                                        map[string]atSeq[string] // by saved agent id: the harness of the latest turn on it
+	turnOrigin                                 atSeq[string]            // the first turn.started's
+	createdOrigin                              atSeq[*event.Origin]
+	owners                                     atSeq[[]string] // the first session.created's
+	opener                                     atSeq[string]   // the same one's key_id
+	firstText, firstTurn, createdTitle, rename atSeq[string]
+	archived                                   atSeq[[2]int64] // archived flag, time
 	// continues: AgentBus made the session (a session.created that names
 	// a workspace), or a run.ended gave it a resume_id. Either way its
 	// next turn can run (Session.Resumable).
@@ -219,6 +219,7 @@ func (f *fold) merge(g *fold) *fold {
 		x.owners.earlier(y.owners)
 		x.opener.earlier(y.opener)
 		x.firstText.earlier(y.firstText)
+		x.firstTurn.earlier(y.firstTurn)
 		x.createdTitle.later(y.createdTitle)
 		x.rename.later(y.rename)
 		x.archived.later(y.archived)
@@ -380,6 +381,8 @@ func (f *fold) snapshot(store string) Snapshot {
 			x.Title = titleOf(false, y.createdTitle.v)
 		case y.firstText.seq != 0:
 			x.Title = titleOf(true, y.firstText.v)
+			x.TitleFromTurn = true
+			x.TitleTurn = y.firstTurn.v
 		}
 		if y.archived.seq != 0 && y.archived.v[0] != 0 {
 			t := time.Unix(0, y.archived.v[1]).UTC()
@@ -695,6 +698,7 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		set func(*sessionFold, atSeq[string])
 	}{
 		{firstText, func(x *sessionFold, v atSeq[string]) { x.firstText = v }},
+		{firstTextTurn, func(x *sessionFold, v atSeq[string]) { x.firstTurn = v }},
 		{createdTitle, func(x *sessionFold, v atSeq[string]) { x.createdTitle = v }},
 		{latestRename, func(x *sessionFold, v atSeq[string]) { x.rename = v }},
 	} {

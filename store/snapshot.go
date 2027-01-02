@@ -82,7 +82,13 @@ type Session struct {
 	// Title is the title of the session's latest session.renamed, else the
 	// text of its first turn.started that has text, the person's own words,
 	// cut to TitleRunes. Absent with neither.
-	Title string `json:"title,omitempty" doc:"The name from the session's latest session.renamed; without one, the person's words from the first turn.started with text, cut to 120 characters."`
+	Title string `json:"title,omitempty" doc:"The latest rename, then the name given at creation, then the first message with text, cut to 120 characters. If the first turn has not started, the API shows that prompt instead, when you can read that turn. A retry keeps that first prompt, even after a later turn starts."`
+	// TitleFromTurn is true when Title came from a turn.started, not a rename
+	// or a title given at creation. TitleTurn is that turn. The API uses them
+	// to keep the first prompt after a later turn starts, and to leave a
+	// title that a turn outside the queue already set. Never sent.
+	TitleFromTurn bool   `json:"-"`
+	TitleTurn     string `json:"-"`
 	// Archived is when the session's latest session.archived set it archived,
 	// nil when it is not archived (never archived, or the latest un-archived
 	// it). An archive hides the session from the default list, and each
@@ -184,6 +190,12 @@ const TitleRunes = 120
 // to finish with more conditions and GROUP BY session.
 const (
 	firstText = `SELECT session, json_extract(data, '$.text'), MIN(seq) FROM events
+		WHERE kind = 'turn.started'
+			AND COALESCE(json_extract(data, '$.probe'), 0) <> 1
+			AND COALESCE(json_extract(data, '$.text'), '') <> ''`
+	// firstTextTurn is the turn of that same first text: the bare turn comes
+	// from the row MIN(seq) picked, as firstText's text does.
+	firstTextTurn = `SELECT session, COALESCE(json_extract(data, '$.turn'), ''), MIN(seq) FROM events
 		WHERE kind = 'turn.started'
 			AND COALESCE(json_extract(data, '$.probe'), 0) <> 1
 			AND COALESCE(json_extract(data, '$.text'), '') <> ''`
@@ -366,11 +378,16 @@ func (s *Store) OpenSessionsIn(ws ids.WorkspaceID, except string, after int64) (
 // control characters made one space, as a rename must be.
 func titleOf(first bool, text string) string {
 	if first {
-		text = strings.Join(strings.FieldsFunc(text, func(r rune) bool {
-			return unicode.IsSpace(r) || unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
-		}), " ")
+		return MessageTitle(text)
 	}
 	return title(text)
+}
+
+// MessageTitle puts a message on one line and cuts it to TitleRunes.
+func MessageTitle(text string) string {
+	return title(strings.Join(strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	}), " "))
 }
 
 // title is text cut to TitleRunes runes, ending in "…" when cut.

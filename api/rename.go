@@ -34,7 +34,7 @@ type Renamed struct {
 	ID       string `json:"id"`
 	Seq      int64  `json:"seq,omitempty" doc:"The seq of the session.renamed stored. Absent when no title was sent."`
 	Title    string `json:"title,omitempty" doc:"The new name, as stored."`
-	OldTitle string `json:"old_title,omitempty" doc:"The name the session had before. Absent when it had none."`
+	OldTitle string `json:"old_title,omitempty" doc:"The previous title in the session record. Absent when there was none, even if GET showed the default title from the first turn's prompt (a turn that has not started: waiting, stopped or failed before starting)."`
 	Archived bool   `json:"archived,omitempty" doc:"The session is archived."`
 }
 

@@ -730,9 +730,11 @@ type Session struct {
 	// queue (scratchRunners). A workspace names its own.
 	Runner string `json:"runner,omitempty" names:"machine,leave" doc:"For a session with no folder: the machine it runs on, by its id (con_ and 16 hex digits), as GET /api/v0/runners names it. The runner that started its first turn; absent until then. Absent for a session on a folder, whose workspace names its machine."`
 	// State is the session's latest turn's state, read when the session is
-	// read (sessionStates). A session stores no state of its own (his rule,
+	// read (withLatestTurns). A session stores no state of its own (his rule,
 	// 0.6.14): one owner, the turn, so the view cannot drift from it.
 	State string `json:"state,omitempty" doc:"The state of the session's latest turn (the one asked for last), as GET /api/v0/turns/{id} gives it: submitted, working, completed, failed or canceled. Read from that turn when the session is read; a session stores no state of its own, and a list's store and after do not pin it. Absent for a session this service ran no turn of, such as one first seen from a terminal, and on a runner's service."`
+	// FolderRef lets a client look up the folder even without a turn.started.
+	FolderRef string `json:"folder_ref,omitempty" doc:"The folder reference of the first turn, while no turn of the session has started and you can list that folder. Present while the turn waits, is stopped or fails to start, and through a retry. Absent when that folder is missing, or its machine no longer lists it. A stale report that still lists the folder keeps it. Look up its name in GET /api/v0/folders."`
 	// Mine is whether the caller's key started the session (withMine), worked
 	// out for each request: never stored, and no key id goes with it.
 	Mine bool `json:"mine" doc:"True when the key you call with started the session, or a key below it that is not an agent's, or a browser sign-in of either; false otherwise, always sent. Who started it: the key on its session.created, when no turn opened it; for a session from before 0.7.6, the key that asked for its first turn; for one from before there were keys, the first key. A revoked key still started what it started, and a sign-in from before 0.7.7 counts as the key it signed in with. False for every session a turn, a step of an automation or a command began (one with an origin, or agent shell). An agent's turn reads it for its agent's key: true only for a session a key below that key, one its agent's turns made, began; false for any session a turn opened, its own included. False on a runner's service, which keeps no keys."`
@@ -753,10 +755,6 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool, keep func
 			return Snapshot{}, err
 		}
 	}
-	states, err := a.sessionStates(snap.Sessions)
-	if err != nil {
-		return Snapshot{}, err
-	}
 	runners, err := a.scratchRunners(snap.Sessions)
 	if err != nil {
 		return Snapshot{}, err
@@ -764,7 +762,7 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool, keep func
 	out := Snapshot{Store: snap.Store, Seq: snap.Seq, Sessions: make([]Session, 0, len(snap.Sessions)), NextBefore: snap.NextBefore}
 	for _, s := range snap.Sessions {
 		v := a.withClosed(s, closed)
-		v.State, v.Runner = states[v.ID], runners[v.Scratch]
+		v.Runner = runners[v.Scratch]
 		// The default list hides a session set aside: archived (a
 		// session.archived event in the record) or closed (the retired close,
 		// kept for old rows). archived=true shows them.
@@ -776,26 +774,117 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool, keep func
 	return out, nil
 }
 
-// sessionStates is the state of each of sessions' latest turn, read now
-// for the whole page: one read of the queue for every session's latest turn
-// job (queue.LatestTurns, by the jobs_session_latest index), never a read per
-// row. Nothing is kept: the turn owns its state, and a
-// session shows it. Nil on a runner's service, which has no queue.
-func (a *API) sessionStates(sessions []store.Session) (map[string]string, error) {
-	if a.cfg.Queue == nil || len(sessions) == 0 {
-		return nil, nil
+// withLatestTurns reads each session's latest turn once for the whole page.
+// Until a turn starts, the first turn's job can still name the session and
+// the folder. A retry keeps those. A title the record already took from a
+// started turn stays, including a session first seen from a terminal.
+func (a *API) withLatestTurns(c *caller, rows []*Session) error {
+	if a.cfg.Queue == nil || len(rows) == 0 {
+		return nil
 	}
-	names := make([]string, len(sessions))
-	for i, s := range sessions {
+	names := make([]string, len(rows))
+	for i, s := range rows {
 		names[i] = s.ID
 	}
 	latest, err := a.cfg.Queue.LatestTurns(queue.DefaultTeam, names)
 	if err != nil {
+		return err
+	}
+	firsts, err := a.cfg.Queue.FirstTurns(queue.DefaultTeam, names)
+	if err != nil {
+		return err
+	}
+	firstIDs := make([]string, 0, len(firsts))
+	titleTurns := make([]string, 0, len(rows))
+	for _, s := range rows {
+		first, ok := firsts[s.ID]
+		if !ok {
+			continue
+		}
+		firstIDs = append(firstIDs, first.ID)
+		if s.TitleFromTurn && s.TitleTurn != "" && s.TitleTurn != first.Turn {
+			titleTurns = append(titleTurns, s.TitleTurn)
+		}
+	}
+	started, err := a.cfg.Queue.TurnsStarted(queue.DefaultTeam, firstIDs)
+	if err != nil {
+		return err
+	}
+	later, err := a.cfg.Queue.JobsByTurns(queue.DefaultTeam, titleTurns)
+	if err != nil {
+		return err
+	}
+	listFolders := c.keeps("listFolders", object{})
+	machines := sync.OnceValues(func() (machineReach, error) { return c.limits.machines(a) })
+	reported := sync.OnceValues(func() (map[string]bool, error) { return a.reportedFolders() })
+	for _, s := range rows {
+		j, ok := latest[s.ID]
+		if !ok {
+			continue
+		}
+		s.State = queue.TurnState(j.State)
+		first, ok := firsts[s.ID]
+		if !ok {
+			continue
+		}
+		if c.keepsIn("getTurn", s.ID) && showFirstPrompt(s, first, started, later) {
+			if t := store.MessageTitle(first.Spec.Prompt); t != "" {
+				s.Title = t
+			}
+		}
+		ref := first.Spec.FolderRef
+		if !listFolders || s.Turns != 0 || ref == "" {
+			continue
+		}
+		machineOK := c.keeps("listFolders", c.readMachine(ids.MachineID(first.Spec.Machine)))
+		if err := c.failed(); err != nil {
+			return err
+		}
+		if !machineOK {
+			continue
+		}
+		reach, err := machines()
+		if err != nil {
+			return err
+		}
+		if !reach.folder(first.Spec.Machine, ref) {
+			continue
+		}
+		shown, err := reported()
+		if err != nil {
+			return err
+		}
+		if shown[first.Spec.Machine+"\x00"+ref] {
+			s.FolderRef = ref
+		}
+	}
+	return nil
+}
+
+// showFirstPrompt says the session should show its first queued prompt.
+// The recorded title stays once that first turn started, and when the title
+// came from a turn the queue does not hold, as a terminal session's does.
+func showFirstPrompt(s *Session, first queue.Job, started map[string]bool, later map[string]queue.Job) bool {
+	if s.Title == "" {
+		return !started[first.ID]
+	}
+	if !s.TitleFromTurn || started[first.ID] {
+		return false
+	}
+	j, ok := later[s.TitleTurn]
+	return ok && string(j.Session) == s.ID && j.ID != first.ID
+}
+
+func (a *API) reportedFolders() (map[string]bool, error) {
+	list, err := a.cfg.Queue.Folders(queue.DefaultTeam)
+	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]string, len(latest))
-	for id, j := range latest {
-		out[id] = queue.TurnState(j.State)
+	out := map[string]bool{}
+	for _, f := range list {
+		if !f.Missing {
+			out[f.Machine+"\x00"+f.Ref] = true
+		}
 	}
 	return out, nil
 }
@@ -865,6 +954,10 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 	rows := make([]*Session, len(kept))
 	for i := range kept {
 		rows[i] = &kept[i]
+	}
+	if err := a.withLatestTurns(c, rows); err != nil {
+		a.internal(w)
+		return
 	}
 	if err := a.sessionWhys(c, rows); err != nil {
 		a.internal(w)

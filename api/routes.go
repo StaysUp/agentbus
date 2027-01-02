@@ -535,6 +535,7 @@ var routes = slices.Concat([]route{
 		doc: "A page of sessions, newest activity first, and the seq they were computed at.\n\n" +
 			"Page older sessions with before set to the next_before of the page before, and store and after set to the first page's store and seq: those pin the snapshot, so a session that gains activity meanwhile keeps its place and no page skips it. Stream from the list's store and seq to follow new events.\n\n" +
 			"Each session's state is its latest turn's state (the turn asked for last), read when the page is read: a session stores no state of its own. One read of the queue serves the whole page, never one per row, and store and after do not pin it. Follow a turn's events, or read the list again, to see it change.\n\n" +
+			"Until the first turn starts, a session shows its first message as the default title, and the folder of that first turn, when you can read them. A retry keeps those. A rename still wins. If the first turn starts, the title is the one the record kept. If it never starts, its message stays the default title, even after a later turn starts. A folder is left out when its machine reports it missing or no longer lists it.\n\n" +
 			"Each session's agent_name is its agent's name, kept after the agent is removed, for a caller that may read that agent (listAgents). It is read when the page is read, once for the whole page, and store and after do not pin it.\n\n" +
 			"Each session's last is the time of its last activity, so a screen can show which sessions are old. AgentBus itself calls none old, and archives none by itself.\n\n" +
 			sightDoc,
@@ -550,7 +551,7 @@ var routes = slices.Concat([]route{
 		tag:     "Sessions",
 		summary: "Get a session",
 		doc: "One session, as GET /api/v0/sessions lists it, and whether it is archived. One with no folder has no workspace and no mode: runner names the runner that holds its scratch, once its first turn has started. " +
-			"Its state is its latest turn's, read now, as on the list.",
+			"Its state is its latest turn's, read now, as on the list. Until a turn starts, its default title and folder follow the same rules as the list.",
 		replies: []reply{ok(200, OneSession{}, "The session."), noSession, storeFailed},
 		at:      atSession,
 		serve:   (*API).getSession},
@@ -579,7 +580,7 @@ var routes = slices.Concat([]route{
 		tag:     "Sessions",
 		summary: "Rename or archive a session",
 		doc: "Give a session a name, or archive it. Send title, archived, closed, or a mix.\n\n" +
-			"title stores a session.renamed with the new name and the old one. GET /api/v0/sessions then names the session by its latest rename; without one, by its first message. " +
+			"title stores a session.renamed with the new name and the previous recorded title, if any. A prompt shown only as the default title (from a first turn that has not started: waiting, stopped or failed before starting) stays out of old_title. " +
 			"Earlier names stay in the record, as the session's events. A rename does not change the session's last activity.\n\n" +
 			"archived true archives the session: it leaves the default list (archived=true shows it), and its own home is removed from every machine that holds it. The person's folder is never touched. What happened in the session stays in the record, and so do its history and its name. The scratch of a session with no folder goes too, once no open session works in it.\n\n" +
 			"The sessions below it are archived with it: those it opened by asking for work whose result comes back, and those they opened, at any depth. A command handed over with run_command is one. A session a turn opened with report none is below none, and neither is one a step of an automation's run opened: archive each by itself. The same rules hold for each. All the session.archived events are one write, and the event of a session below names, in archived_with, the session it went with. " +

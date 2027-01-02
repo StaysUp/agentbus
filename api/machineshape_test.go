@@ -42,6 +42,7 @@ var machineReads = map[string]string{
 	"turnProcesses":      "the machine of a turn the caller reads",
 	"newJoinCode":        "asked of the machine, by approveMachine, before",
 	"machine":            "sight.go: whether a machine is there, for one who sees them all",
+	"reportedFolders":    "a session's folder_ref: the caller already passed listFolders on the machine and reach.folder, and this keeps the ref only when that folder is still reported and not missing",
 }
 
 // queueReads are the methods of the queue that tell of machines: each that answers with a
