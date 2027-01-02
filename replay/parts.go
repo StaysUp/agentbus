@@ -76,6 +76,21 @@ type request struct {
 // judges it.
 func (q request) side() bool { return q.tools == 0 }
 
+// OffersTools says piece, of kind, of a stored call offers the model a tool:
+// a tool definition, or one of codex's input items that names tools. A call
+// with no such piece is a side call (request.side), and such a call alone
+// never makes a turn one the model read (notReached). It is for a reader that
+// has a call's pieces one at a time, control's walk of a turn (jobs).
+func OffersTools(kind string, piece json.RawMessage) bool {
+	switch kind {
+	case body.Tool:
+		return true
+	case body.InputItem:
+		return len(openai.ToolNames(nil, []json.RawMessage{piece})) > 0
+	}
+	return false
+}
+
 // parse reads a request as it comes; ok is false for a body that is not
 // this format's, which passes unchanged.
 func (r *Replayer) parse(data []byte, prompt string) (request, bool) {
