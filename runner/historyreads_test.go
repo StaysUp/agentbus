@@ -232,8 +232,8 @@ func TestContinuingReadsControlAFewTimes(t *testing.T) {
 			if big.reads != small.reads {
 				t.Errorf("continuing read control %d times at %d and %d times at %d: the count grows", small.reads, tc.smallN, big.reads, tc.bigN)
 			}
-			if big.reads > 4 {
-				t.Errorf("continuing read control %d times, want at most 4", big.reads)
+			if big.reads > 3 {
+				t.Errorf("continuing read control %d times, want at most 3", big.reads)
 			}
 		})
 	}
@@ -356,8 +356,8 @@ func TestReadsPastTheLimitGoInOneStream(t *testing.T) {
 			if int64(got.bytes) <= readLimit {
 				t.Fatalf("%d bytes were read, within the limit of %d: the test proves nothing", got.bytes, readLimit)
 			}
-			if got.reads > 4 {
-				t.Errorf("%d reads for %d bytes, want at most 4: session_turns, turn_record, turn_starts, turn_prompts", got.reads, got.bytes)
+			if got.reads > 3 {
+				t.Errorf("%d reads for %d bytes, want at most 3: turn_starts, turn_record, turn_prompts", got.reads, got.bytes)
 			}
 		})
 	}
