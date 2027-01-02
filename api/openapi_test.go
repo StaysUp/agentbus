@@ -89,6 +89,20 @@ func TestOpenAPISpecValid(t *testing.T) {
 	}
 }
 
+// agy's suggestions are not an account's live catalog on either access.
+func TestOpenAPIModelListDescribesAgySuggestions(t *testing.T) {
+	t.Parallel()
+	op := loadSpec(t).Paths.Find("/api/v0/harnesses/{id}/models").Get
+	for _, want := range []string{
+		"not a list checked against the account that runs the turn",
+		"not the API project's available models",
+	} {
+		if !strings.Contains(op.Description, want) {
+			t.Errorf("model suggestions: description does not say %q", want)
+		}
+	}
+}
+
 func TestOpenAPIRequiredQueryParameters(t *testing.T) {
 	t.Parallel()
 	client := loadSpec(t)
