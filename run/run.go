@@ -162,9 +162,11 @@ type Config struct {
 	Wire Wire
 	// ReplayBase turns on own replay for a harness that names a replay format
 	// (claude, codex, opencode): it plans how a new turn of agent's session
-	// continues it (replay.Replayer.Base). Nil turns own replay off, and
-	// those harnesses continue by the vendor's resume (Continuity).
-	ReplayBase func(agent, session string) (ReplayPlan, error)
+	// continues it (replay.Replayer.BaseFor), turn being the new turn, for
+	// which it keeps the history it built until the turn's attempt ends. Nil
+	// turns own replay off, and those harnesses continue by the vendor's
+	// resume (Continuity).
+	ReplayBase func(agent, session, turn string) (ReplayPlan, error)
 	// Settle, when set, is called after a turn's child exits and before its
 	// run.ended is stored. It returns once the gateway has written every
 	// model call of the turn (gateway.Settle). It reports false when that
@@ -739,7 +741,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		}
 	}
 	if continuity == ByReplay {
-		plan, err := e.cfg.ReplayBase(c.Harness, session)
+		plan, err := e.cfg.ReplayBase(c.Harness, session, req.Turn)
 		if err != nil {
 			return fail(readFailed(err))
 		}

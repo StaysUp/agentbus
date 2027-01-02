@@ -178,10 +178,14 @@ func chatUserMessage(text string) json.RawMessage {
 	})
 }
 
-func (chatCompletions) refusal(msg string) *gateway.Refusal {
+func (chatCompletions) refusal(msg string, status int) *gateway.Refusal {
+	kind := "invalid_request_error"
+	if status >= 500 {
+		kind = "server_error"
+	}
 	b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": msg,
-		"type": "invalid_request_error", "code": "agentbus_replay_failed"}})
-	return &gateway.Refusal{Status: 400, ContentType: "application/json", Body: b}
+		"type": kind, "code": "agentbus_replay_failed"}})
+	return &gateway.Refusal{Status: status, ContentType: "application/json", Body: b}
 }
 
 func chatPromptAt(msgs []json.RawMessage, prompt string) int {

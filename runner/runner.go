@@ -7,6 +7,7 @@
 package runner
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -229,6 +230,9 @@ type Runner struct {
 	// clock, for tests only: the waits between tries of a wait for control
 	// (await). Nil is the machine's.
 	clock func(time.Duration) <-chan time.Time
+	// still, when set, makes a test's clock for how long each try of a
+	// stream may stand still (stillClock).
+	still func() func(time.Duration) <-chan time.Time
 	// probed is the last probe's harnesses, under probeMu: every report
 	// sends it (caps.go). probes counts the probes that set it, so a beat
 	// knows whether control has had the latest (sentProbe).
@@ -2062,7 +2066,7 @@ func longer(c *http.Client, n int64) *http.Client {
 		return c
 	}
 	l := *c
-	l.Timeout += time.Duration(n) * time.Second / bodyRate
+	l.Timeout += bodyTime(int(n))
 	return &l
 }
 
@@ -2070,72 +2074,11 @@ func longer(c *http.Client, n int64) *http.Client {
 // the time it needs at bodyRate to c's limit: cut at a small call's, a large
 // one would be sent again from its start, and cut again, for good.
 func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, errOut any, limit int64) (int, error) {
-	method, rd := http.MethodGet, io.Reader(nil)
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return 0, err
-		}
-		// Everything a runner sends control leaves this process here: every
-		// credential this runner handled is hidden in it (redact.Known), as in
-		// its own record. Control never learns the value; only its place.
-		// Every string value is matched, never a key: a message here is the
-		// runner protocol's, not an event, so the event's own fields mean
-		// nothing in it (a finish's result holds a command's output).
-		b, _ = redact.Known.HideJSON(b, wireJSON)
-		method, rd = http.MethodPost, bytes.NewReader(b)
-		c = longer(c, int64(len(b)))
-	} else if out == nil {
-		method = http.MethodPost // a POST with no body, such as a stop
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u, rd)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	if rd != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return 0, unsent(err)
+	resp, status, err := send(ctx, c, u, token, body, out == nil, errOut)
+	if resp == nil {
+		return status, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 && !jobs.FromControl(resp.Header) {
-		// A status control did not send (a proxy's 404 or 502 while
-		// control's container restarts) is no answer from control, never a
-		// refusal, a stale attempt or control's own failure: every caller
-		// waits it out as it does a dropped connection (Fable 2026-12-23: a
-		// proxy's 404 to a heartbeat stopped a running turn). A 2xx is
-		// read as it is: no proxy makes one up, and a control before 0.7.2
-		// marks nothing, so its answers still stand.
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		if no, ok := errOut.(*refusal); ok && resp.StatusCode == http.StatusBadRequest {
-			// A control before 0.7.2 that speaks an older protocol, known by
-			// its own words.
-			if json.Unmarshal(b, no) == nil {
-				if _, ok := jobs.ControlProtocol(no.Error); ok {
-					return resp.StatusCode, nil
-				}
-			}
-			*no = refusal{}
-		}
-		if resp.StatusCode == http.StatusRequestEntityTooLarge {
-			// One status is read, for one purpose: a proxy with a body
-			// limit (nginx's default is 1 MB) answers 413 for good, so the
-			// runner sends less (send, deliver). It is still no answer from
-			// control (errTooLarge is errNotControl), and ends nothing.
-			return 0, errTooLarge
-		}
-		return 0, errNotControl
-	}
-	if resp.StatusCode == http.StatusRequestTimeout {
-		// Control's own 408 (jobs, whole): it did not get the whole call, so
-		// nothing decided it, and it is as one never answered. A proxy's is
-		// no answer already (above).
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return 0, errTimedOut
-	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		if timedOut(err) {
@@ -2155,6 +2098,110 @@ func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, 
 		_ = json.Unmarshal(b, errOut)
 	}
 	return resp.StatusCode, nil
+}
+
+// send makes the call callLimit and callStream read: resp, when not nil, is
+// a reply of control's whose body the caller reads and closes; with none,
+// status and err are the call's answer. noOut is a call that reads no
+// reply, POSTed even with no body (a stop). The time it is given is c's, and
+// the time body needs at bodyRate.
+func send(ctx context.Context, c *http.Client, u, token string, body any, noOut bool, errOut any) (*http.Response, int, error) {
+	method, rd, err := requestBody(body, noOut)
+	if err != nil {
+		return nil, 0, err
+	}
+	if rd != nil {
+		c = longer(c, int64(rd.Len()))
+	}
+	return sendOn(ctx, c, u, token, method, rd, errOut)
+}
+
+// requestBody is the method and body of a call with body (GET with none).
+func requestBody(body any, noOut bool) (string, *bytes.Reader, error) {
+	if body == nil {
+		if noOut {
+			return http.MethodPost, nil, nil // a POST with no body, such as a stop
+		}
+		return http.MethodGet, nil, nil
+	}
+	b, err := json.Marshal(body)
+	if err != nil {
+		return "", nil, err
+	}
+	// Everything a runner sends control leaves this process here: every
+	// credential this runner handled is hidden in it (redact.Known), as in
+	// its own record. Control never learns the value; only its place.
+	// Every string value is matched, never a key: a message here is the
+	// runner protocol's, not an event, so the event's own fields mean
+	// nothing in it (a finish's result holds a command's output).
+	b, _ = redact.Known.HideJSON(b, wireJSON)
+	return http.MethodPost, bytes.NewReader(b), nil
+}
+
+// bodyTime is the time n bytes of a call's body are given at bodyRate.
+func bodyTime(n int) time.Duration { return time.Duration(n) * time.Second / bodyRate }
+
+// sendOn is send with its request's method and body made.
+func sendOn(ctx context.Context, c *http.Client, u, token, method string, rd *bytes.Reader, errOut any) (*http.Response, int, error) {
+	var in io.Reader
+	if rd != nil {
+		in = rd
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, in)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if rd != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, 0, unsent(err)
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			resp.Body.Close()
+		}
+	}()
+	if resp.StatusCode/100 != 2 && !jobs.FromControl(resp.Header) {
+		// A status control did not send (a proxy's 404 or 502 while
+		// control's container restarts) is no answer from control, never a
+		// refusal, a stale attempt or control's own failure: every caller
+		// waits it out as it does a dropped connection (Fable 2026-12-23: a
+		// proxy's 404 to a heartbeat stopped a running turn). A 2xx is
+		// read as it is: no proxy makes one up, and a control before 0.7.2
+		// marks nothing, so its answers still stand.
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if no, ok := errOut.(*refusal); ok && resp.StatusCode == http.StatusBadRequest {
+			// A control before 0.7.2 that speaks an older protocol, known by
+			// its own words.
+			if json.Unmarshal(b, no) == nil {
+				if _, ok := jobs.ControlProtocol(no.Error); ok {
+					return nil, resp.StatusCode, nil
+				}
+			}
+			*no = refusal{}
+		}
+		if resp.StatusCode == http.StatusRequestEntityTooLarge {
+			// One status is read, for one purpose: a proxy with a body
+			// limit (nginx's default is 1 MB) answers 413 for good, so the
+			// runner sends less (send, deliver). It is still no answer from
+			// control (errTooLarge is errNotControl), and ends nothing.
+			return nil, 0, errTooLarge
+		}
+		return nil, 0, errNotControl
+	}
+	if resp.StatusCode == http.StatusRequestTimeout {
+		// Control's own 408 (jobs, whole): it did not get the whole call, so
+		// nothing decided it, and it is as one never answered. A proxy's is
+		// no answer already (above).
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return nil, 0, errTimedOut
+	}
+	keep = true
+	return resp, resp.StatusCode, nil
 }
 
 // What a call to control (callLimit) answers when it gets no reply it can
@@ -2215,4 +2262,131 @@ func askFailed(err error) string {
 		return "control could not be reached"
 	}
 	return "control could not be asked"
+}
+
+// callStream POSTs body and reads the reply as a stream (jobs.StreamType):
+// one JSON entry a line, each of at most limit bytes, handed to add as it
+// comes, until the line that says End. A reply that is no stream, or ends
+// without End, is no answer (errReplyUnread), whatever add got.
+//
+// The time it is given is not the whole call's, as callLimit's, since a
+// stream of a large record takes as long as its bytes need: c's limit, and
+// the time body needs at bodyRate, bound the wait for the reply to begin, and
+// after that c's limit bounds each wait for more of it, on the clock after
+// (watchStill). A stream that goes on is not ended by it; one that stands
+// still for c's limit is (errReplyTimedOut).
+func callStream(ctx context.Context, c *http.Client, after func(time.Duration) <-chan time.Time, u, token string, body any, limit int64, add func(jobs.HistoryEntry) error) (int, error) {
+	method, rd, err := requestBody(body, false)
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	idle := c.Timeout
+	var still atomic.Bool
+	var moved atomic.Int64
+	if idle > 0 {
+		first := idle
+		if rd != nil {
+			first += bodyTime(rd.Len())
+		}
+		done := make(chan struct{})
+		defer close(done)
+		go watchStill(after, first, idle, &moved, func() { still.Store(true); cancel() }, done)
+	}
+	open := *c
+	open.Timeout = 0
+	resp, status, err := sendOn(ctx, &open, u, token, method, rd, nil)
+	if resp == nil {
+		if still.Load() {
+			return status, errTimedOut
+		}
+		return status, err
+	}
+	defer resp.Body.Close()
+	if status != http.StatusOK || resp.Header.Get("Content-Type") != jobs.StreamType {
+		// Control's answer of a read that failed, or refused, before its first
+		// line: read as any reply's status.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		if status/100 == 2 {
+			return status, errReplyUnread
+		}
+		return status, nil
+	}
+	lines := bufio.NewReaderSize(&movedReader{r: resp.Body, moved: &moved}, 64<<10)
+	var buf []byte // a line's bytes, used again for the next: decoding copies them
+	for {
+		line, err := readLine(lines, limit, buf[:0])
+		buf = line
+		if err != nil {
+			if still.Load() || timedOut(err) {
+				return status, errReplyTimedOut
+			}
+			return status, errReplyUnread
+		}
+		var e jobs.HistoryEntry
+		if json.Unmarshal(line, &e) != nil {
+			return status, errReplyNotJSON
+		}
+		if e.End {
+			return status, nil
+		}
+		if add(e) != nil {
+			return status, errReplyNotJSON
+		}
+	}
+}
+
+// watchStill ends a stream once it stood still: it waits first, then idle,
+// again and again on after, and calls cut at the first wait over which no
+// byte came (moved), until done. A stream that goes on is never cut.
+func watchStill(after func(time.Duration) <-chan time.Time, first, idle time.Duration, moved *atomic.Int64, cut func(), done <-chan struct{}) {
+	for d := first; ; d = idle {
+		seen := moved.Load()
+		select {
+		case <-done:
+			return
+		case <-after(d):
+		}
+		if moved.Load() == seen {
+			cut()
+			return
+		}
+	}
+}
+
+// movedReader is a stream's body that counts the reads that got bytes.
+type movedReader struct {
+	r     io.Reader
+	moved *atomic.Int64
+}
+
+func (m *movedReader) Read(p []byte) (int, error) {
+	n, err := m.r.Read(p)
+	if n > 0 {
+		m.moved.Add(1)
+	}
+	return n, err
+}
+
+// errLineTooLong: a line of a stream passed the read limit.
+var errLineTooLong = errors.New("runner: a line of the reply is too long")
+
+// readLine is the next line of r, without its newline, of at most limit
+// bytes, in line's room. A stream that ends before a newline has no line
+// there.
+func readLine(r *bufio.Reader, limit int64, line []byte) ([]byte, error) {
+	for {
+		part, err := r.ReadSlice('\n')
+		if int64(len(line)+len(part)) > limit+1 {
+			return nil, errLineTooLong
+		}
+		if err == nil {
+			return append(line, part[:len(part)-1]...), nil
+		}
+		if err != bufio.ErrBufferFull {
+			return nil, err
+		}
+		line = append(line, part...)
+	}
 }

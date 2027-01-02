@@ -311,6 +311,14 @@ type Rewriter interface {
 	Rewrite(session, turn string, body []byte, betas Betas) Rewrite
 }
 
+// ContextRewriter is a Rewriter whose preparing of a call stops when the
+// agent leaves it: ctx is the call's, which ends when the agent closes its
+// connection (#1036). The gateway uses it in place of Rewrite when the
+// Rewriter has it.
+type ContextRewriter interface {
+	RewriteContext(ctx context.Context, session, turn string, body []byte, betas Betas) Rewrite
+}
+
 // Betas is what a request's anthropic-beta header lines say that own replay
 // needs: which parts of an earlier process's messages the API takes.
 type Betas struct {
@@ -368,6 +376,10 @@ type Rewrite struct {
 	// could not be read). The events it returns are emitted for the
 	// exchange.
 	Replied func(status int) []event.Event
+	// Left says the agent left the call while it was prepared, and that
+	// stopped it: nothing else of the answer stands, and the gateway
+	// records the call as one the agent closed (ContextRewriter).
+	Left bool
 }
 
 // Refusal is an answer the gateway gives in the vendor's place.
@@ -896,34 +908,54 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			ex.files = g.files(session, runTurn)
 		}
 		var replayed int
+		left := false
 		// A call off the turn's line still goes to the rewriter, whose own
 		// rule for the main thread passes it on unchanged (replay isMain),
 		// so a main request is never sent without its history on this
 		// gateway's word alone.
 		if g.rewrite != nil && runTurn != "" && rl == nil && !bare {
-			rw := g.rewrite.Rewrite(session, runTurn, plain, betasOf(r.Header))
-			g.emit(ex, rw.Events)
-			if rw.Refuse != nil {
-				// The agent's own request is kept: it shows the layout the
-				// rewriter could not use.
-				g.keepBody(ex, plain)
-				g.flushed(ex.done)
-				w.Header().Set("Content-Type", rw.Refuse.ContentType)
-				w.WriteHeader(rw.Refuse.Status)
-				_, _ = w.Write(rw.Refuse.Body)
-				return
+			var rw Rewrite
+			if c, ok := g.rewrite.(ContextRewriter); ok {
+				rw = c.RewriteContext(r.Context(), session, runTurn, plain, betasOf(r.Header))
+			} else {
+				rw = g.rewrite.Rewrite(session, runTurn, plain, betasOf(r.Header))
 			}
-			ex.replied = rw.Replied
-			ex.edited, ex.changed = rw.Edited, rw.Changed
-			if rw.Body != nil {
-				// What the vendor gets, sent plain: a compressed request is
-				// decoded once and not compressed again.
-				plain, replayed, replaced = rw.Body, rw.Replayed, true
-				r.Body = io.NopCloser(bytes.NewReader(plain))
-				r.ContentLength = int64(len(plain))
-				r.Header.Del("Content-Encoding")
-				if rw.Header != nil {
-					rw.Header(r.Header)
+			if left = r.Context().Err() != nil; left {
+				// The agent left while its call was prepared: the call goes
+				// nowhere, and is recorded as the agent's own request, closed
+				// (leftUnsent). What the preparing decided before it stopped
+				// stands, and what it took goes back (Replied with 0); a
+				// refusal it stopped in does not stand.
+				if rw.Refuse == nil {
+					ex.replied = rw.Replied
+				}
+				if !rw.Left {
+					g.emit(ex, rw.Events)
+				}
+			} else {
+				g.emit(ex, rw.Events)
+				if rw.Refuse != nil {
+					// The agent's own request is kept: it shows the layout the
+					// rewriter could not use.
+					g.keepBody(ex, plain)
+					g.flushed(ex.done)
+					w.Header().Set("Content-Type", rw.Refuse.ContentType)
+					w.WriteHeader(rw.Refuse.Status)
+					_, _ = w.Write(rw.Refuse.Body)
+					return
+				}
+				ex.replied = rw.Replied
+				ex.edited, ex.changed = rw.Edited, rw.Changed
+				if rw.Body != nil {
+					// What the vendor gets, sent plain: a compressed request is
+					// decoded once and not compressed again.
+					plain, replayed, replaced = rw.Body, rw.Replayed, true
+					r.Body = io.NopCloser(bytes.NewReader(plain))
+					r.ContentLength = int64(len(plain))
+					r.Header.Del("Content-Encoding")
+					if rw.Header != nil {
+						rw.Header(r.Header)
+					}
 				}
 			}
 		}
@@ -946,8 +978,39 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			}
 			g.emit(ex, evs)
 		}
+		if left {
+			g.leftUnsent(w, ex)
+			return
+		}
 	}
 	g.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), exchangeKey{}, ex)))
+}
+
+// StatusAgentLeft is the status a call the agent left is answered and
+// logged with: no vendor answered it, and no one reads the answer. It is the
+// number other proxies log for it (nginx's 499).
+const StatusAgentLeft = 499
+
+// leftUnsent ends a call the agent left while it was prepared, before it
+// was sent: recorded as one the agent closed, as a call it closes while the
+// vendor is answering is (errorHandler), and counted as written as soon as
+// that record is, so the turn's end waits for nothing more of it (Settle).
+func (g *Gateway) leftUnsent(w http.ResponseWriter, ex *exchange) {
+	g.answered(ex, 0)
+	latency := g.now().Sub(ex.start).Milliseconds()
+	g.logLeft(ex.session, ex.turn, ex.id, latency, false)
+	g.emit(ex, []event.Event{{Kind: event.ModelResponded, Error: AgentClosed, LatencyMS: &latency}})
+	g.flushed(ex.done)
+	w.WriteHeader(StatusAgentLeft)
+}
+
+// logLeft says in the service log that the agent closed a call, and whether
+// it had been sent to the vendor.
+func (g *Gateway) logLeft(session, turn, exchange string, after int64, sent bool) {
+	if g.logf != nil {
+		g.logf("gateway.agent_left vendor=%s prefix=%s session=%s turn=%s exchange=%s after_ms=%d sent=%t",
+			g.adapter.Vendor(), g.prefix, session, turn, exchange, after, sent)
+	}
 }
 
 // turnID names a turn: "t_" and the first 16 hex characters of the SHA-256 of
@@ -1172,7 +1235,15 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 		relayFailed(w, msg, reason)
 		return
 	}
-	// The agent that closed its connection reads no reply; any other gets 502.
+	// The agent that closed its connection reads no reply, and the log says
+	// it left (StatusAgentLeft); any other gets 502.
+	if status == 0 && errors.Is(err, context.Canceled) {
+		if ok {
+			g.logLeft(ex.session, ex.turn, ex.id, g.now().Sub(ex.start).Milliseconds(), true)
+		}
+		w.WriteHeader(StatusAgentLeft)
+		return
+	}
 	http.Error(w, "gateway: "+msg, http.StatusBadGateway)
 }
 

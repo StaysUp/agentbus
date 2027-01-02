@@ -227,7 +227,7 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 		}
 
 		// The turn's own part, from the record.
-		full, err := r.history(session, t, false)
+		full, err := r.history(session, t)
 		var own []json.RawMessage
 		var ownSrc []source
 		ownAt := 0
@@ -276,7 +276,10 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 			case fresh:
 				carried = &history{}
 			case have && prev.full != nil:
-				carried, a.got.Step = a.r.fit(session, ti.from, prev.full, w.Model, a.r.budgetShare())
+				var ferr error
+				if carried, a.got.Step, ferr = a.r.fit(session, ti.from, prev.full, w.Model, a.r.budgetShare()); ferr != nil {
+					return nil, ferr
+				}
 			default:
 				// The arm cannot go on: it carries what the record carried.
 				if w.Problem == "" {

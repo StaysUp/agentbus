@@ -494,7 +494,10 @@ func TestSummaryKeepsWhatAWorkingTurnWasTold(t *testing.T) {
 			msgs := append([]json.RawMessage{c.prompt(1, first)}, then...)
 			msgs = append(msgs, c.prompt(2, "Now run the tests."), c.reply("They pass."))
 			share := float64(budget) / float64(settings.ModelWindow(c.model))
-			out, step := c.newR(src).fit("s", "t2", &history{model: c.model, messages: msgs}, c.model, share)
+			out, step, err := c.newR(src).fit("s", "t2", &history{model: c.model, messages: msgs}, c.model, share)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if step == nil || step.TurnsSummarised != 1 || step.TurnsLeftOut != 0 {
 				t.Fatalf("step %+v, want turn 1 summarised and its log kept", step)
 			}
@@ -748,7 +751,7 @@ func TestSummaryKeepsTheMessagesOfACompactedTurn(t *testing.T) {
 			src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 
 			rr := c.replayer(src)
-			h, err := rr.history("s", "t1", false)
+			h, err := rr.history("s", "t1")
 			if err != nil {
 				t.Fatal(err)
 			}

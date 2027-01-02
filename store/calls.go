@@ -378,6 +378,19 @@ func readReply(q querier, exchange string) (r body.Reply, found bool, err error)
 	return r, true, nil
 }
 
+// KeptPiece reads a kept piece by its hash, as CallContext reads each of a
+// call's pieces: found is false when no piece of that hash is kept.
+func (s *Store) KeptPiece(hash string) (b []byte, found bool, err error) {
+	b, err = pieceBytes(s.r, hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("store: read a piece: %w", err)
+	}
+	return b, true, nil
+}
+
 // CallContext is a stored call's request: its top-level fields and its pieces
 // in the order the request carried them.
 type CallContext struct {

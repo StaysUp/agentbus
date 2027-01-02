@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/jobs"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3gen"
@@ -779,6 +780,13 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 					return nil, err
 				}
 				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc).WithJSONSchemaRef(ref)}
+				if r.lines != nil {
+					line, err := c.ref(r.lines)
+					if err != nil {
+						return nil, err
+					}
+					resp.Value.Content[jobs.StreamType] = &openapi3.MediaType{Schema: line}
+				}
 			}
 			if rt.versioned && r.status == http.StatusOK {
 				resp.Value.Headers = openapi3.Headers{"ETag": &openapi3.HeaderRef{Value: &openapi3.Header{Parameter: openapi3.Parameter{

@@ -481,3 +481,20 @@ func personEnd(msgs []json.RawMessage) int {
 	}
 	return end
 }
+
+// promptTexts, for each format: the texts isPrompt compares with a prompt,
+// read as isPrompt reads them (segments).
+
+func (claude) promptTexts(m json.RawMessage) []string { return userTexts(m) }
+
+func (chatCompletions) promptTexts(m json.RawMessage) []string { return userTexts(m) }
+
+func (codex) promptTexts(m json.RawMessage) []string {
+	if !openai.IsPrompt(m) {
+		return nil
+	}
+	if s, ok := openai.PromptText(m); ok {
+		return []string{s}
+	}
+	return nil
+}
