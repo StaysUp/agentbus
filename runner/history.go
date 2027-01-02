@@ -28,6 +28,7 @@ import (
 	"sync"
 
 	"github.com/staysup/agentbus/body"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/replay"
 	"github.com/staysup/agentbus/run"
@@ -176,9 +177,10 @@ func (h *History) readIn(ctx context.Context, at *attempt, q jobs.HistoryRead) (
 	var status int
 	var err error
 	said := false
+	var got int64
 	try := func(ctx context.Context) verdict {
-		a = jobs.HistoryAnswer{}
-		status, err = callLimit(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/attempts/"+at.a.ID+"/read", r.token, q, &a, nil, readLimit)
+		a, got = jobs.HistoryAnswer{}, 0
+		status, err = callCounted(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/attempts/"+at.a.ID+"/read", r.token, q, &a, nil, readLimit, &got)
 		v := verdictOf(status, err)
 		if v == noAnswer && !said {
 			said = true
@@ -207,6 +209,13 @@ func (h *History) readIn(ctx context.Context, at *attempt, q jobs.HistoryRead) (
 	if err != nil || status != http.StatusOK {
 		r.cfg.Logf("history.read_failed op=%s session=%s status=%d", q.Op, q.Session, status)
 		return a, ErrControlRead
+	}
+	// One read answered: it counts for the attempt's start (at.reads, read
+	// as the turn starts) and for the model call it was made for, when a
+	// gateway's Meter goes with it.
+	at.reads.Read(got)
+	if m := gateway.MeterOf(ctx); m != nil {
+		m.Read(got)
 	}
 	return a, nil
 }

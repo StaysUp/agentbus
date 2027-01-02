@@ -313,6 +313,14 @@ const (
 // took, and a control of 28 gives a runner of 29 no turn (speaks), so it
 // reads them with no check of control's protocol. Control still answers
 // every earlier read for runners of 26 to 28.
+// 29 also: a runner reports the waits of a turn's start as steps
+// (event.TurnStep): on its run.started, on the model.requested of its first call,
+// and, for a turn whose setup failed, in its finish's result (queue.Result
+// Steps), which control copies onto turn.ended. It sends them with no check
+// of control's protocol: control reads a record's events and a finish's
+// result with no strict check of their fields, so a control of 28 would
+// drop them unread, and it gives a runner of 29 no turn anyway. A runner of
+// 26 to 28 sends none, and its turns show no steps.
 const ProtocolVersion = 29
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is

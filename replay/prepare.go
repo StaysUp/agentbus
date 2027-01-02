@@ -64,9 +64,11 @@ type flight struct {
 
 // fly starts build for the turn k's history, with r's state. Called with
 // r.mu held; the caller then counts itself among the waiters. What the
-// build made is kept by keptWhole's rule alone.
+// build made is kept by keptWhole's rule alone. The build keeps the values
+// of the context of the call that started it, not its end: its reads count
+// for that call (gateway.Meter), and it stops only once no call waits.
 func (r *Replayer) fly(k [2]string, build func(rr *Replayer) (*fitting, error)) *flight {
-	ctx, cancel := gocontext.WithCancel(gocontext.Background())
+	ctx, cancel := gocontext.WithCancel(gocontext.WithoutCancel(r.context()))
 	f := &flight{done: make(chan struct{}), cancel: cancel}
 	r.flights[k] = f
 	rr := r.reading(ctx)
