@@ -950,10 +950,11 @@ var routes = slices.Concat([]route{
 			"The reply is a token for a new sign-in: a credential of the key that made the code, or, from a link agentbus up or agentbus open made, of the root key (with the root key revoked, of a new root key with no value). It is no key: it has no policy and owns nothing, and what it asks is asked by its key, which the record names, with by.signin. A signin.created event records it. " +
 			"It is labelled after the browser and the day, such as cockpit, Chrome, Dec 9 (the browser is one word of a fixed list, read from the User-Agent's product tokens; cockpit, Dec 9 when none is known). GET /api/v0/keys/{id}/signins lists it and DELETE /api/v0/keys/{id}/signins/{signin} ends it. Past 10 sign-ins of one key, the one used longest ago ends. The end of its key, or of one above it, ends it. " +
 			"A cockpit given a key's value pasted signs in the same way: it makes a code with that key (POST /api/v0/signin/codes) and trades it here, so the browser keeps a sign-in, not the key. " +
-			"Only this service's own address may call it: a request whose Origin is another address, or that the browser marks cross-site, is refused with 403, " +
+			"Only this service's own address may call it: a request whose Origin is another address, or whose Sec-Fetch-Site is any value other than same-origin or none (same-site and cross-site among them), is refused with 403, " +
 			"the reply never carries Access-Control-Allow-Origin, and no preflight for it is answered. The body must be application/json.",
 		body: SignInRequest{},
 		replies: []reply{ok(200, SignedIn{}, "The sign-in's token."), badRequest,
+			fail(http.StatusForbidden, "The Origin is another address, or Sec-Fetch-Site is any value other than same-origin or none (same-site and cross-site among them): a sign-in code is taken only from this service's own address."),
 			fail(http.StatusUnauthorized, "The code is wrong, used or expired."),
 			fail(http.StatusUnsupportedMediaType, "The body is not application/json."),
 			fail(http.StatusServiceUnavailable, "Sign-in is not available here, or the sign-in could not be made.")},
