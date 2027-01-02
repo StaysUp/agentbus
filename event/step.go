@@ -11,7 +11,7 @@ import (
 // part computes anything from it. Times and counts only: a step names no path,
 // agent or text.
 type TurnStep struct {
-	Step  string `json:"step" doc:"What the wait was, one word of a fixed list. On run.started: wait, for other work on the runner's machine that the turn had to let finish first (an earlier attempt on the same copy, a removal of its agent's home, the sweep of ended turns' processes); history, for the session's earlier turns: what the runner still held of them sent to control, then read from control's record; home, for the turn's home folders: the session's own home, the turn's temp folder, the agent's own home and its sign-in, the home files; folder, for the folder the turn works in: finding or making it, and reading its AGENTS.md. On model.requested: history, own replay putting the session's earlier turns in front of the call. More words may come, each of a-z and _, at most 32 bytes: read one you do not know as a step of its own."`
+	Step  string `json:"step" doc:"What the wait was, one word of a fixed list. On run.started: start, for the runner telling control it starts the turn and control's answer, sent again until control answers; wait, for other work on the runner's machine that the turn had to let finish first (an earlier attempt on the same copy, a removal of its agent's home, the sweep of ended turns' processes); history, for the session's earlier turns: what the runner still held of them sent to control, then read from control's record; home, for the turn's home folders: the session's own home, the turn's temp folder, the agent's own home and its sign-in, the home files; folder, for the folder the turn works in: finding or making it, and reading its AGENTS.md. On model.requested: history, own replay putting the session's earlier turns in front of the call. More words may come, each of a-z and _, at most 32 bytes: read one you do not know as a step of its own."`
 	MS    int64  `json:"ms" doc:"How long it took, in whole milliseconds, by the wall clock of the machine that measured it. Never below 0."`
 	Reads int64  `json:"reads,omitempty" doc:"The reads of control's record the step made, each page one read. Absent when it made none, as a step that reads no record never does."`
 	Bytes int64  `json:"bytes,omitempty" doc:"The bytes those reads brought. Absent with reads."`
@@ -19,6 +19,7 @@ type TurnStep struct {
 
 // The steps, in fixed words (TurnStep.Step).
 const (
+	StepStart   = "start"
 	StepWait    = "wait"
 	StepHistory = "history"
 	StepHome    = "home"
@@ -37,7 +38,7 @@ func StepOf(step string, took time.Duration, reads, bytes int64) (s TurnStep, ok
 	return TurnStep{Step: step, MS: ms, Reads: reads, Bytes: bytes}, true
 }
 
-// MaxSteps is the most steps one event carries: the four words of this
+// MaxSteps is the most steps one event carries: the five words of this
 // release, with room for words a newer runner adds.
 const MaxSteps = 8
 

@@ -340,10 +340,11 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
 Read the turn: `GET /api/v0/turns/{id}`. `asked`, `taken` and `started` say
 where the time went. From asked to taken the turn waited for a runner. From
 taken to started its runner set it up, and `start_steps` says how long each
-step took: `wait` for other work on the machine, `history` for the session's
-earlier turns, `home` and `folder`. `call_steps` says how long the runner took
-with the turn's first model call before it sent it on. The time left before
-that call is the agent's own start.
+step took: `start` for telling control, `wait` for other work on the machine,
+`history` for the session's earlier turns, `home` and `folder`. `call_steps`
+says how long the runner took with the turn's first model call before it sent
+it on. The time left before that call is the agent's own start, and the
+runner sending the start to control's record.
 
 The runner's `service.log` has a `turn.step` line for each step, and
 `prepare_ms` on each model call's line.
