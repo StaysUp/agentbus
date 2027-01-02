@@ -17,7 +17,7 @@ import (
 func TestFirstAgentTurnAfterACommand(t *testing.T) {
 	const ws, session = "ws_00000000000000aa", "s0000001"
 	e, _ := toolsEngine(t, t.TempDir())
-	e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
+	e.cfg.ReplayBase = func(string, string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 	code := 0
 	for _, ev := range []event.Event{
 		{ID: "e1", Kind: event.TurnStarted, Session: session, Turn: "t_sh", Workspace: ws, Harness: "shell", Text: "echo x > out.txt", Continuity: ByNone},

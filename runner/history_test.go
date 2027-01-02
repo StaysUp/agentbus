@@ -24,6 +24,9 @@ type storeControl struct {
 	mu  sync.Mutex
 	st  *store.Store
 	off bool // answers nothing it is sent
+	// reads and bytes count the history reads control answered
+	// (jobs.Answer), and the bytes of their answers.
+	reads, bytes int
 }
 
 func newStoreControl(t *testing.T) *storeControl {
@@ -65,6 +68,24 @@ func (c *storeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		json.NewEncoder(w).Encode(jobs.RecordAck{Stored: len(b.Events)})
+	case strings.HasSuffix(r.URL.Path, "/read"):
+		var q jobs.HistoryRead
+		if json.NewDecoder(r.Body).Decode(&q) != nil {
+			markControl(w)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		a, err := jobs.Answer(c.st, q)
+		if err != nil {
+			controlFails(w, http.StatusInternalServerError)
+			return
+		}
+		b, _ := json.Marshal(a)
+		c.reads++
+		c.bytes += len(b)
+		markControl(w)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(b)
 	case strings.HasSuffix(r.URL.Path, "/record/held"):
 		var b jobs.HeldAsk
 		if json.NewDecoder(r.Body).Decode(&b) != nil {

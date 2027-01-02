@@ -1,6 +1,7 @@
 package replay
 
 import (
+	gocontext "context"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // An earlier process's tool_addition and tool_removal blocks in the replayed
@@ -255,19 +257,35 @@ func (s *slowSource) TurnCalls(session, turn string) ([]store.Call, error) {
 	return s.fakeSource.TurnCalls(session, turn)
 }
 
-// Two requests at once: one with the beta is still building the history when
-// one without has taken the blocks out. The first never puts them
-// back.
+// Two requests at once: one with the beta is still building the history
+// when one without comes. The second waits for that one build (#1036), and
+// once the one without has its answer, no later answer holds the blocks it
+// took out: not the one that was building, which goes on only after it
+// (waited), nor a later one with the beta.
 func TestEarlierToolsStayOutOfARequestAtTheSameTime(t *testing.T) {
 	src := &slowSource{fakeSource: earlierToolsSource(t), reading: make(chan struct{}), release: make(chan struct{})}
 	r := New(src)
-	slow := make(chan string)
-	go func() { slow <- historyOf(t, r, t2Announcing, true) }()
+	slow, fast := make(chan string), make(chan string)
+	answered := make(chan struct{})
+	building := r.reading(gocontext.Background())
+	building.waited = func() { <-answered }
+	go func() { slow <- historyOf(t, building, t2Announcing, true) }()
 	<-src.reading
-	wantHistory(t, "the request without the beta", historyOf(t, r, t2Loop, false), historyWithout)
+	go func() { fast <- historyOf(t, r, t2Loop, false) }()
+	testwait.Until(t, "the request without the beta waits for the build", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		f := r.flights[[2]string{"s", "t2"}]
+		return f != nil && f.waiters == 2
+	})
 	close(src.release)
-	wantHistory(t, "the one that was still building", <-slow, historyWithout)
+	wantHistory(t, "the request without the beta", <-fast, historyWithout)
+	close(answered)
+	wantHistory(t, "the one that was building", <-slow, historyWithout)
 	wantHistory(t, "a later one with the beta", historyOf(t, r, t2Announcing, true), historyWithout)
+	if n := src.reads.Load(); n != 1 {
+		t.Errorf("turn 1's calls were read %d times, want once", n)
+	}
 }
 
 // Many at once, for the race detector: a request without the beta never

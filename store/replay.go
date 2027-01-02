@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -451,6 +452,54 @@ func (s *Store) SessionTurns(session string) ([]string, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: read turns: %w", err)
 	}
+	return out, nil
+}
+
+// TurnStartRow is a turn's start as TurnStarts reads it: its id, whether it
+// got the earlier turns as text, how many bytes of its prompt come before the
+// person's own words (as TurnStart's context), and the keys of its prompt
+// (TurnStarts' keys).
+type TurnStartRow struct {
+	Turn       string
+	Transcript bool
+	Context    int
+	Keys       []string
+}
+
+// TurnStarts reads every turn of the session at once, in SessionTurns'
+// order, each from its first turn.started: whether it got the earlier turns
+// as text, and keys of its prompt (as TurnStart reads it: the context, then
+// the text). It holds one prompt at a time, never the session's: keys is
+// called on each as it is read, and only what it returns is kept.
+func (s *Store) TurnStarts(session string, keys func(prompt string) []string) ([]TurnStartRow, error) {
+	// Oldest first, so a turn's first turn.started is the one read first.
+	rows, err := s.r.Query(`SELECT turn, json_extract(data, '$.text'), json_extract(data, '$.context'),
+		json_extract(data, '$.continuity') FROM events WHERE session = ? AND kind = 'turn.started' AND turn <> '' ORDER BY seq`, session)
+	if err != nil {
+		return nil, fmt.Errorf("store: read turns: %w", err)
+	}
+	defer rows.Close()
+	var out []TurnStartRow
+	first := map[string]TurnStartRow{}
+	for rows.Next() {
+		var t string
+		var p, c, k sql.NullString
+		if err := rows.Scan(&t, &p, &c, &k); err != nil {
+			return nil, fmt.Errorf("store: read turns: %w", err)
+		}
+		// One row for each turn.started, as SessionTurns lists them, each
+		// with the values of its turn's first.
+		row, ok := first[t]
+		if !ok {
+			row = TurnStartRow{Turn: t, Transcript: k.String == "transcript", Context: len(c.String), Keys: keys(c.String + p.String)}
+			first[t] = row
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read turns: %w", err)
+	}
+	slices.Reverse(out) // newest first, as SessionTurns
 	return out, nil
 }
 

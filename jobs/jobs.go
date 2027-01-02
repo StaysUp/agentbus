@@ -306,7 +306,19 @@ const (
 // 29 also: a report may carry load (queue.LoadReport), the machine's memory and CPU as
 // its runner measured them. A runner sends it only to a control whose answers name
 // 29 or more, so a control of 28 is sent no key it would refuse. Control still takes
-// runners of 26 to 28, which send none. No release spoke 29 without both.
+// runners of 26 to 28, which send none.
+// 29 also: a runner reads an earlier turn of its session in one read
+// (ReadTurnRecord: every value and call of the turn, and of the turns its
+// history is built on, each piece once), and the session's turns for the
+// history budget in two (ReadTurnStarts, each turn's prompt keys in place of
+// its prompt; ReadTurnPrompts, the few it needs), where it made one read for
+// each call and two for each turn of the session (#1035). Each of the three
+// answers in pages of at most HistoryPageBytes, beyond its last entry, so its
+// round trips grow with the bytes read only. It reads them only in a turn it
+// took, and a control of 28 gives a runner of 29 no turn (speaks), so it
+// reads them with no check of control's protocol. Control still answers
+// every earlier read for runners of 26 to 28.
+// No release spoke 29 without all three.
 const ProtocolVersion = 29
 
 // MinProtocol is the oldest runner protocol control gives work. An older runner is

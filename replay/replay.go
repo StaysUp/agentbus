@@ -36,6 +36,7 @@ package replay
 import (
 	"bytes"
 	"cmp"
+	gocontext "context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,7 +71,18 @@ type Source interface {
 type Replayer struct {
 	src Source
 	f   format
+	// ctx ends the reads of one model call's preparing (RewriteContext):
+	// nil for a Replayer made by New, whose reads are not stopped.
+	ctx gocontext.Context
+	// waited, for tests: called when a call's wait for its turn's shared
+	// build has ended, before it takes what the turn keeps (fitted).
+	waited func()
+	*state
+}
 
+// state is what a Replayer keeps, shared by every model call it prepares
+// (reading).
+type state struct {
 	mu    sync.Mutex
 	turns map[[2]string]turnInfo // (session, turn): its turn.started, read once
 	hists map[[2]string]*history // (session, turn): its history, once built
@@ -90,6 +102,15 @@ type Replayer struct {
 	// store may not hold yet.
 	notes  Notes
 	placed map[[2]string][]event.Added
+	// bases: (session, turn) of a turn BaseFor planned: the earlier turn
+	// whose history it kept for it (Forget).
+	bases map[[2]string]basis
+	// flights: (session, turn) of a replayed turn whose history is being
+	// fitted (fitted): the one build the turn's calls wait for.
+	flights map[[2]string]*flight
+	// steps: (session, turn): the step the budget took in fitting the
+	// turn's history, recorded by the first call that carries it.
+	steps map[[2]string][]event.Event
 }
 
 // New returns a Replayer for Claude Code's requests, reading src.
@@ -103,9 +124,10 @@ func NewCodex(src Source) *Replayer { return newReplayer(src, codex{}) }
 func NewChatCompletions(src Source) *Replayer { return newReplayer(src, chatCompletions{}) }
 
 func newReplayer(src Source, f format) *Replayer {
-	return &Replayer{src: src, f: f, turns: map[[2]string]turnInfo{}, hists: map[[2]string]*history{},
+	return &Replayer{src: src, f: f, state: &state{turns: map[[2]string]turnInfo{}, hists: map[[2]string]*history{},
 		mains: map[[2]string]string{}, fits: map[[2]string]*history{}, carried: map[[2]string]bool{},
-		placed: map[[2]string][]event.Added{}}
+		placed: map[[2]string][]event.Added{}, bases: map[[2]string]basis{},
+		flights: map[[2]string]*flight{}, steps: map[[2]string][]event.Event{}}}
 }
 
 // format is what own replay knows of one vendor's request layout. Every
@@ -190,6 +212,10 @@ type format interface {
 	// isPrompt reports whether m is the person's message of a turn whose
 	// prompt is prompt.
 	isPrompt(m json.RawMessage, prompt string) bool
+	// promptTexts are the texts of m that isPrompt compares with a prompt:
+	// it is true only when one of them is the prompt or its command block,
+	// without their outer spaces (segments reads only such turns' prompts).
+	promptTexts(m json.RawMessage) []string
 	// shorten is m with each tool result (inputs false) or each tool call's
 	// input (inputs true) longer than over bytes made the stub stub writes,
 	// and how many it made. A message it cannot read stays as it is.
@@ -354,7 +380,17 @@ type Plan struct {
 // run.ended is stored only after the gateway has written all of the
 // turn's calls (gateway.Settle), and a next turn starts only once the session
 // is closed.
-func (r *Replayer) Base(session string) (Plan, error) {
+func (r *Replayer) Base(session string) (Plan, error) { return r.base(session, "") }
+
+// BaseFor is Base for turn, a new turn of session about to start: the
+// history it builds is kept for turn's requests (fitted), so the turn's
+// first model call uses it and reads nothing again (#1035). Forget(session,
+// turn), once the turn's attempt ended, drops it, whether or not the turn
+// ever made a call.
+func (r *Replayer) BaseFor(session, turn string) (Plan, error) { return r.base(session, turn) }
+
+// base is Base, keeping what it builds for turn when turn is set.
+func (r *Replayer) base(session, turn string) (Plan, error) {
 	turns, err := r.src.SessionTurns(session)
 	if err != nil {
 		return Plan{}, err
@@ -362,7 +398,24 @@ func (r *Replayer) Base(session string) (Plan, error) {
 	if len(turns) == 0 {
 		return Plan{}, &NoBase{Why: "it has no turn", err: ErrNoBase}
 	}
+	k := [2]string{session, turn}
+	var held *int
+	if turn != "" {
+		r.mu.Lock()
+		held = new(int)
+		r.bases[k] = basis{from: turns[0], mark: held}
+		r.mu.Unlock()
+	}
+	// Built with nothing kept on the way: what it built is kept below, and
+	// only while the turn is still held (keptWhole).
 	h, err := r.history(session, turns[0], false)
+	if err == nil && held != nil {
+		r.mu.Lock()
+		if b, ok := r.bases[k]; ok && b.mark == held {
+			r.keepLocked([2]string{session, turns[0]}, h)
+		}
+		r.mu.Unlock()
+	}
 	if err != nil {
 		var miss *missing
 		if !errors.As(err, &miss) {
@@ -406,7 +459,7 @@ func (r *Replayer) turn(session, turn string) (turnInfo, error) {
 	if err != nil {
 		return ti, err
 	}
-	ti = turnInfo{turn: turn, prompt: p, words: p[min(max(context, 0), len(p)):], from: from, transcript: transcript, found: found}
+	ti = turnInfo{turn: turn, prompt: p, words: wordsOf(p, context), from: from, transcript: transcript, found: found}
 	if found {
 		b, ok, err := r.src.TurnBudget(session, turn)
 		if err != nil {
@@ -934,13 +987,26 @@ func (r *Replayer) keep(k [2]string, h *history, keep bool) (*history, error) {
 	}
 	if keep {
 		r.mu.Lock()
-		if len(r.hists) >= memoMax {
-			r.hists = map[[2]string]*history{}
-		}
-		r.hists[k] = h
+		r.keepLocked(k, h)
 		r.mu.Unlock()
 	}
 	return h, nil
+}
+
+// keepLocked keeps h as (session, turn) k's history. Called with r.mu held.
+func (r *Replayer) keepLocked(k [2]string, h *history) {
+	if len(r.hists) >= memoMax {
+		r.hists = map[[2]string]*history{}
+	}
+	r.hists[k] = h
+}
+
+// basis is what BaseFor planned a turn on: the earlier turn, and a mark of
+// that one plan, so a BaseFor that returns after Forget, or after another
+// BaseFor of the turn, keeps nothing.
+type basis struct {
+	from string
+	mark *int
 }
 
 // notReached is the history of a turn whose main thread made no call. One
@@ -1241,9 +1307,22 @@ func (r *Replayer) Forget(session, turn string) {
 		delete(r.hists, from)
 		delete(r.turns, from)
 	}
+	if b, ok := r.bases[k]; ok {
+		// What BaseFor built for the turn, which may never have made a call.
+		delete(r.hists, [2]string{session, b.from})
+		delete(r.turns, [2]string{session, b.from})
+		delete(r.bases, k)
+	}
+	if f, ok := r.flights[k]; ok {
+		// A build still under way for the turn stops, and keeps nothing
+		// (keptWhole).
+		f.cancel()
+		delete(r.flights, k)
+	}
 	delete(r.turns, k)
 	delete(r.mains, k)
 	delete(r.fits, k)
+	delete(r.steps, k)
 	delete(r.carried, k)
 	delete(r.placed, k)
 }
@@ -1297,6 +1376,9 @@ func quote(s string) string { b, _ := json.Marshal(s); return string(b) }
 // betas says which betas the request carries (sameModel).
 func (r *Replayer) Rewrite(session, turn string, data []byte, betas gateway.Betas) gateway.Rewrite {
 	nc := r.withNotes(session, turn, data)
+	if nc.unread {
+		return r.refuse("the store could not be read")
+	}
 	rw := r.rewrite(session, turn, nc.data, betas)
 	if nc.held != "" && rw.Refuse == nil {
 		rw.Events = append(rw.Events, event.Event{Kind: event.NoteHeld,
@@ -1639,22 +1721,68 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte, betas gatewa
 // within the budget (fit). It is fitted once, at the turn's first main
 // request, for model, and every later request of the turn carries the same
 // bytes, so the cache holds inside the turn, but for what sameModel takes
-// out; the memo drops only closed turns. evs, on that first request only,
-// record the step it took, if any.
+// out; the memo drops only closed turns. evs, on the first request that
+// carries it only, record the step it took, if any.
 // The harness's standing context the history lacks is put in before the fit
 // (withStanding), so the budget counts it.
+//
+// Two calls of the turn that need it before it is fitted make one build:
+// the second waits for the first's (fly), and gets it even when the first
+// call's agent left meanwhile. The build stops once every call waiting for
+// it has left (#1036).
 func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, []event.Event, error) {
-	model := requestModel(req.fields)
 	k := [2]string{session, ti.turn}
 	r.mu.Lock()
-	h, ok := r.fits[k]
-	r.mu.Unlock()
-	if ok {
-		return h, nil, nil
+	if h, ok := r.fits[k]; ok {
+		evs := r.steps[k]
+		delete(r.steps, k)
+		r.mu.Unlock()
+		return h, evs, nil
 	}
-	full, err := r.history(session, ti.from, true)
-	if err != nil {
+	f := r.flights[k]
+	if f == nil {
+		f = r.fly(k, func(rr *Replayer) (*fitting, error) { return rr.fit1(session, ti, req) })
+	}
+	f.waiters++
+	r.mu.Unlock()
+	if err := f.wait(r); err != nil {
 		return nil, nil, err
+	}
+	if r.waited != nil {
+		r.waited()
+	}
+	// What the turn keeps now, not what the build returned: another call
+	// may have taken something out since (sameModel).
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	h, ok := r.fits[k]
+	if !ok {
+		return nil, nil, errTurnOver
+	}
+	evs := r.steps[k]
+	delete(r.steps, k)
+	return h, evs, nil
+}
+
+// errTurnOver: the turn's attempt ended (Forget) while its history was
+// built, so nothing was kept for its calls.
+var errTurnOver = errors.New("the turn ended while its history was built")
+
+// fitting is what fit1 built: the turn's history and the step the budget
+// took, if any. It is kept only by keptWhole.
+type fitting struct {
+	h    *history
+	step *event.HistoryStep
+}
+
+// fit1 fits the turn's history (fitted): the earlier turn's, within the
+// budget. It keeps nothing itself: every read's error comes out as its
+// error, and what it built is kept only by keptWhole.
+func (r *Replayer) fit1(session string, ti turnInfo, req request) (*fitting, error) {
+	model := requestModel(req.fields)
+	full, err := r.history(session, ti.from, false)
+	if err != nil {
+		return nil, err
 	}
 	bare := full
 	full = r.f.withStanding(bare, req)
@@ -1665,7 +1793,10 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 	if share <= 0 {
 		share = r.budgetShare()
 	}
-	h, step := r.fit(session, ti.from, full, model, share)
+	h, step, err := r.fit(session, ti.from, full, model, share)
+	if err != nil {
+		return nil, err
+	}
 	own := *h
 	own.sent = new(sentHistory)
 	own.held = tally(own.messages)
@@ -1677,7 +1808,11 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 		kept := 0
 		if step != nil && step.TurnsSummarised > 0 {
 			kept = len(bare.messages)
-			if segs := r.segments(session, ti.from, full.messages); step.TurnsSummarised < len(segs) {
+			segs, err := r.segments(session, ti.from, full.messages)
+			if err != nil {
+				return nil, err
+			}
+			if step.TurnsSummarised < len(segs) {
 				kept = segs[step.TurnsSummarised].start
 			}
 		}
@@ -1685,8 +1820,21 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 			own.held = plus(own.held, *lost)
 		}
 	}
-	h = &own
-	r.mu.Lock()
+	return &fitting{h: &own, step: step}, nil
+}
+
+// keptWhole keeps what the build f made for turn k as the turn's fitted
+// history: only when it ended whole, with no error and not stopped, and the
+// turn still holds that build (Forget and the last call leaving take it
+// away). The one rule by which a build keeps anything (#1036). Called with
+// r.mu held.
+func (r *Replayer) keptWhole(k [2]string, f *flight, got *fitting, err error, stopped bool) {
+	if err != nil || stopped || r.flights[k] != f {
+		return
+	}
+	if _, ok := r.fits[k]; ok {
+		return // fitted already: its calls keep the bytes they carried
+	}
 	if len(r.fits) >= memoMax {
 		// Only closed turns go: a running turn's requests must keep the
 		// bytes its first one carried.
@@ -1696,16 +1844,10 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 			}
 		}
 	}
-	if got, ok := r.fits[k]; ok {
-		h, step = got, nil // another request of the turn fitted it first
-	} else {
-		r.fits[k] = h
+	r.fits[k] = got.h
+	if got.step != nil {
+		r.steps[k] = []event.Event{{Kind: event.HistoryShortened, History: got.step}}
 	}
-	r.mu.Unlock()
-	if step == nil {
-		return h, nil, nil
-	}
-	return h, []event.Event{{Kind: event.HistoryShortened, History: step}}, nil
 }
 
 // sameModel is h, the turn's fitted history, as a main request to the model
@@ -2492,25 +2634,36 @@ func hasPromptBy(msgs []json.RawMessage, prompt string, is func(text, prompt str
 		return false
 	}
 	for _, m := range msgs {
-		if role(m) != "user" {
-			continue
-		}
-		c := field(m, "content")
-		var s string
-		if json.Unmarshal(c, &s) == nil {
+		for _, s := range userTexts(m) {
 			if is(s, prompt) {
-				return true
-			}
-			continue
-		}
-		blocks, _ := body.Elements(c)
-		for _, b := range blocks {
-			if body.Label(b, "type") == "text" && json.Unmarshal(field(b, "text"), &s) == nil && is(s, prompt) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// userTexts are the texts of m that hasPrompt compares with a prompt: the
+// content of a user message when it is a string, or else each of its text
+// blocks.
+func userTexts(m json.RawMessage) []string {
+	if role(m) != "user" {
+		return nil
+	}
+	c := field(m, "content")
+	var s string
+	if json.Unmarshal(c, &s) == nil {
+		return []string{s}
+	}
+	var out []string
+	blocks, _ := body.Elements(c)
+	for _, b := range blocks {
+		var s string
+		if body.Label(b, "type") == "text" && json.Unmarshal(field(b, "text"), &s) == nil {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // cutMessage cuts a fresh first system message to its hook texts and what its
