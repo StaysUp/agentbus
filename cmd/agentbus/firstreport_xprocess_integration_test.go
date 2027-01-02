@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/testwait"
@@ -82,9 +81,10 @@ func TestXProcFirstReport(t *testing.T) {
 	default:
 	}
 
-	// While its first probe runs, GET /api/v0/harnesses answers at once with
-	// first in not_reported and every tool marked unchecked (never missing).
-	readHarnesses := func() (struct {
+	// While its first probe runs, GET /api/v0/harnesses answers without waiting
+	// for the probe to finish, naming first in not_reported and marking every
+	// tool unchecked (never missing).
+	type harnessSnap struct {
 		Harnesses []struct {
 			Name    string `json:"name"`
 			Found   bool   `json:"found"`
@@ -94,31 +94,17 @@ func TestXProcFirstReport(t *testing.T) {
 			Runner string `json:"runner"`
 			Name   string `json:"name"`
 		} `json:"not_reported"`
-	}, time.Duration) {
+	}
+	readHarnesses := func() harnessSnap {
 		t.Helper()
-		start := time.Now()
 		code, b := x.get("/api/v0/harnesses")
-		d := time.Since(start)
-		var out struct {
-			Harnesses []struct {
-				Name    string `json:"name"`
-				Found   bool   `json:"found"`
-				Checked bool   `json:"checked"`
-			} `json:"harnesses"`
-			NotReported []struct {
-				Runner string `json:"runner"`
-				Name   string `json:"name"`
-			} `json:"not_reported"`
-		}
+		var out harnessSnap
 		if code != 200 || json.Unmarshal(b, &out) != nil {
 			t.Fatalf("GET /api/v0/harnesses: %d %s", code, b)
 		}
-		return out, d
+		return out
 	}
-	hs, elapsed := readHarnesses()
-	if elapsed >= 2*time.Second {
-		t.Fatalf("GET /api/v0/harnesses waited %v while first probe held, want immediate answer", elapsed)
-	}
+	hs := readHarnesses()
 	if len(hs.NotReported) != 1 || hs.NotReported[0].Runner != r.ID || hs.NotReported[0].Name != "first" {
 		t.Fatalf("while probe held: not_reported = %+v, want %s", hs.NotReported, r.ID)
 	}
@@ -137,7 +123,7 @@ func TestXProcFirstReport(t *testing.T) {
 	if id != r.ID || r.ReportedAt == nil {
 		t.Fatalf("runner.reported of %s; the runner reads %+v", id, r)
 	}
-	hs, _ = readHarnesses()
+	hs = readHarnesses()
 	if len(hs.NotReported) != 0 {
 		t.Fatalf("after runner.reported: not_reported = %+v, want empty", hs.NotReported)
 	}

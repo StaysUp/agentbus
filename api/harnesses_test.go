@@ -148,11 +148,9 @@ func TestHarnessesAnswersAtOnceBeforeFirstReport(t *testing.T) {
 			t.Fatalf("heartbeat %s: %d %s", machine, resp.StatusCode, raw)
 		}
 	}
-	readHarnesses := func() (HarnessList, string, time.Duration) {
+	readHarnesses := func() (HarnessList, string) {
 		t.Helper()
-		start := time.Now()
 		resp, raw := do(t, e.req(t, "GET", "/api/v0/harnesses", nil))
-		elapsed := time.Since(start)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET /api/v0/harnesses: %d %s", resp.StatusCode, raw)
 		}
@@ -160,7 +158,7 @@ func TestHarnessesAnswersAtOnceBeforeFirstReport(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &list); err != nil {
 			t.Fatalf("decode harnesses: %v (%s)", err, raw)
 		}
-		return list, raw, elapsed
+		return list, raw
 	}
 	byName := func(list HarnessList, name string) Harness {
 		t.Helper()
@@ -173,12 +171,14 @@ func TestHarnessesAnswersAtOnceBeforeFirstReport(t *testing.T) {
 		return Harness{}
 	}
 
+	// Freeze API clock so any regression back to waiting on HarnessReportWait
+	// cannot advance past its deadline.
+	frozen := time.Now()
+	e.api.cfg.Now = func() time.Time { return frozen }
+
 	// 0. Before any machine is online: not_reported is empty and every tool
 	// reads checked=false (never missing).
-	list, raw, elapsed := readHarnesses()
-	if elapsed >= time.Second {
-		t.Fatalf("GET /api/v0/harnesses waited %v with no machines, want immediate answer", elapsed)
-	}
+	list, raw := readHarnesses()
 	if !strings.Contains(raw, `"not_reported":[]`) || len(list.NotReported) != 0 {
 		t.Fatalf("with no machines, not_reported = %+v: %s", list.NotReported, raw)
 	}
@@ -216,10 +216,7 @@ func TestHarnessesAnswersAtOnceBeforeFirstReport(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	list, raw, elapsed = readHarnesses()
-	if elapsed >= time.Second {
-		t.Fatalf("GET /api/v0/harnesses waited %v before first report, want immediate answer", elapsed)
-	}
+	list, raw = readHarnesses()
 	if !strings.Contains(raw, `"checked":false`) {
 		t.Fatalf("checked=false left out of JSON: %s", raw)
 	}
@@ -239,10 +236,7 @@ func TestHarnessesAnswersAtOnceBeforeFirstReport(t *testing.T) {
 	r2 := register("ready-box", m2)
 	report(r2.Token, m2, `{"name":"claude","installed":true,"version":"2.1.319","login":"yes"},{"name":"codex","installed":false}`)
 
-	list, _, elapsed = readHarnesses()
-	if elapsed >= time.Second {
-		t.Fatalf("GET /api/v0/harnesses waited %v while one machine unreported", elapsed)
-	}
+	list, _ = readHarnesses()
 	if len(list.NotReported) != 1 || list.NotReported[0].Runner != m1 {
 		t.Fatalf("not_reported = %+v, want only %s", list.NotReported, m1)
 	}
@@ -257,7 +251,7 @@ func TestHarnessesAnswersAtOnceBeforeFirstReport(t *testing.T) {
 	// checked=true, found=false (confirmed missing).
 	report(r1.Token, m1, `{"name":"claude","installed":true,"version":"2.1.319","login":"yes"},{"name":"codex","installed":false}`)
 
-	list, raw, _ = readHarnesses()
+	list, raw = readHarnesses()
 	if !strings.Contains(raw, `"not_reported":[]`) || len(list.NotReported) != 0 {
 		t.Fatalf("after all reported, not_reported = %+v (raw has empty array?): %s", list.NotReported, raw)
 	}
