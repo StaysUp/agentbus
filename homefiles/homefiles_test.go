@@ -115,7 +115,7 @@ func TestCopyGrantsRevokes(t *testing.T) {
 		t.Error("with no entries left, one is still in the home")
 	}
 	// A record not of this shape is refused, never followed.
-	write(t, record, "../outside")
+	write(t, record, recordMark+"\n../outside")
 	if err := CopyGrants(home, record, user, nil, signIns); err == nil {
 		t.Error("a record naming a path out of the home was used")
 	}
@@ -390,5 +390,63 @@ func TestCopyGrantsPipe(t *testing.T) {
 	var e *Error
 	if err := testwait.Recv(t, "CopyGrants to refuse a named pipe", done); !errors.As(err, &e) {
 		t.Errorf("a pipe: %v, want an Error", err)
+	}
+}
+
+// A file in a granted folder whose name has a line break, or ends in
+// partMark, is left out: read back from the record it named another file,
+// and the next call removed the session's own ~/.gitconfig, or took the
+// mcpServers out of its .claude.json. Named, it is refused.
+func TestCopyGrantsOddNames(t *testing.T) {
+	user, dir := t.TempDir(), t.TempDir()
+	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+	write(t, filepath.Join(home, ".gitconfig"), "[user]\n")
+	write(t, filepath.Join(home, ".claude", ".claude.json"), `{"mcpServers":{"own":{}}}`)
+	write(t, filepath.Join(user, ".claude", "skills", "x\n.gitconfig"), "")
+	write(t, filepath.Join(user, ".claude", ".claude.json"+partMark), "")
+	write(t, filepath.Join(user, ".claude", "skills", "ok.md"), "")
+	for range 2 {
+		if err := CopyGrants(home, record, user, []string{"~/.claude"}, signIns); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, ".gitconfig")); err != nil {
+		t.Error("the session's own .gitconfig is gone")
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".claude", ".claude.json")); !strings.Contains(string(b), "own") {
+		t.Errorf("the session's own mcpServers are gone: %s", b)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "ok.md")); err != nil {
+		t.Error("the file beside them did not go")
+	}
+	var e *Error
+	if err := CopyGrants(home, record, user, []string{"~/.claude/skills/x\n.gitconfig"}, signIns); !errors.As(err, &e) {
+		t.Errorf("named: %v, want an Error", err)
+	}
+}
+
+// A record written before odd names were left out may hold one split in
+// two: a line of it reads as the session's own file, or as no file at all.
+// Such a record, one without recordMark, is not read: it removes nothing,
+// makes nothing the runner's, and is never refused (#600).
+func TestCopyGrantsOldRecord(t *testing.T) {
+	user, dir := t.TempDir(), t.TempDir()
+	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+	write(t, filepath.Join(user, ".claude", "skills", "ok.md"), "")
+	write(t, filepath.Join(user, ".gitconfig"), "[user]\n\tname = u\n")
+	write(t, filepath.Join(home, ".claude", "skills", "ok.md"), "")
+	write(t, filepath.Join(home, ".gitconfig"), "[user]\n")
+	write(t, filepath.Join(home, ".claude", ".claude.json"), `{"mcpServers":{"own":{}}}`)
+	write(t, record, ".claude/skills/ok.md\n.claude/skills/x\n.gitconfig\n.claude/.claude.json"+partMark+"\n.claude/skills/y\n/b")
+	for _, grants := range [][]string{{"~/.claude", "~/.gitconfig"}, nil} {
+		if err := CopyGrants(home, record, user, grants, signIns); err != nil {
+			t.Fatalf("%v: %v", grants, err)
+		}
+		if b, _ := os.ReadFile(filepath.Join(home, ".gitconfig")); string(b) != "[user]\n" {
+			t.Errorf("%v: the session's own .gitconfig is gone: %q", grants, b)
+		}
+		if b, _ := os.ReadFile(filepath.Join(home, ".claude", ".claude.json")); !strings.Contains(string(b), "own") {
+			t.Errorf("%v: the session's own mcpServers are gone: %s", grants, b)
+		}
 	}
 }
