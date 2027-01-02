@@ -81,7 +81,8 @@ func LoggedPath(r *http.Request) string {
 // agentFileRoutes are the routes of one file. The actions are the agent's own.
 func agentFileRoutes() []route {
 	const pathDoc = "The file's path below the tool's config folder in the agent's home, with its slashes, such as CLAUDE.md or skills/review/SKILL.md."
-	const which = "The tool's registry entry says which paths an agent may have: its instruction file (CLAUDE.md for Claude Code, AGENTS.md for Codex and OpenCode, GEMINI.md for Antigravity), any other .md file, and any file in a skill's own folder (skills/<name>/, or config/skills/<name>/ for Antigravity). " +
+	const which = "The tool's registry entry says which paths an agent may have: its instruction file (CLAUDE.md for Claude Code, AGENTS.md for Codex and OpenCode, GEMINI.md for Antigravity), any file in a skill's own folder (skills/<name>/, or config/skills/<name>/ for Antigravity), and any other .md file. " +
+		"Outside a skill, no folder in the path may have a dot in its name, unless it ends in .md, and none may be a file the tool keeps there, such as its login. " +
 		"Nothing else there can be given, so a login or a setting is never touched. A path has at most 200 bytes and no part that starts with a dot. No two may differ only in the case of their letters or in how an accent is stored, and none may be another's folder. "
 	idDoc := "A saved agent's id. Another shape gets 404."
 	return []route{
