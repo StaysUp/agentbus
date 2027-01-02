@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,7 +51,7 @@ func fakeLaunch(dir string) {
 	}
 	cwd, _ := os.Getwd()
 	in, _ := io.ReadAll(os.Stdin)
-	b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd, Stdin: string(in), Files: argFiles(os.Args[1:])})
+	b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd, Stdin: string(in), Files: argFiles(os.Args[1:]), Got: fakeConversation(dir, n, os.Args[1:], string(in))})
 	p := filepath.Join(dir, strconv.Itoa(n)+".json")
 	os.WriteFile(p+".tmp", b, 0o600)
 	os.Rename(p+".tmp", p)
@@ -61,6 +60,48 @@ func fakeLaunch(dir string) {
 	fmt.Printf(`{"conversation_id":"cid-%d","status":"SUCCESS"}`+"\n", n)
 	fmt.Printf(`{"type":"step_start","sessionID":"ses_%012xLaunchFake%04d"}`+"\n", n, n)
 	os.Exit(0)
+}
+
+// fakeModelCall is what a model call of a turn holds of what it was told: the
+// instructions, and the conversation's messages, the turn's own last.
+type fakeModelCall struct {
+	Instructions string
+	Messages     []string
+}
+
+// fakeConversation is the model call of turn n, and keeps it for a later turn that
+// resumes it. As the real tools do, a resumed conversation keeps the instructions it
+// began with, whatever the flag says now (Claude Code 2.1.330 to 2.1.358 and codex-cli
+// 0.164.0, 2027-01-01).
+func fakeConversation(dir string, n int, args []string, stdin string) (c fakeModelCall) {
+	file := func(id string) string { return filepath.Join(dir, "conversation-"+id) }
+	message, resumed := stdin, ""
+	for i, a := range args {
+		if id := regexp.MustCompile(`^(?:[st]id-|cid-|ses_[0-9a-f]{12}LaunchFake0*)([0-9]+)$`).FindStringSubmatch(a); id != nil {
+			resumed = id[1]
+		}
+		if v, ok := strings.CutPrefix(a, "developer_instructions="); ok {
+			c.Instructions, _ = strconv.Unquote(v)
+		}
+		if i > 0 && args[i-1] == "--append-system-prompt-file" {
+			b, _ := os.ReadFile(a)
+			c.Instructions = string(b)
+		}
+		if v, ok := strings.CutPrefix(a, "--print="); ok {
+			message = v
+		}
+	}
+	if resumed != "" {
+		c = fakeModelCall{}
+		b, err := os.ReadFile(file(resumed))
+		if err != nil || json.Unmarshal(b, &c) != nil {
+			panic("no conversation " + resumed)
+		}
+	}
+	c.Messages = append(c.Messages, message)
+	b, _ := json.Marshal(c)
+	os.WriteFile(file(strconv.Itoa(n)), b, 0o600)
+	return c
 }
 
 type launchCase struct {
@@ -227,6 +268,7 @@ func TestLaunchGolden(t *testing.T) {
 		r.Rules = []engine.Rules{{Key: "key_0000000000000001", Text: "The root's rules."}, {Key: "key_0000000000000002", Text: "The next key's rules."}}
 		r.AgentDescription = "Reviews Go changes."
 	}
+	lastRule := func(r *engine.Request) { r.Rules = r.Rules[1:] }
 	cases = append(cases,
 		launchCase{name: "claude saved agent, then its description edited", turns: []engine.Request{
 			with(first("claude"), saved("Reviews Go changes.")), with(next("t_2"), saved("Reviews Go and SQL changes."))}},
@@ -266,11 +308,11 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "agy agent made from 0.7.8, no box, folder holds the data folder", agentHomes: true, dataInside: true,
 			turns: []engine.Request{with(first("agy"), both(apiKey, agentHome("none", nil)))}},
 		// Under rules, with a role, and a memory file of the tool's own. The next turn
-		// is told them as the first is.
+		// is told those that hold then.
 		launchCase{name: "claude agent made from 0.7.8, under rules", agentHomes: true,
-			turns: []engine.Request{with(first("claude"), both(apiKey, agentHome("none", nil), ruled)), with(next("t_2"), both(apiKey, agentHome("none", nil), ruled))}},
+			turns: []engine.Request{with(first("claude"), both(apiKey, agentHome("none", nil), ruled)), with(next("t_2"), both(apiKey, agentHome("none", nil), ruled, lastRule))}},
 		launchCase{name: "codex agent made from 0.7.8, under rules", agentHomes: true,
-			turns: []engine.Request{with(first("codex"), both(apiKey, agentHome("none", nil), ruled))}},
+			turns: []engine.Request{with(first("codex"), both(apiKey, agentHome("none", nil), ruled)), with(next("t_2"), both(apiKey, agentHome("none", nil), ruled, lastRule))}},
 		launchCase{name: "opencode agent made from 0.7.8, under rules", agentHomes: true,
 			turns: []engine.Request{with(first("opencode"), both(relayed, ocOR, agentHome("none", map[string]string{"AGENTS.md": "Package rules.\n"}), ruled))}},
 		launchCase{name: "agy agent made from 0.7.8, under rules", agentHomes: true,
@@ -618,7 +660,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 				switch ev.Kind {
 				case event.TurnStarted:
 					fmt.Fprintf(&b, "turn.started agent=%q continuity=%q replay_from=%q model=%q context=%s\n",
-						ev.Harness, ev.Continuity, mask(ev.ReplayFrom), ev.Model, strconv.Quote(ev.Context))
+						ev.Harness, ev.Continuity, mask(ev.ReplayFrom), ev.Model, mask(strconv.Quote(ev.Context)))
 					// What the agent cannot turn off of what every turn has off
 					// (harness.Info.AlwaysOff), on its own line.
 					for _, u := range ev.Unkept {
@@ -640,7 +682,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 						fmt.Fprintf(&b, " %s=%d", p.Kind, len(mask(p.Text)))
 					}
 					b.WriteString("\n")
-					checkAdded(t, c.name, ev.Added, append(slices.Clone(rep.Args), rep.Stdin), rep.Files)
+					checkAdded(t, c.name, ev.Added, rep.Got)
 				}
 			}
 		}
@@ -676,41 +718,26 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	return b.String()
 }
 
-// checkAdded fails unless context.added says what the harness got: the
-// pieces of its instruction flag, joined as the engine joins them, are in
-// its arguments as one text, what its message told it is at the head of its prompt,
-// and each piece's bytes is its text's size.
-func checkAdded(t *testing.T, name string, added []event.Added, args []string, files map[string]string) {
+// checkAdded fails unless context.added says what the model got: what the turn's
+// message told it is at the head of its message, its other pieces, joined as the engine
+// joins them, are the instructions, and each piece's bytes is its text's size.
+func checkAdded(t *testing.T, name string, added []event.Added, got fakeModelCall) {
 	t.Helper()
 	var hint []string
 	for _, p := range added {
 		if p.Bytes != len(p.Text) || p.Text == "" {
 			t.Errorf("%s: context.added %s: bytes %d for %d bytes of text", name, p.Kind, p.Bytes, len(p.Text))
 		}
-		if strings.HasSuffix(p.Text, notice.Told("")) {
-			if !slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(strings.TrimPrefix(a, "--print="), p.Text) }) {
-				t.Errorf("%s: the message does not start with what context.added says it was told: %q", name, p.Text)
+		switch {
+		case strings.HasSuffix(p.Text, notice.Told("")):
+			if m := got.Messages[len(got.Messages)-1]; !strings.HasPrefix(m, p.Text) {
+				t.Errorf("%s: the message does not start with what context.added says it was told: %q", name, m)
 			}
-			continue
-		}
-		if p.Kind != event.AddedMCPInstructions {
+		case p.Kind != event.AddedMCPInstructions:
 			hint = append(hint, p.Text)
 		}
 	}
-	if len(hint) == 0 {
-		return
+	if want := strings.Join(hint, "\n\n"); want != "" && got.Instructions != want {
+		t.Errorf("%s: context.added's pieces are not the instructions the model got: %q, want %q", name, got.Instructions, want)
 	}
-	want := strings.Join(hint, "\n\n")
-	for _, a := range args {
-		if a == want || files[a] == want {
-			return
-		}
-		// codex: -c developer_instructions="<text>", quoted.
-		if k, v, ok := strings.Cut(a, "="); ok && k != "" {
-			if u, err := strconv.Unquote(v); err == nil && u == want {
-				return
-			}
-		}
-	}
-	t.Errorf("%s: context.added's pieces are not the instruction the harness got: %q", name, want)
 }

@@ -1280,7 +1280,8 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.doc session=%s turn=%s left_out=%s", t.session, t.id, why)
 	}
 	doc = contextText(doc)
-	askText := contextText(joinText(stepLine(t.origin), askedLine(asked, tools, t.scratch != "" && t.scratch != t.session, t.scratch != "" && t.scratch == t.session)))
+	asks := joinText(stepLine(t.origin), askedLine(asked, tools, t.scratch != "" && t.scratch != t.session, t.scratch != "" && t.scratch == t.session))
+	askText := contextText(asks)
 	// It changes from turn to turn, so it goes after the history: a note
 	// the turn's first model call carries (notes), where own replay
 	// keeps it at its place for the rest of the turn and in the session's
@@ -1290,17 +1291,23 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// instructions: nothing there carries a note.
 	var notes []string
 	if askText != "" && t.note != nil && e.Continuity(t.harness) == ByReplay && replayLayout(t.harness, t.access) {
-		notes, askText = append(notes, askText), ""
+		notes, asks, askText = append(notes, askText), "", ""
 	}
 	// Where the instruction flag cannot carry the rules and the role, the turn's own
-	// message does (toldFirst).
-	noFlag := ""
+	// message does (toldFirst), with inMessage, what else it must tell.
+	noFlag, byMessage, inMessage := "", false, ""
 	if text := joinText(doc, hint, askText); text != "" {
 		noFlag = h.OwnInstructions(cmd.Env, t.folder)
-		if told != "" && noFlag == "" && !argsFit(h, harness.Turn{Hint: text}) {
-			hint = contextText(facts)
-		} else if noFlag == "" || noModel {
-			told = ""
+		switch {
+		case noModel:
+		case noFlag != "":
+			byMessage = told != ""
+		case t.resumeID != "" && h.Info().ResumeKeepsHint:
+			// The conversation holds the folder's AGENTS.md from its start.
+			byMessage, inMessage = true, joinText(facts, asks)
+			doc, hint, askText = "", "", ""
+		case told != "" && !argsFit(h, harness.Turn{Hint: text}):
+			byMessage, hint = true, contextText(facts)
 		}
 	}
 	// A note is recorded where a call carries it (context.added, kind note),
@@ -1313,13 +1320,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	}
 	// It goes before the prompt with the earlier turns' text, in turn.started's
 	// context, so own replay knows the message by the two together.
-	if told != "" {
-		if first := toldFirst(h, told, t.context+t.prompt, len(t.rules) > 0); first != "" {
-			t.context = first + t.context
-			added = append(added, addedContext("", first, "")...)
-		} else {
-			e.cfg.Logf("run.role session=%s turn=%s left_out=prompt", t.session, t.id)
-		}
+	notTold := "" // why it was told nothing there, for turn.started's unkept
+	if byMessage {
+		var first string
+		first, notTold = toldFirst(h, t.rules, t.agentName, t.agentDescription, inMessage, t.context+t.prompt)
+		t.context = first + t.context
+		added = append(added, addedContext("", first, "")...)
 	}
 	// With the tool server, on every turn, the gateway refuses a call of a
 	// tool, or a mode of one, an AgentBus tool replaces, and names the
@@ -1328,8 +1334,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.replaced.set(t.session, t.id, h.Info().Replacements)
 	}
 	e.replaced.setFiles(t.session, t.id, newTurnFiles(h.Info().FileTools, t.folder, turnTemp.pathOf(), envValue(cmd.Env, "HOME")))
-	// The tool server gives its own instructions when the agent connects.
-	if tools {
+	// The tool server gives its own instructions when the agent connects. A
+	// conversation that keeps those it began with is not given them again.
+	if tools && (t.resumeID == "" || !h.Info().ResumeKeepsToolServer) {
 		text := ToolServerInstructions
 		added = append(added, event.Added{Kind: event.AddedMCPInstructions, Bytes: len(text), Text: text})
 	}
@@ -1390,6 +1397,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		return nil, refuse(http.StatusBadRequest, why)
 	}
 	unkept := harness.Unkept(h)
+	if notTold != "" {
+		unkept = append(unkept, notTold)
+	}
 	// What a command this turn hands to AgentBus may do, from the very spec
 	// the harness starts with, kept on turn.started for control to decide
 	// the command by.

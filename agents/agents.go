@@ -60,7 +60,7 @@ const MaxAgents = 200
 type Agent struct {
 	ID          ids.AgentID `json:"id" doc:"The agent's id. A turn names it in agent."`
 	Name        string      `json:"name" doc:"What the person calls it, such as Claude Code · sonnet. Unique, ignoring case."`
-	Description string      `json:"description,omitempty" doc:"The agent's role: a first line that says what it is for, then, after a blank line, the role text. A turn is told it whole, after the rules of the keys above the agent's own. A claude or codex turn gets both in its instructions, an opencode or agy turn at the head of its message. An agy turn under no rules goes without its role when its message starts with / or has no room for it."`
+	Description string      `json:"description,omitempty" doc:"The agent's role: a first line that says what it is for, then, after a blank line, the role text. A turn is told it whole, after the rules of the keys above the agent's own. A claude or codex turn gets both in its instructions, or at the head of its message when those cannot carry them: on a resume by the tool itself, which keeps the instructions its conversation began with, and for codex also when its own config sets developer_instructions or the text is too long. An opencode or agy turn gets both at the head of its message. Under no rules, a turn told in its message goes without its role when that message starts with / and the tool runs such a line as its own command (agy, claude), or, for agy, leaves no room: its turn.started says so in unkept."`
 	// Owner is whose authority and subscription the agent uses.
 	Owner   event.Owner `json:"owner"`
 	Harness string      `json:"harness" doc:"The program that runs the agent's loop."`
@@ -128,7 +128,7 @@ const HomeFixed = "home is set when the agent is created and cannot be changed: 
 type Fields struct {
 	Name string `json:"name" doc:"1 to 100 bytes, unique among the agents, ignoring case. Not of the shape of an agent's id (a_ and 16 hex digits)."`
 	// Description is a pointer so an update that leaves it out keeps it.
-	Description *string `json:"description,omitempty" doc:"The agent's role, at most 16384 bytes (16 KiB) of text: a first line that says what it is for, a blank line, then the role text. A turn is told it whole; lists show the first line. Optional. On an update, absent keeps the agent's description and an empty string clears it."`
+	Description *string `json:"description,omitempty" doc:"The agent's role, at most 16384 bytes (16 KiB) of text: a first line that says what it is for, a blank line, then the role text. A turn is told it whole, but for the cases the agent's description names; lists show the first line. Optional. On an update, absent keeps the agent's description and an empty string clears it."`
 	Harness     string  `json:"harness" doc:"The program that runs the agent's loop. A harness that is only planned is refused as not available yet. On a create the package gives it, and another than the package's is refused with 400."`
 	Access      string  `json:"access" doc:"subscription, openrouter or api. api uses the vendor's API key, the secret model/<name> (claude: anthropic, codex: openai, agy: gemini). opencode runs on openrouter, or on a provider: xai (the secret model/xai)."`
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`

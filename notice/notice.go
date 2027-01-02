@@ -91,16 +91,6 @@ const toldEnd = "\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
 // the turn is told as it starts, where its tool has no other place for it.
 func Told(body string) string { return Of(Context, body) + toldEnd }
 
-// AfterTold is a turn's message without what Told put before it.
-func AfterTold(message string) string {
-	if strings.HasPrefix(message, open+Context+from+AgentBus+close) {
-		if _, rest, ok := strings.Cut(message, toldEnd); ok {
-			return rest
-		}
-	}
-	return message
-}
-
 // Read reads a text back as the notice it is. ok is false for any other text:
 // the first line must be whole, with a kind of kinds. It reads the two
 // openings of before 0.7.5 too (readOld).

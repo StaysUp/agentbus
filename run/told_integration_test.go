@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -67,6 +69,13 @@ func got(t *testing.T, st *store.Store, turn, folder string) (given string, bega
 		}
 		given += string(b) + "\n"
 	}
+	_, began, added = record(t, st, turn)
+	return given, began, added
+}
+
+// record is a turn's own run.started, turn.started and context.added.
+func record(t *testing.T, st *store.Store, turn string) (ran, began event.Event, added []event.Added) {
+	t.Helper()
 	recs, err := st.After(0, store.Filter{Turn: turn}, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -77,13 +86,15 @@ func got(t *testing.T, st *store.Store, turn, folder string) (given string, bega
 			t.Fatal(err)
 		}
 		switch ev.Kind {
+		case event.RunStarted:
+			ran = ev
 		case event.TurnStarted:
 			began = ev
 		case event.ContextAdded:
 			added = ev.Added
 		}
 	}
-	return given, began, added
+	return ran, began, added
 }
 
 // A turn under rules is told them and its role, whatever its tool, its home and the
@@ -129,7 +140,7 @@ func TestEveryTurnIsToldItsRules(t *testing.T) {
 				}
 				return
 			}
-			first := notice.Told(told)
+			first := notice.Told(toldNow + "\n\n" + told)
 			if began.Context != first || !strings.Contains(given, first+"do the work") {
 				t.Errorf("the message is not what it is told, then the prompt: context %.200q, given %.400q", began.Context, given)
 			}
@@ -181,9 +192,139 @@ func TestTwoSessionsAtOnceAreToldTheirOwn(t *testing.T) {
 	}
 }
 
+// resumeScript is a tool that resumes a conversation as the real ones do: it keeps the
+// instructions the conversation began with and drops the flag's (Claude Code 2.1.330 to
+// 2.1.358, codex-cli 0.164.0, 2027-01-01). kept and messages are what a model call then
+// holds.
+const resumeScript = `#!/bin/sh
+resumed=; last=; : > flag
+for a in "$@"; do
+  if [ "$last" = --append-system-prompt-file ]; then cat "$a" > flag; fi
+  case "$a" in developer_instructions=*) printf %s "$a" > flag;; --resume|resume) resumed=1;; esac
+  last=$a
+done
+if [ -z "$resumed" ]; then cat flag > kept; : > messages; fi
+cat > message; cat message >> messages
+echo '{"type":"thread.started","thread_id":"conv-1"}'
+echo '{"type":"result","session_id":"conv-1"}'`
+
+// A turn continued by its tool's own resume is told the rules that hold then, whether
+// one was added, changed or taken away since the conversation began: its model call
+// holds them after all it held before, with the role, where the turn works and who
+// asked, and says that nothing told earlier holds. context.added names what that call
+// holds and nothing else.
+func TestAResumedTurnIsToldItsRules(t *testing.T) {
+	for _, name := range []string{"claude", "codex"} {
+		t.Run(name, func(t *testing.T) {
+			homes := t.TempDir()
+			tool := filepath.Join(homes, "tool")
+			if err := os.WriteFile(tool, []byte(resumeScript), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			e, st := scriptEngine(t, "", func(c *Config) {
+				c.Wire = func(string, string, Access) (Launch, error) { return Launch{Path: tool}, nil }
+				c.Personal, c.AgentHomes, c.HomesMade = true, filepath.Join(homes, "agents"), filepath.Join(homes, "made")
+			})
+			folder := realDir(t)
+			if err := os.WriteFile(filepath.Join(folder, "AGENTS.md"), []byte("Run the tests."), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// With a CLAUDE.md there Claude Code does not read AGENTS.md, so it is told it.
+			if err := os.WriteFile(filepath.Join(folder, "CLAUDE.md"), []byte("Be brief."), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			read := func(f string) string {
+				t.Helper()
+				b, err := os.ReadFile(filepath.Join(folder, f))
+				if err != nil {
+					t.Fatalf("%v: %s", err, turnRecord(t, st, ""))
+				}
+				return string(b)
+			}
+			r := Request{NewSession: "s1", Harness: name, Folder: folder, Access: harness.API, StandIn: "abs_test", Token: "abr_test-token", APIURL: "http://127.0.0.1:1",
+				AgentID: "a_0123456789abcdef", AgentName: "B", AgentDescription: "Builds.", AgentHome: true, AgentLogin: harness.AgentLoginNone,
+				Memory: map[string]string{"notes.md": "x"}}
+			for i, rule := range []string{"", "Rule one.", "Rule two.", ""} {
+				if i > 0 {
+					r.NewSession, r.Session, r.Folder = "", "s1", ""
+					r.Origin = &event.Origin{Kind: event.OriginAsked, Session: "s0", Turn: "t_0"}
+				}
+				r.Rules, r.Prompt = nil, "work "+string(rune('0'+i))
+				if rule != "" {
+					r.Rules = []Rules{{"key_a", rule}}
+				}
+				turn, err := e.Start(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				turn.Ended()
+				kept, message := read("kept"), read("message")
+				if v, ok := strings.CutPrefix(kept, "developer_instructions="); ok {
+					if kept, err = strconv.Unquote(v); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_, began, added := record(t, st, turn.ID)
+				call := kept + "\n" + read("messages")
+				for _, p := range added {
+					if p.Kind != event.AddedMCPInstructions && !strings.Contains(call, p.Text) {
+						t.Errorf("turn %d: context.added says it was told what its model call does not hold: %q", i+1, p.Text)
+					}
+				}
+				if i == 0 {
+					if began.Context != "" || !strings.Contains(kept, "Builds.") || strings.Contains(kept, "Run the tests.") != (name == "claude") {
+						t.Errorf("turn 1 is not told by the flag: context %q, %d pieces", began.Context, len(added))
+					}
+					continue
+				}
+				if began.Continuity != ByResume || began.Text != r.Prompt || message != began.Context+r.Prompt {
+					t.Fatalf("turn %d: continuity %q, text %q, message %q", i+1, began.Continuity, began.Text, message)
+				}
+				want := []string{toldNow, noRulesNow, "Builds.", "notes.md", folder, "session s0"}
+				if rule != "" {
+					want[1] = rule
+				}
+				for _, w := range want {
+					if !strings.Contains(began.Context, w) {
+						t.Errorf("turn %d: its message does not hold %q: %q", i+1, w, began.Context)
+					}
+				}
+				if strings.Count(began.Context, "Rule ") != len(r.Rules) || strings.Contains(began.Context, "Run the tests.") {
+					t.Errorf("turn %d: told more than it needs: %q", i+1, began.Context)
+				}
+				// Claude Code is not given the tool server's instructions again; codex is.
+				kinds := []string{event.AddedInstructions}
+				if name == "codex" {
+					kinds = append(kinds, event.AddedMCPInstructions)
+				}
+				var got []string
+				for _, p := range added {
+					got = append(got, p.Kind)
+				}
+				if !slices.Equal(got, kinds) || added[0].Text != began.Context {
+					t.Errorf("turn %d: context.added holds %q, want %q: %+v", i+1, got, kinds, added)
+				}
+			}
+			// A line that is a command of Claude Code's own goes as it is when no rule
+			// holds, and the record says what the turn was not told.
+			r.Prompt = "/review it"
+			turn, err := e.Start(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn.Ended()
+			_, began, _ := record(t, st, turn.ID)
+			if plain := read("message") == "/review it"; plain != (name == "claude") || plain != (len(began.Unkept) == 1) {
+				t.Errorf("a line with /: message %q, unkept %q", read("message"), began.Unkept)
+			}
+		})
+	}
+}
+
 // With no rules no turn stops for what it is told: an agent whose memory has a file
 // below AGENTS.md or GEMINI.md runs, its home holds its own files only, and a prompt
-// that leaves no room for the role in agy's one argument goes without it.
+// that leaves no room for the role in agy's one argument, or is a command of agy's own,
+// goes without it, which its record says.
 func TestNoRulesStopNoTurn(t *testing.T) {
 	for name, c := range map[string]toldTurn{
 		"opencode":                  {harness: "opencode", memory: map[string]string{"AGENTS.md/note.md": "x"}},
@@ -210,6 +351,11 @@ func TestNoRulesStopNoTurn(t *testing.T) {
 				t.Errorf("told %v, context of %d bytes, added %d", told, len(began.Context), len(added))
 			}
 			h, _ := harness.Get(c.harness)
+			notTold := slices.DeleteFunc(slices.Clone(began.Unkept), func(u string) bool { return slices.Contains(harness.Unkept(h), u) })
+			if why := map[bool]string{true: "starts with /", false: "no room"}[strings.HasPrefix(c.prompt, "/")]; !long && len(notTold) != 0 ||
+				long && (len(notTold) != 1 || !strings.Contains(notTold[0], why) || !strings.Contains(notTold[0], "not told its agent's role")) {
+				t.Errorf("the record says it was not told: %q", notTold)
+			}
 			home, _, _ := e.ownAgentHome("a_0123456789abcdef")
 			for p, text := range c.memory {
 				if b, err := os.ReadFile(filepath.Join(home, h.Info().ConfigDir, p)); err != nil || string(b) != text {

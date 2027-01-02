@@ -46,6 +46,15 @@ func (claude) Info() Info {
 		// Claude Code keeps its settings, memory, plugins, transcripts and
 		// .claude.json under CLAUDE_CONFIG_DIR when it is set.
 		ConfigEnv: "CLAUDE_CONFIG_DIR", ConfigDir: ".claude",
+		// A resumed conversation keeps the appended system prompt it began with: with
+		// another file in --append-system-prompt-file, or none, the model still got
+		// the first, or none when it began with none. It is given the tool server's
+		// instructions once, where it first meets the server. --resume with -p, a
+		// local stand-in model, Claude Code 2.1.330 to 2.1.358, 2027-01-01.
+		ResumeKeepsHint: true, ResumeKeepsToolServer: true,
+		// "/name" runs a command or a skill, also with -p; with text before it the
+		// same words reached the model as they are (2.1.358, 2027-01-01).
+		SlashCommands: true,
 		// A login of the agent's own (Info.HomeLogin): with
 		// CLAUDE_CONFIG_DIR at the home's config folder, claude keeps its
 		// claude.ai login there, "its own settings, session history, and

@@ -1239,6 +1239,8 @@ type fakeReport struct {
 	// Stdin is what the agent read on its stdin (fakeLaunch): the prompt,
 	// for a harness that reads it there (harness.StdinPrompter).
 	Stdin string `json:"stdin,omitempty"`
+	// Got is what a model call of the turn holds (fakeConversation).
+	Got fakeModelCall `json:"got,omitzero"`
 	// Argv is the arguments as the agent was started with them, before it
 	// read its argument files and stdin into them (fakeReadArgs). Args is
 	// what it read, in the shape a check of the prompt or a setting expects.
@@ -1426,7 +1428,10 @@ func fakePrompt() string {
 	if len(os.Args) < 2 {
 		return ""
 	}
-	last := notice.AfterTold(os.Args[len(os.Args)-1])
+	last := os.Args[len(os.Args)-1]
+	if end := notice.Told(""); strings.HasPrefix(last, "[AgentBus notice: context, from AgentBus]") {
+		last = last[strings.LastIndex(last, end)+len(end):]
+	}
 	if i := strings.LastIndex(last, earlierTurnsEnd); i >= 0 {
 		return last[i+len(earlierTurnsEnd):]
 	}

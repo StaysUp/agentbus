@@ -140,7 +140,7 @@ func TestReplayedClaudeTurn(t *testing.T) {
 		t.Fatalf("codex next: %d %s", code, raw)
 	}
 	waitClosedN(t, svc, cid, 2)
-	if got := strings.Join(readReport(t, report2).Args, " "); !strings.Contains(got, "resume --json -- "+codexIDA+" next") {
+	if got := strings.Join(readReport(t, report2).Args, " "); !strings.Contains(got, "resume --json -- "+codexIDA+" "+toldOpens) || !strings.HasSuffix(got, notice.Told("")+"next") {
 		t.Errorf("codex args %q, want its own resume", got)
 	}
 }
@@ -154,10 +154,14 @@ func freshOpencodeBody(prompt string) string {
 		`"stream":true,"stream_options":{"include_usage":true}}`
 }
 
+// toldOpens opens every message that tells a turn its rules and role (run's toldFirst).
+const toldOpens = "[AgentBus notice: context, from AgentBus]\n\nOnly these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\n"
+
 // toldGLM is the message opencode gets in a turn of the saved agent GLM, which has no
 // role and no rules above it: who it is, then the prompt (run's toldFirst).
 func toldGLM(prompt string) string {
-	return notice.Told(`You are the AgentBus agent "GLM".`) + prompt
+	return notice.Told("Only these rules and this role hold for you now, in place of any you were told earlier in this conversation.\n\n"+
+		"No key above yours has rules now.\n\n"+`You are the AgentBus agent "GLM".`) + prompt
 }
 
 const opencodeStreamedReply = "data: {\"id\":\"gen-1\",\"object\":\"chat.completion.chunk\",\"model\":\"z-ai/glm-5.3-flash\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Noted: kiwi.\"},\"finish_reason\":null}]}\n\n" +
@@ -263,7 +267,8 @@ func TestReplayFallsBackToResumeForOldSessions(t *testing.T) {
 		t.Fatalf("%d %s, want 202 by resume", code, raw)
 	}
 	waitClosedN(t, svc, id, 2)
-	if got := argsOf(t, readReport(t, report).Args, id); got != "--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume "+idA+" --allowedTools Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- next" {
+	// Claude Code drops the instruction flag on a resume, so the message holds them.
+	if got := argsOf(t, readReport(t, report).Args, id); got != "--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --resume "+idA+" --allowedTools Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- TOLD next" {
 		t.Errorf("args %q, want --resume", got)
 	}
 	if c, from := continuityOf(t, svc, id, out["turn"].(string)); c != "resume" || from != "" {
