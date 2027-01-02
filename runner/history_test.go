@@ -64,11 +64,8 @@ func (c *storeControl) serveStream(w http.ResponseWriter, r *http.Request) bool 
 		return true
 	}
 	markControl(w)
-	cw := &countWriter{ResponseWriter: w, on: c.onWrite}
+	cw := &countWriter{ResponseWriter: w, count: c.wrote, on: c.onWrite}
 	started, err := jobs.ServeStream(cw, rd, q)
-	c.mu.Lock()
-	c.bytes += cw.n
-	c.mu.Unlock()
 	switch {
 	case err != nil && started:
 		panic(http.ErrAbortHandler)
@@ -78,16 +75,25 @@ func (c *storeControl) serveStream(w http.ResponseWriter, r *http.Request) bool 
 	return true
 }
 
-// countWriter counts the bytes of a reply.
+// wrote counts n bytes of a stream control is about to write.
+func (c *storeControl) wrote(n int) {
+	c.mu.Lock()
+	c.bytes += n
+	c.mu.Unlock()
+}
+
+// countWriter has the bytes of a reply counted, each write before it goes
+// out: a runner that has read a stream's last line then finds all of it
+// counted, whatever the handler still has to do.
 type countWriter struct {
 	http.ResponseWriter
-	n  int
-	on func(n int)
+	count func(n int)
+	on    func(n int)
 }
 
 func (w *countWriter) Write(p []byte) (int, error) {
+	w.count(len(p))
 	n, err := w.ResponseWriter.Write(p)
-	w.n += n
 	if w.on != nil {
 		w.on(n)
 	}

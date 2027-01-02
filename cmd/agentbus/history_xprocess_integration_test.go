@@ -349,7 +349,8 @@ func TestXProcContinuingReadsControlAFewTimes(t *testing.T) {
 	afterOne, oneBytes := c.take()
 	x.runTurnIn(session, "twenty calls")
 	c.take()
-	x.runTurnIn(session, "after twenty calls")
+	// Its words are in no other prompt, and no other prompt is in them.
+	x.runTurnIn(session, "what came out last?")
 	afterTwenty, twentyBytes := c.take()
 	t.Logf("after one call: %d reads, %d bytes; after twenty: %d reads, %d bytes", afterOne, oneBytes, afterTwenty, twentyBytes)
 	// The turn's start reads how it continues the session (continuation,
@@ -358,8 +359,8 @@ func TestXProcContinuingReadsControlAFewTimes(t *testing.T) {
 	if afterTwenty != afterOne || afterTwenty > 5 {
 		t.Errorf("the turn after one call read control %d times, the turn after twenty %d times: want the same few", afterOne, afterTwenty)
 	}
-	got := v.with("after twenty calls")
-	if len(got) == 0 || !strings.Contains(got[0], `"output 19"`) || !strings.Contains(got[0], "twenty calls") {
+	got := v.with("what came out last?")
+	if len(got) == 0 || !strings.Contains(got[0], `"output 19"`) || !strings.Contains(got[0], `"twenty calls"`) {
 		t.Fatal("the turn after twenty calls does not carry that turn's history")
 	}
 }
