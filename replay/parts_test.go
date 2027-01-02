@@ -1,6 +1,7 @@
 package replay
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"go/ast"
@@ -24,7 +25,7 @@ import (
 // area review kept finding new cases in, round after round, while five
 // callers each had a check of their own (CodeRabbit, 2026-12-01 to 12-14).
 var shapeReaders = map[string]bool{
-	"freshLayout": true, "personsMessage": true, "personEnd": true, "chatPromptAt": true,
+	"freshLayout": true, "personsMessage": true, "chatPromptAt": true,
 	"hasPrompt": true, "identityOf": true, "threadOf": true, "chatIdentity": true,
 	"IsPrompt": true, "PromptText": true,
 }
@@ -34,7 +35,7 @@ var shapeReaders = map[string]bool{
 // its other rules (summarised, in order.go). isPrompt asks of one message of
 // a history, not of a request, whether it is a person's.
 var shapeCallers = map[string]bool{
-	"freshLayout": true, "personEnd": true, "chatPromptAt": true, "summarised": true, "isPrompt": true,
+	"freshLayout": true, "chatPromptAt": true, "summarised": true, "isPrompt": true,
 }
 
 func TestOnlyTheParserReadsARequestsShape(t *testing.T) {
@@ -103,7 +104,7 @@ func TestLiveAndStoredRequestsReadTheSame(t *testing.T) {
 				{"identity", stored.id, live.id}, {"tools", stored.tools, live.tools},
 				{"prompted", stored.prompted, live.prompted}, {"main", stored.main, live.main},
 				{"fresh", stored.fresh, live.fresh}, {"summarised", stored.summarised, live.summarised},
-				{"at", stored.at.at, live.at.at}, {"person", stored.person, live.person},
+				{"at", stored.at.at, live.at.at},
 				{"messages", len(stored.msgs), len(live.msgs)},
 			} {
 				if !reflect.DeepEqual(cmp.got, cmp.want) {
@@ -119,8 +120,8 @@ func TestLiveAndStoredRequestsReadTheSame(t *testing.T) {
 
 // The environment, a reminder in the person's message in Claude Code's
 // reminder layout, is no standing context: a history whose first message
-// holds only it still lacks the person's context (CLAUDE.md, memory), and
-// gets the fresh request's (CodeRabbit, 2026-12-14, on the steer fix).
+// holds only it still lacks the person's context (CLAUDE.md, memory), so the
+// fresh request's goes in with its prompt (CodeRabbit, 2026-12-14, on the steer fix).
 func TestEnvironmentIsNoStandingContext(t *testing.T) {
 	env := `{"type":"text","text":"<system-reminder>\n# Environment\nenv one\n</system-reminder>"}`
 	h := &history{messages: []json.RawMessage{
@@ -131,12 +132,22 @@ func TestEnvironmentIsNoStandingContext(t *testing.T) {
 	if !ok || !req.fresh {
 		t.Fatalf("the reminder layout does not read fresh: %+v", req)
 	}
-	got := claude{}.withStanding(h, req)
-	if !strings.Contains(string(got.messages[0]), "<system-reminder>ctx</system-reminder>") {
-		t.Fatalf("the history's first message did not get the person's context: %s", got.messages[0])
+	now := instructions{items: claude{}.given(req.msgs, []opening{{at: req.at.at, n: req.at.n}})}
+	_, ready, _, err := r.prepare("s", "t1", h, now, "claude-x", 1)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Count(string(got.messages[0]), "# Environment") != 1 {
-		t.Fatalf("the environment went in again: %s", got.messages[0])
+	ready.sent = new(sentHistory)
+	out, _, err := claude{}.build(req, ready, "which word?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := mustElements(t, field(out, "messages"))
+	if !bytes.Equal(msgs[0], h.messages[0]) {
+		t.Errorf("the history's first message changed: %s", msgs[0])
+	}
+	if last := string(msgs[len(msgs)-1]); strings.Count(string(out), "<system-reminder>ctx</system-reminder>") != 1 || !strings.Contains(last, "<system-reminder>ctx</system-reminder>") {
+		t.Errorf("the person's context is not with the new prompt, once: %s", last)
 	}
 }
 

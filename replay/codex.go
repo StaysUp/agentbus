@@ -134,23 +134,32 @@ func (codex) freshRule() string {
 }
 
 // build: the history, then the fresh request's items from its prompt on: the
-// prompt and this turn's tool loop. The fresh request's context items are
-// already in the history, from the session's first turn, and are dropped,
-// except one that differs from the history's newest item of its kind (a
-// changed sandbox, folder or AGENTS.md): it goes right before the prompt, so
-// the model reads the context the agent runs in now. A history with no
-// context at all (no earlier turn reached the model) gets the fresh context
-// first, as a fresh process sends it.
+// prompt and this turn's tool loop. Right before the prompt goes what the
+// history lacks of the fresh request's context: an instruction it has none
+// of, since standing took the earlier turns' out, and a fact that differs
+// from the newest of its kind (a changed sandbox or date). The rest is in the
+// history already and is dropped. A history with no context at all (no
+// earlier turn reached the model) gets the fresh context first, as a fresh
+// process sends it.
 //
 // Then the fresh thread id becomes the history's, everywhere but the input
 // and in every header, so the vendor reads the history from cache.
 func (codex) build(req request, h *history, _ string) ([]byte, func(http.Header), error) {
 	p := req.at.at
 	ctx, tail := req.msgs[:p], req.msgs[p:]
-	newest := map[string]json.RawMessage{}
+	newest := map[string]string{}
 	for _, it := range h.messages {
-		if k, content, ok := openai.ContextKey(it); ok {
-			newest[k] = content
+		if parts, ok := openai.ContextParts(it); ok {
+			for k, c := range byKind(parts) {
+				newest[k] = c
+			}
+		}
+	}
+	instructed := map[string]bool{}
+	for _, i := range codexStanding(h.messages) {
+		parts, _ := openai.ContextParts(h.messages[i])
+		for _, p := range parts {
+			instructed[p.Kind] = true
 		}
 	}
 	var items []json.RawMessage
@@ -160,8 +169,17 @@ func (codex) build(req request, h *history, _ string) ([]byte, func(http.Header)
 	} else {
 		items = append(items, h.messages...)
 		for _, it := range ctx {
-			k, content, _ := openai.ContextKey(it)
-			if old, ok := newest[k]; !ok || !bytes.Equal(old, content) {
+			parts, _ := openai.ContextParts(it)
+			now, keep := byKind(parts), make([]bool, len(parts))
+			for i, p := range parts {
+				if p.Instructs() {
+					keep[i] = !instructed[p.Kind]
+				} else {
+					old, ok := newest[p.Kind]
+					keep[i] = !ok || old != now[p.Kind]
+				}
+			}
+			if it = openai.KeepParts(it, keep); it != nil {
 				items = append(items, it)
 			}
 		}

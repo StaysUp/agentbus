@@ -91,6 +91,22 @@ const toldEnd = "\n\n[AgentBus: end of this notice. Your message follows.]\n\n"
 // the turn is told as it starts, where its tool has no other place for it.
 func Told(body string) string { return Of(Context, body) + toldEnd }
 
+// ToldIn is what Told made of context, the recorded text AgentBus put in front of
+// a turn's message (turn.started's context): all of it, or what comes before
+// the earlier turns given as text, which open with a line of AgentBus's own.
+func ToldIn(context string) string {
+	told, _, ok := strings.Cut(context, toldEnd+"[AgentBus: ")
+	switch {
+	case !strings.HasPrefix(context, open):
+		return "" // the earlier turns alone
+	case ok:
+		return told + toldEnd
+	case strings.HasSuffix(context, toldEnd):
+		return context
+	}
+	return ""
+}
+
 // Read reads a text back as the notice it is. ok is false for any other text:
 // the first line must be whole, with a kind of kinds. It reads the two
 // openings of before 0.7.5 too (readOld).

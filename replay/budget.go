@@ -180,7 +180,11 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 		model = h.model
 	}
 	window := settings.ModelWindow(model)
-	budget := int(share * float64(window))
+	full := int(share * float64(window))
+	budget := full
+	if full > 0 {
+		budget = max(full-h.beside, 1)
+	}
 	msgs := append([]json.RawMessage{}, h.messages...)
 	est := make([]int, len(msgs))
 	total := 0
@@ -191,7 +195,7 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 	if budget <= 0 || total <= budget {
 		return h, nil, nil
 	}
-	step := &event.HistoryStep{From: from, Model: model, WindowTokens: window, BudgetTokens: budget, BeforeTokens: total}
+	step := &event.HistoryStep{From: from, Model: model, WindowTokens: window, BudgetTokens: full, BeforeTokens: total}
 	// A read that fails is an error, never a history found to hold no turn:
 	// sent on whole, it would be over the budget (#1036).
 	segs, err := r.segments(session, from, msgs)
@@ -309,7 +313,7 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 	}
 	out := *h
 	out.messages = msgs
-	out.src = nil
+	out.src, out.cut = nil, 0
 	return &out, step, nil
 }
 
@@ -432,8 +436,9 @@ func (r *Replayer) segments(session, from string, msgs []json.RawMessage) ([]seg
 	var segs []segment
 	for _, s := range starts[at:] {
 		if p, ok := prompts[s.Turn]; ok {
+			told := toldIn(p, s.Context)
 			for i := end - 1; i >= 0; i-- {
-				if r.f.isPrompt(msgs[i], p) {
+				if r.f.isPrompt(msgs[i], p) || told != "" && r.f.isPrompt(msgs[i], p[len(told):]) {
 					segs = append(segs, segment{turn: s.Turn, prompt: p, words: wordsOf(p, s.Context), start: i})
 					end = i
 					break

@@ -195,7 +195,7 @@ func TestASideCallsAnswerDoesNotStopTheWalk(t *testing.T) {
 				for _, n := range []int{1, 8} {
 					reads, size, walked := continueAfter(t, format, f, n, tc.kinds, true)
 					t.Logf("%d turns: %d reads, %d bytes, one stream holds %v", n, reads, size, walked)
-					// session_turns is asked for too once a turn leans on
+					// turn_starts is asked for too once a turn leans on
 					// the one before it.
 					if reads > none+1 {
 						t.Errorf("%d such turns: control is read %d times, %d times with none", n, reads, none)

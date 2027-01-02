@@ -63,12 +63,11 @@ func NewHistory(local *store.Store) *History {
 // time (replay.Source); each earlier turn is read from control once, whole
 // (jobs.ReadTurnRecord), and every read of it, and of its calls, is answered
 // from that. So continuing a session reads control a few times, however
-// many turns it has, and however many calls its last turn made: its turns
-// (session_turns), the turn continued with the turns its history is built
-// on (turn_record), and for the history budget every turn's start and the
-// few prompts a message carries (turn_starts, turn_prompts). Each of the last
-// three is one stream from one walk of control's record (jobs.Stream), so a
-// read takes one round trip however many bytes it holds.
+// many turns it has, and however many calls its last turn made: every turn's
+// start (turn_starts), the turn continued with the turns its history is built
+// on (turn_record), and for the history budget the few prompts a message
+// carries (turn_prompts). Each is one stream from one walk of control's record
+// (jobs.Stream), so a read takes one round trip however many bytes it holds.
 //
 // Only what control's record holds of earlier turns is kept, and it does
 // not change: a next turn reads its session once the one before ended
@@ -77,7 +76,6 @@ func NewHistory(local *store.Store) *History {
 // at turns older than an earlier one.
 type readFor struct {
 	mu      sync.Mutex
-	turns   []string
 	starts  []replay.Start
 	prompts map[string]string
 	records map[string]*turnRecord // by turn
@@ -462,29 +460,20 @@ func (v historyIn) TurnBudget(session, turn string) (float64, bool, error) {
 	return rec.Budget, rec.BudgetFound, nil
 }
 
-// SessionTurns implements replay.Source. Read from control once for the
-// attempt (readFor).
+// SessionTurns implements replay.Source: the turns of TurnStarts, which own
+// replay needs for each turn too, so control is read once for both.
 func (v historyIn) SessionTurns(session string) ([]string, error) {
-	at := v.h.at(session, "")
-	if at == nil {
+	if v.h.at(session, "") == nil {
 		return v.h.local.SessionTurns(session)
 	}
-	rf := v.h.readOf(at)
-	rf.mu.Lock()
-	turns := rf.turns
-	rf.mu.Unlock()
-	if turns != nil {
-		return turns, nil
-	}
-	if _, err := v.h.readInto(v.ctx, at, jobs.HistoryRead{Op: jobs.ReadSessionTurns, Session: session}, &turns); err != nil {
+	starts, err := v.TurnStarts(session)
+	if err != nil {
 		return nil, err
 	}
-	if turns == nil {
-		turns = []string{}
+	turns := make([]string, len(starts))
+	for i, s := range starts {
+		turns[i] = s.Turn
 	}
-	rf.mu.Lock()
-	rf.turns = turns
-	rf.mu.Unlock()
 	return turns, nil
 }
 

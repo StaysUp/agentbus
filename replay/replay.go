@@ -41,6 +41,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -215,11 +217,18 @@ type format interface {
 	// message of the oldest turn kept, with ctx (from context) kept in
 	// front of it, byte for byte.
 	withSummary(ctx []json.RawMessage, first json.RawMessage, text string) []json.RawMessage
-	// withStanding is h with the standing context of req, a fresh request,
-	// put in where h lacks it (Claude Code: a first message whose context a
-	// step before 0.6.8 summarised away), before the budget fits h. h itself
-	// is never changed.
-	withStanding(h *history, req request) *history
+	// given is what instructs the agent in msgs, a request whose turns open
+	// at opens, as its newest turn was given it.
+	given(msgs []json.RawMessage, opens []opening) []json.RawMessage
+	// standing takes out of msgs, a history whose turns open at opens, what
+	// instructs the agent and is not want, in place: a message of nothing
+	// else becomes nil. add is what of want is then missing. With front it
+	// is put at the head instead, in the first message or as head, messages
+	// to go before it, where the budget's step keeps it.
+	standing(msgs []json.RawMessage, opens []opening, want []json.RawMessage, front bool) (head, add []json.RawMessage)
+	// beside is hist, and prompt, the message after it, with what hist lacks
+	// of what instructs the turn put where build puts it.
+	beside(hist []json.RawMessage, prompt json.RawMessage, lacks []json.RawMessage) ([]json.RawMessage, json.RawMessage)
 	// withoutRefused is msgs, a history, without what an earlier process sent
 	// under a beta the request does not carry, which the API refuses (Claude
 	// Code: tool_addition and tool_removal blocks, a message's output_config).
@@ -295,6 +304,16 @@ type history struct {
 	// the history holds after the budget's step, and what went from the turns
 	// the step kept when the standing context was put back.
 	held event.ReplayChanged
+	// cut is the first message prepare changed, 0 when none: the vendor's
+	// cache still holds what stands before it (Claude Code's build).
+	cut int
+	// lacks is what instructs this turn and is not in the history, so it goes
+	// with the turn's prompt; told says the history holds what the turn's
+	// prompt was told at its head, so the prompt goes without it; beside is
+	// the size of what goes with the prompt, which the budget counts.
+	lacks  []json.RawMessage
+	told   bool
+	beside int
 	// src is where each message's full bytes are in the record, for the
 	// stubs the budget writes; shorter than messages when the last ones
 	// are AgentBus's own (a note, a result that never came).
@@ -549,7 +568,7 @@ func (r *Replayer) build(session, turn string) (*history, error) {
 			// Without its request the call cannot be classified.
 			return nil, &missing{why: "turn " + turn + "'s call " + a.Exchange + " has no stored request", kind: pendingCall}
 		}
-		calls = append(calls, call{a: a, c: c, req: r.readCall(c, ti.prompt)})
+		calls = append(calls, call{a: a, c: c, req: r.readCall(c, ti.forms()...)})
 	}
 	// The main thread's identity: the oldest request with the main layout.
 	// A compacted request never fixes it: its summary may carry the prompt,
@@ -1226,7 +1245,7 @@ func (r *Replayer) storedIdentity(calls []store.Call, ti turnInfo) (id string, f
 			unread = true
 			continue
 		}
-		req := r.readCall(c, ti.prompt)
+		req := r.readCall(c, ti.forms()...)
 		if req.main && !req.side() && !r.compacted(call{a: calls[i], c: c, req: req}, ti) {
 			if !r.f.recoverable() {
 				// The stored request is not the one the agent sent (codex:
@@ -1469,8 +1488,10 @@ func cutTurnSystem(t, prior string) (string, error) {
 }
 
 // newInEnv is what env, a fresh environment, tells the model that prior does
-// not: the deferred tools prior never names, under the same header, and the
-// MCP instructions section when prior does not hold it as it is now. It is
+// not: the deferred tools prior never names, under the same header, the
+// MCP instructions section when prior does not hold it as it is now, and each
+// skill prior does not list as it is now, as a resumed process tells of them
+// (2.1.358, 2027-01-02; it takes back none that is gone either). It is
 // "" when there is nothing new, so an unchanged turn's request stays as it
 // was. A tool prior names and env does not is not announced as gone: the
 // request's own tools list is the new process's, and a deferred tool that is
@@ -1523,7 +1544,66 @@ func newInEnv(env, prior string) string {
 			parts = append(parts, sec)
 		}
 	}
+	if intro, skills, _ := skillsIn(env); len(skills) > 0 {
+		// Each skill as it was last told.
+		told := map[string]string{}
+		for rest := prior; rest != ""; {
+			var earlier []string
+			_, earlier, rest = skillsIn(rest)
+			for _, s := range earlier {
+				told[skillLine.FindString(s)] = s
+			}
+		}
+		skills = slices.DeleteFunc(skills, func(s string) bool {
+			was := told[skillLine.FindString(s)] // with what follows the listing, when nothing marks its end
+			return was == s || strings.HasPrefix(was, s+"\n")
+		})
+		if len(skills) > 0 {
+			parts = append(parts, intro+"\n\n"+strings.Join(skills, "\n"))
+		}
+	}
 	return strings.Join(parts, "\n\n")
+}
+
+// skillLine opens a skill in the skills listing: "- name: " or, for a
+// plugin's, "- plugin:name: ".
+var skillLine = regexp.MustCompile(`(?m)^- [^\s:]+(:[^\s:]+)*: `)
+
+// skillsAt finds a listing, in either shape (markIn), also at the start of a
+// message systemText put after another.
+var skillsAt = regexp.MustCompile(`(?m)^(` + openSystemReminder + `)?(` + skillsHeader + `)`)
+
+// skillsIn is the first listing of skills in text, the harness's environment or
+// what newInEnv told: its opening line, each skill in it, and the text after it.
+func skillsIn(text string) (intro string, skills []string, after string) {
+	m := skillsAt.FindStringSubmatchIndex(text)
+	if m == nil {
+		return "", nil, ""
+	}
+	sec, wrapped := text[m[4]:], m[2] >= 0
+	ends := []string{"\n\n" + upsHeader, "\n\n" + dateHeader, "\n" + envHeader, "\n" + skillsHeader, "\n" + openSystemReminder}
+	if wrapped {
+		ends = []string{closeSystemReminder}
+	}
+	end := len(sec)
+	for _, e := range ends {
+		if n := strings.Index(sec[:end], e); n >= 0 {
+			end = n
+		}
+	}
+	sec, after = sec[:end], sec[end:]
+	at := skillLine.FindAllStringIndex(sec, -1)
+	for k, m := range at {
+		next := len(sec)
+		if k+1 < len(at) {
+			next = at[k+1][0]
+		}
+		skills = append(skills, strings.TrimSpace(sec[m[0]:next]))
+	}
+	if len(at) > 0 {
+		intro = strings.TrimSpace(sec[:at[0][0]])
+	}
+	return intro, skills, after
 }
 
 // systemText is the text of msgs' role-system messages, one after another:
@@ -1621,10 +1701,13 @@ func (r *Replayer) splice(session string, ti turnInfo, hd *held, data []byte, be
 			return gateway.Rewrite{}, errors.New("the history of turn " + ti.from + " cannot be laid out for another model: " + err.Error())
 		}
 		other := *h
-		other.messages = msgs
+		other.messages, other.cut = msgs, 0
 		h = &other
 	} else if h, err = r.sameModel(hd, h, betas); err != nil {
 		return gateway.Rewrite{}, errors.New("the history of turn " + ti.from + " cannot be laid out without its earlier tools: " + err.Error())
+	}
+	if h.told {
+		req = req.untold(ti)
 	}
 	out, hdr, err := r.f.build(req, h, ti.prompt)
 	if err != nil {
@@ -1652,8 +1735,7 @@ func (r *Replayer) splice(session string, ti turnInfo, hd *held, data []byte, be
 // bytes, so the cache holds inside the turn, but for what sameModel takes
 // out; the memo drops only closed turns. evs, on the first request that
 // carries it only, record the step it took, if any.
-// The harness's standing context the history lacks is put in before the fit
-// (withStanding), so the budget counts it.
+// prepare makes it, of what this request was given.
 //
 // Two calls of the turn that need it before it is fitted make one build:
 // the second waits for the first's (fly), and gets it even when the first
@@ -1726,39 +1808,45 @@ func (r *Replayer) fit1(session string, ti turnInfo, req request, hd *held) (*fi
 			return nil, err
 		}
 	}
-	bare := full
-	full = r.f.withStanding(bare, req)
-	stood := full != bare // it was put back
 	// The budget the turn recorded at its start; a turn that recorded none
 	// (one the gateway saw start, or from before 0.6.14) takes the setting.
 	share := ti.budget
 	if share <= 0 {
 		share = r.budgetShare()
 	}
-	h, step, err := r.fit(session, ti.from, full, model, share)
+	bare := full
+	now := instructions{items: r.f.given(req.msgs, []opening{{at: req.at.at, n: req.at.n}}), told: ti.told()}
+	full, h, step, err := r.prepare(session, ti.from, bare, now, model, share)
 	if err != nil {
 		return nil, err
 	}
 	own := *h
 	own.sent = new(sentHistory)
 	own.held = tally(own.messages)
-	if stood {
-		// The thinking that went to put the standing context back is left
-		// out by this turn too. Only that of the turns the step kept:
+	if changedFrom(bare.messages, full.messages) < len(bare.messages) {
+		// The thinking that went with a changed instruction is left out by
+		// this turn too. Only that of the turns the step kept:
 		// history.shortened says which went into the summary, always the
 		// oldest.
-		kept := 0
-		if step != nil && step.TurnsSummarised > 0 {
-			kept = len(bare.messages)
-			segs, err := r.segments(session, ti.from, full.messages)
-			if err != nil {
-				return nil, err
+		kept := func(msgs []json.RawMessage) (event.ReplayChanged, error) {
+			if step == nil || step.TurnsSummarised == 0 {
+				return tally(msgs), nil
 			}
-			if step.TurnsSummarised < len(segs) {
-				kept = segs[step.TurnsSummarised].start
+			segs, err := r.segments(session, ti.from, msgs)
+			if err != nil || step.TurnsSummarised >= len(segs) {
+				return event.ReplayChanged{}, err
 			}
+			return tally(msgs[segs[step.TurnsSummarised].start:]), nil
 		}
-		if lost := missingFrom(tally(full.messages[kept:]), tally(bare.messages[kept:])); lost != nil {
+		left, err := kept(full.messages)
+		if err != nil {
+			return nil, err
+		}
+		had, err := kept(bare.messages)
+		if err != nil {
+			return nil, err
+		}
+		if lost := missingFrom(left, had); lost != nil {
 			own.held = plus(own.held, *lost)
 		}
 	}
@@ -1817,7 +1905,7 @@ func (r *Replayer) sameModel(hd *held, h *history, betas gateway.Betas) (*histor
 		// The copy keeps h.sent, so build sees that the history changed inside
 		// the turn, and leaves out the thinking the turn made before it.
 		out := *h
-		out.messages = staleThinking(r.f, h.messages, msgs)
+		out.messages, out.cut = staleThinking(r.f, h.messages, msgs), 0
 		r.mu.Lock()
 		now, ended := hd.fit, hd.ended
 		if now == h && !ended {
@@ -2062,14 +2150,13 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	if h.sent.differs(hist) {
 		rest = staleThinking(claude{}, nil, rest)
 	}
-	// Claude Code's standing context (CLAUDE.md, memory, AGENTS.md: context)
-	// rides in the history's first message (withStanding put it there before
-	// the fit when it was missing), so the fresh process's own copy in the
-	// person's message (msgs[:fl.at+1]) does not go in again. Nor does a file
-	// read Claude Code put there for an "@path" in the prompt: only the
-	// prompt goes in, and the model reads the file if it needs it. Claude
-	// Code 2.1.333 answers that Read with the whole file, not a stub for a
-	// file it already read (checked 2026-12-01 against a local listener).
+	// What instructs the agent (CLAUDE.md, the memory index, AGENTS.md) and
+	// is not in the history (h.lacks) goes in front of the prompt, where Claude
+	// Code put it, without its cache_control. A file read Claude Code put there for an
+	// "@path" in the prompt does not go in: only the prompt does, and the
+	// model reads the file if it needs it. Claude Code 2.1.333 answers that
+	// Read with the whole file, not a stub for a file it already read
+	// (checked 2026-12-01 against a local listener).
 	// A history the budget made AgentBus's summary alone ends with that
 	// summary, a user message after the context: the context and the
 	// summary's block go first in the new prompt's message, where a later
@@ -2080,7 +2167,7 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	textBlock := func(v json.RawMessage) json.RawMessage {
 		return body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: v}})
 	}
-	var blocks []json.RawMessage
+	blocks := slices.Clone(h.lacks)
 	if n := len(hist); n > 0 {
 		if text, rest, ok := (claude{}).summaryIn(hist[n-1]); ok && rest == nil {
 			ctx, _ := claude{}.context(hist[n-1])
@@ -2105,6 +2192,10 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	// last message, the earlier turn's reply. That is where a resumed
 	// process puts one, so the whole history is read from cache from then on.
 	// Its cache_control is copied from Claude Code's own (breakpointValue).
+	// When an instruction changed (h.cut), what the vendor still has in its
+	// cache ends before that place, and it looks for it only a few blocks
+	// back from a breakpoint. So one goes there first: Claude Code's own
+	// three leave room for one (2.1.358, 2027-01-02).
 	addBP := len(msgs) == fl.end && len(hist) > 0
 	var newMsgs []json.RawMessage
 	newMsgs = append(newMsgs, hist...)
@@ -2116,15 +2207,20 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	}
 	newMsgs = append(newMsgs, rest...)
 	if addBP {
-		last := len(hist) - 1
-		withBP, err := breakpointOnLast(hist[last], breakpointValue(fields, newMsgs, last))
-		if err != nil {
-			return nil, nil, err
+		at := []int{len(hist) - 1}
+		if h.cut > 0 && h.cut < len(hist) {
+			at = []int{h.cut - 1, len(hist) - 1}
 		}
-		trial := append([]json.RawMessage{}, newMsgs...)
-		trial[last] = withBP
-		if countBreakpoints(fields, trial) <= maxBreakpoints {
-			newMsgs = trial
+		for _, last := range at {
+			withBP, err := breakpointOnLast(hist[last], breakpointValue(fields, newMsgs, last))
+			if err != nil {
+				return nil, nil, err
+			}
+			trial := append([]json.RawMessage{}, newMsgs...)
+			trial[last] = withBP
+			if countBreakpoints(fields, trial) <= maxBreakpoints {
+				newMsgs = trial
+			}
 		}
 	}
 
@@ -2555,8 +2651,8 @@ func hasPromptBy(msgs []json.RawMessage, prompt string, is func(text, prompt str
 }
 
 // userTexts are the texts of m that hasPrompt compares with a prompt: the
-// content of a user message when it is a string, or else each of its text
-// blocks.
+// content of a user message when it is a string, or else the text of each of
+// its blocks, "" for one that is no text.
 func userTexts(m json.RawMessage) []string {
 	if role(m) != "user" {
 		return nil
@@ -2570,9 +2666,10 @@ func userTexts(m json.RawMessage) []string {
 	blocks, _ := body.Elements(c)
 	for _, b := range blocks {
 		var s string
-		if body.Label(b, "type") == "text" && json.Unmarshal(field(b, "text"), &s) == nil {
-			out = append(out, s)
+		if body.Label(b, "type") == "text" {
+			_ = json.Unmarshal(field(b, "text"), &s)
 		}
+		out = append(out, s)
 	}
 	return out
 }

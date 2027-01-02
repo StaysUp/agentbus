@@ -479,10 +479,10 @@ func TestThinkingAcrossAModelSwitchAfterAStep(t *testing.T) {
 	}
 }
 
-// Claude Code's standing context put back into a history that lacks it
-// (withStanding) edits the first message, before every thinking block.
-func TestThinkingAfterTheStandingContextIsPutBack(t *testing.T) {
-	s := claudeStandingSession(nil)
+// A changed CLAUDE.md takes turn 1's out of the history's first message
+// (standing), before every thinking block.
+func TestThinkingAfterAChangedInstruction(t *testing.T) {
+	s := claudeStandingSession(after1(recordedReminders, freshReminder))
 	base := thinkingSession(plainShape, sameModel(fable))
 	s.model = fable
 	s.paired = base.paired
@@ -499,8 +499,8 @@ func TestThinkingAfterTheStandingContextIsPutBack(t *testing.T) {
 	if len(stepTurns(ps)) != 0 {
 		t.Fatal("a step: the budget should not matter here")
 	}
-	if !strings.Contains(string(ps[2].first[0]), "A later process's copy.") {
-		t.Fatal("the context was not put back, so this is not the case under test")
+	if strings.Contains(string(ps[2].first[0]), "the person's rules") || ps[2].changed == nil || ps[3].changed != nil {
+		t.Fatalf("turn 1's context is still there, or the wrong turn lost its thinking: %+v, %+v", ps[2].changed, ps[3].changed)
 	}
 }
 

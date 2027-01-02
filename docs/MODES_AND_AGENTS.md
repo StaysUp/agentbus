@@ -218,6 +218,25 @@ you wrote it.
 What a turn is told in its message opens by saying that only these rules and this role hold now, in place
 of any told earlier. It says so too when the last rule was taken away.
 
+What instructs an agent belongs to its turn: the rules, its role, its `CLAUDE.md` or `AGENTS.md`, its
+memory index and its skills. Each turn starts a new process, which reads them as they are then, and
+AgentBus puts the earlier turns in front of its requests. It keeps one copy of each there, and only while
+it is what this turn is given. A copy that changed or was removed is taken out, and the new one goes with
+your message. That holds for what is told at the head of a message too: while it stays the same, later
+messages go out without it. AgentBus finds these places by its record of each turn, not by how a text
+reads, so what you quote in a message is not taken for one of them.
+
+While nothing changes, what was sent before stays as it was and the vendor's prompt cache holds, until the
+history is shortened to fit its budget. A change costs the cache once: the first one what follows the old
+copy, mostly the whole conversation, a later one what follows the last change. What stands at the head of the request costs the whole each time: in Claude
+Code a rule or the role, in OpenCode its `AGENTS.md` and skills. When text in Claude's earlier messages
+changes, its thinking after that place is left out. A changed rule or role alone leaves the thinking in.
+
+Some things stay in the earlier turns as they were said: where a turn ran, what it was allowed, the date,
+a file read for an `@path` in a prompt, and a `CLAUDE.md` of a subfolder that the tool read while it
+worked. Claude Code's list of skills only grows: a new or changed skill is told, and the older text stays,
+as in the tool itself.
+
 With `-replay=false` Claude Code and Codex resume a conversation themselves. Each turn is then told
 everything again in the same way, because the tool can lose it, for example when it compacts the
 conversation. While the tool still holds what the conversation began with, it ignores the flag. So it
@@ -548,13 +567,13 @@ curl -X PATCH -H "Authorization: Bearer $KEY" "$AGENTBUS/api/v0/keys/{id}" \
   changes the rules it is under. It can read them: `rules_above` in `GET /api/v0/keys/me`.
 - A change names the `version` it read. If the key changed since, it is refused with 409.
 - A change reaches each agent at its next turn. A Claude Code or Codex turn of an open session then
-  reads the whole conversation once without the vendor's prompt cache, since its start has changed.
+  reads the conversation once without the vendor's prompt cache, from the changed text on.
   Where the tool itself would resume the conversation (`-replay=false`), that turn gets the earlier turns
   as text instead, once.
 - A key holds at most 16 KiB. One turn is told at most 64 KiB, its role included. Over that the turn
   ends failed and says so. Nothing is cut.
-- OpenCode and Antigravity turns hold the rules in each message, so a long session with long rules
-  carries them once for every turn it still remembers. Keep rules short there.
+- Antigravity turns hold the rules in each message, so a long session with long rules carries them once
+  for every turn it still remembers. So does OpenCode with `-replay=false`. Keep rules short there.
 - Antigravity takes its message as one argument, and Linux allows 128 KiB for one. When the rules, the
   role, the earlier turns and the prompt are longer, the turn ends failed and says it is the size.
 - **Put nothing secret in rules.** Whoever may read a session reads the rules its turns were told, also

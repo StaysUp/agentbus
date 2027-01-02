@@ -12,6 +12,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+
+	"github.com/staysup/agentbus/notice"
 )
 
 // Start is one turn of a session as segments reads it: its id, whether it
@@ -38,12 +40,16 @@ type Starts interface {
 
 // PromptKeys are the keys of a turn's prompt: a message carries the prompt
 // (format.isPrompt) only in a text whose key (promptKey) is one of them. The
-// prompt's own, and that of the block Claude Code sends in place of a prompt
-// that runs a command (commandBlock).
-func PromptKeys(prompt string) []string {
+// prompt's own, first, that of the block Claude Code sends in place of a prompt
+// that runs a command (commandBlock), and that of the prompt without what it
+// was told in its first context bytes (notice.ToldIn).
+func PromptKeys(prompt string, context int) []string {
 	keys := []string{promptKey(prompt)}
 	if cmd := commandBlock(prompt); cmd != "" {
 		keys = append(keys, promptKey(cmd))
+	}
+	if told := toldIn(prompt, context); told != "" {
+		keys = append(keys, promptKey(prompt[len(told):]))
 	}
 	return keys
 }
@@ -52,6 +58,12 @@ func PromptKeys(prompt string) []string {
 // AgentBus put in front of it.
 func wordsOf(prompt string, context int) string {
 	return prompt[min(max(context, 0), len(prompt)):]
+}
+
+// toldIn is what AgentBus told at the head of prompt (notice.ToldIn), whose
+// first context bytes are what it put there.
+func toldIn(prompt string, context int) string {
+	return notice.ToldIn(prompt[:min(max(context, 0), len(prompt))])
 }
 
 // promptKey is the key of a text that may carry a prompt: 16 bytes of the
@@ -82,7 +94,7 @@ func (r *Replayer) starts(session string) ([]Start, error) {
 		if !ti.found {
 			continue
 		}
-		out = append(out, Start{Turn: t, Transcript: ti.transcript, Context: len(ti.prompt) - len(ti.words), Keys: PromptKeys(ti.prompt)})
+		out = append(out, Start{Turn: t, Transcript: ti.transcript, Context: len(ti.prompt) - len(ti.words), Keys: PromptKeys(ti.prompt, len(ti.prompt)-len(ti.words))})
 	}
 	return out, nil
 }

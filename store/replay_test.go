@@ -217,7 +217,7 @@ func TestTurnStartsIsOneWalk(t *testing.T) {
 	}
 	var got []string
 	var prompts []string
-	err = s.TurnStarts("s", func(p string) []string { return []string{p} }, func(r TurnStartRow) error {
+	err = s.TurnStarts("s", func(p string, _ int) []string { return []string{p} }, func(r TurnStartRow) error {
 		if len(got) == 1 {
 			if _, _, err := s.Append(event.Event{ID: "late", Kind: event.TurnStarted, Session: "s", Turn: "t_late", Time: now}); err != nil {
 				return err

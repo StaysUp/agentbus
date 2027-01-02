@@ -49,7 +49,7 @@ type HistoryReader interface {
 	Transcript(session string) ([]store.TranscriptTurn, error)
 	ExchangeSession(exchange string) (session string, found bool, err error)
 	LacksContext(ctx context.Context, session, turn string, h store.TurnHolding) (store.Lacking, error)
-	TurnStarts(session string, keys func(prompt string) []string, each func(store.TurnStartRow) error) error
+	TurnStarts(session string, keys func(prompt string, context int) []string, each func(store.TurnStartRow) error) error
 	KeptPiece(hash string) ([]byte, bool, error)
 }
 

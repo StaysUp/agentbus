@@ -353,11 +353,13 @@ func TestRecoverAfterFirstTurnWithNoCall(t *testing.T) {
 		t.Errorf("turn 2's turn.started %+v", ts)
 	}
 	// No call of turn 1 reached the model, so no history holds Claude Code's
-	// standing context: turn 2's fresh copy goes into the session's first
-	// message, in front of its words, where Claude Code puts it (before
-	// 0.6.8 it was dropped, and the turn ran without CLAUDE.md or AGENTS.md).
+	// standing context: turn 2's fresh copy stays in front of turn 2's own
+	// words, where Claude Code puts it (before 0.6.8 it was dropped, and the
+	// turn ran without CLAUDE.md or AGENTS.md). Turn 3 finds it there.
+	const reminder = `<system-reminder>r</system-reminder>`
 	m2 := v.last(t)
-	if len(m2) < 3 || m2[0] != `{"role":"user","content":[{"type":"text","text":"<system-reminder>r</system-reminder>"},{"type":"text","text":"fix the parser"}]}` ||
+	if len(m2) < 3 || m2[0] != `{"role":"user","content":"fix the parser"}` ||
+		m2[2] != `{"role":"user","content":[{"type":"text","text":"`+reminder+`"},{"type":"text","text":"what happened?"}]}` || countAll(m2, reminder) != 1 ||
 		!strings.Contains(m2[1], "The message above was not acted on: it ended before the model was called (its agent process exited with code 1).") {
 		t.Errorf("turn 2 sent\n%s", strings.Join(m2, "\n"))
 	}
@@ -365,7 +367,7 @@ func TestRecoverAfterFirstTurnWithNoCall(t *testing.T) {
 	waitClosedN(t, svc, id, 3)
 	ts3 := turnStarted(t, svc.store, id, t3)
 	m3 := v.last(t)
-	if ts3.ReplayFrom != t2 || ts3.RecoveredFrom != "" || countAll(m3, "not acted on") != 1 || m3[0] != m2[0] {
+	if ts3.ReplayFrom != t2 || ts3.RecoveredFrom != "" || countAll(m3, "not acted on") != 1 || len(m3) < 3 || m3[0] != m2[0] || m3[2] != m2[2] || countAll(m3, reminder) != 1 {
 		t.Errorf("turn 3: %+v\n%s", ts3, strings.Join(m3, "\n"))
 	}
 }

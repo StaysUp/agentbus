@@ -15,7 +15,11 @@ package replay
 // it onto its own carried history:
 //
 //	full_arm(t) = carried_arm(t) + own(t)
-//	carried_arm(t) = fit_arm(full_arm(from))
+//	carried_arm(t) = prepare_arm(full_arm(from))
+//
+// What instructs turn t is no part of its own part: each arm's history holds it
+// or lacks it, and what it lacks goes with the person's message (format.beside),
+// as in the turn's request. It is read from that request.
 //
 // The off arm never fits; the on arm fits with the share given. A turn that
 // carries no history (the session's first, one whose turn.started names no
@@ -33,6 +37,7 @@ package replay
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,9 +105,14 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 	if err != nil {
 		return nil, err
 	}
-	off := newReplayer(r.src, r.f)
+	starts, err := r.starts(session)
+	if err != nil {
+		return nil, err
+	}
+	read := readStarts{r.src, starts, map[string]string{}}
+	off := newReplayer(read, r.f)
 	off.SetBudget(func() float64 { return 0 })
-	on := newReplayer(r.src, r.f)
+	on := newReplayer(read, r.f)
 	on.SetBudget(func() float64 { return share })
 
 	// What each arm holds after a turn: the history the next turn fits, and
@@ -116,8 +126,10 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 	// whole is the newest first system message of a turn the record holds
 	// whole (relayer).
 	var whole json.RawMessage
-	// standing is the standing context of the turn that started the chain.
+	// standing is the standing context of the turn that started the chain, or
+	// what instructs the newest turn where that changed; now is what does.
 	var standing []json.RawMessage
+	var now instructions
 
 	var out []WhatIfTurn
 	for i := len(newest) - 1; i >= 0; i-- {
@@ -129,6 +141,9 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 		if !ti.found {
 			continue
 		}
+		read.prompts[t] = ti.prompt
+		now.told = ti.told()
+		changed := false
 		// A turn that ran no model makes no call, so it has no row. Its
 		// history is the turn before it and what it ran (ranHistory), and the
 		// next turn goes on from that in each arm.
@@ -195,7 +210,7 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 				}
 			}
 			msgs := r.readCall(c, "").msgs
-			k := personAt(r.f, msgs, ti.prompt)
+			k := personAt(r.f, msgs, ti.forms()...)
 			if k >= 0 {
 				wc.Carrier = true
 				hm := r.laidOut(msgs)
@@ -209,6 +224,9 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 					}
 				}
 				if w.Model == "" {
+					items := r.f.given(msgs, openings(r.f, starts, t, msgs))
+					changed = !fresh && !bytes.Equal(joinArray(items), joinArray(now.items))
+					now.items = items
 					w.Model = body.Label(c.Request, "model")
 					if !fresh {
 						w.Real = WhatIfHistory{Messages: k, Tokens: wc.HistoryTokens,
@@ -230,10 +248,11 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 		full, err := r.history(session, t)
 		var own []json.RawMessage
 		var ownSrc []source
+		var opens []opening // where the turn opens in own, when it carries a history
 		ownAt := 0
 		if err == nil {
 			if !fresh {
-				ownAt = personAt(r.f, full.messages, ti.prompt)
+				ownAt = personAt(r.f, full.messages, ti.forms()...)
 			}
 			if ownAt < 0 {
 				w.Problem = "the turn's message is not in its history"
@@ -241,12 +260,25 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 				own = full.messages[ownAt:]
 				ownSrc = make([]source, len(own))
 				copy(ownSrc, full.src[min(ownAt, len(full.src)):])
+				if !fresh {
+					opens = openings(r.f, starts, t, own)
+				}
 			}
 		} else {
 			w.Problem = "its history cannot be rebuilt: " + err.Error()
 		}
 		if fresh && own != nil {
 			standing = standingParts(r.f, own, ti.prompt)
+		}
+		if changed {
+			standing = nil
+			for _, it := range now.items {
+				if parts, ok := body.Elements(field(it, "content")); ok {
+					standing = append(standing, parts...)
+				} else {
+					standing = append(standing, it)
+				}
+			}
 		}
 		if !fresh {
 			for _, p := range standing {
@@ -277,7 +309,7 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 				carried = &history{}
 			case have && prev.full != nil:
 				var ferr error
-				if carried, a.got.Step, ferr = a.r.fit(session, ti.from, prev.full, w.Model, a.r.budgetShare()); ferr != nil {
+				if _, carried, a.got.Step, ferr = a.r.prepare(session, ti.from, prev.full, now, w.Model, a.r.budgetShare()); ferr != nil {
 					return nil, ferr
 				}
 			default:
@@ -297,15 +329,28 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 			}
 			if !fresh {
 				a.got.Prefix = prefixTokens(carried.messages, prev.req)
-				a.got.ContextKept = holds(carried.messages, standing)
+				a.got.ContextKept = holds(append(slices.Clone(carried.messages), carried.lacks...), standing)
 			}
 			if own == nil {
 				a.after[t] = arm{}
 				continue
 			}
-			sent, mine := carried.messages, own
+			sent, mine := carried.messages, slices.Clone(own)
+			for _, o := range opens {
+				words := o.text[len(o.told):]
+				if !carried.told {
+					words = now.told + words
+				}
+				mine[o.at] = setText(mine[o.at], o.n, o.text, words)
+			}
+			if !fresh {
+				r.f.standing(mine, opens, nil, false)
+			}
 			if rl, ok := r.f.(relayer); ok {
-				sent, mine = rl.relay(carried.messages, own, whole)
+				sent, mine = rl.relay(carried.messages, mine, whole)
+			}
+			if !fresh {
+				sent, mine[0] = r.f.beside(sent, mine[0], carried.lacks)
 			}
 			next := &history{model: full.model, prior: full.prior, thread: full.thread, tools: full.tools, header: full.header}
 			next.messages = append(append([]json.RawMessage{}, sent...), mine...)
@@ -322,6 +367,18 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 	}
 	return out, nil
 }
+
+// readStarts is a Source whose turns' starts are read already, with the prompts
+// of those WhatIf came to.
+type readStarts struct {
+	Source
+	starts  []Start
+	prompts map[string]string
+}
+
+func (s readStarts) TurnStarts(string) ([]Start, error) { return s.starts, nil }
+
+func (s readStarts) TurnPrompts(string, []string) (map[string]string, error) { return s.prompts, nil }
 
 // standingParts is the standing context of a turn that carries no history,
 // own being its messages: each message in front of its person's message, and
@@ -349,11 +406,11 @@ func holds(msgs, parts []json.RawMessage) bool {
 	return true
 }
 
-// personAt is the index of the person's message of the turn whose prompt is
-// prompt in msgs, searched from the end, or -1.
-func personAt(f format, msgs []json.RawMessage, prompt string) int {
+// personAt is the index of the person's message of the turn whose prompt is one
+// of prompts in msgs, searched from the end, or -1.
+func personAt(f format, msgs []json.RawMessage, prompts ...string) int {
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if f.isPrompt(msgs[i], prompt) {
+		if slices.ContainsFunc(prompts, func(p string) bool { return f.isPrompt(msgs[i], p) }) {
 			return i
 		}
 	}

@@ -410,6 +410,11 @@ func fakeAgent() {
 		fmt.Fprintln(os.Stderr, "API Error: 502 the model could not be reached")
 		os.Exit(1)
 	}
+	// With ABTEST_FAKE_COMPOSE=1, one model call made of its flags and its
+	// home's files, as the tool makes it (fakeCompose).
+	if os.Getenv("ABTEST_FAKE_COMPOSE") == "1" {
+		fakeCompose()
+	}
 	// With ABTEST_FAKE_CODEX_BODY, one model call as codex makes it: to the
 	// openai_base_url its -c argument names, or the base_url of the provider
 	// its -c arguments set, with the key its env_key names as the bearer, and
@@ -1096,6 +1101,9 @@ func fakeClaudeCallAfter(b string) {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	} else if tok := claudeGatewayEnv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("anthropic-beta", "oauth-2025-04-20")
+	} else if tok := os.Getenv("ABTEST_FAKE_MACHINE_LOGIN"); tok != "" && claudeGatewayEnv("CLAUDE_SECURESTORAGE_CONFIG_DIR") == "" {
+		req.Header.Set("Authorization", "Bearer "+tok) // the machine's own login, as above
 		req.Header.Set("anthropic-beta", "oauth-2025-04-20")
 	}
 	status := 0
