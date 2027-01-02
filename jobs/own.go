@@ -135,7 +135,7 @@ func (s *Server) inOwnHome(j queue.Job) bool {
 
 // OlderBuilds is the sentence a turn of an agent made from 0.7.8 on
 // (queue.Spec.AgentLogin) ends with on a runner older than BuildsHomes,
-// which reads neither its login nor its memory files and would run it as
+// which reads neither its login nor its files and would run it as
 // an agent saved before. Asked at every start, as OlderLends is.
 func OlderBuilds(machine string) string {
 	return event.Named(machine, run.UnnamedMachine, func(machine string) string {
@@ -146,6 +146,57 @@ func OlderBuilds(machine string) string {
 // BuildsHomes is the first runner protocol that builds the home of an
 // agent made from 0.7.8 on (ProtocolVersion, 27).
 const BuildsHomes = 27
+
+// TellsRules is the first runner protocol that tells a turn the rules of the keys
+// above its agent's (ProtocolVersion, 29).
+const TellsRules = 29
+
+// OlderRules is the sentence a turn under rules ends with on a runner older than
+// TellsRules, which would run it and tell it none.
+func OlderRules(machine string) string {
+	return event.Named(machine, run.UnnamedMachine, func(machine string) string {
+		return "The AgentBus on " + machine + " is older than control's and cannot tell this agent the rules of the keys above it. Update AgentBus there, then send again."
+	})
+}
+
+// FetchesFiles is the first runner protocol that fetches its agent's files by their
+// hash (ProtocolVersion, 29).
+const FetchesFiles = 29
+
+// OlderFiles is the sentence a turn of an agent that has files ends with on a
+// runner older than FetchesFiles, which would run it without them.
+func OlderFiles(machine string) string {
+	return event.Named(machine, run.UnnamedMachine, func(machine string) string {
+		return "The AgentBus on " + machine + " is older than control's and cannot fetch this agent's files. Update AgentBus there, then send again."
+	})
+}
+
+// filesWhy is why a turn of agent may not start on machine, whose runner speaks
+// protocol, for the files it has, or "".
+func filesWhy(agent *TurnAgent, machine string, protocol int) string {
+	if len(agent.Files) > 0 && protocol < FetchesFiles {
+		return OlderFiles(machine)
+	}
+	return ""
+}
+
+// rulesWhy is why a turn of agent may not start on machine, whose runner speaks
+// protocol, for the rules it is under, or "".
+func rulesWhy(agent *TurnAgent, machine string, protocol int) string {
+	if len(agent.Rules) > 0 && protocol < TellsRules {
+		return OlderRules(machine)
+	}
+	return run.ToldTooMuch(RulesTold(agent.Rules), agent.Name, agent.Description)
+}
+
+// RulesTold are rules as a turn is told them.
+func RulesTold(rules []queue.KeyRules) []run.Rules {
+	var out []run.Rules
+	for _, r := range rules {
+		out = append(out, run.Rules{Key: r.Key, Text: r.Rules})
+	}
+	return out
+}
 
 // OlderLends is the sentence a turn of an agent whose home is its own ends
 // with, on its tool's own login, on a runner that took it before control was

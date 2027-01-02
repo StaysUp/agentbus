@@ -173,9 +173,9 @@ func (r *Replayer) given(session, turn string) ([]event.Added, error) {
 	if err != nil {
 		return nil, err
 	}
-	k := [2]string{session, turn}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	hd := r.hold(session, turn)
 	var out []event.Added
 	seen := map[int64]bool{}
 	for _, n := range stored {
@@ -183,17 +183,13 @@ func (r *Replayer) given(session, turn string) ([]event.Added, error) {
 		out = append(out, n.Added)
 	}
 	var left []event.Added
-	for _, n := range r.placed[k] {
+	for _, n := range hd.placed {
 		if !seen[n.Note] {
 			left = append(left, n)
 			out = append(out, n)
 		}
 	}
-	if len(left) == 0 {
-		delete(r.placed, k)
-	} else {
-		r.placed[k] = left
-	}
+	hd.placed = left
 	return out, nil
 }
 
@@ -237,12 +233,10 @@ func (r *Replayer) replied(session, turn string, nc noteCall) func(int) []event.
 			n.At = nc.at
 			given[i] = n
 		}
-		k := [2]string{session, turn}
 		r.mu.Lock()
-		if len(r.placed) >= memoMax {
-			r.evictClosed()
+		if hd := r.hold(session, turn); !hd.ended {
+			hd.placed = append(hd.placed, given...)
 		}
-		r.placed[k] = append(r.placed[k], given...)
 		r.mu.Unlock()
 		r.notes.GaveNotes(session, turn, given)
 		return []event.Event{{Kind: event.ContextAdded, Added: given}}

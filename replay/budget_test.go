@@ -25,14 +25,16 @@ var (
 
 // session drives a format through turns.
 type session struct {
-	name   string
-	model  string
-	newR   func(Source) *Replayer
-	first  func(n int, prompt string) string // a fresh process's first request
-	loop   func(n int, prompt string) string // the same, after one tool call and its result
-	add    func(t *testing.T, src *fakeSource, turn, x, req string, n int)
-	key    string // the request's conversation field
-	paired func(t *testing.T, msgs []json.RawMessage)
+	// told goes before the person's words in each turn's message, and quoted opens them.
+	told, quoted string
+	name         string
+	model        string
+	newR         func(Source) *Replayer
+	first        func(n int, prompt string) string // a fresh process's first request
+	loop         func(n int, prompt string) string // the same, after one tool call and its result
+	add          func(t *testing.T, src *fakeSource, turn, x, req string, n int)
+	key          string // the request's conversation field
+	paired       func(t *testing.T, msgs []json.RawMessage)
 	// ranAfter, when set, adds a turn that ran no model (t_sh, addRan)
 	// after that turn, so the next model turn continues from it.
 	ranAfter int
@@ -74,7 +76,7 @@ func (s session) runSrc(t *testing.T, n, budget int) ([]played, *fakeSource) {
 	}
 	out := make([]played, n+1)
 	for i := 1; i <= n; i++ {
-		id, p := fmt.Sprintf("t%d", i), turnPrompt(i)
+		id, p := fmt.Sprintf("t%d", i), s.told+s.quoted+turnPrompt(i)
 		from := ""
 		if i > 1 {
 			plan, err := r.Base("s")
@@ -84,6 +86,11 @@ func (s session) runSrc(t *testing.T, n, budget int) ([]played, *fakeSource) {
 			from = plan.Turn
 		}
 		src.addTurn(id, p, from)
+		if s.told != "" {
+			ft := src.turns[id]
+			ft.context = len(s.told)
+			src.turns[id] = ft
+		}
 		if s.recorded > 0 {
 			ft := src.turns[id]
 			ft.budget = s.recorded
@@ -97,11 +104,9 @@ func (s session) runSrc(t *testing.T, n, budget int) ([]played, *fakeSource) {
 			}
 			out[i].first = mustElements(t, field(rw.Body, s.key))
 			out[i].events, out[i].changed = rw.Events, rw.Changed
-			r.mu.Lock()
-			for _, m := range r.fits[[2]string{"s", id}].messages {
+			for _, m := range r.fitOf("s", id).messages {
 				out[i].fitted += approxTokens(m)
 			}
-			r.mu.Unlock()
 			rw2 := r.Rewrite("s", id, []byte(loop), allBetas)
 			if rw2.Body == nil || rw2.Refuse != nil || len(rw2.Events) != 0 {
 				t.Fatalf("%s %s: loop request: %+v", s.name, id, rw2.Events)

@@ -6,7 +6,8 @@ package main
 // the service's own error text, or for a model call the agent left, that it
 // did. Never a header, a body, a query or a token:
 // the query can carry a cursor today and anything tomorrow, and headers carry
-// the vendor sign-in and our token. A vendor's error reply is a body too, so
+// the vendor sign-in and our token. The path of an agent's file is cut before
+// the file's own path, which is the person's words (api.LoggedPath). A vendor's error reply is a body too, so
 // a gateway path logs its status only.
 
 import (
@@ -43,7 +44,7 @@ func logRequest(l *logfile.Log, rw *statusRecorder, r *http.Request, who *api.Ca
 	if status == 0 {
 		status = http.StatusOK
 	}
-	line := "request method=" + r.Method + " path=" + r.URL.EscapedPath() + " status=" + strconv.Itoa(status) +
+	line := "request method=" + r.Method + " path=" + api.LoggedPath(r) + " status=" + strconv.Itoa(status) +
 		" duration=" + took.Round(time.Microsecond).String()
 	if who.Kind != "" {
 		line += " by=" + who.Kind

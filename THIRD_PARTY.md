@@ -50,7 +50,8 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
 ### golang.org/x/text v0.44.0
 
 - What: language tags and message text (`language`, `message`), in the binary through
-  kin-openapi's `jsonschema/v6`. No package of AgentBus uses it directly since 0.7.7.
+  kin-openapi's `jsonschema/v6`; and case folding and one form of each accent (`cases`,
+  `unicode/norm`), to tell memory files with one path apart from the rest (`homefiles/`).
 - Source: https://go.googlesource.com/text
 - License: BSD 3-Clause, Copyright 2009 The Go Authors.
 

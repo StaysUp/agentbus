@@ -15,10 +15,12 @@ import (
 )
 
 // Start is one turn of a session as segments reads it: its id, whether it
-// got the earlier turns as text, and its prompt's keys (PromptKeys).
+// got the earlier turns as text, how many bytes of its prompt come before the
+// person's own words (wordsOf), and its prompt's keys (PromptKeys).
 type Start struct {
 	Turn       string   `json:"turn"`
 	Transcript bool     `json:"transcript,omitempty"`
+	Context    int      `json:"context,omitempty"`
 	Keys       []string `json:"keys"`
 }
 
@@ -44,6 +46,12 @@ func PromptKeys(prompt string) []string {
 		keys = append(keys, promptKey(cmd))
 	}
 	return keys
+}
+
+// wordsOf is what the person wrote of prompt, whose first context bytes are what
+// AgentBus put in front of it.
+func wordsOf(prompt string, context int) string {
+	return prompt[min(max(context, 0), len(prompt)):]
 }
 
 // promptKey is the key of a text that may carry a prompt: 16 bytes of the
@@ -74,7 +82,7 @@ func (r *Replayer) starts(session string) ([]Start, error) {
 		if !ti.found {
 			continue
 		}
-		out = append(out, Start{Turn: t, Transcript: ti.transcript, Keys: PromptKeys(ti.prompt)})
+		out = append(out, Start{Turn: t, Transcript: ti.transcript, Context: len(ti.prompt) - len(ti.words), Keys: PromptKeys(ti.prompt)})
 	}
 	return out, nil
 }

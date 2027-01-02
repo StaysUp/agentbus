@@ -62,25 +62,25 @@ type flight struct {
 	err     error
 }
 
-// fly starts build for the turn k's history, with r's state. Called with
-// r.mu held; the caller then counts itself among the waiters. What the
-// build made is kept by keptWhole's rule alone.
-func (r *Replayer) fly(k [2]string, build func(rr *Replayer) (*fitting, error)) *flight {
+// fly starts build for hd's history, with r's state. Called with r.mu held;
+// the caller then counts itself among the waiters. What the build made is
+// kept by keptWhole's rule alone.
+func (r *Replayer) fly(hd *held, build func(rr *Replayer) (*fitting, error)) *flight {
 	ctx, cancel := gocontext.WithCancel(gocontext.Background())
 	f := &flight{done: make(chan struct{}), cancel: cancel}
-	r.flights[k] = f
+	hd.flight = f
 	rr := r.reading(ctx)
 	go func() {
 		got, err := build(rr)
 		r.mu.Lock()
-		rr.keptWhole(k, f, got, err, ctx.Err() != nil)
-		if r.flights[k] == f {
-			delete(r.flights, k)
+		if err == nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		keptWhole(hd, f, got, err)
+		if hd.flight == f {
+			hd.flight = nil
 		}
 		f.err = err
-		if err == nil && ctx.Err() != nil {
-			f.err = ctx.Err()
-		}
 		r.mu.Unlock()
 		cancel()
 		close(f.done)
@@ -88,9 +88,10 @@ func (r *Replayer) fly(k [2]string, build func(rr *Replayer) (*fitting, error)) 
 	return f
 }
 
-// wait waits for f's build, or for r's call to be left. The last waiter to
-// leave stops the build, and a call that comes after starts one again.
-func (f *flight) wait(r *Replayer) error {
+// wait waits for f's build, hd's, or for r's call to be left. The last
+// waiter to leave stops the build, and a call that comes after starts one
+// again.
+func (f *flight) wait(r *Replayer, hd *held) error {
 	select {
 	case <-f.done:
 		return f.err
@@ -99,10 +100,8 @@ func (f *flight) wait(r *Replayer) error {
 		f.waiters--
 		if f.waiters == 0 {
 			f.cancel()
-			for k, g := range r.flights {
-				if g == f {
-					delete(r.flights, k)
-				}
+			if hd.flight == f {
+				hd.flight = nil
 			}
 		}
 		r.mu.Unlock()

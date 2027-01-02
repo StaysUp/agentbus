@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/jobs"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3gen"
@@ -130,6 +131,7 @@ var turnTokenDoc = map[string]string{
 	"stopTurn":           docStop,
 	"listAgents":         docAnyRead,
 	"getAgent":           docAnyRead,
+	"getAgentFile":       docAnyRead,
 	"listPackages":       docAnyRead,
 	"listIntegrations":   docAnyRead,
 	"getIntegration":     docAnyRead,
@@ -710,7 +712,7 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 		}
 		if strings.Contains(rt.path, "{path}") {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("path").
-				WithDescription("A path of the integration's service, one or more parts with their slashes, such as octo/repo.git/info/refs. Only the paths the integration lists are passed.").
+				WithDescription(rt.pathDoc).
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
 		}
 		if strings.Contains(rt.path, "{n}") {
@@ -752,6 +754,9 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			}
 			op.RequestBody = &openapi3.RequestBodyRef{Value: openapi3.NewRequestBody().WithRequired(!rt.bodyOpt).WithJSONSchemaRef(ref)}
 		}
+		if rt.bodyBytes {
+			op.RequestBody = &openapi3.RequestBodyRef{Value: openapi3.NewRequestBody().WithRequired(!rt.bodyOpt).WithContent(bytesContent())}
+		}
 		for _, r := range repliesOf(rt) {
 			var resp *openapi3.ResponseRef
 			switch {
@@ -763,6 +768,8 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 				// Any JSON value: the bytes as stored, never re-encoded.
 				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc).
 					WithContent(openapi3.NewContentWithJSONSchema(&openapi3.Schema{}))}
+			case r.bytes:
+				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc).WithContent(bytesContent())}
 			case r.empty:
 				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc)}
 			case r.body == nil:
@@ -773,6 +780,13 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 					return nil, err
 				}
 				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc).WithJSONSchemaRef(ref)}
+				if r.lines != nil {
+					line, err := c.ref(r.lines)
+					if err != nil {
+						return nil, err
+					}
+					resp.Value.Content[jobs.StreamType] = &openapi3.MediaType{Schema: line}
+				}
 			}
 			if rt.versioned && r.status == http.StatusOK {
 				resp.Value.Headers = openapi3.Headers{"ETag": &openapi3.HeaderRef{Value: &openapi3.Header{Parameter: openapi3.Parameter{
@@ -877,7 +891,12 @@ func replyKey(status int, doc string) string { return strconv.Itoa(status) + " "
 
 // errorOnly says r is an error reply described by its words alone, which
 // describe may share between operations.
-func (r reply) errorOnly() bool { return r.body == nil && !r.stream && !r.raw && !r.empty }
+func (r reply) errorOnly() bool { return r.body == nil && !r.stream && !r.raw && !r.bytes && !r.empty }
+
+// bytesContent is a file's bytes as they are, in a request or a reply.
+func bytesContent() openapi3.Content {
+	return openapi3.NewContentWithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}, []string{"application/octet-stream"})
+}
 
 // repliesOf are rt's replies as describe tells them: its own, then the 403 and,
 // for a route with a token, the 401 that the service answers before the route.

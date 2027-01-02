@@ -278,6 +278,7 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 			if !alive(other) {
 				t.Fatal("a process outside the turn's tree was stopped")
 			}
+			waitEnded(t, svc, turn) // a moment after its run.ended
 			if tr := turnOf(t, svc, tok, id); !tr.Stopped || tr.State != store.TurnCanceled {
 				t.Errorf("listed turn %+v, want stopped", tr)
 			}

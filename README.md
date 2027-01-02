@@ -300,6 +300,13 @@ runner only, name the runner's folder alone. The program comes with 0.8. If you
 built from source, run `go run github.com/staysup/agentbus/tools/upgrade080@v0.8.0`
 with the same folders. The old record stays beside the new one.
 
+**To 0.8.3, if an agent of yours has memory files,** move their texts once. Stop
+AgentBus, install 0.8.3, run `upgrade083 ~/.local/share/agentbus` (or your
+`AGENTBUS_HOME`) and start again. You need no check first: `agentbus up` does not
+start on a folder that needs this, and prints the line to run. The program comes
+with 0.8.3 and copies `jobs.db` first. If you built from source, run
+`go run github.com/staysup/agentbus/tools/upgrade083@v0.8.3` with the same folder.
+
 Your sessions and settings stay as they are. If you run runners on other
 machines, upgrade them too: control gives no work to a runner older than 0.7.7,
 and the machine's row says so.

@@ -3,7 +3,10 @@ package replay
 import (
 	"bytes"
 	gocontext "context"
+	"errors"
+	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -67,7 +70,7 @@ func TestCallsOfATurnShareOneBuild(t *testing.T) {
 		testwait.Until(t, "calls waiting for the build", func() bool {
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			f := r.flights[[2]string{"s", "t2"}]
+			f := r.flightOf("s", "t2")
 			return f != nil && f.waiters == n
 		})
 	}
@@ -203,7 +206,7 @@ func TestAStoppedBuildKeepsNothing(t *testing.T) {
 	testwait.Until(t, "the build ended", func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		return len(r.flights) == 0
+		return r.flightOf("s", "t11") == nil
 	})
 	again := r.RewriteContext(gocontext.Background(), "s", "t11", []byte(req), allBetas)
 	want := New(src)
@@ -233,11 +236,126 @@ func TestABuildAfterForgetKeepsNothing(t *testing.T) {
 	testwait.Until(t, "the build ended", func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		return len(r.flights) == 0
+		return r.flightOf("s", "t11") == nil
 	})
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if n := len(r.fits) + len(r.steps) + len(r.hists); n != 0 {
-		t.Fatalf("%d entries of the forgotten turn stay (fits %d, steps %d, hists %d)", n, len(r.fits), len(r.steps), len(r.hists))
+	if n := r.heldCount(); n != 0 {
+		t.Fatalf("%d turns' values stay after Forget", n)
+	}
+}
+
+// turnsGate is a source whose first SessionTurns waits for release.
+type turnsGate struct {
+	*fakeSource
+	entered, release chan struct{}
+	once             atomic.Bool
+}
+
+func (g *turnsGate) SessionTurns(session string) ([]string, error) {
+	if g.once.CompareAndSwap(false, true) {
+		close(g.entered)
+		<-g.release
+	}
+	return g.fakeSource.SessionTurns(session)
+}
+
+// A plan whose turn is forgotten while it reads the session's turns keeps
+// nothing (held): it holds the turn's value from before its first read, and
+// Forget ended that value.
+func TestAPlanForgottenDuringItsReadKeepsNothing(t *testing.T) {
+	src := newSource()
+	src.addTurn("t1", "remember the word kiwi", "")
+	src.addCall(t, "t1", "x-1", t1Last, t1Reply, "end_turn")
+	g := &turnsGate{fakeSource: src, entered: make(chan struct{}), release: make(chan struct{})}
+	r := New(g)
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.BaseFor("s", "t2")
+		done <- err
+	}()
+	testwait.Recv(t, "the plan reads the session's turns", g.entered)
+	r.Forget("s", "t2")
+	close(g.release)
+	if err := testwait.Recv(t, "the plan", done); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.heldCount(); n != 0 {
+		t.Fatalf("%d turns' values stay after Forget", n)
+	}
+}
+
+// A call that waited for its turn's build, forgotten before it goes on, ends:
+// it never takes a build another attempt of the turn made since.
+func TestAWaiterGetsItsOwnBuildOrItsEnd(t *testing.T) {
+	_, r := twoTurns(t)
+	waiting, goOn := make(chan struct{}), make(chan struct{})
+	first := r.reading(gocontext.Background())
+	first.waited = func() { close(waiting); <-goOn }
+	done := make(chan gateway.Rewrite, 1)
+	go func() { done <- first.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas) }()
+	testwait.Recv(t, "the first build is done", waiting)
+	r.Forget("s", "t2")
+	// Another attempt of the turn: it builds again, and keeps its own.
+	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas); rw.Body == nil {
+		t.Fatalf("the next attempt's call: %+v", rw.Events)
+	}
+	close(goOn)
+	if rw := testwait.Recv(t, "the waiter", done); rw.Body != nil || rw.Refuse == nil {
+		t.Fatalf("the forgotten attempt's waiter went on with the next attempt's build")
+	}
+}
+
+// startsOnce is a source whose first TurnStarts fails, as a read of control
+// that fails for a moment.
+type startsOnce struct {
+	*fakeSource
+	failed atomic.Bool
+}
+
+func (s *startsOnce) TurnStarts(session string) ([]Start, error) {
+	if s.failed.CompareAndSwap(false, true) {
+		return nil, errors.New("control did not answer")
+	}
+	return startsOf(s.fakeSource, session)
+}
+
+func (s *startsOnce) TurnPrompts(session string, turns []string) (map[string]string, error) {
+	return promptsOf(s.fakeSource, turns), nil
+}
+
+// A read of the record that fails once is answered 503, in each format's
+// error shape, which each agent's harness sends again (Replayer.unread); the
+// same request again gets the history a read that never failed gives, within
+// its budget. A request whose history cannot be placed stays a 400.
+func TestAReadThatFailsOnceIsAnsweredUnread(t *testing.T) {
+	for _, s := range []session{claudeSession, codexSession, chatSession} {
+		t.Run(s.name, func(t *testing.T) {
+			_, src := s.runSrc(t, 10, 12000)
+			src.addTurn("t11", turnPrompt(11), "t10")
+			share := float64(12000) / float64(settings.ModelWindow(s.model))
+			req := []byte(s.first(11, turnPrompt(11)))
+			r := s.newR(&startsOnce{fakeSource: src})
+			r.SetBudget(func() float64 { return share })
+			rw := r.Rewrite("s", "t11", req, allBetas)
+			if rw.Refuse == nil || rw.Refuse.Status != http.StatusServiceUnavailable || rw.Body != nil {
+				t.Fatalf("the failed read was answered %+v", rw.Refuse)
+			}
+			if !strings.Contains(string(rw.Refuse.Body), "agentbus replay: the store could not be read") ||
+				strings.Contains(string(rw.Refuse.Body), "invalid_request_error") {
+				t.Fatalf("the failed read says %s", rw.Refuse.Body)
+			}
+			if len(rw.Events) != 1 || rw.Events[0].Kind != event.ReplayFailed {
+				t.Fatalf("events %+v", rw.Events)
+			}
+			again := r.Rewrite("s", "t11", req, allBetas)
+			want := s.newR(src)
+			want.SetBudget(func() float64 { return share })
+			w := want.Rewrite("s", "t11", req, allBetas)
+			if w.Body == nil || !slices.ContainsFunc(w.Events, func(e event.Event) bool { return e.Kind == event.HistoryShortened }) {
+				t.Fatal("the history is not over the budget: the test proves nothing")
+			}
+			if again.Refuse != nil || !bytes.Equal(again.Body, w.Body) {
+				t.Fatalf("the request sent again got another answer (%d bytes, want %d)", len(again.Body), len(w.Body))
+			}
+		})
 	}
 }

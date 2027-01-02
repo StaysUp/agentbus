@@ -390,12 +390,12 @@ func (q *Queue) dueKey(d *Due) error {
 	id, col := d.ID, ""
 	if d.What == DueKeyUpdated {
 		var version int
-		var by string
-		if err := q.rd.QueryRow(`SELECT key, time, version, policy, actor FROM key_changes WHERE id = ?`, d.ID).Scan(&id, &d.At, &version, &col, &by); err != nil {
+		var by, rules string
+		if err := q.rd.QueryRow(`SELECT key, time, version, policy, rules, actor FROM key_changes WHERE id = ?`, d.ID).Scan(&id, &d.At, &version, &col, &rules, &by); err != nil {
 			return err
 		}
 		d.Actor = json.RawMessage(by)
-		defer func() { d.APIKey.Policy, d.APIKey.Version = specOfColumn(col), version }()
+		defer func() { d.APIKey.Policy, d.APIKey.Version, d.APIKey.Rules = specOfColumn(col), version, rules }()
 	}
 	var err error
 	if d.APIKey, err = scanKey(q.rd.QueryRow(`SELECT `+keyCols+` FROM api_keys WHERE id = ?`, id)); err != nil || d.What == DueKeyUpdated {

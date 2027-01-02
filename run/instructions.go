@@ -2,10 +2,23 @@ package run
 
 // What AgentBus itself tells every turn, as an instruction of its agent's own:
 // Claude Code's --append-system-prompt-file and codex's
-// developer_instructions, never inside the prompt. First the saved agent's
-// name and role (agentText), then what its memory files are (memoryText), then
-// the turn's own facts (turnText). The words are fixed: no setting holds a text for every turn (0.7.4). What a person
-// wants an agent to be told is the agent's role, or the folder's AGENTS.md.
+// developer_instructions. First the rules of the keys
+// above its agent's (rulesText), then the saved agent's name and role
+// (agentText), then what its files are (filesText), then the turn's own
+// facts (turnText). The words are
+// fixed: no setting holds a text for every turn (0.7.4). What a person wants an
+// agent to be told is the agent's role, the rules of a key above it, or the
+// folder's AGENTS.md.
+//
+// The rules and the role reach every turn of a model. Where the tool has no such
+// flag, the person's own config holds its place, or the text does not fit in it, they
+// go at the head of the turn's own message (toldFirst), and the rest is left out.
+//
+// A tool whose own resume keeps the instructions a conversation began with
+// (harness.Info.ResumeKeepsHint) resumes it only while what it was given as it began
+// is what a turn is given now, piece by piece (start). Such a turn is given it all
+// again, as a first turn is: the tool may have lost it since. Else the turn starts a
+// fresh child, told as any first turn is, with the earlier turns as text.
 //
 // Keep the text the same across a session's turns: own replay and the
 // vendor's prompt cache rely on it. A session's working folder and runner never
@@ -13,9 +26,119 @@ package run
 
 import (
 	"maps"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
+	"github.com/staysup/agentbus/notice"
 )
+
+// Rules are the rules one key holds for the keys below it: its id, and its text.
+type Rules struct{ Key, Text string }
+
+// MaxTold bounds what a turn is told of its agent, the rules above it and its
+// role together, in bytes. Nothing is cut: a turn over it does not start
+// (ToldTooMuch).
+const MaxTold = 64 << 10
+
+// toldText is what a turn is told of its agent: the rules of each key above the
+// agent's own, in the order given, the root key's first, then its name and role.
+func toldText(rules []Rules, name, description string) string {
+	return joinText(rulesText(rules), agentText(name, description))
+}
+
+// rulesText is rules as a turn is told them, each whole and under the id of the
+// key that holds it, so the record says where each came from.
+func rulesText(rules []Rules) string {
+	var parts []string
+	for _, r := range rules {
+		if t := strings.TrimSpace(r.Text); t != "" {
+			parts = append(parts, "Rules from the key "+r.Key+", which is above yours:\n\n"+t)
+		}
+	}
+	return joinText(parts...)
+}
+
+// ToldTooMuch is why a turn does not start when what it is told of its agent is
+// over MaxTold, or "".
+func ToldTooMuch(rules []Rules, name, description string) string {
+	n := len(toldText(rules, name, description))
+	if n <= MaxTold {
+		return ""
+	}
+	return "The rules of the keys above this agent and its role hold " + strconv.Itoa(n) + " bytes together, and a turn is told at most " +
+		strconv.Itoa(MaxTold) + " (64 KiB). Nothing was cut, so the turn did not start. Shorten the rules of a key above the agent, or its role, then send again."
+}
+
+// maxArg is the longest one argument of a program may be, in bytes, with the NUL
+// that ends it: Linux's MAX_ARG_STRLEN. A Mac takes more. The same rule holds on
+// both, so a turn is told in one way wherever it runs.
+const maxArg = 128 << 10
+
+// argsFit says each argument h is given for t is one Linux takes. What a harness
+// keeps in files (harness.ArgFiler) or reads on its stdin is no argument.
+func argsFit(h harness.Harness, t harness.Turn) bool {
+	if _, ok := h.(harness.ArgFiler); ok {
+		return true
+	}
+	return !slices.ContainsFunc(h.Args(t), func(a string) bool { return len(a) >= maxArg })
+}
+
+// toldNow opens each message that tells the rules and the role, since the conversation
+// may hold earlier ones. noRulesNow stands for the rules when there are none.
+const (
+	toldNow    = "Only these rules and this role hold for you now, in place of any you were told earlier in this conversation."
+	noRulesNow = "No key above yours has rules now."
+)
+
+// toldFirst is the rules and the role as they go before the rest of a turn's message,
+// and more, what else it must tell.
+// When the turn is under no rules and this would stop what message does without it,
+// first is "" and leftOut says why, for the record (turn.started's unkept): the message
+// would no longer start with a command of h's own (harness.Info.SlashCommands), or
+// would be longer than h can be given. A turn under rules is always told. resumed says
+// its conversation may hold rules of an earlier turn.
+func toldFirst(h harness.Harness, rules []Rules, name, description, more, message string, resumed bool) (first, leftOut string) {
+	i, held := h.Info(), rulesText(rules)
+	now := held
+	if now == "" {
+		now = noRulesNow
+	}
+	first = notice.Told(joinText(toldNow, now, agentText(name, description), more))
+	if held != "" {
+		return first, ""
+	}
+	untold := "this turn was not told its agent's role"
+	if resumed {
+		untold += ", nor that any rules it was told earlier in this conversation have ended"
+	}
+	if i.SlashCommands && strings.HasPrefix(message, "/") {
+		return "", ownCommand(i) + untold + "."
+	}
+	if !argsFit(h, harness.Turn{Prompt: first + message}) {
+		return "", "The message leaves no room for more in the one argument " + i.Label + " takes it in: " + untold + "."
+	}
+	return first, ""
+}
+
+// askedFirst is asks, who asked for the turn, as it goes before the message of a turn
+// its tool resumes, where the tool may ignore the flag. leftOut is as toldFirst's.
+func askedFirst(h harness.Harness, asks, message string) (first, leftOut string) {
+	if i := h.Info(); asks != "" && i.SlashCommands && strings.HasPrefix(message, "/") {
+		return "", ownCommand(i) + "this turn was not told who asked for it."
+	}
+	if asks == "" {
+		return "", ""
+	}
+	return notice.Told(asks), ""
+}
+
+func ownCommand(i harness.Info) string {
+	return i.Label + " runs a message that starts with / as its own command, so AgentBus put nothing before it: "
+}
 
 // agentText is what a turn is told of its saved agent: its name, and its
 // description when it has one. The description is the agent's role, up to
@@ -33,15 +156,32 @@ func agentText(name, description string) string {
 	return text
 }
 
-// memoryText is what a turn is told of its agent's memory files: that the ones
-// in config, its tool's config folder, are copies, and where a change made there
-// goes. "" for an agent with none.
-func memoryText(config, kept string, memory map[string]string) string {
-	if len(memory) == 0 {
+// maxFilesNamed bounds how many of its files a turn is told by name.
+const maxFilesNamed = 20
+
+// filesText is what a turn is told of its agent's files: that those in its
+// tool's config folder in home are copies, and where a change made there goes. A
+// skill is named by its folder. "" for an agent with none.
+func filesText(i harness.Info, home string, files map[string]homefiles.File) string {
+	if len(files) == 0 {
 		return ""
 	}
-	return "Your memory files " + strings.Join(slices.Sorted(maps.Keys(memory)), ", ") + " in " + config +
-		" are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to " + kept + "."
+	seen := map[string]bool{}
+	for p := range files {
+		if rest, ok := strings.CutPrefix(p, i.Skills+"/"); ok {
+			if skill, _, in := strings.Cut(rest, "/"); in {
+				p = i.Skills + "/" + skill + "/"
+			}
+		}
+		seen[p] = true
+	}
+	names := slices.Sorted(maps.Keys(seen))
+	more := ""
+	if n := len(names) - maxFilesNamed; n > 0 {
+		names, more = names[:maxFilesNamed], " and "+strconv.Itoa(n)+" more"
+	}
+	return "Your files " + strings.Join(names, ", ") + more + " in " + filepath.Join(home, i.ConfigDir) +
+		" are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to " + filepath.Join(home, homefiles.KeptDir) + "."
 }
 
 // turnText is what a turn cannot learn elsewhere: the session it is in, where

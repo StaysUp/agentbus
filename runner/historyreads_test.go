@@ -13,7 +13,7 @@ import (
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
-	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/replay"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -41,14 +41,22 @@ type storedCall struct {
 	msgs  []string
 	reply string
 	stop  string
+	late  bool // its reply is not stored by seedTurn: it comes later
 }
 
 // seedTurn records a finished turn of session in st: its start, its calls,
 // each stored with its request and reply, and its end.
 func seedTurn(t *testing.T, st *store.Store, session, turn, from, prompt string, calls []storedCall) {
 	t.Helper()
+	seedToldTurn(t, st, session, turn, from, "", prompt, calls)
+}
+
+// seedToldTurn is seedTurn for a turn that was told something before its
+// prompt (turn.started's context).
+func seedToldTurn(t *testing.T, st *store.Store, session, turn, from, told, prompt string, calls []storedCall) {
+	t.Helper()
 	now := time.Now().UTC()
-	evs := []event.Event{{ID: "ts-" + turn, Kind: event.TurnStarted, Session: session, Turn: turn, Time: now, Text: prompt, ReplayFrom: from}}
+	evs := []event.Event{{ID: "ts-" + turn, Kind: event.TurnStarted, Session: session, Turn: turn, Time: now, Context: told, Text: prompt, ReplayFrom: from}}
 	for i, c := range calls {
 		x := fmt.Sprintf("x-%s-%d", turn, i)
 		evs = append(evs,
@@ -61,6 +69,9 @@ func seedTurn(t *testing.T, st *store.Store, session, turn, from, prompt string,
 		if err := st.KeepCall(body.Call{Exchange: x, Session: session, Vendor: "anthropic", Time: now, Size: 100,
 			Request: body.Request{Top: json.RawMessage(`{"model":"claude-x","stream":true}`), Pieces: pieces}}); err != nil {
 			t.Fatal(err)
+		}
+		if c.late {
+			continue
 		}
 		if err := st.KeepReply(body.Reply{Exchange: x, Status: 200, Stop: c.stop, Time: now, Message: json.RawMessage(c.reply)}); err != nil {
 			t.Fatal(err)
@@ -87,7 +98,7 @@ type continued struct {
 // continueSession starts turn "t_next" of session s1 on a runner whose
 // control holds the earlier turns seed records, and makes its first model
 // call. budget is the history budget its turn.started records.
-func continueSession(t *testing.T, budget float64, seed func(st *store.Store) (from string)) continued {
+func continueSession(t *testing.T, budget float64, seed func(st *store.Store) (from string), prep ...func(c *storeControl, r *Runner, at *attempt)) continued {
 	t.Helper()
 	w := newOutboxWorld(t)
 	c := newStoreControl(t)
@@ -95,6 +106,9 @@ func continueSession(t *testing.T, budget float64, seed func(st *store.Store) (f
 	r := w.historyRunner(t, c)
 	at := relayedAttempt(r)
 	at.job.Turn = "t_next"
+	for _, p := range prep {
+		p(c, r, at)
+	}
 	r.registerAttempt(at)
 	h := NewHistory(w.st)
 	h.Use(r)
@@ -217,6 +231,30 @@ func TestContinuingReadsControlAFewTimes(t *testing.T) {
 	}
 }
 
+// A turn that was told its rules in its message: the shortened history shows
+// the person's own words of it, read through the runner too, where control
+// says with each turn's start how much comes before them (replay.Start's
+// Context).
+func TestAShortenedHistoryReadFromControlShowsThePersonsWords(t *testing.T) {
+	told := notice.Told("Rules from the key above yours: be brief.")
+	got := continueSession(t, 0.02, func(st *store.Store) string {
+		var msgs []string
+		from := ""
+		for i := 1; i <= 8; i++ {
+			turn, words := fmt.Sprintf("t_%d", i), fmt.Sprintf("the words of turn %d", i)
+			msgs = append(msgs, userText(told+words), historyEnv)
+			reply := `{"role":"assistant","content":[{"type":"text","text":"` + strings.Repeat("an answer. ", 1000) + `"}]}`
+			seedToldTurn(t, st, "s1", turn, from, told, words, []storedCall{{msgs: append([]string{}, msgs...), reply: reply, stop: "end_turn"}})
+			msgs = append(msgs, reply)
+			from = turn
+		}
+		return from
+	})
+	if !bytes.Contains(got.body, []byte(`Turn t_2. The person wrote:\nthe words of turn 2\n`)) {
+		t.Errorf("the log of turn 2 does not show the person's words alone: %.3000s", got.body)
+	}
+}
+
 // A read of control made for a model call stops once the call's agent
 // leaves (#1036): control that does not answer holds it no longer than the
 // call's context.
@@ -249,22 +287,22 @@ func TestAReadStopsWithItsCall(t *testing.T) {
 	}
 }
 
-// smallReads lowers the runner's read limit to 1 MiB and control's page to
-// 256 KiB, so a read past the limit stays small in a test.
+// smallReads lowers the runner's read limit to 1 MiB, so a read past the
+// limit stays small in a test.
 func smallReads(t *testing.T) {
-	limit, page := readLimit, jobs.HistoryPageBytes
-	readLimit, jobs.HistoryPageBytes = 1<<20, 256<<10
-	t.Cleanup(func() { readLimit, jobs.HistoryPageBytes = limit, page })
+	limit := readLimit
+	readLimit = 1 << 20
+	t.Cleanup(func() { readLimit = limit })
 }
 
 // What one read of the old protocol could read, a read of the new one reads
-// too, in pages: a turn of several large calls, none of which repeats
-// another, where each call alone is within the read limit and all of them
-// are not; and the prompts of thousands of turns that share a key, each
+// too, in one stream each: a turn of several large calls, none of which
+// repeats another, where each call alone is within the read limit and all of
+// them are not; and the prompts of thousands of turns that share a key, each
 // different (spaces around it), which together are over the limit. The
-// round trips grow with the bytes read, and the history is the one control's
-// own store builds.
-func TestReadsPastTheLimitGoInPages(t *testing.T) {
+// reads are the same few, whatever the bytes, and the history is the one
+// control's own store builds.
+func TestReadsPastTheLimitGoInOneStream(t *testing.T) {
 	smallReads(t)
 	big := func(i int) string { return strings.Repeat(string(rune('a'+i)), 500<<10) }
 	for _, tc := range []struct {
@@ -306,13 +344,12 @@ func TestReadsPastTheLimitGoInPages(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := continueSession(t, 0.01, tc.seed)
-			pages := got.bytes/jobs.HistoryPageBytes + 1
 			t.Logf("%d reads, %d bytes", got.reads, got.bytes)
 			if int64(got.bytes) <= readLimit {
 				t.Fatalf("%d bytes were read, within the limit of %d: the test proves nothing", got.bytes, readLimit)
 			}
-			if got.reads > 3+2*pages {
-				t.Errorf("%d reads for %d bytes, want at most %d: they grow with more than the bytes", got.reads, got.bytes, 3+2*pages)
+			if got.reads > 4 {
+				t.Errorf("%d reads for %d bytes, want at most 4: session_turns, turn_record, turn_starts, turn_prompts", got.reads, got.bytes)
 			}
 		})
 	}

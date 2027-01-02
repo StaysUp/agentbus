@@ -152,7 +152,7 @@ func TestEveryRouteTellsAnAgentOfItsMakersThings(t *testing.T) {
 			} else {
 				acts++
 			}
-			if part := strings.Contains(rt.path, "{call}") || strings.Contains(rt.path, "{message}") || strings.Contains(rt.path, "{signin}"); code == http.StatusNotFound && !part {
+			if part := strings.Contains(rt.path, "{call}") || strings.Contains(rt.path, "{message}") || strings.Contains(rt.path, "{signin}") || strings.Contains(rt.path, "/files/{path}"); code == http.StatusNotFound && !part {
 				t.Errorf("%s %s (%s): %d %.200s", rt.method, rt.path, rt.op, code, raw)
 			}
 		}

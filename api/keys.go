@@ -86,9 +86,9 @@ type KeyStore interface {
 	Key(team, id string) (queue.Key, error)
 	// KeyName is a key's name, a revoked one's too.
 	KeyName(team, id string) (string, error)
-	// UpdateKey changes a key's policy, from the version it was read at,
+	// UpdateKey changes a key's policy or its rules, from the version it was read at,
 	// asked by by (queue.UpdateKey).
-	UpdateKey(team, id string, by *queue.By, version int, spec policy.Spec, actor json.RawMessage, now time.Time) (queue.Key, error)
+	UpdateKey(team, id string, by *queue.By, version int, change queue.KeyChange, actor json.RawMessage, now time.Time) (queue.Key, error)
 	// MadeBelow is what a revoke of a key would end (queue.MadeBelow).
 	MadeBelow(team, id string) ([]queue.Key, []queue.On, error)
 	// OpenWork is a key's turns not over yet, and their ons, a revoked key's
@@ -144,7 +144,9 @@ const (
 	// badKeyBody: POST /api/v0/keys's body is not one of its shapes.
 	badKeyBody = "the body must be {\"name\": \"...\"}, with optionally a policy {\"allow\": [...], \"forbid\": [...]}"
 	// badKeyPatch: PATCH /api/v0/keys/{id}'s body is not its shape.
-	badKeyPatch = "the body must be {\"version\": n, \"policy\": {...}}: the version the key was read at, and its whole new policy"
+	badKeyPatch = "the body must be {\"version\": n, \"policy\": {...}, \"rules\": \"...\"}: the version the key was read at, and its whole new policy, its whole new rules, or both"
+	// badKeyRules: the rules PATCH /api/v0/keys/{id} sends are too long, or no text.
+	badKeyRules = "rules: must be text of at most 16384 bytes (16 KiB)"
 	noKey       = "no such key, or it is revoked"
 	noSignIn    = "no such sign-in of this key, or it has ended"
 )
@@ -164,13 +166,15 @@ type keyBody struct {
 
 // KeyPatch is PATCH /api/v0/keys/{id}'s body, for the description.
 type KeyPatch struct {
-	Version int         `json:"version" doc:"The version the key's policy was read at. Another one in force answers 409 with it."`
-	Policy  policy.Spec `json:"policy" doc:"The key's whole new policy, in place of the one it holds."`
+	Version int          `json:"version" doc:"The version the key was read at. Another one in force answers 409 with it."`
+	Policy  *policy.Spec `json:"policy,omitempty" doc:"The key's whole new policy, in place of the one it holds. Absent keeps it. Send policy, rules or both."`
+	Rules   *string      `json:"rules,omitempty" doc:"The key's whole new rules for the keys below it, in place of those it holds: text, at most 16384 bytes (16 KiB). An empty string removes them. Absent keeps them."`
 }
 
 type keyPatchBody struct {
 	Version *int            `json:"version"`
 	Policy  json.RawMessage `json:"policy"`
+	Rules   *string         `json:"rules"`
 }
 
 // KeyView is a key as GET /api/v0/keys/{id} answers it.
@@ -179,6 +183,8 @@ type KeyView struct {
 	Inherits []string `json:"inherits" doc:"The keys above it, the nearest first, the root key last. Each must let a request pass."`
 	SeenBy   []string `json:"seen_by" doc:"Each key that holds an allow line on a tree this key is in (on Tree::key_...), when that line gives it the tree for at least one action it names, beside this key and the keys above it. Forbid lines and things named in except are not looked at, so it may list a key whose other lines narrow or stop what it reads. It goes by the lines as they are now: a turn that already runs keeps the lines it started with until it ends, so one of a key that was taken off this list may still read. Each by its id alone: to read more of one, its own row must be readable."`
 	Warnings []string `json:"warnings,omitempty" doc:"On the reply to a change: what in its policy matches nothing now, such as a line that names an agent that does not exist yet, or is not applied in this release; and, when lines that share a thing are the first a key gets, that it now may do only what its lines say. The policy is kept as sent."`
+	// RulesAbove are the rules a turn of the key is told, on a read of one key.
+	RulesAbove []queue.KeyRules `json:"rules_above,omitempty" doc:"On a read of one key: the rules of each key above it that holds any, the root key's first, as the next turn of its agent is told them. Only a key above it changes them. Those of a key that is neither above the caller's own nor one it may read are left out. Absent when there are none, and in a list."`
 	// SignIn is the calling sign-in, on GET /api/v0/keys/me only.
 	SignIn *queue.SignIn `json:"signin,omitempty" doc:"On GET /api/v0/keys/me, when the call came through a cockpit sign-in of the key: that sign-in. DELETE /api/v0/keys/{id}/signins/{signin} with its id signs this browser out."`
 }
@@ -247,7 +253,13 @@ type KeyStale struct {
 var noKeys = fail(http.StatusServiceUnavailable, "This service keeps no keys: it is not control.")
 
 // keyReadDoc is what every read of a key says of the reply.
-const keyReadDoc = "Its own policy, the version of it, the key above it (made_by) and every key above that (inherits), by their ids alone: name, when made and when last used (to the minute). Never a value or a hash. "
+const keyReadDoc = "Its own policy and rules, their version, the key above it (made_by) and every key above that (inherits), by their ids alone: name, when made and when last used (to the minute). Never a value or a hash. "
+
+// rulesDoc is what a change of a key says of its rules.
+const rulesDoc = "rules is a text for the keys below it, at every depth, and never for the key itself. Each turn of an agent is told, as it starts, the rules of every key above its agent's own, from the root key down, and then the agent's role. So rules on the root key reach every key there is, one given to another person too. " +
+	"The key that holds them changes them, or one above it: a key cannot change the rules it is under, and reads them in rules_above. A change reaches each agent at its next turn. The rules of one turn, with its agent's role, may hold 65536 bytes (64 KiB) in all: a turn with more ends failed and says so. Nothing is cut. " +
+	"Every turn of a model is told them: a Claude Code or Codex turn by its tool's instruction flag, an OpenCode or Antigravity turn at the head of its message. So is a Codex turn whose own config sets developer_instructions, or whose rules are too long for the flag. A message that tells them says that only the rules and role in it hold now, in place of any told earlier, and says so too when no rule is left. When Claude Code or Codex resumes a conversation itself (a session without own replay), each turn is given them again, since the tool may have lost them, as when it compacted the conversation. It resumes only while what the conversation began with is what a turn is given now: after a change the next turn starts a new conversation, with the earlier turns as text. A conversation begun in a terminal goes on and is told them in each message. A turn whose message is then too long for its machine ends failed and says so. " +
+	"What a turn was told is in its context.added, whole, with the id of the key each rule came from: whoever may read a session reads the rules its turns were told, also one who may not read those keys. So put nothing secret in rules. "
 
 // noKeyDoc describes the 404 of a key, one the caller does not see too (sight.go).
 const noKeyDoc = "No such key, or it is revoked, or the caller does not see it."
@@ -299,14 +311,15 @@ var apiKeyRoutes = []route{
 	{method: "PATCH", path: "/api/v0/keys/{id}", op: "updateKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
 		tag:     "API keys",
-		summary: "Change a key's policy",
-		doc: "Replace a key's policy, whole, from the version it was read at. A key may only narrow itself: its forbids stay, and nothing new is allowed. A key above it may set any policy that the keys above the changed one cover, so it can give back what it took away. The root key alone changes its own, as it likes. No other key changes it. " +
+		summary: "Change a key",
+		doc: "Replace a key's policy, its rules, or both, each whole, from the version the key was read at. What the body leaves out stays. A change from an older version is refused with 409, so it never undoes a newer one. As for its policy, a key may only narrow itself: its forbids stay, and nothing new is allowed. A key above it may set any policy that the keys above the changed one cover, so it can give back what it took away. The root key alone changes its own, as it likes. No other key changes it. " +
 			"It applies to the next request of the key and of every key below it, and to a turn when it next starts: a running turn keeps the lines it started with. " +
-			"The caller's policy must allow updateKey on the key. A key.updated event keeps the new policy, its version and who changed it.",
+			rulesDoc +
+			"The caller's policy must allow updateKey on the key. A key.updated event keeps the new policy and rules, the version and who changed it.",
 		body: KeyPatch{},
 		replies: []reply{ok(200, KeyView{}, "Changed: the key, with its new version."), badRequest,
 			fail(403, "The caller's policy refuses updateKey, the key asks for more than it holds, the caller is not above the key, or a key above does not cover a line: rule says which."),
-			fail(404, noKeyDoc), ok(409, KeyStale{}, "The key's policy changed since: version is the one in force."), noKeys, storeFailed},
+			fail(404, noKeyDoc), ok(409, KeyStale{}, "The key changed since: version is the one in force."), noKeys, storeFailed},
 		serve: (*API).updateKey},
 	{method: "POST", path: "/api/v0/keys/{id}/secret", op: "replaceKeySecret", action: "updateKey", level: policy.Permissions, in: inNone, res: policy.KeyType,
 		idDoc:   "An API key's id (key_ and 16 hex digits), from GET /api/v0/keys.",
@@ -627,6 +640,36 @@ func (a *API) keyView(k queue.Key) (KeyView, error) {
 	return vs[0], nil
 }
 
+// keyViewFor is k alone as c reads it, with the rules above it: of each key above
+// c's own, which its turns are told, and of each c may read.
+func (a *API) keyViewFor(c *caller, k queue.Key) (KeyView, error) {
+	v, err := a.keyView(k)
+	if err != nil || a.cfg.Queue == nil {
+		return v, err
+	}
+	above, err := a.cfg.Queue.RulesAbove(queue.DefaultTeam, k.ID)
+	if err != nil {
+		return v, err
+	}
+	for _, r := range above {
+		if slices.ContainsFunc(c.Chain, func(l policy.Link) bool { return l.Key == r.Key }) {
+			v.RulesAbove = append(v.RulesAbove, r)
+			continue
+		}
+		up, err := a.cfg.Keys.Key(queue.DefaultTeam, r.Key)
+		if errors.Is(err, queue.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return v, err
+		}
+		if c.readsKey(up) {
+			v.RulesAbove = append(v.RulesAbove, r)
+		}
+	}
+	return v, nil
+}
+
 func (a *API) listKeys(w http.ResponseWriter, r *http.Request) {
 	if a.cfg.Keys == nil {
 		writeError(w, http.StatusServiceUnavailable, noKeysHere)
@@ -648,10 +691,10 @@ func (a *API) listKeys(w http.ResponseWriter, r *http.Request) {
 }
 
 // answerKey writes key id, or 404.
-func (a *API) answerKey(w http.ResponseWriter, id string) { a.answerKeyWith(w, id, nil) }
+func (a *API) answerKey(w http.ResponseWriter, c *caller, id string) { a.answerKeyWith(w, c, id, nil) }
 
 // answerKeyWith writes key id with the calling sign-in s, if one, or 404.
-func (a *API) answerKeyWith(w http.ResponseWriter, id string, s *queue.SignIn) {
+func (a *API) answerKeyWith(w http.ResponseWriter, c *caller, id string, s *queue.SignIn) {
 	if a.cfg.Keys == nil {
 		writeError(w, http.StatusServiceUnavailable, noKeysHere)
 		return
@@ -663,7 +706,7 @@ func (a *API) answerKeyWith(w http.ResponseWriter, id string, s *queue.SignIn) {
 	}
 	var v KeyView
 	if err == nil {
-		v, err = a.keyView(k)
+		v, err = a.keyViewFor(c, k)
 	}
 	if err != nil {
 		a.internal(w)
@@ -673,7 +716,9 @@ func (a *API) answerKeyWith(w http.ResponseWriter, id string, s *queue.SignIn) {
 	writeJSON(w, http.StatusOK, v)
 }
 
-func (a *API) getKey(w http.ResponseWriter, r *http.Request, id string) { a.answerKey(w, id) }
+func (a *API) getKey(w http.ResponseWriter, r *http.Request, id string) {
+	a.answerKey(w, callerOf(r), id)
+}
 
 // getOwnKey answers the key the request came with, with the sign-in of it that
 // sent it, if one, or the key a turn acts with: the last key of its chain.
@@ -698,7 +743,7 @@ func (a *API) getOwnKey(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	a.answerKeyWith(w, id, own)
+	a.answerKeyWith(w, c, id, own)
 }
 
 func (a *API) listSignIns(w http.ResponseWriter, r *http.Request, id string) {
@@ -878,19 +923,23 @@ func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	data, err := io.ReadAll(r.Body)
 	var body keyPatchBody
-	if err != nil || !decodeObjectBytes(data, &body) || body.Version == nil || body.Policy == nil {
+	if err != nil || !decodeObjectBytes(data, &body) || body.Version == nil || body.Policy == nil && body.Rules == nil {
 		writeError(w, http.StatusBadRequest, badKeyPatch)
 		return
 	}
-	spec, msg := policyOf(body.Policy)
-	if msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
-		return
+	change := queue.KeyChange{Rules: body.Rules}
+	if body.Policy != nil {
+		spec, msg := policyOf(body.Policy)
+		if msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+		change.Policy = &spec
 	}
 	c := callerOf(r)
 	actor, _ := json.Marshal(jobs.EventBy(c.actor()))
 	was, wasErr := a.cfg.Keys.Key(queue.DefaultTeam, id) // the change is of this one: its version is checked
-	k, err := a.cfg.Keys.UpdateKey(queue.DefaultTeam, id, c.actor(), *body.Version, spec, actor, a.cfg.Now())
+	k, err := a.cfg.Keys.UpdateKey(queue.DefaultTeam, id, c.actor(), *body.Version, change, actor, a.cfg.Now())
 	refused := func(why string) {
 		a.refuse(w, c, question{do: "updateKey", of: c.key(id, "")}, policy.Decision{Rule: why})
 	}
@@ -903,8 +952,11 @@ func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noKey)
 		return
+	case errors.Is(err, queue.ErrRulesText):
+		writeError(w, http.StatusBadRequest, badKeyRules)
+		return
 	case errors.As(err, &stale):
-		writeJSON(w, http.StatusConflict, KeyStale{Error: "the key's policy changed since that version: read it again", Version: stale.Version})
+		writeJSON(w, http.StatusConflict, KeyStale{Error: "the key changed since that version: read it again", Version: stale.Version})
 		return
 	case errors.As(err, &widens):
 		refused("a key only narrows itself: " + widens.Why)
@@ -913,7 +965,7 @@ func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {
 		refused(gap.Error())
 		return
 	case errors.Is(err, queue.ErrNotAbove):
-		refused("only the key itself, or a key above it, changes its policy")
+		refused("only the key itself, or a key above it, changes it")
 		return
 	case errors.Is(err, queue.ErrRootKey):
 		refused("only the root key changes its own policy")
@@ -927,15 +979,17 @@ func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusInternalServerError, keyChangedNotRecorded)
 		return
 	}
-	v, err := a.keyView(k)
+	v, err := a.keyViewFor(c, k)
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	v.Warnings = a.warningsOf(c, k.ID, spec)
-	if wasErr == nil && was.Policy != nil {
-		if why := policy.Losing(*was.Policy, spec); why != "" {
-			v.Warnings = append(v.Warnings, why)
+	if change.Policy != nil {
+		v.Warnings = a.warningsOf(c, k.ID, *change.Policy)
+		if wasErr == nil && was.Policy != nil {
+			if why := policy.Losing(*was.Policy, *change.Policy); why != "" {
+				v.Warnings = append(v.Warnings, why)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, v)

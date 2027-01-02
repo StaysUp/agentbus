@@ -80,3 +80,26 @@ func shape(db *sql.DB) error {
 	}
 	return tx.Commit()
 }
+
+// HoldsMemory says an agent in the file at path, which CheckShape passed, still has
+// its texts in its row, in the field memory of 0.7.8 to 0.8.2. Nothing else reads
+// that field but tools/upgrade083, which makes files of them: control does not start
+// on such a file, since the agent would lose them at its next edit. A removed
+// agent is never edited, so its row may keep them. It changes nothing.
+func HoldsMemory(path string) (bool, error) {
+	db, err := OpenFile(path, true)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	var is bool
+	// A file whose first start was cut short has no agents yet.
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agents')`).Scan(&is); err != nil || !is {
+		return false, err
+	}
+	err = db.QueryRow(`SELECT EXISTS (SELECT 1 FROM agents WHERE state = '' AND COALESCE(json_extract(data, '$.memory'), '{}') != '{}')`).Scan(&is)
+	if err != nil {
+		return false, fmt.Errorf("queue: read agents: %w", err)
+	}
+	return is, nil
+}

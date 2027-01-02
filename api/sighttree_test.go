@@ -101,7 +101,7 @@ func TestEveryRouteFollowsALineOnATree(t *testing.T) {
 		"streamEvents":    nil, // does not end: TestAStreamFollowsALineOnATree
 	}
 	part := func(rt route) bool { // names a part no test thing has
-		return strings.Contains(rt.path, "{call}") || strings.Contains(rt.path, "{message}") || strings.Contains(rt.path, "{signin}")
+		return strings.Contains(rt.path, "{call}") || strings.Contains(rt.path, "{message}") || strings.Contains(rt.path, "{signin}") || strings.Contains(rt.path, "/files/{path}")
 	}
 	alice, easels := x.alice, x.easels
 	alice.workspace = x.workspaceOf(t, x.painter.Session) // a scratch is no workspace to read

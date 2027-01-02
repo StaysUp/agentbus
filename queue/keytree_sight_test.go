@@ -91,7 +91,7 @@ func TestAnOnStartsOnlyAnAgentItsKeySees(t *testing.T) {
 	}
 	lines := policy.Root()
 	lines.Allow = append(lines.Allow, policy.Rule{Action: "startTurn", On: "Agent::claude"})
-	if _, err := q.UpdateKey(DefaultTeam, root.ID, byRef(root.ID), root.Version, lines, nil, time.Unix(1_800_000_002, 0)); err != nil {
+	if _, err := q.UpdateKey(DefaultTeam, root.ID, byRef(root.ID), root.Version, policyChange(lines), nil, time.Unix(1_800_000_002, 0)); err != nil {
 		t.Fatal(err)
 	}
 	if why := may(bob.ID); why != "" {

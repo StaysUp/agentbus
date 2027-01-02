@@ -119,8 +119,8 @@ and every review checks against it. The rules below say how they apply to this c
   `machineTake`), so a session runs on the machine that holds its folder for its whole life. Folder jobs take places of their own
   (`queue.FolderCapacity`), never a turn's.
 - **Control never touches a folder.** Control (`api/`, `jobs/`, `queue/`, `agents/`, `packages/`,
-  `store/`, `gateway/`, `replay/`, `settings/`, `credentials/`, `models/`, `integration/`) knows a
-  person's folder by its reference only. The runner side (`runner/`, `run/`) knows its machine's
+  `store/`, `filestore/`, `gateway/`, `replay/`, `settings/`, `credentials/`, `models/`,
+  `integration/`) knows a person's folder by its reference only. The runner side (`runner/`, `run/`) knows its machine's
   folders by path. `runner/` checks, lists and makes one through `folders/` alone, and `run/` never
   imports `folders/`. The runner's own code writes in a person's folder nothing but the new, empty
   folder they asked for (`folders.Make`). Every other write there is the agent's, in a turn on that

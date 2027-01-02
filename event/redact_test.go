@@ -22,7 +22,7 @@ var redactedFields = []string{
 // The text fields left as they are, by why.
 var keptFields = map[string][]string{
 	// The conversation and the person's files.
-	"conversation": {"Text", "ToolInput", "ToolOutput", "Added.Text", "Context", "Output",
+	"conversation": {"Text", "ToolInput", "ToolOutput", "Added.Text", "KeyRules", "Context", "Output",
 		"Command.Line", "Command.Output", "Command.Stdout", "Command.Stderr", "Commands",
 		"Changes.Files.Diff", "Changes.Files.Content", "Previewed.Files.Diff", "Data", "Title", "OldTitle", "Origin.Title", "Automation.Origin.Title",
 		"Automation.File", "Automation.Inputs", "Automation.With", "Automation.Answer", "Automation.Fields", "Automation.Outputs"},

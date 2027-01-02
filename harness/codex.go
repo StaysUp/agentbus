@@ -73,6 +73,14 @@ func (codex) Info() Info {
 		// codex keeps its config.toml, sign-in, sessions and memories
 		// under CODEX_HOME, which must exist.
 		ConfigEnv: "CODEX_HOME", ConfigDir: ".codex",
+		// codex-cli 0.164.0 reads both there.
+		Instructions: "AGENTS.md", Skills: "skills",
+		// A resumed conversation keeps the developer_instructions it began with and
+		// drops the ones of -c: another text, or none, changed nothing in the model's
+		// input (2027-01-01). When codex has compacted the conversation the next call
+		// takes the ones of -c, and holds them once (2027-01-02). codex exec resume, a
+		// local stand-in model, codex-cli 0.164.0.
+		ResumeKeepsHint: true,
 		// A login of the agent's own (Info.HomeLogin): $CODEX_HOME/auth.json
 		// in the home's config folder, which codex renews in place. File
 		// storage is pinned on every command line of it,

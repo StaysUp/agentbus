@@ -227,7 +227,7 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 		}
 
 		// The turn's own part, from the record.
-		full, err := r.history(session, t, false)
+		full, err := r.history(session, t)
 		var own []json.RawMessage
 		var ownSrc []source
 		ownAt := 0

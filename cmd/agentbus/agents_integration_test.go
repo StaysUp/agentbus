@@ -240,7 +240,7 @@ func TestOpenRouterOpencodeTurnIsRecorded(t *testing.T) {
 	report := filepath.Join(t.TempDir(), "report")
 	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", `{"model":"z-ai/glm-5.3-flash","messages":[{"role":"system","content":"You are opencode."},`+
-		`{"role":"user","content":"what is 6 times 7?"}],"tools":[{"type":"function","function":{"name":"bash","parameters":{"type":"object"}}}],`+
+		`{"role":"user","content":"@PROMPT@"}],"tools":[{"type":"function","function":{"name":"bash","parameters":{"type":"object"}}}],`+
 		`"stream":true,"stream_options":{"include_usage":true}}`)
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "what is 6 times 7?"})
 	if code != http.StatusAccepted {

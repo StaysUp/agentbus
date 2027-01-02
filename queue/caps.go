@@ -469,6 +469,9 @@ func addColumns(db *sql.DB) error {
 		{"notes", "claimed", "TEXT"},
 		// 0.7.3: an attempt keeps the lines its turn started with (live.go).
 		{"attempts", "lines", "TEXT"},
+		// 0.8.3: its agent's files, path to hash and size, as its start took
+		// them (PinFiles).
+		{"attempts", "files", "TEXT"},
 		// 0.7.2: what the record does not hold yet, and why an on ended
 		// (due.go).
 		{"jobs", "asked_due", "INTEGER"},
@@ -501,6 +504,9 @@ func addColumns(db *sql.DB) error {
 		// 0.8.1: who made the code the machine joined with, as the record's by
 		// (Join).
 		{"runners", "actor", "TEXT NOT NULL DEFAULT ''"},
+		// 0.8.3: a key's rules for the keys below it (RulesAbove), and each change's.
+		{"api_keys", "rules", "TEXT NOT NULL DEFAULT ''"},
+		{"key_changes", "rules", "TEXT NOT NULL DEFAULT ''"},
 		// 0.7.7 and 0.7.8 marked a scratch boxed here. Nothing reads or writes
 		// it since (scratch.go).
 		{"copies", "boxed", "INTEGER NOT NULL DEFAULT 0"},

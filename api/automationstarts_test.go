@@ -1476,7 +1476,7 @@ func TestAnAgentFindsAndRunsAnAutomation(t *testing.T) {
 		var k KeyView
 		_ = json.Unmarshal([]byte(raw), &k)
 		k.Policy.Forbid = append(k.Policy.Forbid, policy.Rule{Action: "runAutomation", On: "Automation::hidden_*"})
-		b, _ := json.Marshal(KeyPatch{Version: k.Version, Policy: *k.Policy})
+		b, _ := json.Marshal(KeyPatch{Version: k.Version, Policy: k.Policy})
 		if code, raw := with(t, x.env, token, "PATCH", "/api/v0/keys/"+k.ID, string(b)); code != 200 {
 			t.Fatalf("%d %s", code, raw)
 		}

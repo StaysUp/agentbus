@@ -156,3 +156,41 @@ func TestAVersionIsComparedForWhoMayChangeTheAgent(t *testing.T) {
 		}
 	}
 }
+
+// SetAgents changes every agent of its list or none: one that is not there leaves the
+// others' data, versions and changes as they were.
+func TestSetAgentsIsAllOrNothing(t *testing.T) {
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if _, err := q.AddAgent("a_other", json.RawMessage(`{"id":"a_other"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_other"}}); err != nil {
+		t.Fatal(err)
+	}
+	changes := func() (n int) {
+		if err := q.db.QueryRow(`SELECT COUNT(*) FROM agent_changes`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	set := func(ids ...string) (list []AgentData) {
+		for _, id := range ids {
+			list = append(list, AgentData{ID: id, Data: json.RawMessage(`{"id":"` + id + `","new":1}`), Change: agentrow.Change{Keys: []string{id + ".files"}}})
+		}
+		return list
+	}
+	one, other, n := rowOf(t, q, "a_1"), rowOf(t, q, "a_other"), changes()
+	if err := q.SetAgents(set("a_1", "a_other", "a_none")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("with one that is not there: %v", err)
+	}
+	if got := rowOf(t, q, "a_1"); string(got.Data) != string(one.Data) || got.Version != one.Version || changes() != n {
+		t.Errorf("after it: %+v with %d changes, want %+v with %d", got, changes(), one, n)
+	}
+	if err := q.SetAgents(set("a_1", "a_other")); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := rowOf(t, q, "a_1"), rowOf(t, q, "a_other"); a.Version != one.Version+1 || b.Version != other.Version+1 || string(b.Data) != `{"id":"a_other","new":1}` || changes() != n+2 {
+		t.Errorf("both set: %+v %+v with %d changes", a, b, changes())
+	}
+}

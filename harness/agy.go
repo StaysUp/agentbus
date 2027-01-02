@@ -69,6 +69,11 @@ func (agy) Info() Info {
 		// $HOME/.gemini; no variable moves that folder. A home of its own
 		// starts signed out (agy then prints a login link and waits).
 		ConfigDir: ".gemini",
+		// agy 1.6.4 reads its instructions there, and its skills under config/.
+		Instructions: "GEMINI.md", Skills: "config/skills",
+		// --print=/help me answered "/help takes no arguments" and made no call; with
+		// text before it the same words reached the model (agy 1.6.4, 2027-01-01).
+		SlashCommands: true,
 		// Up to 0.7.8 a session's home linked the person's login file and
 		// agy 1.6.1's empty marker (agyUnifiedSession), and on macOS their
 		// Keychains folder. An agent's home that still holds one loses it
@@ -261,8 +266,11 @@ func (agy) Edit(folders, protect []string) ([]string, string) {
 
 // OwnInstructions: agy has no flag or setting that adds to its system prompt
 // for one run. What it reads as instructions are rule files: the AGENTS.md
-// and GEMINI.md of its folder (Native) and of ~/.gemini. Writing either would
-// change the person's own files, so a turn's hint is left out.
+// and GEMINI.md of its folder (Native) and of ~/.gemini. No turn is told
+// its rules there, but in its message (run's toldFirst): the person's files are
+// theirs, every session of an agent shares its home, and agy leaves text out and
+// says nothing of it. It took 24,000 bytes of one file, and with about 60,000 in all
+// it dropped the home's first (agy 1.6.4, 2027-01-01, a local stand-in model).
 func (agy) OwnInstructions([]string, string) string { return "agy_no_instruction_flag" }
 
 // Native: agy reads the AGENTS.md and the GEMINI.md of its working folder,

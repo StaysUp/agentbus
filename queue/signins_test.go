@@ -54,7 +54,7 @@ func TestASignInIsOfTheKeyThatMadeItsCode(t *testing.T) {
 	if after, _ := q.Keys(DefaultTeam); len(after) != len(before) {
 		t.Errorf("%d keys after two sign-ins, want %d: a sign-in is no key", len(after), len(before))
 	}
-	if _, err := q.UpdateKey(DefaultTeam, narrow.ID, byRef(root.ID), 1, policy.Spec{Forbid: lines("startTurn")}, nil, now); err != nil {
+	if _, err := q.UpdateKey(DefaultTeam, narrow.ID, byRef(root.ID), 1, policyChange(policy.Spec{Forbid: lines("startTurn")}), nil, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, k, _ := q.SignInByHash("h-code"); policy.Decide(k.Chain, policy.Ask{Action: "startTurn", On: "Agent::x"}).Allow {
@@ -198,7 +198,7 @@ func TestAnOldSignInRowGivesNoAccess(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.UpdateKey(DefaultTeam, old, byRef(root.ID), 1, policy.Spec{}, nil, now); !errors.Is(err, ErrNotFound) {
+	if _, err := q.UpdateKey(DefaultTeam, old, byRef(root.ID), 1, policyChange(policy.Spec{}), nil, now); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a policy for the old sign-in: %v, want ErrNotFound", err)
 	}
 	if err := q.Live(DefaultTeam, turn.Turn); err != nil {

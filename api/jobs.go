@@ -220,9 +220,24 @@ var runnerRoutes = []route{
 			"and a turn start's (continuation, used_replay, transcript). It reads the turn it runs now from its own store, which records it first. " +
 			"A read of another session, or of a call (exchange) of another session, gets 403; an attempt that is no longer current gets 409. " +
 			"Each answer holds the field of its op; a call's request and its pieces, and a reply's message, go base64, byte for byte as control keeps them. " +
-			"Control's record keeps no folder of another machine: a continuation's folder is the runner's, from the job it placed the turn in.",
+			"Control's record keeps no folder of another machine: a continuation's folder is the runner's, from the job it placed the turn in.\n\n" +
+			"Protocol 29: three reads answer with a stream, application/x-ndjson, one HistoryEntry a line, written as control walks its record once: " +
+			"turn_record (a turn's values and calls, and the turns before it that the replay needs), turn_starts (every turn's start, newest first) and turn_prompts (at most 10,000 turns' prompts, each text once). " +
+			"A piece reference (n) names a piece sent earlier in the same stream. The last line is {\"end\":true}; a stream without it is not whole, and the runner reads it again. " +
+			"One line keeps a single read's size limit; the stream has none. Control holds no lock or transaction of its store while it writes. " +
+			"An error before the first line is a status as for any read; after it, control cuts the stream.",
 		body:    jobs.HistoryRead{},
-		replies: []reply{ok(200, jobs.HistoryAnswer{}, "The read."), badRequest, fail(403, "Another session than the attempt's."), noAttempt, staleReply, storeFailed},
+		replies: []reply{{status: 200, doc: "The read, or the stream of a stream read, such as the end of a turn_record:\n\n" + historyStreamExample, body: jobs.HistoryAnswer{}, lines: jobs.HistoryEntry{}}, badRequest, fail(403, "Another session than the attempt's."), noAttempt, staleReply, storeFailed},
+		self:    true, serve: jobsRoute},
+	{method: "POST", path: "/api/v0/runner/attempts/{id}/file", op: "getAttemptFile",
+		idDoc:   "The attempt id, from take. Another shape gets 404.",
+		tag:     "Attempts",
+		summary: "Fetch an agent's file",
+		doc: "Protocol 29: the bytes of one file of the turn's agent, by the hash the attempt's start named in agent.files. The runner checks them against the hash, writes them into the agent's home, and asks only for what the home does not hold as control has it. " +
+			"Only the files this attempt's start named are given: any other hash gets 403 in the same words, held by control or not. " +
+			"410: control's file store does not hold the file whole any more, and no try again gives it; the turn ends failed before its agent starts.",
+		body:    jobs.FileAsk{},
+		replies: []reply{{status: http.StatusOK, doc: "The file's bytes.", bytes: true}, badRequest, fail(403, "The attempt's start named no file of that hash."), noAttempt, staleReply, fail(410, "Control's file store does not hold the file whole any more."), storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/record/held", op: "heldOfTurn",
 		tag:     "Attempts",
@@ -250,3 +265,11 @@ var runnerRoutes = []route{
 		replies: []reply{ok(200, queue.Job{}, "The job, ended."), badRequest, cutOff, noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},
 }
+
+// historyStreamExample is the end of a turn_record stream: a call's pieces,
+// the call that names them, and the last line.
+const historyStreamExample = "```\n" + `{"piece":{"hash":"4322c668…","json":"eyJ0eXBlIjoidGV4dCIsInRleHQiOiJzeXMifQ=="}}
+{"piece":{"hash":"d9351668…","json":"eyJyb2xlIjoidXNlciIsImNvbnRlbnQiOiJjYWxsIDEifQ=="}}
+{"turn":"t1","call":{"exchange":"x-0001","found":true,"session":"s","vendor":"anthropic","request":"eyJtb2RlbCI6Im0ifQ==","pieces":[{"k":"system","n":0},{"k":"message","l":"user","n":1}]},"reply":{"status":200,"stop":"tool_use","n":2}}
+{"end":true}
+` + "```"

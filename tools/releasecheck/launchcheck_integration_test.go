@@ -117,6 +117,7 @@ printf '%s|' "$*" >> "$DIR/calls"
 `,
 				"agentbus":   "#!/bin/sh\necho 'agentbus 0.8.0 (x)'\n",
 				"upgrade080": "#!/bin/sh\necho 'it holds no record'\nexit 1\n",
+				"upgrade083": "#!/bin/sh\necho 'it holds no jobs.db'\nexit 1\n",
 			} {
 				write(t, filepath.Join(bin, name), body)
 				if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
