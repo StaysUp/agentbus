@@ -1,16 +1,20 @@
 package run
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // A home made anew, after the person moved the earlier one away, gets the
@@ -76,12 +80,19 @@ func TestAHomeOfReadOnlyFilesIsRemoved(t *testing.T) {
 	// file's place, before each of more turns than the home keeps of them.
 	first := ""
 	for range homefiles.MaxKept + 1 {
-		if err := os.Remove(at); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(at, "in", "deep"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		// Now and then macOS has a file back at its name that was removed right after
+		// a swap put it there (once in tens of thousands, 13.0.1, plain renameatx_np and
+		// unlink, 2027-01-02): it is removed again.
+		testwait.Until(t, "a folder at the file's place", func() bool {
+			if err := os.Remove(at); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+			err := os.MkdirAll(filepath.Join(at, "in", "deep"), 0o700)
+			if err != nil && !errors.Is(err, syscall.ENOTDIR) {
+				t.Fatal(err)
+			}
+			return err == nil
+		})
 		for _, d := range []string{filepath.Join(at, "in"), at} {
 			if err := os.Chmod(d, 0o500); err != nil {
 				t.Fatal(err)
