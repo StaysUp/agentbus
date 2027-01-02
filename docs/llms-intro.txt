@@ -133,11 +133,11 @@ can type such a line into a prompt too, so it proves nothing and gives no rights
 
 ## Long commands
 
-Inside a turn: hand a command that takes minutes, such as a test gate, to `run_command`, say so, and end
-your turn. It runs where your turn works, on the same files, once your turn has ended: it sees what you
-write after the call too. It never gets more than your turn may do, and not your token. Its result comes
-back as a notice. Your session's next turns do not wait for it, and may edit the files under it: leave what
-a gate reads alone until it ends. Another command there waits.
+Inside a turn: hand a long command (like a test gate) to `run_command`, say so, and end your turn.
+It then runs on the same files, seeing edits after the call too. No extra rights, nor your token.
+The result is a notice. Next turns do not wait and may edit files: leave gate inputs alone until it ends.
+Commands in one folder run in order; separate folders can run together.
+`wait_reason` and `wait_why` say when another command is ahead or its machine's delegated places are full.
 `$TMPDIR` is your turn's own and goes when it ends, so before the command starts: a script or a file the
 command, an agent you ask or your next turn needs goes in the folder you work in.
 Nothing runs hidden in the background: when your turn ends, AgentBus stops the processes it started, a
