@@ -59,16 +59,18 @@ func withIndex(t testing.TB, s *Store, mode string) {
 // changes a hit, a page or a cursor.
 func TestSearchCasesWithTheIndex(t *testing.T) {
 	cases := map[string]func(*testing.T){
-		"FindsEachPlaceOnceNewestFirst": TestSearchFindsEachPlaceOnceNewestFirst,
-		"NoMatch":                       TestSearchNoMatch,
-		"Pages":                         TestSearchPages,
-		"Budgets":                       TestSearchBudgets,
-		"NULAndUnicode":                 TestSearchNULAndUnicode,
-		"CallPiece":                     TestCallPiece,
-		"SkipsCodexToolItems":           TestSearchSkipsCodexToolItems,
-		"ReplyWithoutItsRequest":        TestSearchReplyWithoutItsRequest,
-		"AcrossReplies":                 TestSearchAcrossReplies,
-		"CodexReplyItemsOnce":           TestSearchCodexReplyItemsOnce,
+		"FindsEachPlaceOnceNewestFirst":       TestSearchFindsEachPlaceOnceNewestFirst,
+		"NoMatch":                             TestSearchNoMatch,
+		"Pages":                               TestSearchPages,
+		"Budgets":                             TestSearchBudgets,
+		"NULAndUnicode":                       TestSearchNULAndUnicode,
+		"CallPiece":                           TestCallPiece,
+		"SkipsCodexToolItems":                 TestSearchSkipsCodexToolItems,
+		"ReplyWithoutItsRequest":              TestSearchReplyWithoutItsRequest,
+		"AcrossReplies":                       TestSearchAcrossReplies,
+		"CodexReplyItemsOnce":                 TestSearchCodexReplyItemsOnce,
+		"AMessageOnceWhereverItsBreakpointIs": TestSearchFindsAMessageOnceWhereverItsBreakpointIs,
+		"AReplyOnceWhenItComesBackWithABreakpoint": TestSearchFindsAReplyOnceWhenItComesBackWithABreakpoint,
 	}
 	t.Cleanup(func() { searchIndexMode = "" })
 	for _, mode := range indexModes {

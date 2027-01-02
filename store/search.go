@@ -7,10 +7,12 @@ package store
 //   - the messages (Anthropic) and input items (OpenAI Responses) of the
 //     session's stored requests, tool results among them. A message comes
 //     back in every later request of its conversation, so each piece is
-//     searched once, in the first call that carried it. System blocks,
-//     instructions and tool definitions (Anthropic's tool pieces, and codex's
-//     additional_tools and tool_search_output items) are not searched: every
-//     call repeats them, and they are the harness's, not the work's;
+//     searched once, in the first call that carried it. Two pieces that
+//     differ only in cache_control, which a harness moves from call to call,
+//     are one (uncached). System blocks, instructions and tool definitions
+//     (Anthropic's tool pieces, and codex's additional_tools and
+//     tool_search_output items) are not searched: every call repeats them,
+//     and they are the harness's, not the work's;
 //   - each call's kept reply (the model's message as the harness sends it
 //     back next), once, the same way; a codex reply, a list of output items,
 //     item by item, each under its own hash as a request item would be, so

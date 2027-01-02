@@ -216,6 +216,17 @@ func TestXProcAnUpgradedRecordAnswersAsBefore(t *testing.T) {
 	if err := json.Unmarshal(fixture078(t, "answers.json"), &want); err != nil {
 		t.Fatal(err)
 	}
+	// The commit that made answers.json found the first turn's reply a second
+	// time, in the resumed turn's first call, where own replay puts the cache
+	// breakpoint on it. Search finds a message once wherever its breakpoint is,
+	// so that one hit goes from what is wanted, and nothing else changes.
+	const kiwi = "sessions/420c16414d5e25b6/search?limit=50&q=kiwi"
+	const again = `{"source":"request","turn":"t_7025ac8a6257227e","call":"x-8a1cf7b1-10","piece":42,"seq":33,"kind":"message","role":"assistant","block":"text","snippet":"Noted: kiwi.","read":"/api/v0/turns/t_7025ac8a6257227e/calls/x-8a1cf7b1-10/pieces/42"},`
+	if w := want.Answers[kiwi]; strings.Count(w, again) == 1 {
+		want.Answers[kiwi] = strings.Replace(w, again, "", 1)
+	} else {
+		t.Errorf("the fixture's %s does not hold the reply's second hit once", kiwi)
+	}
 	got := recordAnswers(t, home, want.Last)
 	if len(got) != len(want.Answers) || len(got) < 200 {
 		t.Errorf("%d answers, want %d", len(got), len(want.Answers))
