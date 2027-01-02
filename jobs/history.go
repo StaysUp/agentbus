@@ -484,6 +484,7 @@ type recordWalk struct {
 	session string
 	emit    func(HistoryEntry) error
 	seen    map[string]int // each piece sent, by hash: its place (HistoryRef)
+	tools   []bool         // whether each piece sent offers a tool, by its place
 	turns   []string       // the session's, read once, when a turn leans on an earlier one
 }
 
@@ -558,12 +559,20 @@ func (w *recordWalk) turn(turn string) (string, error) {
 	if err := w.value(turn, ReadTurnCalls, calls, false); err != nil {
 		return "", err
 	}
+	// The model may have read the turn when a call that offers tools got a
+	// 2xx: the turn is then its own history. With none, its history is the
+	// turn before it and a note, whatever its side calls got (replay's
+	// notReached), so the walk goes on. Which turn a history needs is
+	// replay's to say: one this stream lacks the runner reads by another.
+	read := false
 	for _, c := range calls {
-		if err := w.call(turn, c.Exchange); err != nil {
+		tools, err := w.call(turn, c.Exchange)
+		if err != nil {
 			return "", err
 		}
+		read = read || tools && c.Responded && c.Status >= 200 && c.Status < 300
 	}
-	if !found || !(ran.NoModel || noneAccepted(calls)) {
+	if !found || read && !ran.NoModel {
 		return "", nil
 	}
 	if w.turns == nil {
@@ -579,9 +588,9 @@ func (w *recordWalk) turn(turn string) (string, error) {
 	return "", nil
 }
 
-// piece sends the piece hash the first time it comes, and answers its
-// place; b, when set, is its bytes, else they are read now.
-func (w *recordWalk) piece(hash string, b []byte) (int, error) {
+// piece sends the piece hash, of kind, the first time it comes, and answers
+// its place; b, when set, is its bytes, else they are read now.
+func (w *recordWalk) piece(kind, hash string, b []byte) (int, error) {
 	if n, ok := w.seen[hash]; ok {
 		return n, nil
 	}
@@ -600,41 +609,45 @@ func (w *recordWalk) piece(hash string, b []byte) (int, error) {
 	}
 	n := len(w.seen)
 	w.seen[hash] = n
+	w.tools = append(w.tools, replay.OffersTools(kind, b))
 	return n, nil
 }
 
 // call sends the call x of turn: its pieces no line before held, then the
-// call. Its request and its reply are each read once.
-func (w *recordWalk) call(turn, x string) error {
+// call. Its request and its reply are each read once. tools says it offers the
+// model tools, or that its request is not kept, so nothing says it does not.
+func (w *recordWalk) call(turn, x string) (tools bool, err error) {
 	// As call_context and reply: a call whose body is another session's is
 	// refused, and one with none is not there.
 	owner, found, err := w.h.ExchangeSession(x)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !found {
-		return nil
+		return true, nil
 	}
 	if owner != w.session {
-		return errReadOther
+		return false, errReadOther
 	}
 	rep, replied, err := w.h.Reply(x)
 	if err != nil {
-		return err
+		return false, err
 	}
 	cc, ok, err := w.h.CallContext(x, false)
 	if err != nil {
-		return err
+		return false, err
 	}
+	tools = !ok
 	q := HistoryRequest{Exchange: x}
 	if ok {
 		q = HistoryRequest{Exchange: x, Found: true, Session: cc.Session, Vendor: cc.Vendor, Time: cc.Time, Size: cc.Size,
 			StopReason: cc.StopReason, Request: []byte(cc.Request), Pieces: make([]HistoryRef, len(cc.Pieces))}
 		for i, p := range cc.Pieces {
-			n, err := w.piece(p.Hash, nil)
+			n, err := w.piece(p.Kind, p.Hash, nil)
 			if err != nil {
-				return err
+				return false, err
 			}
+			tools = tools || w.tools[n]
 			q.Pieces[i] = HistoryRef{Kind: p.Kind, Label: p.Label, N: n}
 		}
 		if cc.Reply != nil {
@@ -644,33 +657,22 @@ func (w *recordWalk) call(turn, x string) error {
 			if replied && (body.Piece{JSON: rep.Message}).Hash() == cc.Reply.Hash {
 				msg = rep.Message
 			}
-			n, err := w.piece(cc.Reply.Hash, msg)
+			n, err := w.piece(cc.Reply.Kind, cc.Reply.Hash, msg)
 			if err != nil {
-				return err
+				return false, err
 			}
 			q.Reply = &HistoryRef{Kind: cc.Reply.Kind, Label: cc.Reply.Label, N: n}
 		}
 	}
 	var r *HistoryReplyRef
 	if replied {
-		n, err := w.piece(body.Piece{JSON: rep.Message}.Hash(), rep.Message)
+		n, err := w.piece(body.Message, body.Piece{JSON: rep.Message}.Hash(), rep.Message)
 		if err != nil {
-			return err
+			return false, err
 		}
 		r = &HistoryReplyRef{Status: rep.Status, Stop: rep.Stop, Time: rep.Time, N: n}
 	}
-	return w.emit(HistoryEntry{Turn: turn, Call: &q, Reply: r})
-}
-
-// noneAccepted says no call of calls got a 2xx: a turn whose history may be
-// the turn before it and a note (replay's notReached).
-func noneAccepted(calls []store.Call) bool {
-	for _, c := range calls {
-		if c.Responded && c.Status >= 200 && c.Status < 300 {
-			return false
-		}
-	}
-	return true
+	return tools, w.emit(HistoryEntry{Turn: turn, Call: &q, Reply: r})
 }
 
 // turnPrompts sends the prompt of each of turns that has a turn.started,

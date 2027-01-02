@@ -215,3 +215,24 @@ func TestTheStepsCheckLeavesTheRestOfAnEvent(t *testing.T) {
 		}
 	}
 }
+
+// The steps a runner names on a call through the relay pass the same check as
+// any it sends: a step that fails it is left out with a line in the log, and
+// the call is recorded. They are on no other field of the record.
+func TestTheRelayChecksARunnersSteps(t *testing.T) {
+	for v, want := range map[string][]event.TurnStep{
+		"history,history_ms=29000,history_reads=3,history_bytes=900": {{Step: event.StepHistory, MS: 29000, Reads: 3, Bytes: 900}},
+		"history,history_ms=5,history_bytes=900":                     nil, // bytes with no read
+		"history,home_ms=5":                                          nil,
+	} {
+		var logged []string
+		s := &Server{Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }}
+		got := s.relayedSteps(v, "t_1")
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("%q: steps %+v, want %+v", v, got, want)
+		}
+		if left := strings.Contains(v, "history_bytes") && want == nil; left != (len(logged) == 1) {
+			t.Errorf("%q: logged %q", v, logged)
+		}
+	}
+}
