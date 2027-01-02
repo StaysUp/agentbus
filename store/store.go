@@ -993,11 +993,23 @@ type Continuation struct {
 	// does not hold it, so a turn that would resume gets the earlier turns
 	// as text instead, where it is shown.
 	RanSinceResume bool
-	// ResumeTold are the instructions the conversation ResumeID names was given as
-	// it began, each piece as its turn's context.added holds it (resumeTold). None
-	// when the record does not tell.
+	// ResumeBegan is how the conversation ResumeID names began, by the first run that
+	// gave that id: BeganFresh, or BeganResumed when that run resumed another one and
+	// its tool left it, as Claude Code does on /clear. "" when that run was no turn of
+	// AgentBus's, as in a session begun in a terminal. A run that names its turn is
+	// always one of ours, so a record that lacks only the mark of the session's origin,
+	// or what the run was told, never reads as begun elsewhere.
+	ResumeBegan string
+	// ResumeTold are the instructions that first run was given, each piece as its
+	// context.added holds it. None when it was given none, or the record does not tell.
 	ResumeTold []string
 }
+
+// How the conversation of a resume id began (Continuation.ResumeBegan).
+const (
+	BeganFresh   = "fresh"
+	BeganResumed = "resumed"
+)
 
 // withModel passes over the events of a turn that ran no model (continuity
 // none, run.ByNone), such as a shell turn. Continuation uses it, so a turn
@@ -1069,7 +1081,7 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 	c.AgentID, c.Access, c.KeyEnv, c.Model = ids.AgentID(agentID.String), access.String, keyEnv.String, model.String
 	c.ResumeAgentHome = ids.AgentID(resumeAgentHome)
 	if c.ResumeID != "" {
-		if c.ResumeTold, err = s.resumeTold(id); err != nil {
+		if c.ResumeBegan, c.ResumeTold, err = s.resumeStart(id, c.ResumeID); err != nil {
 			return c, err
 		}
 	}
@@ -1085,38 +1097,48 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 	return c, nil
 }
 
-// resumeTold are the instructions that began the conversation of the session's latest
-// resume id. It began with the newest run that gave a resume id and did not itself
-// resume: a run that gave none began nothing a later turn can resume. What that run
-// was told is in the context.added between its start and its end. Every turn reads
-// this, so a run's other events are found by its turn, never by a walk of the
-// session: a walk for each run took seconds at 1,000 turns.
-func (s *Store) resumeTold(session string) ([]string, error) {
-	rows, err := s.r.Query(`WITH began AS (
-			SELECT r.seq AS start, g.seq AS end, g.turn AS turn
-			FROM events g INDEXED BY events_session_kind CROSS JOIN events r INDEXED BY events_turn_kind
-				ON r.session = ?1 AND r.turn = g.turn AND r.kind = 'run.started'
-				AND json_extract(r.data, '$.hold') = json_extract(g.data, '$.hold')
-			WHERE g.session = ?1 AND g.kind = 'run.ended' AND json_extract(g.data, '$.resume_id') IS NOT NULL
-				AND NOT EXISTS(SELECT 1 FROM events t INDEXED BY events_turn_kind WHERE t.session = ?1 AND t.turn = g.turn AND t.kind = 'turn.started'
-					AND json_extract(t.data, '$.continuity') = 'resume')
-			ORDER BY g.seq DESC LIMIT 1)
-		SELECT json_extract(p.value, '$.text') FROM began CROSS JOIN events a INDEXED BY events_turn_kind ON a.session = ?1 AND a.turn = began.turn
-			AND a.kind = 'context.added' AND a.seq > began.start AND a.seq < began.end, json_each(a.data, '$.added') p
-		WHERE json_extract(p.value, '$.kind') = '`+event.AddedInstructions+`' ORDER BY a.seq, p.key`, session)
+// resumeStart is how the conversation resume names began in session, and the
+// instructions it was given then (Continuation's ResumeBegan and ResumeTold). Each is
+// read between the start and the end of the first run that gave the id, since a turn
+// may have more runs than one. Every turn reads this, so that run is the first match of
+// the session's run.ended in their order, and its other events are found by its turn,
+// never by a walk of the session.
+func (s *Store) resumeStart(session, resume string) (began string, told []string, err error) {
+	var turn string
+	var start, end int64
+	err = s.r.QueryRow(`WITH ended AS MATERIALIZED (
+			SELECT seq, turn, json_extract(data, '$.hold') AS hold FROM events INDEXED BY events_session_kind
+			WHERE session = ?1 AND kind = 'run.ended' AND json_extract(data, '$.resume_id') = ?2 ORDER BY seq LIMIT 1)
+		SELECT turn, seq, COALESCE((SELECT r.seq FROM events r INDEXED BY events_turn_kind
+			WHERE r.session = ?1 AND r.turn = ended.turn AND r.kind = 'run.started' AND r.seq < ended.seq
+				AND json_extract(r.data, '$.hold') = ended.hold ORDER BY r.seq DESC LIMIT 1), seq) FROM ended`, session, resume).Scan(&turn, &end, &start)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && turn == "" {
+		return "", nil, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("store: read what a conversation was told: %w", err)
+		return "", nil, fmt.Errorf("store: read how a conversation began: %w", err)
+	}
+	rows, err := s.r.Query(`SELECT COALESCE(json_extract(e.data, '$.continuity'), ''), COALESCE(json_extract(p.value, '$.kind'), ''), COALESCE(json_extract(p.value, '$.text'), '')
+		FROM events e INDEXED BY events_turn_kind LEFT JOIN json_each(e.data, '$.added') p
+		WHERE e.session = ? AND e.turn = ? AND e.kind IN ('turn.started', 'context.added') AND e.seq > ? AND e.seq < ? ORDER BY e.seq, p.key`, session, turn, start, end)
+	if err != nil {
+		return "", nil, fmt.Errorf("store: read how a conversation began: %w", err)
 	}
 	defer rows.Close()
-	var told []string
+	began = BeganFresh
 	for rows.Next() {
-		var text string
-		if err := rows.Scan(&text); err != nil {
-			return nil, fmt.Errorf("store: read what a conversation was told: %w", err)
+		var continuity, kind, text string
+		if err := rows.Scan(&continuity, &kind, &text); err != nil {
+			return "", nil, fmt.Errorf("store: read how a conversation began: %w", err)
 		}
-		told = append(told, text)
+		if continuity == "resume" {
+			began = BeganResumed
+		}
+		if kind == event.AddedInstructions {
+			told = append(told, text)
+		}
 	}
-	return told, rows.Err()
+	return began, told, rows.Err()
 }
 
 // madeHere is a session.created that names a workspace, or for a session with no

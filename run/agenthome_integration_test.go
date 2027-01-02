@@ -109,7 +109,7 @@ func TestSessionOfAnAgentHomeGoesOnOnceSignedIn(t *testing.T) {
 			for _, ev := range []event.Event{
 				{ID: "e1", Kind: event.TurnStarted, Session: session, Turn: "t_first", Harness: c.harness, Folder: folder, Text: "the first ask", AgentID: agent},
 				{ID: "e2", Kind: event.RunStarted, Session: session, Turn: "t_first", Hold: "hold_1", Harness: c.harness, Folder: folder, OwnLogin: true, AgentHome: c.ranInHome, AgentID: agent},
-				{ID: "e2a", Kind: event.ContextAdded, Session: session, Turn: "t_first", Added: []event.Added{{Kind: event.AddedInstructions, Text: contextText(turnTextOpens + session + ".")}}},
+				{ID: "e2a", Kind: event.ContextAdded, Session: session, Turn: "t_first", Added: []event.Added{{Kind: event.AddedInstructions, Text: contextText(turnText(session, placeText(folder, ""), false))}}},
 				{ID: "e3", Kind: event.RunEnded, Session: session, Turn: "t_first", Hold: "hold_1", Harness: c.harness, Folder: folder, ResumeID: c.resume},
 			} {
 				if _, _, err := e.cfg.Store.Append(ev); err != nil {

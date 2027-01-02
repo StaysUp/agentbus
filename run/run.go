@@ -43,6 +43,7 @@ import (
 	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/logfile"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/settings"
@@ -854,7 +855,6 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	// record. Only a session AgentBus made gets here with no resume_id
 	// (NotMade, above); one seen only through the gateway names no agent
 	// and is refused above too.
-	outside := false // the conversation resumed began outside AgentBus
 	if continuity == ByResume {
 		used := false
 		if c.ResumeID != "" {
@@ -862,18 +862,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 				return fail(readFailed(err))
 			}
 		}
-		// A conversation that keeps the instructions it began with goes on only while
-		// its rules and role hold: old ones would stand above any the turn is told.
-		// A start the record does not tell of counts as changed. But a session
-		// AgentBus did not make holds its conversation in the vendor's resume alone,
-		// and began with no instructions of AgentBus's: its turns are told in their
-		// messages (start).
-		changed := false
-		if h, ok := harness.Get(agent); ok && h.Info().ResumeKeepsHint {
-			outside = !req.Made && len(c.ResumeTold) == 0
-			changed = !outside && !holdsTold(c.ResumeTold, toldText(req.Rules, req.AgentName, req.AgentDescription))
-		}
-		if c.ResumeID == "" || used || changed {
+		if c.ResumeID == "" || used {
 			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost); err != nil {
 				return fail(readFailed(err))
 			}
@@ -886,7 +875,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 			return "folder is not this session's folder" + folder + "; leave folder out to use the session's"
 		})))
 	}
-	t := turn{next: true, outside: outside, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, scratch: req.Scratch, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
+	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, scratch: req.Scratch, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
 		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, rules: req.Rules, install: req.Install, agentHome: req.AgentHome, agentLogin: req.AgentLogin, memory: req.Memory, access: access, keyEnv: keyEnv, origin: req.Origin, note: req.Note, root: req.Root, depth: req.Depth,
@@ -899,6 +888,27 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		// A fresh child: the history comes from the gateway (replay), or
 		// from the transcript in its prompt, or it has none.
 		t.resumeID = ""
+	}
+	if h, ok := harness.Get(agent); ok && h.Info().ResumeKeepsHint && t.resumeID != "" {
+		// Such a conversation goes on only while the instructions it began with are
+		// what a turn is given now: old ones would stand above any the turn is told.
+		// start knows what those are, and begins a fresh child when they differ or the
+		// record tells of none. A conversation that began with nothing of AgentBus's
+		// has none to differ: one begun in a terminal, whose history is in the vendor's
+		// resume alone, and one its tool began itself on a resume, as on /clear.
+		t.toldAtStart = c.ResumeTold
+		t.untold = len(c.ResumeTold) == 0 && (c.ResumeBegan == store.BeganResumed || c.ResumeBegan == "" && !req.Made)
+		t.startOver = func(t *turn) error {
+			continuity, context, err := e.asText(session, len(req.Prompt), ranHead(), lost)
+			if err != nil {
+				return readFailed(err)
+			}
+			t.continuity, t.context, t.resumeID = continuity, context, ""
+			if said && continuity == ByTranscript {
+				t.missing, t.missingWhy = lostTurn, lostWhy
+			}
+			return nil
+		}
 	}
 	return e.start(t)
 }
@@ -944,7 +954,7 @@ const (
 	// latest turn, that turn's history can never be rebuilt for replay, the
 	// vendor's resume would miss a turn that ran no model (RanSinceResume)
 	// or cannot carry on at all (no resume_id, the session used own
-	// replay, or its rules or role changed, holdsTold), or it is an agent's
+	// replay, or what it is told as instructions changed, startOver), or it is an agent's
 	// first turn after turns that ran no model.
 	// The child starts fresh, and its prompt is the earlier turns as plain
 	// text (transcript.go), then the person's words. The turn's turn.started
@@ -1039,8 +1049,13 @@ type turn struct {
 	// against a session's first turn. Its continuity does not say which: a
 	// next turn with nothing to show from earlier turns has none, as a
 	// first turn has.
-	next    bool
-	outside bool // its tool resumes a conversation begun outside AgentBus (next)
+	next bool
+	// Of a turn whose tool resumes a conversation that keeps the instructions it began
+	// with (next): those instructions, whether it began with none of AgentBus's, and
+	// what makes the turn a fresh child with the earlier turns as text instead.
+	toldAtStart []string
+	untold      bool
+	startOver   func(*turn) error
 }
 
 // start stores run.started and turn.started, starts t's child in a slot
@@ -1312,24 +1327,37 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		notes, asks, askText = append(notes, askText), "", ""
 	}
 	// Where the instruction flag cannot carry the rules and the role, the turn's own
-	// message does (toldFirst). A conversation its tool resumes holds all it was told
-	// at its start (next), and its message says who asked. One begun outside AgentBus
-	// holds nothing of it, so its message tells it all.
-	resumes := t.resumeID != "" && h.Info().ResumeKeepsHint
+	// message does (toldFirst).
 	noFlag, byMessage, more := "", false, ""
-	if resumes {
-		doc, instructions, askText = "", nil, ""
-		if t.outside {
-			byMessage, more = true, joinText(facts, asks)
-		}
-	} else if text := joinText(append([]string{doc}, append(instructions, askText)...)...); text != "" {
+	given := instructions // what a fresh child is given, as its record lists it
+	if text := joinText(append([]string{doc}, append(instructions, askText)...)...); text != "" {
 		noFlag = h.OwnInstructions(cmd.Env, t.folder)
 		switch {
 		case noModel:
 		case noFlag != "":
-			byMessage = told != ""
+			byMessage, given = told != "", nil
 		case told != "" && !argsFit(h, harness.Turn{Hint: text}):
 			byMessage, instructions = true, []string{contextText(facts)}
+			given = instructions
+		}
+		if byMessage {
+			given = append(slices.Clone(given), notice.Told(told))
+		}
+	}
+	// A conversation its tool resumes holds what it was told at its start, and its
+	// message says who asked. One that began with nothing of AgentBus's is told it all
+	// in each message: its start never holds it.
+	resumes := t.startOver != nil
+	if resumes && !t.untold && (len(given) == 0 || !slices.Equal(t.toldAtStart, given)) {
+		if err := t.startOver(&t); err != nil {
+			return nil, err
+		}
+		resumes = false
+	}
+	if resumes {
+		doc, instructions, askText, noFlag, byMessage = "", nil, "", "", t.untold
+		if t.untold {
+			more = joinText(facts, asks)
 		}
 	}
 	// A note is recorded where a call carries it (context.added, kind note),

@@ -23,8 +23,15 @@ func TestXProcRulesDecideWhetherAConversationIsResumed(t *testing.T) {
 	t.Parallel()
 	x := startServer(t)
 	report := filepath.Join(t.TempDir(), "report")
-	const conv = "0b5b9a7e-1111-4222-8333-444455556666"
-	x.setAgentEnv("ABTEST_FAKE_OUT="+report, `ABTEST_FAKE_STDOUT={"type":"result","session_id":"`+conv+`"}`+"\n")
+	// Each conversation has an id of its own, as a real tool's has: the runner that
+	// restarts for the second one hands its agent the new id.
+	conv := ""
+	converse := func(id string) {
+		conv = id
+		x.setAgentEnv(`ABTEST_FAKE_STDOUT={"type":"result","session_id":"` + id + `"}` + "\n")
+	}
+	x.setAgentEnv("ABTEST_FAKE_OUT=" + report)
+	converse("0b5b9a7e-1111-4222-8333-444455556666")
 	x.runnerArgs = append(x.runnerArgs, "-replay=false")
 	folder := realTemp(t)
 	x.addRunner("far", folder)
@@ -57,6 +64,9 @@ func TestXProcRulesDecideWhetherAConversationIsResumed(t *testing.T) {
 		if s.restart {
 			_ = x.runnerCmd(t, "far").Process.Signal(syscall.SIGTERM)
 			testwait.Recv2(t, "the runner to stop", x.runnerDone["far"])
+			if !s.resumes {
+				converse("0b5b9a7e-1111-4222-8333-777788889999")
+			}
 			x.runRunnerAt(x.base, "far", x.runnerHomes["far"], folder)
 		}
 		body := map[string]any{"session": session, "prompt": "go on"}

@@ -219,16 +219,19 @@ What an OpenCode or Antigravity turn is told opens by saying that only these rul
 now, in place of any told earlier. It says so too when the last rule was taken away.
 
 With `-replay=false` Claude Code and Codex resume a conversation themselves, and keep the instructions it
-began with. So they resume it only while its rules and role still hold. After a change, the next turn
-starts a new conversation with the earlier turns as text: your messages and the final replies, without
-the tool calls. A session begun in a terminal always goes on by the tool's resume, and is told its rules
-and role in each message.
+began with. So they resume it only while those are what a turn is told now: the rules, the role, the names
+of the agent's memory files, and where it works. After a change, the next turn starts a new conversation
+with the earlier turns as text: your messages and the final replies, without the tool calls.
+
+A conversation that began with no instructions of AgentBus's always goes on by the tool's resume, and is
+told them in each message. That is one begun in a terminal, and one Claude Code begins on `/clear`.
 
 Antigravity runs a message that starts with `/` as its own command, and text before it would stop that.
 So with no rules, such a turn goes without its role. So does one whose prompt leaves no room for the
 role. The turn's `turn.started` says so in `unkept`, and that the model was not told that earlier rules
 have ended. Under rules the turn is always told them, and the line is then plain text to the tool. When
-Claude Code resumes a conversation for such a line, it is not told who asked, and `unkept` says so.
+Claude Code resumes a conversation for such a line, it is not told who asked, and `unkept` says so. Where
+it is told in its messages, the rule for Antigravity holds for it too.
 
 ## What limits an agent
 

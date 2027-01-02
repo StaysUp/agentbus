@@ -15,9 +15,9 @@ package run
 // go at the head of the turn's own message (toldFirst), and the rest is left out.
 //
 // A tool whose own resume keeps the instructions a conversation began with
-// (harness.Info.ResumeKeepsHint) resumes it only while the rules and the role it
-// began with are what holds now (holdsTold). Else the turn starts a fresh child, told
-// as any first turn is, with the earlier turns as text (next).
+// (harness.Info.ResumeKeepsHint) resumes it only while the instructions it
+// began with are what a turn is given now, piece by piece (start). Else the turn starts a fresh child, told
+// as any first turn is, with the earlier turns as text.
 //
 // Keep the text the same across a session's turns: own replay and the
 // vendor's prompt cache rely on it. A session's working folder and runner never
@@ -84,19 +84,9 @@ func argsFit(h harness.Harness, t harness.Turn) bool {
 	return !slices.ContainsFunc(h.Args(t), func(a string) bool { return len(a) >= maxArg })
 }
 
-// holdsTold says a conversation that began with these instructions
-// (store.Continuation's ResumeTold) was told told, by the flag or in its message.
-// told is "" for a turn with no saved agent, which is told its own facts alone.
-func holdsTold(began []string, told string) bool {
-	if told == "" {
-		return slices.ContainsFunc(began, func(p string) bool { return strings.HasPrefix(p, contextText(turnTextOpens)) })
-	}
-	return slices.Contains(began, contextText(told)) || slices.Contains(began, notice.Told(told))
-}
-
 // toldNow opens each message that tells the rules and the role where earlier ones may
-// have: for a tool with no instruction flag, and in a conversation begun outside
-// AgentBus. noRulesNow stands for the rules when there are none. What an earlier message
+// have: for a tool with no instruction flag, and in a conversation that
+// began with nothing of AgentBus's. noRulesNow stands for the rules when there are none. What an earlier message
 // told stays in the conversation, so each says that only its own text holds.
 const (
 	toldNow    = "Only these rules and this role hold for you now, in place of any you were told earlier in this conversation."
@@ -181,9 +171,6 @@ func memoryText(config, kept string, memory map[string]string) string {
 		" are copies of what AgentBus holds, and are written again at each turn's start. Do not edit them there: your next turn moves a changed file to " + kept + "."
 }
 
-// turnTextOpens opens turnText.
-const turnTextOpens = "You run in AgentBus, in session "
-
 // turnText is what a turn cannot learn elsewhere: the session it is in, where
 // it works (placeText), and how it reaches AgentBus. tools says the turn has
 // the agentbus MCP tools. It names few facts and points to the tools' own
@@ -194,7 +181,7 @@ func turnText(session, place string, tools bool) string {
 	if tools {
 		how = toolsText
 	}
-	return turnTextOpens + session + ". " + place + "\n" + how
+	return "You run in AgentBus, in session " + session + ". " + place + "\n" + how
 }
 
 // placeText is where the turn works: folder, its working folder, and runner,

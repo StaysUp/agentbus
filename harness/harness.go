@@ -136,7 +136,7 @@ type Info struct {
 	SlashCommands bool
 	// ResumeKeepsHint says a conversation the harness resumes (Turn.ResumeID) keeps
 	// the instructions it began with and drops Turn.Hint, so a turn resumes it only
-	// while those hold (run's holdsTold). ResumeKeepsToolServer says the same of the tool
+	// while those are what it would be given (run's start). ResumeKeepsToolServer says the same of the tool
 	// server's own instructions.
 	ResumeKeepsHint, ResumeKeepsToolServer bool
 	// HomeLinks are files of the person's home, relative to it, that a

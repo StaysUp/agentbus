@@ -42,7 +42,8 @@ func askEnvWith(t *testing.T, perm string) (*env, string) {
 	// The fake waits for its release, or for the test's end.
 	// A resumed turn is told who asked in its message, before the prompt:
 	// the fake goes by the prompt.
-	script := `p=$(cat); echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
+	// A resumed turn gives back the id it resumes, as the real tools do.
+	script := `p=$(cat); id=sid-$$; for a in "$@"; do case "$a" in sid-*) id=$a;; esac; done; echo '{"type":"result","session_id":"'$id'"}'; ` +
 		`case "$p" in "[AgentBus notice: context"*) p=${p#*"Your message follows.]"}; p=${p#??};; esac; ` +
 		`case "$p" in "[AgentBus notice: "*) printf '%s' "$p" > "$D/delivered-$$"; exit 0;; quick|"Review PR"*) exit 0;; esac; ` +
 		argsDump(`"$D/args-$p"`) + copyTools("tools-$p") + `env > "$D/env-$p.tmp"; pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
